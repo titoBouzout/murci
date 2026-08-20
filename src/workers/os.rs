@@ -365,7 +365,7 @@ fn chooser(path: &Path) -> bool {
         return false;
     };
     let sender = unique.trim_start_matches(':').replace('.', "_");
-    let token = format!("texteditor{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let token = format!("murci{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let handle = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
     let Ok(request) = Proxy::new(
         &connection,

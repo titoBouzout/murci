@@ -300,7 +300,7 @@ pub fn install_plan(language: Language) -> Option<Plan> {
 /// are perfectly well formed, and every JSON file goes in as `"jsonc"`.
 ///
 /// `lsp_id` itself stays what it is: it is also the name a markdown fence and
-/// `TEXTEDITOR_LSP_*` go by, and neither of those is about comments.
+/// `MURCI_LSP_*` go by, and neither of those is about comments.
 fn open_id(language: Language) -> &'static str {
     match language {
         Language::Json => "jsonc",
@@ -326,10 +326,10 @@ fn resolve(command: &str) -> String {
 }
 
 /// What to try for a language, in order. Overridable per language with e.g.
-/// `TEXTEDITOR_LSP_RUST="/path/to/rust-analyzer --flag"`, which replaces the
+/// `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, which replaces the
 /// list outright; an empty value disables the server for that language.
 pub fn specs_for(language: Language) -> Vec<ServerSpec> {
-    let key = format!("TEXTEDITOR_LSP_{}", language.lsp_id().to_uppercase());
+    let key = format!("MURCI_LSP_{}", language.lsp_id().to_uppercase());
     if let Ok(value) = std::env::var(&key) {
         let value = value.trim();
         if value.is_empty() {
@@ -376,7 +376,7 @@ pub fn spec_for(language: Language) -> Option<ServerSpec> {
 /// so the answer is the same for two languages however the machine is set up:
 /// falling through to a second candidate is a property of this machine, and
 /// the languages that share a server share it there too. A language pointed
-/// somewhere else by hand (`TEXTEDITOR_LSP_JAVASCRIPT`) resolves to a
+/// somewhere else by hand (`MURCI_LSP_JAVASCRIPT`) resolves to a
 /// different argv and therefore to a server of its own, which is the whole
 /// point of saying so.
 pub fn server_id(language: Language) -> Option<String> {
@@ -2394,7 +2394,7 @@ fn ensure<'a>(
         "method": "initialize",
         "params": {
             "processId": std::process::id(),
-            "clientInfo": { "name": "text-editor", "version": env!("CARGO_PKG_VERSION") },
+            "clientInfo": { "name": "murci", "version": env!("CARGO_PKG_VERSION") },
             "initializationOptions": options,
             "rootUri": root_uri,
             "workspaceFolders": root.map(|w| json!([{
@@ -4003,7 +4003,7 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        let dir = crate::testing::temp_root().join("text-editor-lsp-echo");
+        let dir = crate::testing::temp_root().join("murci-lsp-echo");
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("echo-server.py");
         std::fs::write(&script, ECHO_SERVER).expect("write echo server");
@@ -4011,7 +4011,7 @@ while True:
         // the same time in the same process.
         unsafe {
             std::env::set_var(
-                "TEXTEDITOR_LSP_TOML",
+                "MURCI_LSP_TOML",
                 format!("python3 {}", script.display()),
             );
         }
@@ -4101,7 +4101,7 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        let dir = crate::testing::temp_root().join("text-editor-lsp-borrow");
+        let dir = crate::testing::temp_root().join("murci-lsp-borrow");
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("echo-server.py");
         std::fs::write(&script, ECHO_SERVER).expect("write echo server");
@@ -4109,7 +4109,7 @@ while True:
         // three run at once in one process, where an environment is shared.
         unsafe {
             std::env::set_var(
-                "TEXTEDITOR_LSP_YAML",
+                "MURCI_LSP_YAML",
                 format!("python3 {}", script.display()),
             );
         }
@@ -4179,14 +4179,14 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        let dir = crate::testing::temp_root().join("text-editor-lsp-test");
+        let dir = crate::testing::temp_root().join("murci-lsp-test");
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("fake-server.py");
         std::fs::write(&script, FAKE_SERVER).expect("write fake server");
         // Lua, because nothing else in the tests goes near it.
         unsafe {
             std::env::set_var(
-                "TEXTEDITOR_LSP_LUA",
+                "MURCI_LSP_LUA",
                 format!("python3 {}", script.display()),
             );
         }
@@ -4228,10 +4228,10 @@ while True:
     /// on `PATH` — and what we installed there has to be what then runs.
     #[test]
     fn installs_stay_inside_the_editors_own_folder() {
-        let root = crate::testing::temp_root().join("text-editor-servers-test");
+        let root = crate::testing::temp_root().join("murci-servers-test");
         let _ = std::fs::create_dir_all(root.join("bin"));
         unsafe {
-            std::env::set_var("TEXTEDITOR_SERVERS_DIR", &root);
+            std::env::set_var("MURCI_SERVERS_DIR", &root);
         }
         let root_text = root.to_string_lossy().into_owned();
 
@@ -4270,7 +4270,7 @@ while True:
         // Anything we did not install falls through to PATH, untouched.
         assert_eq!(resolve("definitely-not-installed"), "definitely-not-installed");
         unsafe {
-            std::env::remove_var("TEXTEDITOR_SERVERS_DIR");
+            std::env::remove_var("MURCI_SERVERS_DIR");
         }
     }
 

@@ -1,6 +1,6 @@
 # Licensing
 
-Copyright (C) 2026 Tito Bouzout.
+Murci, copyright (C) 2026 Tito Bouzout.
 
 This program is **dual licensed**. The two cover the same code; take whichever
 applies to what you are doing.

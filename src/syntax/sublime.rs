@@ -850,7 +850,7 @@ fn staged_without_cdata(dir: &Path) -> Option<std::path::PathBuf> {
     // One folder per process, deleted the moment the set is built. Named after
     // the process because two editors are two of these, and a leftover from a
     // process that was killed is not a folder to read files out of.
-    let at = std::env::temp_dir().join(format!("text-editor-tmpreferences-{}", std::process::id()));
+    let at = std::env::temp_dir().join(format!("murci-tmpreferences-{}", std::process::id()));
     let _ = crate::workers::delete::dir_all(&at);
     for (relative, rewritten) in &files {
         let target = at.join(relative);
@@ -1867,7 +1867,7 @@ mod tests {
     /// them fails here rather than a year from now.
     ///
     /// `vendor/syntect/FORK.md` says what each change is and how to put it
-    /// back, and every change site is marked `TEXT-EDITOR FORK` so that what
+    /// back, and every change site is marked `MURCI FORK` so that what
     /// differs from upstream is one `grep` away.
     #[test]
     fn the_vendored_parser_is_still_patched() {
@@ -1950,7 +1950,7 @@ mod tests {
             (
                 "an applied prototype being read before the context it is applied to",
                 include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
-                "// TEXT-EDITOR FORK: the included context goes on first,",
+                "// MURCI FORK: the included context goes on first,",
             ),
             (
                 "the captures being narrowed once the variables are final",
@@ -1965,7 +1965,7 @@ mod tests {
             (
                 "the no-prototype walk stopping at an embed",
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
-                "// TEXT-EDITOR FORK: an `embed:` is where the walk",
+                "// MURCI FORK: an `embed:` is where the walk",
             ),
             (
                 "a pop restoring what it cleared before it unwinds",
@@ -1990,12 +1990,12 @@ mod tests {
             (
                 "an extends pushing the child's file scope and not the parent's too",
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
-                "// TEXT-EDITOR FORK: a child that does not declare `main`",
+                "// MURCI FORK: a child that does not declare `main`",
             ),
             (
                 "a pop-and-set unwinding one frame at a time",
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
-                "// TEXT-EDITOR FORK: then the frames a `pop: N + set:`",
+                "// MURCI FORK: then the frames a `pop: N + set:`",
             ),
             (
                 "a pop-and-branch unwinding on the retry as well as the first firing",
@@ -2055,7 +2055,7 @@ mod tests {
             );
         }
 
-        // Every change carries the marker, so `grep TEXT-EDITOR FORK` is the
+        // Every change carries the marker, so `grep MURCI FORK` is the
         // whole diff against upstream and this file cannot silently become the
         // only record of it.
         let marked: usize = [
@@ -2070,7 +2070,7 @@ mod tests {
             include_str!("../../vendor/syntect/src/dumps.rs"),
         ]
         .iter()
-        .map(|file| file.matches("TEXT-EDITOR FORK").count())
+        .map(|file| file.matches("MURCI FORK").count())
         .sum();
         assert!(
             marked >= 32,
@@ -2098,7 +2098,7 @@ mod tests {
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_merged_folder_is_only_merged_once() {
-        let root = crate::testing::temp_root().join("text-editor-syntax-cache");
+        let root = crate::testing::temp_root().join("murci-syntax-cache");
         let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(root.join("syntaxes")).unwrap();
         let definition = |body: &str| {
@@ -2197,7 +2197,7 @@ mod tests {
         // the build: it has to have survived being merged, written to
         // `session/syntaxes.bin` and read back out of it.
         let root = crate::testing::temp_root().join(format!(
-            "text-editor-syntax-versions-{}",
+            "murci-syntax-versions-{}",
             std::process::id()
         ));
         let _ = crate::workers::delete::dir_all(&root);
@@ -2242,7 +2242,7 @@ mod tests {
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_definition_that_does_not_load_costs_only_itself() {
         let root = crate::testing::temp_root().join(format!(
-            "text-editor-syntax-broken-{}",
+            "murci-syntax-broken-{}",
             std::process::id()
         ));
         let _ = crate::workers::delete::dir_all(&root);
@@ -2300,7 +2300,7 @@ mod tests {
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_definition_whose_parent_is_another_version_still_opens() {
         let root = crate::testing::temp_root().join(format!(
-            "text-editor-syntax-mismatch-{}",
+            "murci-syntax-mismatch-{}",
             std::process::id()
         ));
         let _ = crate::workers::delete::dir_all(&root);
@@ -2348,7 +2348,7 @@ mod tests {
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_tmpreferences_with_cdata_still_answers() {
         let root = crate::testing::temp_root().join(format!(
-            "text-editor-syntax-cdata-{}",
+            "murci-syntax-cdata-{}",
             std::process::id()
         ));
         let _ = crate::workers::delete::dir_all(&root);
@@ -2397,7 +2397,7 @@ mod tests {
         );
         assert!(
             !crate::testing::temp_root()
-                .join(format!("text-editor-tmpreferences-{}", std::process::id()))
+                .join(format!("murci-tmpreferences-{}", std::process::id()))
                 .exists(),
             "the staging folder was left behind"
         );
@@ -2422,7 +2422,7 @@ mod tests {
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn building_the_set_writes_nothing_of_the_users_but_its_own_cache() {
         let root = crate::testing::temp_root().join(format!(
-            "text-editor-syntax-untouched-{}",
+            "murci-syntax-untouched-{}",
             std::process::id()
         ));
         let _ = crate::workers::delete::dir_all(&root);
@@ -2575,7 +2575,7 @@ mod tests {
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_definition_of_the_users_stands_in_for_the_one_we_ship() {
         let root = crate::testing::temp_root().join(format!(
-            "text-editor-syntax-override-{}",
+            "murci-syntax-override-{}",
             std::process::id()
         ));
         let _ = crate::workers::delete::dir_all(&root);
@@ -5284,7 +5284,7 @@ contexts:
     #[test]
     #[ignore = "reads upstream's whole corpus; make conformance"]
     fn upstreams_own_tests_say_what_this_colours_correctly() {
-        // `TEXTEDITOR_CORPUS=Perl` narrows a run to one folder of it, which is
+        // `MURCI_CORPUS=Perl` narrows a run to one folder of it, which is
         // what `make corpus LANG=Perl` sets; `conformance::run` is what reads
         // it. The whole corpus is eight megabytes and about forty seconds; a
         // file that is behaving badly is asked about on its own.
@@ -5293,7 +5293,7 @@ contexts:
         // report has to keep its folder on the front, because the folder is
         // what `EXPECTED` is keyed by. Rooting the run at `Tests/C#` gave
         // names with no folder in them at all.
-        let narrowed = std::env::var_os("TEXTEDITOR_CORPUS")
+        let narrowed = std::env::var_os("MURCI_CORPUS")
             .map(|one| one.to_string_lossy().into_owned());
         if !root.is_dir() {
             eprintln!("no corpus at {}: `make syntaxes` fetches it", root.display());
@@ -5371,7 +5371,7 @@ contexts:
         // six figures long and nobody reads it, and not to the one language
         // somebody asked about — by either name, since `make corpus LANG=Java`
         // is exactly "one language, every failure".
-        let cap = match std::env::var_os("TEXTEDITOR_CONFORMANCE").is_some() || narrowed.is_some() {
+        let cap = match std::env::var_os("MURCI_CONFORMANCE").is_some() || narrowed.is_some() {
             true => usize::MAX,
             false => 60,
         };
@@ -5381,7 +5381,7 @@ contexts:
         for (name, failed, total) in report.per_folder.iter() {
             eprintln!("  {name}: {failed} of {total}");
         }
-        // Only when the whole corpus was asked for. `TEXTEDITOR_CORPUS=Java`
+        // Only when the whole corpus was asked for. `MURCI_CORPUS=Java`
         // is one folder on purpose — it is how a file that is behaving badly
         // gets looked at on its own — and failing it for not being the whole
         // corpus turns `make corpus` into a command that always reports
@@ -6296,7 +6296,7 @@ contexts:
     /// only that the parser does not fall over.
     ///
     /// To re-take the answers: `make oracle`, then rebuild `answers.json` from
-    /// `/tmp/text-editor-oracle/reference_cases.json`. Never edit it by hand to
+    /// `/tmp/murci-oracle/reference_cases.json`. Never edit it by hand to
     /// make a case pass — that is the corpus rule (`EXPECTED`) applied to the
     /// only other record of what ST does.
     #[test]

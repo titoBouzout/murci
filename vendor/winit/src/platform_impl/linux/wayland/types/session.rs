@@ -1,4 +1,4 @@
-//! TEXT-EDITOR PATCH: `xdg-session-management-v1`, so a window comes back
+//! MURCI PATCH: `xdg-session-management-v1`, so a window comes back
 //! where the user left it.
 //!
 //! A Wayland client is never told where its windows are and cannot put one

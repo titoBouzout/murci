@@ -158,7 +158,7 @@ impl PointerHandler for WinitState {
                     // Update the last button serial.
                     pointer.winit_data().inner.lock().unwrap().latest_button_serial = serial;
 
-                    // TEXT-EDITOR PATCH: and where the implicit grab is, which
+                    // MURCI PATCH: and where the implicit grab is, which
                     // is the only surface a drag may be started from and the
                     // only serial it may be started with. Recorded on the
                     // press and let go of on the release, so a drag can only

@@ -11,7 +11,7 @@ syntect's own pull requests do exactly this: #649, #654, #678 and #684 each
 record probing ST for ground truth.
 
 This is that probe. It lives in the repository at `tools/sublime-oracle/` and is
-copied into `Packages/text-editor-oracle/` by `make oracle`, so the source is
+copied into `Packages/murci-oracle/` by `make oracle`, so the source is
 versioned and reviewable and the deployed copy is disposable.
 
 ### What it is for, first
@@ -26,7 +26,7 @@ is a separate implementation with no reason to be right where theirs was wrong.
 
 ### How it reports
 
-Never to the screen. It writes JSON to `/tmp/text-editor-oracle/`, one file per
+Never to the screen. It writes JSON to `/tmp/murci-oracle/`, one file per
 probe, because the point is a number this project can read — and because the
 screen is the user's (the ninth rule). Nothing here opens a tab, focuses a
 window or shows a panel: the views it needs are
@@ -62,7 +62,7 @@ import traceback
 import sublime
 import sublime_plugin
 
-OUT = "/tmp/text-editor-oracle"
+OUT = "/tmp/murci-oracle"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -96,7 +96,7 @@ def write(name, data):
     path = os.path.join(OUT, name + ".json")
     with open(path, "w") as f:
         json.dump(data, f, indent=2, sort_keys=True)
-    print("text-editor oracle: wrote " + path)
+    print("murci oracle: wrote " + path)
 
 
 def guarded(name, fn):
@@ -651,7 +651,7 @@ def push_pop_loop():
     """
     text = "qy\n"
     write("push-pop-loop-armed", {
-        "syntax": "Packages/text-editor-oracle/PushPopLoop.sublime-syntax",
+        "syntax": "Packages/murci-oracle/PushPopLoop.sublime-syntax",
         "text": text,
         "note": "if this file is the last one written, ST hung on it",
     })
@@ -659,7 +659,7 @@ def push_pop_loop():
         "push_pop_loop",
         {
             "loop": {
-                "syntax": "Packages/text-editor-oracle/PushPopLoop.sublime-syntax",
+                "syntax": "Packages/murci-oracle/PushPopLoop.sublime-syntax",
                 "text": text,
                 "row": 0,
             },
@@ -714,7 +714,7 @@ def version_gates():
         ("nest_siblings_v2", "VerCaptureNestV2", "ab\ncd\n", 1),
     ]:
         jobs[key] = {
-            "syntax": "Packages/text-editor-oracle/%s.sublime-syntax" % name,
+            "syntax": "Packages/murci-oracle/%s.sublime-syntax" % name,
             "text": text,
             "row": row,
         }
@@ -879,7 +879,7 @@ def reference_cases():
                     return
                 case = todo.pop(0)
                 key = case["key"]
-                path = "Packages/text-editor-oracle/reference/%s.sublime-syntax" % case["syntax"]
+                path = "Packages/murci-oracle/reference/%s.sublime-syntax" % case["syntax"]
                 if path not in by_path:
                     out[key] = {"missing": True}
                     continue
@@ -1132,14 +1132,14 @@ def run():
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
 
 
-class TextEditorOracleCommand(sublime_plugin.WindowCommand):
-    """`sublime.active_window().run_command("text_editor_oracle")` from the console."""
+class MurciOracleCommand(sublime_plugin.WindowCommand):
+    """`sublime.active_window().run_command("murci_oracle")` from the console."""
 
     def run(self):
         run()
 
 
-class TextEditorOracleSweepCommand(sublime_plugin.WindowCommand):
+class MurciOracleSweepCommand(sublime_plugin.WindowCommand):
     """Every syntax test ST ships, chunked. Minutes, and ST stays responsive.
 
     Not run on load: it is the Phase 4 sweep and it is asked for, not assumed.

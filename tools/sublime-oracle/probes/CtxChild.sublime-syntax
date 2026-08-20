@@ -5,5 +5,5 @@ name: CtxChild
 scope: source.ctxchild
 file_extensions: [ctxchild]
 extends:
-  - Packages/text-editor-oracle/CtxLoose.sublime-syntax
-  - Packages/text-editor-oracle/CtxSibling.sublime-syntax
+  - Packages/murci-oracle/CtxLoose.sublime-syntax
+  - Packages/murci-oracle/CtxSibling.sublime-syntax

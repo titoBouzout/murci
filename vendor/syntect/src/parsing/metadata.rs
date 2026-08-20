@@ -55,7 +55,7 @@ pub struct MetadataItems {
     pub decrease_indent_pattern: Option<Regex>,
     pub bracket_indent_next_line_pattern: Option<Regex>,
     pub disable_indent_next_line_pattern: Option<Regex>,
-    // TEXT-EDITOR FORK: the key in a `.tmPreferences` file is
+    // MURCI FORK: the key in a `.tmPreferences` file is
     // `unIndentedLinePattern`, with a
     // capital I — Sublime spells this one that way and no other. `camelCase`
     // over the field name gives `unindentedLinePattern`, so the key was dropped
@@ -66,7 +66,7 @@ pub struct MetadataItems {
     #[serde(rename = "unIndentedLinePattern")]
     pub unindented_line_pattern: Option<Regex>,
     pub indent_parens: Option<bool>,
-    // TEXT-EDITOR FORK: four keys Sublime writes and `KEYS_WE_USE` used to drop
+    // MURCI FORK: four keys Sublime writes and `KEYS_WE_USE` used to drop
     // before anything here could read them. `indentParens` was the odd one out:
     // readable all along and simply never asked for.
     //

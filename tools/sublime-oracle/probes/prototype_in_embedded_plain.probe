@@ -1,3 +1,3 @@
-# SYNTAX TEST "Packages/text-editor-oracle/ProtoEmbedPlain.sublime-syntax"
+# SYNTAX TEST "Packages/murci-oracle/ProtoEmbedPlain.sublime-syntax"
 q!
 #^ keyword.foo.bar

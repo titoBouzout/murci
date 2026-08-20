@@ -1,4 +1,4 @@
-//! TEXT-EDITOR PATCH — drag-and-drop *into* the window, on Wayland.
+//! MURCI PATCH — drag-and-drop *into* the window, on Wayland.
 //!
 //! Upstream 0.30 has no `wl_data_device` in its Wayland backend at all, so a
 //! file dragged out of a file manager is refused by the compositor and the

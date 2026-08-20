@@ -957,10 +957,10 @@ impl FileTree {
     /// above it as it takes to tell it from the other roots.
     ///
     /// Two checkouts of one project are the case this exists for. Both rows
-    /// said `text-editor`, and which was which was a thing to remember rather
-    /// than a thing to read — so they say `www/text-editor` and
-    /// `Linux/text-editor` instead, and a third one under `Linux/old/` would
-    /// say `old/text-editor` while the other two stayed as short as they can
+    /// said `murci`, and which was which was a thing to remember rather
+    /// than a thing to read — so they say `www/murci` and
+    /// `Linux/murci` instead, and a third one under `Linux/old/` would
+    /// say `old/murci` while the other two stayed as short as they can
     /// be. Only the ones that collide grow: a name that is already unique is
     /// never lengthened to keep a column tidy.
     ///
@@ -1053,7 +1053,7 @@ impl FileTree {
 }
 
 /// The last `take` named components of a path, as a row would show them:
-/// `text-editor`, then `www/text-editor`, then `Data/www/text-editor`.
+/// `murci`, then `www/murci`, then `Data/www/murci`.
 ///
 /// Only the named ones, so the leading `/` — and a Windows `C:\` — is never
 /// one of them: they say nothing about which folder this is, and a label that
@@ -1519,7 +1519,7 @@ mod tests {
     #[test]
     fn ancestors_stop_at_the_containing_root() {
         let mut tree = rooted(&PathBuf::from("/project"));
-        tree.add_root(PathBuf::from("/home/user/.config/text-editor"), false);
+        tree.add_root(PathBuf::from("/home/user/.config/murci"), false);
 
         assert_eq!(
             tree.ancestors_within_roots(Path::new("/project/src/ui/menu.rs")),
@@ -1531,8 +1531,8 @@ mod tests {
         );
         // The user folder is its own root, not something under another.
         assert_eq!(
-            tree.ancestors_within_roots(Path::new("/home/user/.config/text-editor/keymap.json")),
-            [PathBuf::from("/home/user/.config/text-editor")]
+            tree.ancestors_within_roots(Path::new("/home/user/.config/murci/keymap.json")),
+            [PathBuf::from("/home/user/.config/murci")]
         );
         // A path outside every root reveals nothing rather than walking up to /.
         assert!(tree
@@ -1593,12 +1593,12 @@ mod tests {
     fn a_root_inside_a_root_is_two_places_not_one_row() {
         let mut tree = FileTree::default();
         let mut cache = TreeCache::default();
-        let (root, root_listing) = listing("/text-editor", &[("user", true)]);
+        let (root, root_listing) = listing("/murci", &[("user", true)]);
         tree.add_root(root.clone(), true);
 
         tree.expand(&Place::root(root.clone()));
         cache.listed(root.clone(), root_listing);
-        let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
+        let (user, user_listing) = listing("/murci/user", &[("readme.md", false)]);
         assert!(tree.add_root(user.clone(), false));
         cache.listed(user.clone(), user_listing);
         tree.expand(&Place::root(user.clone()));
@@ -1615,9 +1615,9 @@ mod tests {
             [
                 (0, root.as_path(), 0),
                 (0, user.as_path(), 1),
-                (0, Path::new("/text-editor/user/readme.md"), 2),
+                (0, Path::new("/murci/user/readme.md"), 2),
                 (1, user.as_path(), 0),
-                (1, Path::new("/text-editor/user/readme.md"), 1),
+                (1, Path::new("/murci/user/readme.md"), 1),
             ]
         );
         // Two rows for one path, and no two rows that are the same place.
@@ -1634,12 +1634,12 @@ mod tests {
     fn the_two_copies_of_a_folder_are_opened_and_picked_apart() {
         let mut tree = FileTree::default();
         let mut cache = TreeCache::default();
-        let (root, root_listing) = listing("/text-editor", &[("user", true)]);
+        let (root, root_listing) = listing("/murci", &[("user", true)]);
         tree.add_root(root.clone(), true);
 
         tree.expand(&Place::root(root.clone()));
         cache.listed(root.clone(), root_listing);
-        let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
+        let (user, user_listing) = listing("/murci/user", &[("readme.md", false)]);
         tree.add_root(user.clone(), false);
         cache.listed(user.clone(), user_listing);
 
@@ -1738,15 +1738,15 @@ mod tests {
                 .expect("no row for that root")
         };
 
-        let mut tree = rooted(&PathBuf::from("/disk/www/text-editor"));
-        assert_eq!(name_of(&tree, "/disk/www/text-editor"), "text-editor");
+        let mut tree = rooted(&PathBuf::from("/disk/www/murci"));
+        assert_eq!(name_of(&tree, "/disk/www/murci"), "murci");
 
         // The second one arrives, and both rows grow by exactly one folder.
-        tree.add_root(PathBuf::from("/disk/Software/Linux/text-editor"), false);
-        assert_eq!(name_of(&tree, "/disk/www/text-editor"), "www/text-editor");
+        tree.add_root(PathBuf::from("/disk/Software/Linux/murci"), false);
+        assert_eq!(name_of(&tree, "/disk/www/murci"), "www/murci");
         assert_eq!(
-            name_of(&tree, "/disk/Software/Linux/text-editor"),
-            "Linux/text-editor"
+            name_of(&tree, "/disk/Software/Linux/murci"),
+            "Linux/murci"
         );
 
         // A root that is nobody else's name is left alone by both of them.
@@ -1755,24 +1755,24 @@ mod tests {
 
         // A third with the same *parent* name too keeps going until it is its
         // own — and takes only the one that shares it along.
-        tree.add_root(PathBuf::from("/backup/www/text-editor"), false);
+        tree.add_root(PathBuf::from("/backup/www/murci"), false);
         assert_eq!(
-            name_of(&tree, "/disk/www/text-editor"),
-            "disk/www/text-editor"
+            name_of(&tree, "/disk/www/murci"),
+            "disk/www/murci"
         );
         assert_eq!(
-            name_of(&tree, "/backup/www/text-editor"),
-            "backup/www/text-editor"
+            name_of(&tree, "/backup/www/murci"),
+            "backup/www/murci"
         );
         assert_eq!(
-            name_of(&tree, "/disk/Software/Linux/text-editor"),
-            "Linux/text-editor"
+            name_of(&tree, "/disk/Software/Linux/murci"),
+            "Linux/murci"
         );
 
         // And when the clash goes, the name goes back to being short.
-        tree.remove_root(Path::new("/backup/www/text-editor"));
-        tree.remove_root(Path::new("/disk/Software/Linux/text-editor"));
-        assert_eq!(name_of(&tree, "/disk/www/text-editor"), "text-editor");
+        tree.remove_root(Path::new("/backup/www/murci"));
+        tree.remove_root(Path::new("/disk/Software/Linux/murci"));
+        assert_eq!(name_of(&tree, "/disk/www/murci"), "murci");
     }
 
     /// A folder the user has just asked for lands at the top, where the tree

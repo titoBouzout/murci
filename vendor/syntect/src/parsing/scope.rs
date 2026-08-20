@@ -182,7 +182,7 @@ impl ScopeRepository {
         if s.is_empty() {
             return Ok(Scope { a: 0, b: 0 });
         }
-        // TEXT-EDITOR FORK: an empty component is not an atom, wherever it is.
+        // MURCI FORK: an empty component is not an atom, wherever it is.
         // Upstream drops the trailing ones (`trim_end_matches('.')`) and interns
         // the rest, so `meta.annotation..identifier.java` came out three atoms
         // deep with an atom named "" in the middle and could never match

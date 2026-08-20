@@ -1,7 +1,7 @@
 //! The one folder the tests are allowed to write in.
 //!
 //! Before this, ninety-odd tests wrote straight into `std::env::temp_dir()`
-//! under fixed names — `/tmp/text-editor-undo-restart`, and a document at
+//! under fixed names — `/tmp/murci-undo-restart`, and a document at
 //! `/tmp/does-not-need-to-exist.rs` that a save in one of them turned into a
 //! real file. Three things were wrong with that, and only the third is about
 //! tidiness:
@@ -32,7 +32,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Where this run writes. `<temp>/text-editor-tests-<pid>`, made on first
+/// Where this run writes. `<temp>/murci-tests-<pid>`, made on first
 /// use.
 ///
 /// Answered once: it makes a directory, and the answer cannot change while
@@ -42,7 +42,7 @@ pub fn temp_root() -> &'static Path {
     ROOT.get_or_init(|| {
         let base = std::env::temp_dir();
         sweep(&base);
-        let root = base.join(format!("text-editor-tests-{}", std::process::id()));
+        let root = base.join(format!("murci-tests-{}", std::process::id()));
         // Whatever a previous process with this pid left — pids are reused —
         // is not ours and is not to be read.
         let _ = crate::workers::delete::dir_all(&root);
@@ -64,7 +64,7 @@ fn sweep(base: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.starts_with("text-editor-tests-") {
+        if !name.starts_with("murci-tests-") {
             continue;
         }
         let old = entry

@@ -179,7 +179,7 @@ impl Window {
             xdg_activation.activate(token.token, &surface);
         }
 
-        // TEXT-EDITOR PATCH: ask for this window's place back, which has to
+        // MURCI PATCH: ask for this window's place back, which has to
         // happen before the first commit — the restore arrives as part of the
         // initial configure, and after that the window has been placed and it
         // is too late to say anything about where. A compositor without the

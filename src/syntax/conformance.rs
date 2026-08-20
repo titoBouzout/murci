@@ -160,8 +160,8 @@ impl Report {
 
 /// Runs every test file under `root` against `set`.
 ///
-/// `$TEXTEDITOR_CONFORMANCE` narrows it to the files whose path contains that
-/// text and `$TEXTEDITOR_CORPUS` to one folder — one language, as upstream
+/// `$MURCI_CONFORMANCE` narrows it to the files whose path contains that
+/// text and `$MURCI_CORPUS` to one folder — one language, as upstream
 /// files them, which is what `make corpus LANG=Java` sets. Either makes the run
 /// keep every failure rather than two per file: diagnosing one language means
 /// reading its failures in order, and a hundred and sixty thousand of them is
@@ -171,8 +171,8 @@ impl Report {
 /// `Java/` folder and not every path with `Java` in it — `JavaScript/` is a
 /// folder of its own and a substring away.
 pub fn run(root: &Path, set: &SyntaxSet) -> Report {
-    let only = std::env::var("TEXTEDITOR_CONFORMANCE").unwrap_or_default();
-    let folder = std::env::var("TEXTEDITOR_CORPUS").unwrap_or_default();
+    let only = std::env::var("MURCI_CONFORMANCE").unwrap_or_default();
+    let folder = std::env::var("MURCI_CORPUS").unwrap_or_default();
     let mut files = Vec::new();
     collect(root, &mut files);
     files.retain(|path| {

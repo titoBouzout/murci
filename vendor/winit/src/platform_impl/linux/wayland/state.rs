@@ -12,7 +12,7 @@ use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
 
 use sctk::compositor::{CompositorHandler, CompositorState};
-// TEXT-EDITOR PATCH: drag-and-drop into the window. See
+// MURCI PATCH: drag-and-drop into the window. See
 // `seat/data_device/mod.rs`.
 use sctk::data_device_manager::DataDeviceManagerState;
 use sctk::output::{OutputHandler, OutputState};
@@ -34,7 +34,7 @@ use crate::platform_impl::wayland::seat::{
     WinitPointerDataExt, WinitSeatState,
 };
 use crate::platform_impl::wayland::types::kwin_blur::KWinBlurManager;
-// TEXT-EDITOR PATCH
+// MURCI PATCH
 use crate::platform_impl::wayland::types::session::SessionState;
 use crate::platform_impl::wayland::types::wp_fractional_scaling::FractionalScalingManager;
 use crate::platform_impl::wayland::types::wp_viewporter::ViewporterState;
@@ -60,13 +60,13 @@ pub struct WinitState {
     /// The seat state responsible for all sorts of input.
     pub seat_state: SeatState,
 
-    /// TEXT-EDITOR PATCH: everything a drag out of the window needs, owned,
+    /// MURCI PATCH: everything a drag out of the window needs, owned,
     /// so that starting one borrows nothing. Also how the seats' data devices
     /// are found, and where the pointer's implicit grab is recorded. See
     /// `seat/data_device/source.rs`.
     pub drag_tools: DragTools,
 
-    /// TEXT-EDITOR PATCH: the drag currently over one of our windows, if any.
+    /// MURCI PATCH: the drag currently over one of our windows, if any.
     /// One for the program rather than one per seat: two hands dragging two
     /// things onto the same editor at once is not a gesture anybody makes, and
     /// the second would only overwrite the first's answer anyway.
@@ -127,7 +127,7 @@ pub struct WinitState {
     /// KWin blur manager.
     pub kwin_blur_manager: Option<KWinBlurManager>,
 
-    /// TEXT-EDITOR PATCH: the session the compositor keeps this process's
+    /// MURCI PATCH: the session the compositor keeps this process's
     /// windows in, so each one comes back where it was left. [`None`] on a
     /// compositor without `xdg_session_manager_v1`.
     pub session: Option<SessionState>,
@@ -142,7 +142,7 @@ pub struct WinitState {
 
 impl WinitState {
     pub fn new(
-        // TEXT-EDITOR PATCH: the connection, which a drag needs to flush on —
+        // MURCI PATCH: the connection, which a drag needs to flush on —
         // a drag that stays in our buffer has not started.
         connection: &Connection,
         globals: &GlobalList,
@@ -171,7 +171,7 @@ impl WinitState {
 
         let shm = Shm::bind(globals, queue_handle).map_err(WaylandError::Bind)?;
 
-        // TEXT-EDITOR PATCH: bound before the seats are walked, because each
+        // MURCI PATCH: bound before the seats are walked, because each
         // of them takes a data device from it. A compositor without the global
         // is one that will never offer us a drop and never carry one of ours,
         // and everything below simply does nothing.
@@ -234,7 +234,7 @@ impl WinitState {
             viewporter_state,
             fractional_scaling_manager,
             kwin_blur_manager: KWinBlurManager::new(globals, queue_handle).ok(),
-            // TEXT-EDITOR PATCH: the session every window of this process is
+            // MURCI PATCH: the session every window of this process is
             // a toplevel of, where the compositor keeps one. See
             // `types/session.rs`: it is the only way a window on Wayland comes
             // back where the user left it.
@@ -255,7 +255,7 @@ impl WinitState {
             // Make it true by default.
             dispatched_events: true,
         };
-        // TEXT-EDITOR PATCH: `source::start_drag` is a free function — the
+        // MURCI PATCH: `source::start_drag` is a free function — the
         // surface a drag may start from is the one the pointer grabbed, which
         // is ours to know and not a caller's — so this is how it reaches us.
         source::install(state.drag_tools.clone());

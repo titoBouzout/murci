@@ -654,7 +654,7 @@ impl SyntaxSetBuilder {
             Self::resolve_extends(syntax_definitions, &path_syntaxes, lines_include_newline);
         warnings.extend(extends_warnings);
 
-        // TEXT-EDITOR FORK: and only now are the regexes final, so only now can
+        // MURCI FORK: and only now are the regexes final, so only now can
         // a `captures:` mapping be narrowed to the groups that consume. Doing
         // it while reading the YAML measures a child's regex before its
         // parent's variables exist — see `parse_captures`.
@@ -830,7 +830,7 @@ impl SyntaxSetBuilder {
 
         // Track which syntaxes need extends resolution
         let mut unresolved: HashSet<usize> = HashSet::new();
-        // TEXT-EDITOR FORK: change 33 — the syntaxes whose `extends` was
+        // MURCI FORK: change 33 — the syntaxes whose `extends` was
         // refused for a reason other than a missing parent. See the pass at
         // the end that gives them a `main`.
         let mut broken: HashSet<usize> = HashSet::new();
@@ -844,7 +844,7 @@ impl SyntaxSetBuilder {
             return (syntax_definitions, warnings);
         }
 
-        // TEXT-EDITOR FORK: how far away each syntax's variables were declared.
+        // MURCI FORK: how far away each syntax's variables were declared.
         //
         // A syntax not in here declares everything it has, at depth 0; a
         // resolved child records, per variable, how many `extends` hops from it
@@ -912,7 +912,7 @@ impl SyntaxSetBuilder {
                          extends will not be applied",
                         syntax_definitions[child_idx].name
                     ));
-                    // TEXT-EDITOR FORK: change 33. A refused `extends` leaves a
+                    // MURCI FORK: change 33. A refused `extends` leaves a
                     // syntax that cannot be parsed, and this said so and walked
                     // away. See `broken` below.
                     broken.insert(child_idx);
@@ -934,7 +934,7 @@ impl SyntaxSetBuilder {
                          extends will not be applied",
                         syntax_definitions[child_idx].name
                     ));
-                    // TEXT-EDITOR FORK: change 33, the other refusal.
+                    // MURCI FORK: change 33, the other refusal.
                     broken.insert(child_idx);
                     unresolved.remove(&child_idx);
                     syntax_roots.insert(child_idx, child_idx);
@@ -944,7 +944,7 @@ impl SyntaxSetBuilder {
 
                 // Merge all parents left-to-right: later parent overrides earlier
                 //
-                // TEXT-EDITOR FORK: only among declarations the same distance
+                // MURCI FORK: only among declarations the same distance
                 // away. A parent that *declares* a variable or a context beats
                 // one that merely inherited it, whichever order they are listed
                 // in, and "later wins" decides only a tie.
@@ -1111,7 +1111,7 @@ impl SyntaxSetBuilder {
                     let mut scope_repo = crate::parsing::scope::lock_global_scope_repo();
                     let top_level_scope = child.scope;
 
-                    // TEXT-EDITOR FORK: a child that does not declare `main`
+                    // MURCI FORK: a child that does not declare `main`
                     // inherits the parent's, and the parent's already carries
                     // the parent's file scope at position 0 — put there by the
                     // parent's own `add_initial_contexts`. Regenerating below
@@ -1171,7 +1171,7 @@ impl SyntaxSetBuilder {
             }
         }
 
-        // TEXT-EDITOR FORK: change 33. Every syntax whose `extends` was
+        // MURCI FORK: change 33. Every syntax whose `extends` was
         // refused, not only the ones whose parent could not be found.
         //
         // The two version/base refusals above take the child out of
@@ -1253,7 +1253,7 @@ impl SyntaxSetBuilder {
 
         // First try matching against path_syntaxes (path ends with extends value)
         //
-        // TEXT-EDITOR FORK: last match, not first.
+        // MURCI FORK: last match, not first.
         //
         // Everything else in `syntect` resolves a reference to the *last*
         // definition that answers — `find_id` does, and the `name_to_index`
@@ -1325,7 +1325,7 @@ impl SyntaxSetBuilder {
                             alternatives: ref context_refs,
                             ..
                         } => Some(context_refs),
-                        // TEXT-EDITOR FORK: an `embed:` is where the walk
+                        // MURCI FORK: an `embed:` is where the walk
                         // stops. Sublime was asked, with four probes rather
                         // than one, because two rules explain the same file:
                         // `prototype_in_pushed` says a context *pushed* from

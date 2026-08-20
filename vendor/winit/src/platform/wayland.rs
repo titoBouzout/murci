@@ -23,7 +23,7 @@ use crate::window::{Window, WindowAttributes};
 
 pub use crate::window::Theme;
 
-// TEXT-EDITOR PATCH: dragging something *out of* the window. See
+// MURCI PATCH: dragging something *out of* the window. See
 // `platform_impl/linux/wayland/seat/data_device/source.rs` for why this is a
 // free function rather than a method on `Window`, and `vendor/PATCH.md` for
 // what the patch is.
@@ -31,7 +31,7 @@ pub use crate::platform_impl::wayland::seat::data_device::source::{
     DragData, DragHandle, DragIcon,
 };
 
-/// TEXT-EDITOR PATCH: start dragging something out of the window the pointer
+/// MURCI PATCH: start dragging something out of the window the pointer
 /// is currently holding a button down in.
 ///
 /// `data` is what a drop will carry, best type first; `icon` is the picture
@@ -51,7 +51,7 @@ pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>) -> Option<DragHan
     crate::platform_impl::wayland::seat::data_device::source::start_drag(data, icon)
 }
 
-/// TEXT-EDITOR PATCH: come back into the session the compositor is keeping
+/// MURCI PATCH: come back into the session the compositor is keeping
 /// this program's windows in, so each window is placed where it was left.
 ///
 /// Called before the event loop is built — the session has to exist before the
@@ -68,7 +68,7 @@ pub fn set_session_id(id: Option<String>) {
     crate::platform_impl::wayland::types::session::set_session_id(id);
 }
 
-/// TEXT-EDITOR PATCH: what the *next* window this process makes is called in
+/// MURCI PATCH: what the *next* window this process makes is called in
 /// the session, which is how the compositor knows which window's place to give
 /// it back. Set it again before each window; [`None`] leaves the next window
 /// out of the session, and it is placed as any new window is.
@@ -81,7 +81,7 @@ pub fn set_toplevel_name(name: Option<String>) {
     crate::platform_impl::wayland::types::session::set_toplevel_name(name);
 }
 
-/// TEXT-EDITOR PATCH: the session to ask for next time — the one restored, or
+/// MURCI PATCH: the session to ask for next time — the one restored, or
 /// the one the compositor made for this run. Store it; hand it back to
 /// [`set_session_id`] on the next start.
 #[cfg(wayland_platform)]

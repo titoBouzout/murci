@@ -40,7 +40,7 @@
 //! came from, and a build with a cache and no network uses the cache. A build
 //! with neither says so — one `cargo:warning` — and produces a set with Plain
 //! Text in it and nothing else, which is a working editor that colours
-//! nothing. `TEXTEDITOR_SYNTAXES_OFFLINE=1` skips both checks outright.
+//! nothing. `MURCI_SYNTAXES_OFFLINE=1` skips both checks outright.
 //!
 //! Cargo only re-runs this when this file or the stamp changes, so an ordinary
 //! build never touches the network. `make syntaxes`
@@ -88,8 +88,8 @@ const STAMP_SHAPE: &str = "+metadata";
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
-    println!("cargo:rerun-if-env-changed=TEXTEDITOR_SYNTAXES_OFFLINE");
-    println!("cargo:rerun-if-env-changed=TEXTEDITOR_SYNTAXES_SOURCE");
+    println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_OFFLINE");
+    println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
@@ -498,10 +498,10 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     let stamp = cache.join("stamp");
     let have = std::fs::read_to_string(&stamp).unwrap_or_default();
     let have = have.trim().to_string();
-    let source = std::env::var("TEXTEDITOR_SYNTAXES_SOURCE").unwrap_or_else(|_| SOURCE.into());
+    let source = std::env::var("MURCI_SYNTAXES_SOURCE").unwrap_or_else(|_| SOURCE.into());
     let pinned = source != SOURCE;
 
-    if std::env::var_os("TEXTEDITOR_SYNTAXES_OFFLINE").is_some() {
+    if std::env::var_os("MURCI_SYNTAXES_OFFLINE").is_some() {
         return match packages.is_dir() {
             true => format!("offline, cached {have}"),
             false => "offline with no cache: the third-party set only".into(),
@@ -657,7 +657,7 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     let have = have.trim().to_string();
     let short = |sha: &str| sha[..sha.len().min(12)].to_string();
 
-    if std::env::var_os("TEXTEDITOR_SYNTAXES_OFFLINE").is_some() {
+    if std::env::var_os("MURCI_SYNTAXES_OFFLINE").is_some() {
         return match extra.is_dir() {
             true => format!("third-party: offline, cached {}", short(&have)),
             false => "third-party: offline with no cache, none of them".into(),

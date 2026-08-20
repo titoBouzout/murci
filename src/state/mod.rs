@@ -11742,7 +11742,7 @@ impl AppState {
             }
             None => {
                 let start = text.lines().count();
-                text.push_str("\nNone of these can be installed from here: get one by hand, or point `TEXTEDITOR_LSP_");
+                text.push_str("\nNone of these can be installed from here: get one by hand, or point `MURCI_LSP_");
                 text.push_str(&language.lsp_id().to_uppercase());
                 text.push_str("` at a server you already have.\n");
                 segments.push(Segment {
@@ -19621,7 +19621,7 @@ mod tests {
     #[test]
     fn undo_survives_a_restart() {
         let (w, _rx) = Workers::new();
-        let dir = crate::testing::temp_root().join("text-editor-undo-restart");
+        let dir = crate::testing::temp_root().join("murci-undo-restart");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -19682,7 +19682,7 @@ mod tests {
     #[test]
     fn every_tab_waiting_on_the_read_gets_its_keystroke() {
         let (w, _rx) = Workers::new();
-        let dir = crate::testing::temp_root().join("text-editor-undo-two-tabs");
+        let dir = crate::testing::temp_root().join("murci-undo-two-tabs");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let (one, two) = (dir.join("one.rs"), dir.join("two.rs"));
@@ -19743,7 +19743,7 @@ mod tests {
     #[test]
     fn a_history_is_not_replayed_into_different_text() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-mismatch.rs");
+        let path = crate::testing::temp_root().join("murci-undo-mismatch.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19781,7 +19781,7 @@ mod tests {
     #[test]
     fn a_closed_tab_leaves_its_history_behind() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-closed.rs");
+        let path = crate::testing::temp_root().join("murci-undo-closed.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19823,7 +19823,7 @@ mod tests {
     #[test]
     fn adopting_a_history_does_not_make_the_buffer_modified() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-adopt-clean.rs");
+        let path = crate::testing::temp_root().join("murci-undo-adopt-clean.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19867,7 +19867,7 @@ mod tests {
     #[test]
     fn a_tab_typed_in_and_taken_back_still_asks_for_last_night() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-typed-and-back.rs");
+        let path = crate::testing::temp_root().join("murci-undo-typed-and-back.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19933,7 +19933,7 @@ mod tests {
     #[test]
     fn typing_before_undoing_does_not_cost_the_history() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-typed-first.rs");
+        let path = crate::testing::temp_root().join("murci-undo-typed-first.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19991,7 +19991,7 @@ mod tests {
     #[test]
     fn typing_in_a_reopened_tab_does_not_cost_its_history() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-typed-reopened.rs");
+        let path = crate::testing::temp_root().join("murci-undo-typed-reopened.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20034,7 +20034,7 @@ mod tests {
     #[test]
     fn a_reopened_tab_writes_out_the_history_it_was_closed_with() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-reopened-exit.rs");
+        let path = crate::testing::temp_root().join("murci-undo-reopened-exit.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20075,7 +20075,7 @@ mod tests {
     #[test]
     fn a_tab_typed_in_and_taken_back_keeps_last_nights_history_on_the_way_out() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-typed-back-exit.rs");
+        let path = crate::testing::temp_root().join("murci-undo-typed-back-exit.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20138,7 +20138,7 @@ mod tests {
     #[test]
     fn a_tab_closed_with_unsaved_work_leaves_no_history() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-discarded.rs");
+        let path = crate::testing::temp_root().join("murci-undo-discarded.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20244,7 +20244,7 @@ mod tests {
     #[test]
     fn a_file_that_changed_while_it_was_closed_does_not_get_its_history_back() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-closed-changed.rs");
+        let path = crate::testing::temp_root().join("murci-undo-closed-changed.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20276,8 +20276,8 @@ mod tests {
     #[test]
     fn a_closed_tabs_history_is_written_out_with_the_open_ones() {
         let (w, _rx) = Workers::new();
-        let closed = crate::testing::temp_root().join("text-editor-undo-exit-closed.rs");
-        let open = crate::testing::temp_root().join("text-editor-undo-exit-open.rs");
+        let closed = crate::testing::temp_root().join("murci-undo-exit-closed.rs");
+        let open = crate::testing::temp_root().join("murci-undo-exit-open.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20311,7 +20311,7 @@ mod tests {
     #[test]
     fn a_history_is_refused_when_the_file_changed_under_it() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-mark.rs");
+        let path = crate::testing::temp_root().join("murci-undo-mark.rs");
 
         // A clean buffer, saved, with a history behind it.
         let mut state = AppState::default();
@@ -20354,7 +20354,7 @@ mod tests {
     #[test]
     fn a_reloaded_buffer_is_not_given_last_times_history() {
         let (w, _rx) = Workers::new();
-        let dir = crate::testing::temp_root().join("text-editor-undo-reload");
+        let dir = crate::testing::temp_root().join("murci-undo-reload");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20417,7 +20417,7 @@ mod tests {
     #[test]
     fn a_reload_keeps_the_history_kept_from_last_time() {
         let (w, _rx) = Workers::new();
-        let dir = crate::testing::temp_root().join("text-editor-undo-reload-kept");
+        let dir = crate::testing::temp_root().join("murci-undo-reload-kept");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20476,7 +20476,7 @@ mod tests {
     #[test]
     fn asking_about_a_changed_file_does_not_cost_the_buffer_its_history() {
         let (w, _rx) = Workers::new();
-        let dir = crate::testing::temp_root().join("text-editor-undo-asking");
+        let dir = crate::testing::temp_root().join("murci-undo-asking");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20942,7 +20942,7 @@ mod tests {
     #[test]
     fn a_history_from_last_time_still_puts_the_caret_where_the_step_was() {
         let (w, _rx) = Workers::new();
-        let path = crate::testing::temp_root().join("text-editor-undo-orphan-carets.rs");
+        let path = crate::testing::temp_root().join("murci-undo-orphan-carets.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -21185,7 +21185,7 @@ mod tests {
         let mut state = AppState::default();
         state.apply(
             Action::FileLoaded {
-                path: crate::testing::temp_root().join("text-editor-undo-quiet.rs"),
+                path: crate::testing::temp_root().join("murci-undo-quiet.rs"),
                 text: "hello\n".into(),
                 disk: None,
             },
@@ -27809,7 +27809,7 @@ fn main(el: DOMElement)
         // A directory arriving through `open_path` — a drop, a file manager,
         // another process — is a root, not a reset. A real one, because
         // `open_path` asks the disk whether it is a folder.
-        let dropped = crate::testing::temp_root().join("text-editor-test-dropped");
+        let dropped = crate::testing::temp_root().join("murci-test-dropped");
         std::fs::create_dir_all(&dropped).unwrap();
         let dropped = dropped.canonicalize().unwrap();
         state.apply(Action::OpenPath(dropped.clone()), &w);
@@ -27859,7 +27859,7 @@ fn main(el: DOMElement)
         state.apply(Action::AddTreeRoot(PathBuf::from("/a")), &w);
         state.apply(Action::AddTreeRoot(PathBuf::from("/b")), &w);
 
-        // What `ipc::handoff` sends for `text-editor /c` at a running editor.
+        // What `ipc::handoff` sends for `murci /c` at a running editor.
         state.apply(Action::NewWindow, &w);
         assert_eq!(
             state.folders(),

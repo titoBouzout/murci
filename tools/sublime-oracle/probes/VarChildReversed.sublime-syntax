@@ -7,5 +7,5 @@ name: VarChildReversed
 scope: source.varchildreversed
 file_extensions: [varchildreversed]
 extends:
-  - Packages/text-editor-oracle/VarSibling.sublime-syntax
-  - Packages/text-editor-oracle/VarLoose.sublime-syntax
+  - Packages/murci-oracle/VarSibling.sublime-syntax
+  - Packages/murci-oracle/VarLoose.sublime-syntax

@@ -1,4 +1,4 @@
-# SYNTAX TEST "Packages/text-editor-oracle/Fallthrough.sublime-syntax"
+# SYNTAX TEST "Packages/murci-oracle/Fallthrough.sublime-syntax"
 $name
 # <- impossible.readout.exhausted-at-column-0
 #^^^^ impossible.readout.exhausted-after

@@ -7,5 +7,5 @@ name: VarChild
 scope: source.varchild
 file_extensions: [varchild]
 extends:
-  - Packages/text-editor-oracle/VarLoose.sublime-syntax
-  - Packages/text-editor-oracle/VarSibling.sublime-syntax
+  - Packages/murci-oracle/VarLoose.sublime-syntax
+  - Packages/murci-oracle/VarSibling.sublime-syntax

@@ -27,7 +27,7 @@ onig = { version = "6.5.2", optional = true, default-features = false }
 fancy-regex = { version = "0.18.0", optional = true }
 walkdir = "2.5"
 regex-syntax = { version = "0.8", optional = true }
-# TEXT-EDITOR FORK: the literal prefilter's two searchers. See FORK.md.
+# MURCI FORK: the literal prefilter's two searchers. See FORK.md.
 memchr = { version = "2.7", optional = true }
 aho-corasick = { version = "1.1", optional = true }
 plist = { version = "1.8", optional = true }

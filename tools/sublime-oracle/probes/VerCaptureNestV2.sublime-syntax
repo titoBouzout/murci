@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: what version 1's capture-order rule does to a *nested*
+# MURCI ORACLE: what version 1's capture-order rule does to a *nested*
 # capture, which is the common case and which the documentation's example does
 # not reach.
 #

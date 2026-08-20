@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: the syntax documentation's own "Embed Escape Match and
+# MURCI ORACLE: the syntax documentation's own "Embed Escape Match and
 # Meta Scopes" example, at version 1. The doc says the second `'` gets
 # `punctuation.end` alone in version 1, and `meta.group meta.content
 # punctuation.end` in version 2. Our parser gives the version 2 answer to both.

@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: the control. The documentation's "Match Pattern with set
+# MURCI ORACLE: the control. The documentation's "Match Pattern with set
 # and meta_content_scope" example at version 1, which this parser already
 # reproduces — `(` comes out `meta.function meta.function.params
 # punctuation.section.group.begin` here and the correct

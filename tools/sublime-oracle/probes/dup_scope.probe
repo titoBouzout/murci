@@ -1,4 +1,4 @@
-# SYNTAX TEST "Packages/text-editor-oracle/DupScope.sublime-syntax"
+# SYNTAX TEST "Packages/murci-oracle/DupScope.sublime-syntax"
 amXTTT
 # ^ impossible.readout.a-trigger
 #  ^ impossible.readout.a-tail

@@ -1,4 +1,4 @@
-# text-editor
+# Murci
 
 A native, multiplatform code editor in pure Rust: `eframe`/`egui` shell with a command palette, tab bar, flippable sidebar with pluggable panels, a lazy file tree,
 and a custom viewport-virtualized editor widget with Sublime-syntax highlighting
@@ -419,8 +419,8 @@ what is active, so the same name works from a chord and from a right-click.
 
 1. **Rebuild and install after each change.** Run `make install` so the user
    never has to build manually — a plain `make` only refreshes
-   `target/release/text-editor`, and the user runs the *installed* binary,
-   which is `$INSTALL_DIR/text-editor` (`local.mk` names it, and `local.mk` is
+   `target/release/murci`, and the user runs the *installed* binary,
+   which is `$INSTALL_DIR/murci` (`local.mk` names it, and `local.mk` is
    not committed — read it to find out where), so skipping the install means the
    change is invisible to them. `cargo build` (debug) is fine as a fast check
    mid-work, but finish with `make install`.
@@ -487,7 +487,7 @@ what is active, so the same name works from a chord and from a right-click.
      It also runs the prefilter against the engine on every search it skips,
      which has caught a real prefilter bug after everything else passed, and a
      parser hang — which looks exactly like slowness until you time it.
-     `TEXTEDITOR_CORPUS=Perl` narrows a run to one folder.
+     `MURCI_CORPUS=Perl` narrows a run to one folder.
    - **Run `make clipboard` afterwards.** The patch exists so a clipboard
      holding files and no text can be pasted at all, and those tests are the
      only ones that touch a real clipboard — the guard proves the lines are
@@ -533,7 +533,7 @@ assets/           laid out as the user folder is, so a template and the file it
                   folder starts with
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
-  desktop/        text-editor.{desktop,svg}: Linux desktop integration
+  desktop/        murci.{desktop,svg}: Linux desktop integration
 .syntaxes/        the build's input, **committed**: 19 MB and 1,099 files, so a
                   clone builds the set with no network at all. `make syntaxes`
                   drops the stamps to ask upstream for a fresh look, and what
@@ -557,13 +557,13 @@ vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
                   where each window was, which is the only way one comes back
                   there — a client is never told where its windows are and
                   cannot put one anywhere.
-                  Change sites are marked `TEXT-EDITOR PATCH`.
+                  Change sites are marked `MURCI PATCH`.
                   `vendor/PATCH.md` is why, for both. `syntect` is a *fork*
                   of upstream's **master**, not a release; what it changes is
                   `vendor/syntect/FORK.md`'s to say and is deliberately not
                   listed here, since the copy that was named four of them while
                   there were twenty-four. Change sites are marked
-                  `TEXT-EDITOR FORK` — grep is the diff.
+                  `MURCI FORK` — grep is the diff.
 ```
 
 The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to
@@ -574,7 +574,7 @@ entry, which is why they are off in folders of their own.
 ## The user folder
 
 The editor is **portable**: everything it keeps lives beside the binary, in
-`<install>/user/` (`$TEXTEDITOR_USER_DIR` overrides; the platform's config
+`<install>/user/` (`$MURCI_USER_DIR` overrides; the platform's config
 directory only when the install folder cannot be written to). It is laid out
 exactly as `assets/` is — the tree above is the list — one folder per question
 rather than anything at the top level: `settings/` for how the editor behaves,
@@ -643,7 +643,7 @@ was open.
 are *written* by `user::documented` from a `DOCS` table, one line above each
 entry saying what it does, so the documentation survives the editor rewriting
 the file; a test fails if an entry is undescribed or the shipped template has
-drifted (`TEXTEDITOR_REGEN=1 cargo test` regenerates it).
+drifted (`MURCI_REGEN=1 cargo test` regenerates it).
 
 Anything new the user should be able to configure belongs here, as a template
 in `assets/` plus a loader in `src/user/`.
@@ -674,9 +674,9 @@ is silent on interaction order, which is most of what is left. Then, for what an
 oracle cannot answer:
 
 0. **Narrow the corpus.** `make corpus LANG=Java` is one folder with every
-   failure printed — column, wanted, got. `TEXTEDITOR_CONFORMANCE=<file>`
+   failure printed — column, wanted, got. `MURCI_CONFORMANCE=<file>`
    narrows to one file and keeps *every* failure rather than two.
-1. **Read the build report.** `target/*/build/text-editor-*/out/sublimehq.report`
+1. **Read the build report.** `target/*/build/murci-*/out/sublimehq.report`
    names every skipped definition and every unresolved reference. The unlinked
    list once exposed an ordering bug the count alone hid.
 2. **Dump scope stacks per operation**, in a temporary `#[cfg(test)] mod` — per
@@ -687,7 +687,7 @@ oracle cannot answer:
 3. **Compare against the tier.** `Syntaxes::tier_of` / `index_of` say which
    definition answered. "The wrong copy answered" looks identical to a broken
    definition until you check.
-4. **Bisect the pipeline, not the code.** `TEXTEDITOR_SYNTAXES_OFFLINE=1` pins
+4. **Bisect the pipeline, not the code.** `MURCI_SYNTAXES_OFFLINE=1` pins
    the definitions; the staged files under `target/*/build/*/out/packages/` are
    exactly what `syntect` was given — read those, not `.syntaxes/Packages/`.
    `build.rs` does not re-run for a change in `vendor/syntect`, so `touch
@@ -719,7 +719,7 @@ pathology, and the rule is:**
 1. **Kill it.** A run that is going to take half an hour tells you nothing you
    cannot learn faster.
 2. **Find out what is wrong**, with something bounded: `make corpus LANG=Java`
-   is one language and the same budget, and `TEXTEDITOR_CONFORMANCE=<file>` is
+   is one language and the same budget, and `MURCI_CONFORMANCE=<file>` is
    one file. The per-file and per-folder numbers are what find these; a single
    figure over the whole corpus says nothing about which file ate it.
 3. **Only then run the corpus again.** Raising `CORPUS_BUDGET` to make it pass
@@ -802,12 +802,12 @@ the gate that does, which is what workflow rule 4 already asks for.
 - **An LSP server:** one row in `candidates` in `src/workers/lsp.rs` — a list
   per language, best first, and the first one installed wins. The row carries
   the steps that install it into the editor's own prefix — `{root}` is
-  `servers/` beside the binary, `$TEXTEDITOR_SERVERS_DIR` overrides —
+  `servers/` beside the binary, `$MURCI_SERVERS_DIR` overrides —
   or a hint when the only way is a distro package. Never a global install,
-  never root. Runtime override: `TEXTEDITOR_LSP_<LANG>` (empty disables).
+  never root. Runtime override: `MURCI_LSP_<LANG>` (empty disables).
 - **A preference:** a field on `Settings`, a line in `settings::APP_DOCS` or
   `settings::EDITOR_DOCS` — whichever file it belongs in, the application or
-  the code — then `TEXTEDITOR_REGEN=1 cargo test` to rewrite the template. It
+  the code — then `MURCI_REGEN=1 cargo test` to rewrite the template. It
   is on the settings page from that moment, which is the fourteenth rule; the
   same is true of a line in `lsp::DOCS`, `language_tool::DOCS`, `git::DOCS` or
   `find::DOCS`. A
@@ -845,4 +845,4 @@ make install    # -> $INSTALL_DIR (one portable folder) plus a .desktop entry
 ```
 
 Config lives at `<install>/user/shortcuts/keymap.json` (layered over the compiled
-defaults; `$TEXTEDITOR_KEYMAP` overrides the path).
+defaults; `$MURCI_KEYMAP` overrides the path).

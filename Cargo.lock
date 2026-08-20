@@ -1984,6 +1984,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "murci"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "crossbeam-channel",
+ "csscolorparser",
+ "eframe",
+ "egui",
+ "flate2",
+ "ignore",
+ "notify",
+ "notify-debouncer-full",
+ "rfd",
+ "ropey",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "slotmap",
+ "syntect",
+ "trash",
+ "ureq",
+ "winit",
+ "wl-clipboard-rs",
+ "zbus",
+]
+
+[[package]]
 name = "naga"
 version = "29.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3333,33 +3360,6 @@ dependencies = [
  "once_cell",
  "rustix 1.1.4",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "text-editor"
-version = "0.1.0"
-dependencies = [
- "ab_glyph",
- "crossbeam-channel",
- "csscolorparser",
- "eframe",
- "egui",
- "flate2",
- "ignore",
- "notify",
- "notify-debouncer-full",
- "rfd",
- "ropey",
- "rustc-hash 2.1.3",
- "serde",
- "serde_json",
- "slotmap",
- "syntect",
- "trash",
- "ureq",
- "winit",
- "wl-clipboard-rs",
- "zbus",
 ]
 
 [[package]]

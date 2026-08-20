@@ -1,4 +1,4 @@
-# SYNTAX TEST "Packages/text-editor-oracle/PushPopLoop.sublime-syntax"
+# SYNTAX TEST "Packages/murci-oracle/PushPopLoop.sublime-syntax"
 qy
 # ^ impossible.readout.trigger
 #^ impossible.readout.after

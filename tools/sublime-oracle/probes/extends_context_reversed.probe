@@ -1,3 +1,3 @@
-# SYNTAX TEST "Packages/text-editor-oracle/CtxChildReversed.sublime-syntax"
+# SYNTAX TEST "Packages/murci-oracle/CtxChildReversed.sublime-syntax"
 yyy
 #^^ keyword.foo.bar

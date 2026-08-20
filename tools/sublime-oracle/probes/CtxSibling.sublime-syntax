@@ -5,4 +5,4 @@
 name: CtxSibling
 scope: source.ctxsibling
 file_extensions: [ctxsibling]
-extends: Packages/text-editor-oracle/CtxBase.sublime-syntax
+extends: Packages/murci-oracle/CtxBase.sublime-syntax

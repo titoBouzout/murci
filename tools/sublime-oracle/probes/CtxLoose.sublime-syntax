@@ -6,7 +6,7 @@
 name: CtxLoose
 scope: source.ctxloose
 file_extensions: [ctxloose]
-extends: Packages/text-editor-oracle/CtxBase.sublime-syntax
+extends: Packages/murci-oracle/CtxBase.sublime-syntax
 contexts:
   main:
     - match: '(y+)'

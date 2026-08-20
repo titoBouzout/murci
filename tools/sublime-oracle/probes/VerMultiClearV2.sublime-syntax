@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: the documentation's "Multiple Target Push Actions with
+# MURCI ORACLE: the documentation's "Multiple Target Push Actions with
 # clear_scopes" example, at version 1. The doc says `abc` comes out
 # `meta.ctx2 meta.ctx3 identifier` in version 1 — the two `clear_scopes: 1` are
 # added up and applied before either `meta_scope` — and

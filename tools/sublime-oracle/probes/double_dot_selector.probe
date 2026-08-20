@@ -1,3 +1,3 @@
-# SYNTAX TEST "Packages/text-editor-oracle/Probe.sublime-syntax"
+# SYNTAX TEST "Packages/murci-oracle/Probe.sublime-syntax"
 aaaaaa
 # ^^^^ keyword..foo.bar

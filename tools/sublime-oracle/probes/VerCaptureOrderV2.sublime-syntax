@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: the documentation's "Regex Capture Group Order" example,
+# MURCI ORACLE: the documentation's "Regex Capture Group Order" example,
 # at version 1, plus the three-group case the doc does not cover.
 #
 # Row 0 is the doc's: on `yx`, group 2 matches `y` at column 0 and group 1

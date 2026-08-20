@@ -1005,7 +1005,7 @@ impl State {
                     self.egui_input.events.push(egui::Event::Copy);
                     return;
                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
-                    // TEXT-EDITOR PATCH: a clipboard with no *text* on it still
+                    // MURCI PATCH: a clipboard with no *text* on it still
                     // has something on it — a file manager's copy offers
                     // `text/uri-list` and nothing else — and the app cannot ask
                     // about that if it never learns the chord was pressed. So

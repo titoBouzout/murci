@@ -1,10 +1,10 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# MURCI ORACLE: a case of the reference audit. See
 # `probes/reference/cases.json`, which names the sentence it is about.
 name: inherit_plain
 scope: source.inherit-plain
 file_extensions: [inherit_plain]
 hidden: true
 version: 2
-extends: Packages/text-editor-oracle/reference/inherit_base.sublime-syntax
+extends: Packages/murci-oracle/reference/inherit_base.sublime-syntax

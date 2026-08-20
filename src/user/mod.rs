@@ -11,10 +11,10 @@
 //! `<the folder the executable is in>/user`, `…/servers`, `…/run` — so an
 //! install is one directory you can move to another disk, copy to another
 //! machine or delete, and nothing of the editor's is left anywhere else.
-//! Location, in order: `$TEXTEDITOR_USER_DIR`, else beside the executable when
+//! Location, in order: `$MURCI_USER_DIR`, else beside the executable when
 //! that folder can be written to, else the platform's config directory —
-//! `%APPDATA%\text-editor`, `$XDG_CONFIG_HOME/text-editor`,
-//! `~/.config/text-editor` — for the case where it cannot, which is a binary
+//! `%APPDATA%\murci`, `$XDG_CONFIG_HOME/murci`,
+//! `~/.config/murci` — for the case where it cannot, which is a binary
 //! in `/usr/bin` put there by a package manager.
 //! Every function here touches the filesystem, so none of them may be called
 //! from the UI thread — dispatch through the fs worker or a one-shot thread.
@@ -238,11 +238,11 @@ pub fn write_user(path: Option<PathBuf>, text: &str) -> Result<String, String> {
 
 /// A template in `assets/` has to *be* what the code would write, or the file
 /// the user is handed documents a version of the editor that no longer exists.
-/// The test asserts it; `TEXTEDITOR_REGEN=1 cargo test` writes it instead, so
+/// The test asserts it; `MURCI_REGEN=1 cargo test` writes it instead, so
 /// adding a setting is adding a line to `DOCS` and rerunning the tests.
 #[cfg(test)]
 pub fn expect_asset(relative: &str, shipped: &str, produced: &str) {
-    if std::env::var_os("TEXTEDITOR_REGEN").is_some() {
+    if std::env::var_os("MURCI_REGEN").is_some() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, produced).unwrap();
@@ -250,7 +250,7 @@ pub fn expect_asset(relative: &str, shipped: &str, produced: &str) {
     }
     assert_eq!(
         shipped, produced,
-        "{relative} is stale — regenerate it with TEXTEDITOR_REGEN=1 cargo test"
+        "{relative} is stale — regenerate it with MURCI_REGEN=1 cargo test"
     );
 }
 
@@ -319,7 +319,7 @@ pub fn portable_root() -> Option<&'static Path> {
         let dir = exe.parent()?.to_path_buf();
         // Writable is asked by writing: permission bits lie about read-only
         // mounts, about ACLs, and about being root.
-        let probe = dir.join(format!(".text-editor-write-test-{}", std::process::id()));
+        let probe = dir.join(format!(".murci-write-test-{}", std::process::id()));
         match std::fs::write(&probe, b"") {
             Ok(()) => {
                 let _ = crate::workers::delete::file(&probe);
@@ -348,13 +348,13 @@ fn platform_dir(config: bool) -> Option<PathBuf> {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
         }),
     }?;
-    Some(base.join("text-editor"))
+    Some(base.join("murci"))
 }
 
 /// Where the user's files live: `user/` inside the install, or the platform's
 /// config directory when there is no writable install folder.
 pub fn dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TEXTEDITOR_USER_DIR") {
+    if let Some(path) = std::env::var_os("MURCI_USER_DIR") {
         return Some(PathBuf::from(path));
     }
     match portable_root() {
@@ -397,7 +397,7 @@ pub fn scratch_dir_made() -> Option<PathBuf> {
 /// folder above, which holds their files and sits beside their settings.
 pub fn subprocess_dir() -> Option<PathBuf> {
     let path = std::env::temp_dir().join(format!(
-        "text-editor-{}",
+        "murci-{}",
         std::env::var("USER").unwrap_or_else(|_| "anon".into())
     ));
     std::fs::create_dir_all(&path).ok()?;
@@ -410,9 +410,9 @@ pub fn subprocess_dir() -> Option<PathBuf> {
 /// must not fight with what a project or a distribution already put on `PATH`,
 /// and must be undoable by deleting one directory. Data, not configuration, so
 /// it is `servers/` beside the binary rather than inside the user folder —
-/// `$TEXTEDITOR_SERVERS_DIR` overrides it.
+/// `$MURCI_SERVERS_DIR` overrides it.
 pub fn servers_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TEXTEDITOR_SERVERS_DIR") {
+    if let Some(path) = std::env::var_os("MURCI_SERVERS_DIR") {
         return Some(PathBuf::from(path));
     }
     match portable_root() {
@@ -436,9 +436,9 @@ pub fn server_bin_dirs() -> Vec<PathBuf> {
     ]
 }
 
-/// `$TEXTEDITOR_KEYMAP` still wins, so an existing override keeps working.
+/// `$MURCI_KEYMAP` still wins, so an existing override keeps working.
 pub fn keymap_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TEXTEDITOR_KEYMAP") {
+    if let Some(path) = std::env::var_os("MURCI_KEYMAP") {
         return Some(PathBuf::from(path));
     }
     dir().map(|d| d.join(KEYMAP))
@@ -689,7 +689,7 @@ fn restore_files(files: &[(PathBuf, &'static str)]) -> Result<(), String> {
 }
 
 /// The files [`restore_defaults`] will write, at the paths it will write them
-/// to — through `path_for`, so an overridden `$TEXTEDITOR_KEYMAP` is the file
+/// to — through `path_for`, so an overridden `$MURCI_KEYMAP` is the file
 /// that gets restored, the one the editor actually reads.
 ///
 /// Exactly that list and nothing else: what the folder holds besides them — the
@@ -720,7 +720,7 @@ pub fn our_files() -> Vec<PathBuf> {
 }
 
 /// Same, but hand back one file inside it — what a menu entry that opens the
-/// keymap needs. Honours the per-file overrides, so `$TEXTEDITOR_KEYMAP` opens
+/// keymap needs. Honours the per-file overrides, so `$MURCI_KEYMAP` opens
 /// the file the editor actually reads.
 pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
     ensure()?;
@@ -804,7 +804,7 @@ mod tests {
     /// second call never touches what the user has edited.
     #[test]
     fn templates_are_written_once() {
-        let dir = crate::testing::temp_root().join(format!("text-editor-test-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("murci-test-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
 
         ensure_in(&dir).unwrap();
@@ -829,7 +829,7 @@ mod tests {
     /// syntaxes dropped in, the session, and the lists that grew.
     #[test]
     fn a_restore_rewrites_ours_and_only_ours() {
-        let dir = crate::testing::temp_root().join(format!("text-editor-restore-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("murci-restore-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         ensure_in(&dir).unwrap();
 

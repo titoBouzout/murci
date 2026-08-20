@@ -1,15 +1,15 @@
 [Desktop Entry]
 Type=Application
-Name=murci
+Name=Murci
 GenericName=Code Editor
 Comment=Edit code with syntax highlighting and language servers
 Exec=@BIN@ %F
-Icon=text-editor
+Icon=murci
 Terminal=false
 Categories=Development;TextEditor;
 Keywords=code;editor;text;programming;source;
 StartupNotify=true
-StartupWMClass=text-editor
+StartupWMClass=murci
 MimeType=text/plain;text/x-rust;text/x-python;text/javascript;application/json;text/html;text/css;text/markdown;text/x-toml;inode/directory;
 Actions=NewWindow;
 

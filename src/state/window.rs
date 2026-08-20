@@ -63,12 +63,19 @@ pub enum Pane {
     Sidebar,
 }
 
-/// What the editor calls itself: the title bar, the desktop entry, the icon.
-/// Short for *murciélago* — a bat, which is what the icon is. The crate, the
-/// binary and the folder beside it are still `text-editor`, which is what the
-/// user folder lives next to; this is the name the program wears, not the name
-/// it is installed under.
-pub const NAME: &str = "murci";
+/// What the editor calls itself where a person reads it: the title bar and
+/// the settings window. Short for *murciélago* — a bat, which is what the icon
+/// is, and now the name of everything else too: the crate, the binary, the
+/// folder the user folder lives next to, and the `MURCI_*` variables. It was
+/// `text-editor` until the rename, which is why this constant existed before
+/// any of those did.
+///
+/// Capitalised, because this is the name and not an identifier. The lowercase
+/// `murci` is the *app id* — `eframe::run_native` in `main.rs`, matched by
+/// `StartupWMClass` in the desktop entry so the launcher and the window are
+/// the same application to the desktop — and those two must not be confused:
+/// changing this one is a rename, changing that one breaks the match.
+pub const NAME: &str = "Murci";
 
 pub struct Window {
     pub id: WindowId,

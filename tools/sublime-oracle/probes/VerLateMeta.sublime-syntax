@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: "Meta patterns must be listed first in the context, before
+# MURCI ORACLE: "Meta patterns must be listed first in the context, before
 # any match or include patterns." The reference says must; it does not say what
 # happens when a definition does not. This one puts a `meta_scope` after a match
 # pattern. If ST applies it, `a` comes out `source.verlatemeta m.late k.a`; if it

@@ -1,5 +1,5 @@
 [package]
-name = "text-editor"
+name = "murci"
 version = "0.1.0"
 edition = "2024"
 description = "A native code editor with a pluggable sidebar, tabs, Sublime-syntax highlighting and LSP"

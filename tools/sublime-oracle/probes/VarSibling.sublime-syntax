@@ -6,4 +6,4 @@
 name: VarSibling
 scope: source.varsibling
 file_extensions: [varsibling]
-extends: Packages/text-editor-oracle/VarBase.sublime-syntax
+extends: Packages/murci-oracle/VarBase.sublime-syntax

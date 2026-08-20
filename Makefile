@@ -1,4 +1,4 @@
-# Build and install text-editor.
+# Build and install murci.
 #
 #   make                 release build
 #   make run             build and run against this folder
@@ -6,7 +6,7 @@
 #   make bench           what a line of colouring costs, in microseconds
 #   make clipboard       the clipboard tests (they take the clipboard: see below)
 #   make install         install into INSTALL_DIR (no sudo)
-#   make install INSTALL_DIR=/media/stick/text-editor
+#   make install INSTALL_DIR=/media/stick/murci
 #   make uninstall
 #
 # The editor is portable: an install is *one folder* holding the binary, and
@@ -19,7 +19,7 @@
 # defaults to a folder under ~/.local/opt.
 -include local.mk
 
-INSTALL_DIR ?= $(HOME)/.local/opt/text-editor
+INSTALL_DIR ?= $(HOME)/.local/opt/murci
 
 # The desktop entry is the one thing that cannot be portable: a launcher only
 # looks where XDG says. It is a single file naming the binary and the icon by
@@ -28,7 +28,7 @@ XDG_DATA   ?= $(HOME)/.local/share
 APPDIR     := $(XDG_DATA)/applications
 
 CARGO       ?= cargo
-BIN         := text-editor
+BIN         := murci
 TARGET      := target/release/$(BIN)
 
 .PHONY: all build run check bench clipboard syntax-tests syntax-if-touched corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
@@ -181,7 +181,7 @@ LANG ?=
 CORPUS_TEST = syntax::sublime::fork_tests::upstreams_own_tests_say_what_this_colours_correctly
 corpus:
 	@test -n "$(LANG)" || { echo "usage: make corpus LANG=Markdown"; exit 2; }
-	TEXTEDITOR_CORPUS="$(LANG)" timeout $(CORPUS_BUDGET) \
+	MURCI_CORPUS="$(LANG)" timeout $(CORPUS_BUDGET) \
 	  $(CARGO) test --release -- --ignored --nocapture --exact $(CORPUS_TEST) \
 	  || echo "*** $(LANG) exceeded $(CORPUS_BUDGET)s, or failed the >150-files assertion a single language cannot meet"
 
@@ -225,7 +225,7 @@ install: install-bin install-desktop
 install-bin: build
 	install -d $(INSTALL_DIR)
 	install -m 755 $(TARGET) $(INSTALL_DIR)/$(BIN)
-	install -m 644 assets/desktop/text-editor.svg $(INSTALL_DIR)/$(BIN).svg
+	install -m 644 assets/desktop/murci.svg $(INSTALL_DIR)/$(BIN).svg
 
 # Desktop integration is Linux/BSD only; skip it silently elsewhere.
 install-desktop:
@@ -233,7 +233,7 @@ install-desktop:
 	  install -d $(APPDIR); \
 	  sed -e 's|@BIN@|$(INSTALL_DIR)/$(BIN)|' \
 	      -e 's|^Icon=.*|Icon=$(INSTALL_DIR)/$(BIN).svg|' \
-	    assets/desktop/text-editor.desktop > $(APPDIR)/$(BIN).desktop; \
+	    assets/desktop/murci.desktop > $(APPDIR)/$(BIN).desktop; \
 	  update-desktop-database $(APPDIR) 2>/dev/null || true; \
 	fi
 
@@ -252,10 +252,10 @@ uninstall:
 # where ST will load it.
 #
 # ST notices a plugin file when it is written and runs `plugin_loaded()`, so
-# this target *is* the run: the reports land in /tmp/text-editor-oracle/ a
+# this target *is* the run: the reports land in /tmp/murci-oracle/ a
 # moment later, as JSON, and nothing appears on screen (the views the probe
 # needs are unlisted output panels). Re-run it from ST's console with
-# `sublime.active_window().run_command("text_editor_oracle")`.
+# `sublime.active_window().run_command("murci_oracle")`.
 #
 # It goes in a package folder of its own, directly under `Packages/`, because ST
 # imports plugins from a package's *top level* only — a `.py` in a subfolder of
@@ -263,7 +263,7 @@ uninstall:
 # twice. The folder is named after this project and holds nothing else, so
 # removing the probe is `rm -r` on it. Nothing else under Packages is touched,
 # and `Packages/User/` in particular is the user's own and is not written to.
-ORACLE_DIR ?= $(HOME)/.config/sublime-text/Packages/text-editor-oracle
+ORACLE_DIR ?= $(HOME)/.config/sublime-text/Packages/murci-oracle
 
 oracle:
 	@if [ ! -d "$(dir $(ORACLE_DIR))" ]; then \
@@ -296,4 +296,4 @@ oracle:
 	printf '%s\n' "$(CURDIR)/.syntaxes/Tests" > $(ORACLE_DIR)/corpus.txt
 	touch $(ORACLE_DIR)/*.py
 	@echo "installed the probe to $(ORACLE_DIR)"
-	@echo "reports appear in /tmp/text-editor-oracle/ once ST reloads it"
+	@echo "reports appear in /tmp/murci-oracle/ once ST reloads it"

@@ -13,7 +13,7 @@ Three dependencies of ours, and one file each says why.
   changes are too big for one to stay readable, a stored diff drifts against a
   function upstream has rewritten, and the point of a fork is that the source
   in front of you *is* the answer. Every change site is marked
-  `TEXT-EDITOR FORK` so `grep` finds them all.
+  `MURCI FORK` so `grep` finds them all.
 
 All three are wired up with
 
@@ -35,8 +35,8 @@ copy beside ours.
 # vendor/winit
 
 A copy of the `winit` crate with **three modules added and a handful of edits
-around them**, all in the Wayland backend. Every change site is marked `TEXT-EDITOR PATCH`, so
-`grep -rn "TEXT-EDITOR PATCH" vendor/winit` is the diff. Everything else is
+around them**, all in the Wayland backend. Every change site is marked `MURCI PATCH`, so
+`grep -rn "MURCI PATCH" vendor/winit` is the diff. Everything else is
 upstream 0.30.13 byte for byte.
 
 `Cargo.toml` points at it with
@@ -357,11 +357,11 @@ handles the paste event as it always did.
 ## The patch
 
 In `vendor/egui-winit/src/lib.rs`, in `State::on_keyboard_input`, marked with a
-`TEXT-EDITOR PATCH:` comment. As a diff against upstream 0.35.0:
+`MURCI PATCH:` comment. As a diff against upstream 0.35.0:
 
 ```diff
                  } else if is_paste_command(self.egui_input.modifiers, active_key) {
-+                    // TEXT-EDITOR PATCH: … (see the comment in the file)
++                    // MURCI PATCH: … (see the comment in the file)
                      if let Some(contents) = self.clipboard.get() {
                          let contents = contents.replace("\r\n", "\n");
                          if !contents.is_empty() {

@@ -1,6 +1,6 @@
 %YAML 1.2
 ---
-# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# MURCI ORACLE: a case of the reference audit. See
 # `probes/reference/cases.json`, which names the sentence it is about.
 name: action_pop_push_lookahead
 scope: source.action-pop-push-lookahead

@@ -275,7 +275,7 @@ pub fn completion(kind: u32) -> (&'static str, &'static str) {
 /// is legible on a pale panel and a dark one alike, and a second file is a
 /// second thing to keep in step for a difference nobody asked for — the
 /// launcher's idea of light and dark is the launcher's.
-const APP_SVG: &str = include_str!("../../assets/desktop/text-editor.svg");
+const APP_SVG: &str = include_str!("../../assets/desktop/murci.svg");
 
 /// How big the window icon is rasterised, in pixels. Twice the artwork's 64,
 /// because a title bar on a scaled desktop asks for more than 64 and scaling a

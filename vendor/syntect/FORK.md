@@ -10,11 +10,11 @@ byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 Upstream is MIT, © Tristan Hume and contributors —
 <https://github.com/trishume/syntect>. `LICENSE.txt` is theirs.
 
-Every change site is marked `TEXT-EDITOR FORK`, so what differs from upstream
+Every change site is marked `MURCI FORK`, so what differs from upstream
 is one `grep` away and does not depend on this file staying honest:
 
 ```sh
-grep -rn "TEXT-EDITOR FORK" vendor/syntect/src/
+grep -rn "MURCI FORK" vendor/syntect/src/
 ```
 
 `the_vendored_parser_is_still_patched` (in `src/syntax/sublime.rs`) looks for
@@ -28,7 +28,7 @@ with the changes below — thirty-seven of them at the last count, of which thre
 are the difference between an editor and an editor that hangs or falls over, one
 is what a line of colouring costs, and the rest are what a definition is supposed
 to produce.
-Every change site is marked `TEXT-EDITOR FORK`; grep is the diff, and the count
+Every change site is marked `MURCI FORK`; grep is the diff, and the count
 here is the only place worth keeping one.
 
 **This file is the fork's definition and its open work, not its history.** What
@@ -83,7 +83,7 @@ own scope apply — can only be answered by asking the application.
 
 **There is a Sublime Text 4206 on this machine**, and `make oracle` puts a probe
 in it. `tools/sublime-oracle/` is the source; the reports are JSON under
-`/tmp/text-editor-oracle/`, and nothing appears on screen (the views it needs are
+`/tmp/murci-oracle/`, and nothing appears on screen (the views it needs are
 unlisted output panels). So the standard for a change here is: a probe that
 answers the question, the per-language corpus number it moved, and `make bench`.
 Changes 6 through 9 were all made that way, and one of them (9) is in the fork
@@ -91,7 +91,7 @@ with **no** unit test, because three attempts at one passed with the fix removed
 which is recorded at the change rather than glossed.
 
 Four things about the probe rig cost a run each and are written at the top of
-`text_editor_oracle.py`:
+`murci_oracle.py`:
 
 - a plugin is imported from a package's **top level** only, so a `.py` under a
   subfolder of `Packages/User/` is silently never loaded;
@@ -491,7 +491,7 @@ the `p`, where the `package` keyword rule matches the middle of an identifier.
 `syntax_test_markdown.md` — 9,939 lines — was 28 seconds of a 35-second run on
 its own, which a single corpus figure says nothing about. That is why the
 harness prints per-file and per-folder counts as well as a total, and why
-`TEXTEDITOR_CORPUS` exists.
+`MURCI_CORPUS` exists.
 
 What Sublime does is fall through. `tools/sublime-oracle/probes/` asks it with a
 definition that is Java's shape and nothing else — a branch point on
@@ -1726,7 +1726,7 @@ the numbers live beside it.
 | the build | 198 of Sublime's definitions, 0 skipped, 136 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
-second — which is what it always claimed to be and was not: `TEXTEDITOR_CORPUS`
+second — which is what it always claimed to be and was not: `MURCI_CORPUS`
 reached only the per-folder assertion, so the target ran the whole corpus and
 printed sixty examples. `conformance::run` reads it now, matching the folder of
 the name *relative to the corpus root*, so `Java` is `Java/` and not
@@ -1747,10 +1747,10 @@ half is change 20.
 #631 asks for one cluster per PR with a minimal synthetic repro. All of these
 have one, and none is in their tracker.
 
-**All of it is ported and committed**, on `text-editor-patches` in the upstream
+**All of it is ported and committed**, on `murci-patches` in the upstream
 clone at `$UPSTREAM` (branched from `4aa7803`, the version
 this fork is vendored from). `src/` there is the same code as `src/` here — **the same code, no longer the
-same bytes**: the branch has had the `TEXT-EDITOR FORK:` markers and the paths
+same bytes**: the branch has had the `MURCI FORK:` markers and the paths
 into `tools/sublime-oracle/` stripped out of its comments, because upstream has
 no use for either. The drift check is therefore comments-blind:
 
@@ -1946,8 +1946,8 @@ second implementation.
       Two traps in doing that, both worth knowing: `build.rs` only re-runs when
       `build.rs` or `.syntaxes/stamp` changes, so swapping a definition into
       `.syntaxes/Packages/` does nothing until the stamp is touched — with
-      `TEXTEDITOR_SYNTAXES_OFFLINE=1`, or the fetch overwrites the swap. And
-      `target/release/build/` holds *many* `text-editor-*` directories; the first
+      `MURCI_SYNTAXES_OFFLINE=1`, or the fetch overwrites the swap. And
+      `target/release/build/` holds *many* `murci-*` directories; the first
       one a glob returns is not the live one. Both produced a confident wrong
       measurement before being caught. `ls -dt … | head -1`.
 - [x] **What C#'s 263 are.** All of them are in **one file**,
@@ -2085,7 +2085,7 @@ Nothing in the series is out of draft, and upstream master is still `4aa7803`.
 - [ ] **On that upgrade, drop what upstream has taken over.** Change 3 if #692
       merged with it (delete `zero_width_escape_fires`,
       `ZERO_WIDTH_ESCAPE_FIRE_LIMIT` and the block that reads them, then check
-      `TEXTEDITOR_CORPUS=Perl make conformance` still passes 16,537 assertions);
+      `MURCI_CORPUS=Perl make conformance` still passes 16,537 assertions);
       changes 6, 7 and 9 if #646, #667/#687 and #669 land; change 8 if they take a
       line-tagged correction.
 - [ ] **Re-check change 1 against the new `search` paths.** #675 and #687 both move
@@ -2285,7 +2285,7 @@ it is the only source left at all.
 
 - [x] **An `extends` pushed its parent's scope as well as its own — change 22**,
       settled by the oracle (the `regexp_modes` and `shellscript` probes, which
-      `text_editor_oracle.py` builds rather than reading from `probes/`) and
+      `murci_oracle.py` builds rather than reading from `probes/`) and
       fixed in `resolve_extends`. It did **not** take the divergence or Python's
       single with it, which the note here predicted it would: see change 22 for
       what the duplicate was actually doing.

@@ -99,7 +99,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "text-editor",
+        "murci",
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, session)))),
     );

@@ -138,7 +138,7 @@ pub struct Server {
     /// editor's own, which for most of them is `--stdio` and nothing else.
     ///
     /// Not the command: which server runs for a language is worked out from
-    /// what is installed, and `TEXTEDITOR_LSP_<LANG>` is what replaces that
+    /// what is installed, and `MURCI_LSP_<LANG>` is what replaces that
     /// outright.
     pub args: Vec<String>,
     /// Environment for it, on top of what it already needs.

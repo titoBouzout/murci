@@ -19,7 +19,7 @@ use crate::event::WindowEvent;
 use crate::keyboard::ModifiersState;
 use crate::platform_impl::wayland::state::WinitState;
 
-// TEXT-EDITOR PATCH: drag-and-drop into the window, which upstream's Wayland
+// MURCI PATCH: drag-and-drop into the window, which upstream's Wayland
 // backend does not implement at all. See `data_device/mod.rs`.
 pub mod data_device;
 mod keyboard;
@@ -41,7 +41,7 @@ pub struct WinitSeatState {
     /// The pointer bound on the seat.
     pointer: Option<Arc<ThemedPointer<WinitPointerData>>>,
 
-    /// TEXT-EDITOR PATCH: the data device bound on the seat — how a drag from
+    /// MURCI PATCH: the data device bound on the seat — how a drag from
     /// another program reaches us, and what a drag of ours starts from. Held
     /// for as long as the seat is, because dropping it releases the device and
     /// the compositor stops offering us drops. Shared rather than owned
@@ -75,7 +75,7 @@ impl WinitSeatState {
         Default::default()
     }
 
-    /// TEXT-EDITOR PATCH: take a data device for this seat, and file it where
+    /// MURCI PATCH: take a data device for this seat, and file it where
     /// starting a drag will look for it. Both, or neither: a device the tools
     /// know about but nobody holds would be released the moment this returns.
     pub fn set_data_device(
@@ -240,7 +240,7 @@ impl SeatHandler for WinitState {
         seat: WlSeat,
     ) {
         let mut seat_state = WinitSeatState::new();
-        // TEXT-EDITOR PATCH: a data device is per seat and is not a
+        // MURCI PATCH: a data device is per seat and is not a
         // capability — there is no `wl_seat.capabilities` bit for it — so it
         // is taken when the seat appears rather than when a capability does.
         seat_state.set_data_device(&self.drag_tools.clone(), queue_handle, &seat);
@@ -253,7 +253,7 @@ impl SeatHandler for WinitState {
         _queue_handle: &QueueHandle<Self>,
         seat: WlSeat,
     ) {
-        // TEXT-EDITOR PATCH: the data device goes with the seat, and so does
+        // MURCI PATCH: the data device goes with the seat, and so does
         // the grab, which is only ever a grab on a seat that exists.
         self.drag_tools.devices.lock().unwrap().remove(&seat.id());
         let mut grab = self.drag_tools.grab.lock().unwrap();
@@ -280,5 +280,5 @@ impl WinitState {
 }
 
 sctk::delegate_seat!(WinitState);
-// TEXT-EDITOR PATCH: and the data device with it.
+// MURCI PATCH: and the data device with it.
 sctk::delegate_data_device!(WinitState);

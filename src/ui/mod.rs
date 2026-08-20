@@ -757,7 +757,7 @@ mod tests {
             "../../vendor/winit/src/platform_impl/linux/wayland/seat/data_device/mod.rs"
         );
         assert!(
-            module.contains("TEXT-EDITOR PATCH"),
+            module.contains("MURCI PATCH"),
             "vendor/winit has been re-vendored without our patch — see \
              vendor/PATCH.md and workflow rule 5"
         );
@@ -792,7 +792,7 @@ mod tests {
             "../../vendor/winit/src/platform_impl/linux/wayland/seat/data_device/source.rs"
         );
         assert!(
-            source.contains("TEXT-EDITOR PATCH")
+            source.contains("MURCI PATCH")
                 && source.contains("fn start_drag")
                 && source.contains("start_drag(&device, &grab.surface, surface.as_ref()"),
             "vendor/winit can no longer start a drag: the ghost would go invisible              at the window's edge — see vendor/PATCH.md and workflow rule 5"
@@ -836,7 +836,7 @@ mod tests {
             "../../vendor/winit/src/platform_impl/linux/wayland/types/session.rs"
         );
         assert!(
-            session.contains("TEXT-EDITOR PATCH")
+            session.contains("MURCI PATCH")
                 && session.contains("generate_client_code!")
                 && session.contains("fn restore"),
             "vendor/winit no longer speaks xdg-session-management: no window \

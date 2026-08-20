@@ -100,7 +100,7 @@ wayland = [
     "percent-encoding",
     "wayland-client",
     "wayland-backend",
-    # TEXT-EDITOR PATCH: `xdg-session-management-v1` is generated from XML.
+    # MURCI PATCH: `xdg-session-management-v1` is generated from XML.
     "wayland-scanner",
     "wayland-protocols",
     "wayland-protocols-plasma",
@@ -290,7 +290,7 @@ version = "0.32.8"
 features = ["staging"]
 optional = true
 
-# TEXT-EDITOR PATCH: `wayland-protocols` 0.32 ships the XML for
+# MURCI PATCH: `wayland-protocols` 0.32 ships the XML for
 # `xdg-session-management-v1` and no module for it, so the bindings are
 # generated here the same way that crate generates its own. See
 # `platform_impl/linux/wayland/types/session.rs`.

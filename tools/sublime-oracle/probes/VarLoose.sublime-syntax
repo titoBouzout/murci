@@ -6,6 +6,6 @@
 name: VarLoose
 scope: source.varloose
 file_extensions: [varloose]
-extends: Packages/text-editor-oracle/VarBase.sublime-syntax
+extends: Packages/murci-oracle/VarBase.sublime-syntax
 variables:
   mark: ^\s*

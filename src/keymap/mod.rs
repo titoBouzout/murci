@@ -659,7 +659,7 @@ mod tests {
     fn the_vendored_backend_is_still_patched() {
         let vendored = include_str!("../../vendor/egui-winit/src/lib.rs");
         assert!(
-            vendored.contains("TEXT-EDITOR PATCH"),
+            vendored.contains("MURCI PATCH"),
             "vendor/egui-winit has been re-vendored without our patch — see \
              vendor/PATCH.md and workflow rule 5"
         );

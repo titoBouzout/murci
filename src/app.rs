@@ -175,12 +175,12 @@ impl App {
         }
 
         // The folders to show, in the order they are put up. Every folder
-        // named on the command line, not just the first: `text-editor a b` is
+        // named on the command line, not just the first: `murci a b` is
         // two projects to work in, and taking one and dropping the other is
         // the sort of silence that looks like the editor losing an argument.
         //
         // With no folder named, the working directory — a shell in a project
-        // is a project, and a bare `text-editor foo.rs` should still land
+        // is a project, and a bare `murci foo.rs` should still land
         // somewhere the file tree and the language server can use. It goes in
         // even when the file is not under it: what the folder holds is a fact
         // about the launch, and a root the user can close in one click is a

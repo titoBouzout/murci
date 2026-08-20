@@ -72,7 +72,7 @@ pub struct ParseLineOutput {
     /// number of the line it replaces. Non-empty only when a cross-line `fail`
     /// just resolved.
     ///
-    /// TEXT-EDITOR FORK: the line number is ours. Upstream's is positional, and
+    /// MURCI FORK: the line number is ours. Upstream's is positional, and
     /// a second cross-line fail on one `parse_line` appends another run to it, so
     /// pairing the i-th entry with the i-th buffered line puts one line's ops on
     /// another's text.
@@ -81,7 +81,7 @@ pub struct ParseLineOutput {
     pub warnings: Vec<String>,
 }
 
-/// TEXT-EDITOR FORK: how often one zero-width escape may fire at the same byte
+/// MURCI FORK: how often one zero-width escape may fire at the same byte
 /// of a line before the parser stops believing it.
 ///
 /// See the field it bounds, [`ParseState::zero_width_escape_fires`]. High
@@ -105,7 +105,7 @@ pub struct ParseState {
     /// cross-line `fail` replay. Only the strings are stored; the ops are
     /// returned to callers immediately (same as before).
     pending_lines: Vec<String>,
-    /// TEXT-EDITOR FORK: how many times a zero-width escape has fired at each
+    /// MURCI FORK: how many times a zero-width escape has fired at each
     /// byte of the line being parsed.
     ///
     /// Perl's POD declares six embedded language sections gated by
@@ -131,7 +131,7 @@ pub struct ParseState {
     /// against issue #650, taken alone — that PR carries several other changes
     /// on top of unmerged branches. It comes back out when upstream merges it.
     zero_width_escape_fires: HashMap<usize, u32>,
-    /// TEXT-EDITOR FORK: the branch points whose alternatives have all run
+    /// MURCI FORK: the branch points whose alternatives have all run
     /// out at a byte of the line being parsed, by name.
     ///
     /// When a same-line `branch_point` exhausts at a zero-width lookahead,
@@ -159,7 +159,7 @@ pub struct ParseState {
     /// This is upstream's open PR #664 against issue #631, taken alone; it
     /// comes back out when upstream merges it.
     skipped_branches: Vec<(usize, String)>,
-    /// TEXT-EDITOR FORK: while a cross-line `fail` is replaying a buffered
+    /// MURCI FORK: while a cross-line `fail` is replaying a buffered
     /// line, the line that line actually *is*.
     ///
     /// `line_number` counts calls to `parse_line`, and a replay does not make
@@ -178,7 +178,7 @@ pub struct ParseState {
     /// `markup.heading.2.markdown` was left on the stack for the rest of the
     /// document.
     replay_line: Option<Replay>,
-    /// TEXT-EDITOR FORK: a replay asked for by a `fail` that fired *inside* a
+    /// MURCI FORK: a replay asked for by a `fail` that fired *inside* a
     /// replay, for the driver to run once the current one has stopped.
     ///
     /// A cross-line `fail` used to run its own replay wherever it fired,
@@ -203,7 +203,7 @@ pub struct ParseState {
     replay_pending: Option<ReplayRequest>,
     /// Corrected ops produced by a cross-line `fail` replay, to be returned
     /// as `ParseLineOutput::replayed` at the end of `parse_line`.
-    /// TEXT-EDITOR FORK: each correction says which line it is for — the
+    /// MURCI FORK: each correction says which line it is for — the
     /// parser's own 1-based `line_number` — instead of being positional.
     ///
     /// Upstream appends here, with the comment "in case multiple cross-line
@@ -237,7 +237,7 @@ struct EscapeEntry {
     /// Stack depth at the time of the embed push — when escape fires,
     /// pop down to this depth.
     stack_depth: usize,
-    /// TEXT-EDITOR FORK: change 34. The frame the `embed:` was declared in,
+    /// MURCI FORK: change 34. The frame the `embed:` was declared in,
     /// when a `pop: N` took it off before the embed went on — the escape's own
     /// text still wears its meta scopes. `None` when it is still on the stack,
     /// which is where the escape finds it anyway.
@@ -303,7 +303,7 @@ struct StateLevel {
     context: ContextId,
     prototypes: Vec<ContextId>,
     captures: Option<(Region, String)>,
-    /// TEXT-EDITOR FORK: how many of this frame's `meta_content_scope` atoms
+    /// MURCI FORK: how many of this frame's `meta_content_scope` atoms
     /// were never pushed, because the context under it is a v2 `embed_scope`
     /// wrapper and the host's `embed_scope` *replaces* the embedded syntax's
     /// own scope.
@@ -323,7 +323,7 @@ struct StateLevel {
     mcs_skipped: usize,
 }
 
-/// TEXT-EDITOR FORK: how many of a context's `meta_content_scope` atoms a v2
+/// MURCI FORK: how many of a context's `meta_content_scope` atoms a v2
 /// `embed_scope` stands in for.
 ///
 /// Version 2 says `embed_scope` *replaces* the embedded syntax's scope. That
@@ -351,7 +351,7 @@ fn mcs_replaced_by_embed_scope(
     usize::from(context.meta_content_scope.first() == Some(&scope))
 }
 
-/// TEXT-EDITOR FORK: whether a branch point's alternative is still on the stack.
+/// MURCI FORK: whether a branch point's alternative is still on the stack.
 ///
 /// `stack_depth` is snapshotted *before* a `pop: N + branch:` does its pop, so
 /// the alternative's own frame sits at `stack_depth - pop_count + 1` and is
@@ -368,7 +368,7 @@ fn branch_point_is_live(bp: &BranchPoint, stack_len: usize) -> bool {
     stack_len > bp.stack_depth.saturating_sub(bp.pop_count)
 }
 
-/// TEXT-EDITOR FORK: which of a `set:`'s targets may emit its `clear_scopes`
+/// MURCI FORK: which of a `set:`'s targets may emit its `clear_scopes`
 /// *before* the trigger token rather than after it, if any.
 ///
 /// A `set:` pushes its targets' `meta_scope`s in the initial phase, so the
@@ -416,7 +416,7 @@ fn early_set_clear(
     Ok(None)
 }
 
-/// TEXT-EDITOR FORK: which line a cross-line replay is currently re-reading.
+/// MURCI FORK: which line a cross-line replay is currently re-reading.
 ///
 /// See [`ParseState::replay_line`]. Both halves are needed and neither can be
 /// derived from the parser's counters, because a replay does not advance them.
@@ -441,7 +441,7 @@ struct Replay {
     prefix: Vec<(usize, ScopeStackOp)>,
 }
 
-/// TEXT-EDITOR FORK: one replay to run — everything a cross-line `fail` needs
+/// MURCI FORK: one replay to run — everything a cross-line `fail` needs
 /// in order to re-read the buffered lines under the reading it has just chosen.
 ///
 /// Both cross-line paths reduce to this. They differ only in how `prefix` and
@@ -460,7 +460,7 @@ struct ReplayRequest {
     prefix: Vec<(usize, ScopeStackOp)>,
     /// Where the re-parse of that first line picks up.
     resume_at: usize,
-    /// TEXT-EDITOR FORK: a branch point that ran out at `resume_at`, whose
+    /// MURCI FORK: a branch point that ran out at `resume_at`, whose
     /// `Branch` must not be tried again there. See `skipped_branches`: this is
     /// that fall-through, for the branch that ran out on an *earlier* line.
     skip: Option<(usize, String)>,
@@ -480,7 +480,7 @@ struct RegexMatch<'a> {
 /// Maps the pattern to the start index, which is -1 if not found.
 type SearchCache = HashMap<*const MatchPattern, Option<Region>, BuildHasherDefault<FnvHasher>>;
 
-/// TEXT-EDITOR FORK: change 31. What one `push:` of several contexts clears in
+/// MURCI FORK: change 31. What one `push:` of several contexts clears in
 /// a version 1 syntax: all of their `clear_scopes` added up, applied once,
 /// before any of their meta scopes.
 ///
@@ -522,7 +522,7 @@ fn build_capture_ops(
     regions: &Region,
     version: u32,
 ) -> Vec<(usize, ScopeStackOp)> {
-    // TEXT-EDITOR FORK: change 30. In a version 1 syntax a capture that goes
+    // MURCI FORK: change 30. In a version 1 syntax a capture that goes
     // *backwards* gets no scope at all, and this applied every one of them.
     //
     // Sublime lists it under Compatibility as "Regex Capture Group Order", and
@@ -796,7 +796,7 @@ impl ParseState {
         line: &str,
         syntax_set: &SyntaxSet,
         start_at: usize,
-        // TEXT-EDITOR FORK: a branch that ran out at a byte of *this* string,
+        // MURCI FORK: a branch that ran out at a byte of *this* string,
         // to suppress there. See `ReplayRequest::skip`.
         skip: Option<(usize, String)>,
     ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
@@ -817,11 +817,11 @@ impl ParseState {
         let mut search_cache: SearchCache = HashMap::with_capacity_and_hasher(128, fnv);
         // Used for detecting loops with push/pop, see long comment above.
         let mut non_consuming_push_at = (0, 0, 0);
-        // TEXT-EDITOR FORK: fresh for every call, replays included — a
+        // MURCI FORK: fresh for every call, replays included — a
         // cross-line replay re-entering the same offset is not a loop. See
         // `zero_width_escape_fires`.
         self.zero_width_escape_fires.clear();
-        // TEXT-EDITOR FORK: and the exhausted branches belong to *this* call,
+        // MURCI FORK: and the exhausted branches belong to *this* call,
         // because they are byte offsets into the string it was handed. A
         // cross-line replay re-enters here with another line, so its entries
         // are put aside for the duration and the caller's are given back at
@@ -841,7 +841,7 @@ impl ParseState {
             &mut res,
         )? {}
 
-        // TEXT-EDITOR FORK: see `outer_skipped` above.
+        // MURCI FORK: see `outer_skipped` above.
         self.skipped_branches = outer_skipped;
 
         Ok(res)
@@ -858,7 +858,7 @@ impl ParseState {
         non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
     ) -> Result<bool, ParsingError> {
-        // TEXT-EDITOR FORK: the guard is armed over the *range* a non-consuming
+        // MURCI FORK: the guard is armed over the *range* a non-consuming
         // push reached, not over one depth of it, and what it watches for is a
         // pop landing back where that push started.
         //
@@ -904,7 +904,7 @@ impl ParseState {
             // Check if this is an escape match (sentinel pat_index)
             if reg_match.pat_index == usize::MAX {
                 let (match_start, match_end) = reg_match.regions.pos(0).unwrap();
-                // TEXT-EDITOR FORK: the escape that will not stop firing. See
+                // MURCI FORK: the escape that will not stop firing. See
                 // `zero_width_escape_fires`.
                 let zero_width = match_start == match_end;
                 if zero_width
@@ -970,7 +970,7 @@ impl ParseState {
             // Check if this is a Fail operation — handle before advancing start
             let context = reg_match.context;
             let match_pattern = context.match_at(reg_match.pat_index)?;
-            // TEXT-EDITOR FORK: only when there is somewhere to rewind *to*.
+            // MURCI FORK: only when there is somewhere to rewind *to*.
             //
             // Sublime: "If a `fail` action specifies a `branch_point` that was
             // never pushed on the stack, or has already been popped off of it,
@@ -1006,7 +1006,7 @@ impl ParseState {
                 );
             }
 
-            // TEXT-EDITOR FORK: inside a cross-line replay, a non-consuming
+            // MURCI FORK: inside a cross-line replay, a non-consuming
             // `Branch` whose match lands past every character of the replayed
             // line does not get a branch point.
             //
@@ -1037,7 +1037,7 @@ impl ParseState {
                 // "push", remember the position and stack size so that we can
                 // check the next "pop" for loops. Otherwise leave the state,
                 // e.g. non-consuming "set" could also result in a loop.
-                // TEXT-EDITOR FORK: how deep this push actually goes, so the
+                // MURCI FORK: how deep this push actually goes, so the
                 // guard is armed over all of it. A `branch:` pushes exactly one
                 // alternative whatever the list holds; a `push:`/`embed:`
                 // pushes its whole list. A `pop: M` in front of any of them
@@ -1068,7 +1068,7 @@ impl ParseState {
                     _ => None,
                 };
                 if let Some(reach) = reach {
-                    // TEXT-EDITOR FORK: and never narrower than the one depth
+                    // MURCI FORK: and never narrower than the one depth
                     // upstream arms. With a `pop: M` in front, the arithmetic
                     // above can put the reach at or below `pre` and leave the
                     // range empty — but the stack can still come back up
@@ -1081,7 +1081,7 @@ impl ParseState {
 
             *start = match_end;
 
-            // TEXT-EDITOR FORK: a branch that ran out at a byte the cursor has
+            // MURCI FORK: a branch that ran out at a byte the cursor has
             // now passed is no longer anything to suppress. See
             // `skipped_branches`.
             self.skipped_branches.retain(|(at, _)| *at >= *start);
@@ -1109,7 +1109,7 @@ impl ParseState {
 
             Ok(true)
         } else if self.skipped_branches.iter().any(|(at, _)| *at == *start) {
-            // TEXT-EDITOR FORK: nothing matched at a position where a branch
+            // MURCI FORK: nothing matched at a position where a branch
             // point ran out, so the parent context has nothing to offer here
             // either. Drop the entry and advance one character — which is what
             // upstream does unconditionally, kept as the last resort. See
@@ -1208,7 +1208,7 @@ impl ParseState {
             for (pat_context, pat_index) in context_iter(syntax_set, syntax_set.get_context(ctx)?) {
                 let match_pat = pat_context.match_at(pat_index)?;
 
-                // TEXT-EDITOR FORK: the branch that just ran out at this byte
+                // MURCI FORK: the branch that just ran out at this byte
                 // is the one rule that must not be tried again here — it would
                 // re-enter the alternatives that have already all failed. Every
                 // other rule of the context is searched as usual, which is the
@@ -1246,7 +1246,7 @@ impl ParseState {
                         min_start = match_start;
 
                         let consuming = match_end > start;
-                        // TEXT-EDITOR FORK: a non-consuming `pop: N` loops when
+                        // MURCI FORK: a non-consuming `pop: N` loops when
                         // it lands back on the depth the push started from — the
                         // pre-push stack restored, so the push rule fires again
                         // at a position that never moved. Landing below it is
@@ -1324,7 +1324,7 @@ impl ParseState {
         // println!("{} - {:?} - {:?}", match_pat.regex_str, match_pat.has_captures, cur_level.captures.is_some());
         let match_ptr = match_pat as *const MatchPattern;
 
-        // TEXT-EDITOR FORK: the cache is about *this* line, and a truncated
+        // MURCI FORK: the cache is about *this* line, and a truncated
         // search is about a shorter one — see the haystack below. A `None`
         // cached from a full-line search is "this pattern does not match here",
         // which is exactly what a pattern whose lookahead trips over the escape
@@ -1365,7 +1365,7 @@ impl ParseState {
         // pop/set, etc.). The regex engine handles this via its `FIND_NOT_EMPTY` option.
         let allow_empty = !matches!(match_pat.operation, MatchOperation::None);
         // print!("  executing regex: {:?} at pos {} on line {}", regex.regex_str(), start, line);
-        // TEXT-EDITOR FORK: an `escape` does not only bound where an embedded
+        // MURCI FORK: an `escape` does not only bound where an embedded
         // syntax's match may *land* — it ends the text that syntax can see. So
         // the search is over the line cut at the escape, not over the whole
         // line with the range narrowed: Oniguruma's `range` limits where a
@@ -1399,7 +1399,7 @@ impl ParseState {
                 MatchOperation::Push { .. }
                 | MatchOperation::Branch { .. }
                 | MatchOperation::Embed { .. } => self.stack.len() < 100,
-                // TEXT-EDITOR FORK: change 4's other half. An unresolvable
+                // MURCI FORK: change 4's other half. An unresolvable
                 // `fail` is let through to `perform_op` as an ordinary rule
                 // rather than stopping the line — and a rule that changes
                 // nothing must not match empty, or the parser sits at the same
@@ -1450,14 +1450,14 @@ impl ParseState {
         let (match_start, match_end) = reg_match.regions.pos(0).unwrap();
         let context = reg_match.context;
         let pat = context.match_at(reg_match.pat_index)?;
-        // TEXT-EDITOR FORK: which version's rules the captures of this match
+        // MURCI FORK: which version's rules the captures of this match
         // follow — the same question `push_meta_ops` asks, and asked the same
         // way, off the context on top of the stack. See `build_capture_ops`.
         let version = self.current_syntax_version(syntax_set);
 
         // Handle Fail: attempt backtracking.
         //
-        // TEXT-EDITOR FORK: and only when there is somewhere to rewind to. The
+        // MURCI FORK: and only when there is somewhere to rewind to. The
         // other half of the change at the `Fail` check in `parse_next_token`,
         // which is where the reason is written down — a `fail` naming a branch
         // point nobody opened is a rule like any other, scope and all, not an
@@ -1510,7 +1510,7 @@ impl ParseState {
                     match_start: *start, // position before this match's advance
                     trigger_match_start: match_start,
                     pat_scope: pat.scope.clone(),
-                    // TEXT-EDITOR FORK: the line this branch point is really
+                    // MURCI FORK: the line this branch point is really
                     // on, which is not `line_number` inside a replay. See
                     // `replay_line`.
                     line_number: self.cur_line_number(),
@@ -1519,11 +1519,11 @@ impl ParseState {
                     non_consuming_push_at_snapshot: *non_consuming_push_at,
                     first_line_snapshot: self.first_line,
                     with_prototype: pat.with_prototype.clone(),
-                    // TEXT-EDITOR FORK: see `pending_lines_mark`.
+                    // MURCI FORK: see `pending_lines_mark`.
                     pending_lines_snapshot_len: self.pending_lines_mark(),
                     escape_stack_snapshot: self.escape_stack.clone(),
                     pop_count,
-                    // TEXT-EDITOR FORK: inside a replay, what this line has
+                    // MURCI FORK: inside a replay, what this line has
                     // already been given comes first. See `Replay::prefix`.
                     prefix_ops: match &self.replay_line {
                         Some(replay) => {
@@ -1540,7 +1540,7 @@ impl ParseState {
                         .unwrap_or_default(),
                 };
                 self.branch_points.push(bp);
-                // TEXT-EDITOR FORK: `pop: N + branch:` is a lookahead, like
+                // MURCI FORK: `pop: N + branch:` is a lookahead, like
                 // `pop: N + push:` and not like `set`. This built a synthetic
                 // `Set`, which gave the trigger token the meta scopes of every
                 // frame it was unwinding. Asked of ST with a three-frame probe,
@@ -1606,7 +1606,7 @@ impl ParseState {
     /// Handle a `fail` operation by rewinding to the named branch point.
     /// Returns Ok(true) if backtracking happened (caller should continue from rewound position).
     /// Returns Ok(false) if the fail had no effect.
-    /// TEXT-EDITOR FORK: whether a `fail` naming this branch point has
+    /// MURCI FORK: whether a `fail` naming this branch point has
     /// anywhere to rewind to.
     ///
     /// The same test `handle_fail` makes before it does anything, asked before
@@ -1649,7 +1649,7 @@ impl ParseState {
             None => return Ok(false), // No such branch point, fail is no-op
         };
 
-        // TEXT-EDITOR FORK: see `replay_line`.
+        // MURCI FORK: see `replay_line`.
         let cur_line = self.cur_line_number();
         let bp = &self.branch_points[bp_index];
 
@@ -1664,7 +1664,7 @@ impl ParseState {
         }
 
         // Check validity: the alternative's frame is still on the stack.
-        // TEXT-EDITOR FORK: the fourth place this was asked and the second that
+        // MURCI FORK: the fourth place this was asked and the second that
         // got it wrong — `stack.len() < stack_depth` ignores the `pop_count`
         // that the `rposition` above had just accounted for, so a `pop: N +
         // branch:` with N >= 2 found its branch point and then threw it away
@@ -1727,7 +1727,7 @@ impl ParseState {
                 // emitted before the branch match) verbatim, then resume where
                 // the branch matched.
                 //
-                // TEXT-EDITOR FORK: *where it matched*, with the branch's name
+                // MURCI FORK: *where it matched*, with the branch's name
                 // suppressed there — not one character past it, which is what
                 // this did and what change 19's same-line arm stopped doing for
                 // the reason `skipped_branches` gives: the character stepped
@@ -1748,7 +1748,7 @@ impl ParseState {
                     resume_at,
                     skip: Some((resume_at, name.to_string())),
                 };
-                // TEXT-EDITOR FORK: inside a replay this does not replay. It
+                // MURCI FORK: inside a replay this does not replay. It
                 // leaves the request for the driver and ends the line, so that
                 // two loops cannot walk the same buffered lines and the reading
                 // chosen last is the one that survives. See `replay_pending`.
@@ -1759,7 +1759,7 @@ impl ParseState {
                 self.run_replays(request, syntax_set)?;
 
                 // Restart the current line from the beginning under the
-                // restored state. TEXT-EDITOR FORK: including what ran out on
+                // restored state. MURCI FORK: including what ran out on
                 // it, which was exhausted under a reading this restart has
                 // just replaced. See `skipped_branches`.
                 self.skipped_branches.clear();
@@ -1770,7 +1770,7 @@ impl ParseState {
                 return Ok(true);
             }
 
-            // Same-line exhaustion. TEXT-EDITOR FORK: rewind to where the
+            // Same-line exhaustion. MURCI FORK: rewind to where the
             // branch point matched and record its name, so the parent
             // context's next rule is offered the position that the branch
             // took. Upstream advances one character past the lookahead
@@ -1828,7 +1828,7 @@ impl ParseState {
         // (must happen before the pop which may invalidate indices).
         self.branch_points[bp_index].next_alternative = next_alt_index + 1;
 
-        // TEXT-EDITOR FORK: the ops for that unwinding, counted here because
+        // MURCI FORK: the ops for that unwinding, counted here because
         // this is the last moment the frames it is about are on the stack — the
         // re-emit below happens with the alternative already pushed over them.
         // See `lookahead_unwind_ops`.
@@ -1893,7 +1893,7 @@ impl ParseState {
             // a line already in the list simply wins, which is how the reading
             // chosen last is the one that survives.
             let mut prefix = prefix_ops;
-            // TEXT-EDITOR FORK: the trigger's own unwinding comes first, exactly
+            // MURCI FORK: the trigger's own unwinding comes first, exactly
             // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
             prefix.extend(unwind_ops.iter().cloned());
             if let Some(clear_amount) = context.clear_scopes {
@@ -1923,7 +1923,7 @@ impl ParseState {
                 // nothing is being suppressed. See `ReplayRequest::skip`.
                 skip: None,
             };
-            // TEXT-EDITOR FORK: as in the exhaustion arm — a `fail` inside a
+            // MURCI FORK: as in the exhaustion arm — a `fail` inside a
             // replay hands the request to the driver rather than running a
             // replay of its own. See `replay_pending`.
             if self.replay_line.is_some() {
@@ -1932,7 +1932,7 @@ impl ParseState {
             }
             self.run_replays(request, syntax_set)?;
 
-            // Restart the current line from the beginning. TEXT-EDITOR FORK:
+            // Restart the current line from the beginning. MURCI FORK:
             // and what ran out on it goes with the reading that ran out. See
             // `skipped_branches`.
             self.skipped_branches.clear();
@@ -1956,7 +1956,7 @@ impl ParseState {
         } else {
             // Same-line fail: truncate ops back to the snapshot point and rewind.
             ops.truncate(ops_snapshot_len.min(ops.len()));
-            // TEXT-EDITOR FORK: except at column 0 of an empty line, where the
+            // MURCI FORK: except at column 0 of an empty line, where the
             // rewind goes to the end of it instead.
             //
             // The alternative being swapped in there is typically a
@@ -1984,7 +1984,7 @@ impl ParseState {
             // panics in `easy.rs` because position goes backwards.
             self.branch_points[bp_index].ops_snapshot_len = ops.len();
 
-            // TEXT-EDITOR FORK: the trigger's own unwinding comes first, exactly
+            // MURCI FORK: the trigger's own unwinding comes first, exactly
             // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
             ops.extend(unwind_ops.iter().cloned());
 
@@ -2038,10 +2038,10 @@ impl ParseState {
 
     /// Which line the parser is on, counting from 0.
     ///
-    /// TEXT-EDITOR FORK: `line_number` is a count of `parse_line` calls, which
+    /// MURCI FORK: `line_number` is a count of `parse_line` calls, which
     /// a cross-line replay does not make. Everything that compares a branch
     /// point's line against "now" has to ask this instead. See `replay_line`.
-    /// TEXT-EDITOR FORK: run cross-line replays until no more are asked for.
+    /// MURCI FORK: run cross-line replays until no more are asked for.
     ///
     /// One round re-reads `pending_lines[req.from..]` under whatever reading
     /// the caller has just put on the stack, and stops early if a `fail` on one
@@ -2086,7 +2086,7 @@ impl ParseState {
         let lines: Vec<String> = self.pending_lines[req.from..].to_vec();
         let mut out = Vec::with_capacity(lines.len());
         for (i, line) in lines.iter().enumerate() {
-            // TEXT-EDITOR FORK: this buffered line's own number, for as long as
+            // MURCI FORK: this buffered line's own number, for as long as
             // it is the one being parsed. Saved and put back, because a `fail`
             // on it reads `cur_line_number`. See `replay_line`.
             let outer = self.replay_line.replace(Replay {
@@ -2097,7 +2097,7 @@ impl ParseState {
             });
             let line_ops = if i == 0 {
                 let mut composed = req.prefix.clone();
-                // TEXT-EDITOR FORK: what this line already has, for a branch
+                // MURCI FORK: what this line already has, for a branch
                 // point created by the re-parse. See `Replay::prefix`.
                 if let Some(replay) = self.replay_line.as_mut() {
                     replay.prefix = composed.clone();
@@ -2133,7 +2133,7 @@ impl ParseState {
 
     /// Where a branch point created right now starts its replay from.
     ///
-    /// TEXT-EDITOR FORK: at the top level that is "everything buffered after
+    /// MURCI FORK: at the top level that is "everything buffered after
     /// this point", which is `pending_lines.len()` — the line being parsed is
     /// not in the buffer yet. Inside a replay it is the buffer index of the
     /// line being replayed, which *is* in the buffer already: a branch point
@@ -2160,7 +2160,7 @@ impl ParseState {
         }
     }
 
-    /// TEXT-EDITOR FORK: the ops a `pop: N + push:`/`branch:`/`embed:` emits
+    /// MURCI FORK: the ops a `pop: N + push:`/`branch:`/`embed:` emits
     /// for the frames it unwinds, before its trigger takes its own scope.
     ///
     /// The count is a *lookahead* — "the match will not receive the
@@ -2200,7 +2200,7 @@ impl ParseState {
         Ok(())
     }
 
-    /// TEXT-EDITOR FORK: unwind the frames *under* the top one, a frame at a
+    /// MURCI FORK: unwind the frames *under* the top one, a frame at a
     /// time, for a `pop: N` (or a `pop: N + set:`) that reaches past its own.
     ///
     /// Each frame's `meta_content_scope` comes off, then its `meta_scope`, then
@@ -2278,7 +2278,7 @@ impl ParseState {
                     // v2: if the context immediately below the top has
                     // embed_scope_replaces, cur_context's meta_content_scope
                     // was never pushed, so don't generate a Pop for it.
-                    // TEXT-EDITOR FORK: from the frame, not from the stack
+                    // MURCI FORK: from the frame, not from the stack
                     // below it, and only what was actually pushed. See
                     // `StateLevel::mcs_skipped`.
                     let skipped = self
@@ -2310,7 +2310,7 @@ impl ParseState {
                     // interpolation close, where `f-string-replacement-end`
                     // fires `pop: 2` that also pops
                     // `f-string-replacement-meta`.
-                    // TEXT-EDITOR FORK: and cur's own `clear_scopes` is
+                    // MURCI FORK: and cur's own `clear_scopes` is
                     // restored here, before the frames underneath are unwound —
                     // not after them, which is where upstream puts it.
                     //
@@ -2338,13 +2338,13 @@ impl ParseState {
                     if pop_count > 1 && cur_context.clear_scopes.is_some() {
                         ops.push((index, ScopeStackOp::Restore));
                     }
-                    // TEXT-EDITOR FORK: likewise — see above, and
+                    // MURCI FORK: likewise — see above, and
                     // `unwind_frames_below_top`, which is this loop's one copy.
                     self.unwind_frames_below_top(pop_count, index, syntax_set, ops)?;
                 }
 
                 // cleared scopes are restored after the scopes from match pattern that invoked the pop are applied
-                // TEXT-EDITOR FORK: unless the unwinding above has already put
+                // MURCI FORK: unless the unwinding above has already put
                 // them back, which it does whenever there are frames under this
                 // one whose atoms the clear is holding. See there.
                 if !initial && pop_count <= 1 && cur_context.clear_scopes.is_some() {
@@ -2368,7 +2368,7 @@ impl ParseState {
                     MatchOperation::Set { pop_count, .. } => pop_count.max(1),
                     _ => 1,
                 };
-                // TEXT-EDITOR FORK: `pop: N + push:` is a *lookahead*, so the
+                // MURCI FORK: `pop: N + push:` is a *lookahead*, so the
                 // frames it unwinds are unwound **before** the matched text takes
                 // its scope — all of it in the initial phase, where a `set` leaves
                 // the same work until after.
@@ -2404,7 +2404,7 @@ impl ParseState {
                 if initial {
                     // v2: pop parent's meta_content_scope so matched text does not see it
                     //
-                    // TEXT-EDITOR FORK: unless the context below is an
+                    // MURCI FORK: unless the context below is an
                     // `embed_scope` wrapper, in which case this context is an
                     // embedded syntax's `main` and its `meta_content_scope`
                     // was *replaced* by the host's `embed_scope` — the push
@@ -2429,7 +2429,7 @@ impl ParseState {
                         ops.push((index, ScopeStackOp::Pop(atoms)));
                     }
 
-                    // TEXT-EDITOR FORK: change 25. A `pop: N + set:` whose
+                    // MURCI FORK: change 25. A `pop: N + set:` whose
                     // target clears carries its trigger on the *unwound* stack.
                     //
                     // The frames a `pop: N + set:` unwinds do reach its trigger
@@ -2520,7 +2520,7 @@ impl ParseState {
                         // eat-whitespace-then-pop]` relies on Clear eating
                         // the last-pushed mcs atom, which Restore then
                         // replaces when eat-whitespace-then-pop pops.
-                        // TEXT-EDITOR FORK: not when the context being *left*
+                        // MURCI FORK: not when the context being *left*
                         // carries meta scopes of its own.
                         //
                         // Emitting the target's Clear here is right when the
@@ -2543,12 +2543,12 @@ impl ParseState {
                         // phases share this predicate, and the one that does not
                         // emit here emits there. Upstream's #669.
                         //
-                        // TEXT-EDITOR FORK: and a multi-context `set:` is the
+                        // MURCI FORK: and a multi-context `set:` is the
                         // same question one target along — see
                         // `early_set_clear`, which is what decides both phases
                         // now. A single-context `set:` is the case where its
                         // answer is `Some(0)`.
-                        // TEXT-EDITOR FORK: change 31 — a version 1 `push:`
+                        // MURCI FORK: change 31 — a version 1 `push:`
                         // of several contexts clears their sum, once, first.
                         // See `summed_push_clear`.
                         let summed = if version < 2 && !is_set {
@@ -2575,7 +2575,7 @@ impl ParseState {
                             }
                         }
                     } else {
-                        // TEXT-EDITOR FORK: change 31, the other phase of it.
+                        // MURCI FORK: change 31, the other phase of it.
                         let summed = if version < 2 && !is_set {
                             summed_push_clear(context_refs, syntax_set)?
                         } else {
@@ -2599,7 +2599,7 @@ impl ParseState {
                         }
                     }
                 } else {
-                    // TEXT-EDITOR FORK: change 31 — the summed clear belongs to
+                    // MURCI FORK: change 31 — the summed clear belongs to
                     // the trigger token and to nothing after it.
                     //
                     // ST scopes `abc` in the documentation's example
@@ -2692,7 +2692,7 @@ impl ParseState {
                             // there.
                         }
 
-                        // TEXT-EDITOR FORK: for `pop: N + set:` with N > 1, the
+                        // MURCI FORK: for `pop: N + set:` with N > 1, the
                         // Restore comes *before* the Pop.
                         //
                         // Sublime documents the order: `clear_scopes` "is applied
@@ -2724,7 +2724,7 @@ impl ParseState {
                         // (the Lisp `defun` shape) pins.
                         //
                         // This is upstream's #646, taken alone.
-                        // TEXT-EDITOR FORK: a target's `clear_scopes` emitted
+                        // MURCI FORK: a target's `clear_scopes` emitted
                         // in the initial phase (see `early_set_clear`) has
                         // already eaten atoms, and when it sits past the first
                         // target those atoms are `meta_scope`s that
@@ -2740,11 +2740,11 @@ impl ParseState {
                         } else {
                             None
                         };
-                        // TEXT-EDITOR FORK: change 25 — what the initial phase
+                        // MURCI FORK: change 25 — what the initial phase
                         // has already done. See there.
                         let early_unwind = set_pop_count > 1 && early_clear.is_some();
                         //
-                        // TEXT-EDITOR FORK: and `Some(0)` needs it too once the
+                        // MURCI FORK: and `Some(0)` needs it too once the
                         // set is unwinding more than its own frame. The atom
                         // that Clear ate then belongs to one of the frames
                         // below — the one this set is replacing — and that
@@ -2759,7 +2759,7 @@ impl ParseState {
                             ops.push((index, ScopeStackOp::Restore));
                         }
 
-                        // TEXT-EDITOR FORK: unless the initial phase restored
+                        // MURCI FORK: unless the initial phase restored
                         // it already, on its way to unwinding the frames under
                         // this one before the trigger — change 25.
                         let restore = is_set && cur_context.clear_scopes.is_some() && !early_unwind;
@@ -2773,7 +2773,7 @@ impl ParseState {
                             ops.push((index, ScopeStackOp::Pop(num_to_pop)));
                         }
 
-                        // TEXT-EDITOR FORK: then the frames a `pop: N + set:`
+                        // MURCI FORK: then the frames a `pop: N + set:`
                         // unwinds under the one it replaces — one at a time,
                         // and each one's own `clear_scopes` put back before the
                         // frames beneath it are touched.
@@ -2789,7 +2789,7 @@ impl ParseState {
                         // syntax's own `source.regexp` off the bottom: the
                         // corpus' last scope-stack divergence and Python's last
                         // failing assertion, both at the close of a `(?ix: … )`.
-                        // TEXT-EDITOR FORK: unless the initial phase already
+                        // MURCI FORK: unless the initial phase already
                         // did it, which it does when the target's own
                         // `clear_scopes` is emitted before the trigger — see
                         // `early_unwind` there, and change 25.
@@ -2833,7 +2833,7 @@ impl ParseState {
                                 let id = r.id()?;
                                 let ctx = syntax_set.get_context(&id)?;
 
-                                // TEXT-EDITOR FORK: `Some(0)` is the one the
+                                // MURCI FORK: `Some(0)` is the one the
                                 // initial phase emitted and left standing; any
                                 // other early Clear was undone by the Restore
                                 // above and is emitted here, in its place.
@@ -2888,7 +2888,7 @@ impl ParseState {
                 pop_count,
                 ..
             } => {
-                // TEXT-EDITOR FORK: `pop: N + embed:` is a lookahead too — the
+                // MURCI FORK: `pop: N + embed:` is a lookahead too — the
                 // reference names all three, "for `push`, `embed` and `branch`
                 // actions" — so the synthetic is a `Push` carrying the count and
                 // not a `Set`. ST, on `efZVVV` in `PopPush.sublime-syntax`:
@@ -2921,7 +2921,7 @@ impl ParseState {
                 ..
             } => {
                 // Branch acts like Push for meta ops purposes, with the count
-                // when there is one (TEXT-EDITOR FORK: it used to become a `Set`
+                // when there is one (MURCI FORK: it used to become a `Set`
                 // — see the exec-time site above for what ST says). At exec time
                 // Branch is transformed into a synthetic Push before calling
                 // push_meta_ops, so this arm is a safety fallback.
@@ -2958,14 +2958,14 @@ impl ParseState {
         pat: &MatchPattern,
         syntax_set: &SyntaxSet,
     ) -> Result<bool, ParsingError> {
-        // TEXT-EDITOR FORK: change 34, filled in by the `Embed` arm below.
+        // MURCI FORK: change 34, filled in by the `Embed` arm below.
         let mut embed_holder: Option<(ContextId, usize)> = None;
         let (ctx_refs, old_proto_ids, is_embed) = match pat.operation {
             MatchOperation::Push {
                 ref ctx_refs,
                 pop_count,
             } => {
-                // TEXT-EDITOR FORK: `pop: N + push:`. The stack effect is a
+                // MURCI FORK: `pop: N + push:`. The stack effect is a
                 // `Set`'s — pop N, then push — and only the scopes the trigger
                 // token sees differ (see `push_meta_ops`). The prototypes are
                 // *not* carried forward the way `Set` carries them: a `push` is
@@ -2975,7 +2975,7 @@ impl ParseState {
                         self.stack.pop();
                     }
                     let final_len = self.stack.len() + ctx_refs.len();
-                    // TEXT-EDITOR FORK: see `branch_point_is_live`. This is
+                    // MURCI FORK: see `branch_point_is_live`. This is
                     // where a `pop: N + branch:` threw away the branch point it
                     // had just created — change 7 makes that a synthetic `Push`,
                     // and `stack_depth <= final_len` reads the pre-pop depth as
@@ -2992,7 +2992,7 @@ impl ParseState {
                 ..
             } => {
                 if pop_count > 0 {
-                    // TEXT-EDITOR FORK: change 34. Remember the frame this
+                    // MURCI FORK: change 34. Remember the frame this
                     // `embed:` was declared in before unwinding it: its meta
                     // scopes are on the escape, and nothing on the stack will
                     // be able to say so by then.
@@ -3000,7 +3000,7 @@ impl ParseState {
                     for _ in 0..pop_count {
                         self.stack.pop();
                     }
-                    // TEXT-EDITOR FORK: see `branch_point_is_live`. Against the
+                    // MURCI FORK: see `branch_point_is_live`. Against the
                     // length *before* the contexts go on, as upstream has it —
                     // widening this to the post-push length the way the `push`
                     // and `set` arms count hangs `JavaScript (for PHP
@@ -3032,7 +3032,7 @@ impl ParseState {
                 // captured at the pre-set depth survives a pop-1 + push-1 set
                 // — the depth the bp references is still valid after the push.
                 let final_len = self.stack.len() + ctx_refs.len();
-                // TEXT-EDITOR FORK: see `branch_point_is_live`.
+                // MURCI FORK: see `branch_point_is_live`.
                 self.branch_points
                     .retain(|bp| branch_point_is_live(bp, final_len));
                 self.escape_stack.retain(|e| e.stack_depth < final_len);
@@ -3043,7 +3043,7 @@ impl ParseState {
                     self.stack.pop();
                 }
                 // Invalidate branch points whose alternative this pop took
-                // away. TEXT-EDITOR FORK: see `branch_point_is_live`.
+                // away. MURCI FORK: see `branch_point_is_live`.
                 let stack_len = self.stack.len();
                 self.branch_points
                     .retain(|bp| branch_point_is_live(bp, stack_len));
@@ -3061,7 +3061,7 @@ impl ParseState {
         // Record stack depth before pushing (for Embed escape entry)
         let stack_depth_before = self.stack.len();
 
-        // TEXT-EDITOR FORK: mirrors the `prev_embed_scope_replaces` walk in
+        // MURCI FORK: mirrors the `prev_embed_scope_replaces` walk in
         // `push_meta_ops`, which is what decides whether a frame's
         // `meta_content_scope` is pushed at all. The two loops have to agree,
         // so the flag is set here from the same predicate rather than
@@ -3134,7 +3134,7 @@ impl ParseState {
                     regex: resolved_regex,
                     captures: escape.escape_captures.clone(),
                     stack_depth: stack_depth_before,
-                    // TEXT-EDITOR FORK: change 34.
+                    // MURCI FORK: change 34.
                     holder: embed_holder,
                 });
             }
@@ -3157,7 +3157,7 @@ impl ParseState {
         let entry = &self.escape_stack[escape_idx];
         let target_depth = entry.stack_depth;
         let escape_captures = entry.captures.clone();
-        // TEXT-EDITOR FORK: change 34. See below.
+        // MURCI FORK: change 34. See below.
         let holder = entry.holder;
 
         // Pop all stack levels down to target_depth, emitting proper meta scope pops
@@ -3176,7 +3176,7 @@ impl ParseState {
             // would otherwise Pop a scope that was never pushed, misaligning
             // every scope below until the escape closes.
             {
-                // TEXT-EDITOR FORK: the frame says how much of its
+                // MURCI FORK: the frame says how much of its
                 // `meta_content_scope` was pushed; the stack underneath cannot.
                 // See `StateLevel::mcs_skipped`.
                 let atoms = ctx
@@ -3201,7 +3201,7 @@ impl ParseState {
             self.stack.pop();
         }
 
-        // TEXT-EDITOR FORK: change 34. A `pop: N + embed:`'s escape still wears
+        // MURCI FORK: change 34. A `pop: N + embed:`'s escape still wears
         // the meta scopes of the context the `embed:` was written in.
         //
         // The reference's own example under "Using pop with another action" is
@@ -3237,7 +3237,7 @@ impl ParseState {
             _ => 0,
         };
 
-        // TEXT-EDITOR FORK: change 32. In a version 1 syntax the escape's own
+        // MURCI FORK: change 32. In a version 1 syntax the escape's own
         // text is outside the context that carries the `embed:` — it gets
         // neither that context's `meta_scope` nor its `meta_content_scope` —
         // and this gave it both.
@@ -3302,12 +3302,12 @@ impl ParseState {
             }
         }
 
-        // TEXT-EDITOR FORK: change 34 — and off again after the token.
+        // MURCI FORK: change 34 — and off again after the token.
         if holder_metas > 0 {
             ops.push((match_end, ScopeStackOp::Pop(holder_metas)));
         }
 
-        // TEXT-EDITOR FORK: change 32 — and back on, after the escape's own
+        // MURCI FORK: change 32 — and back on, after the escape's own
         // text, in the order they were pushed the first time.
         if let Some((context_id, mcs_skipped)) = v1_host_metas {
             let ctx = syntax_set.get_context(&context_id)?;
@@ -3323,7 +3323,7 @@ impl ParseState {
         self.escape_stack.truncate(escape_idx);
 
         // Invalidate branch points whose alternative this escape has just
-        // popped away. TEXT-EDITOR FORK: asked the one way — see
+        // popped away. MURCI FORK: asked the one way — see
         // `branch_point_is_live`.
         let stack_len = self.stack.len();
         self.branch_points

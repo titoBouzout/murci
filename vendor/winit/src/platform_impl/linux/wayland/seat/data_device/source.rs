@@ -1,4 +1,4 @@
-//! TEXT-EDITOR PATCH — drag-and-drop *out of* the window, on Wayland.
+//! MURCI PATCH — drag-and-drop *out of* the window, on Wayland.
 //!
 //! The other half of `mod.rs`. Upstream has neither, and this one is the half
 //! that cannot be worked around at all: on X11 a program can draw the thing
