@@ -1,11 +1,13 @@
-//! The settings window: the four files the editor keeps about itself, as one
-//! page.
+//! The settings window: every file the editor keeps that is a list of
+//! *answers*, as one page.
 //!
 //! `settings.json` (what the application does), `editor.json` (what the code
-//! is drawn like), `theme.json` (every gap in the interface) and `colors.json`
-//! (every colour of it). One page, because they are one question asked four
-//! ways, with the list down the left saying where you are in it and scrolling
-//! you to the part you meant.
+//! is drawn like), `theme.json` (every gap in the interface), `colors.json`
+//! (every colour of it), `lsp.json` (what the language server is asked),
+//! `language-tool.json` (how prose is checked), `git.json` (the argv the Git
+//! menu runs) and `find.json` (what a walk goes past). One page, because they
+//! are one question asked eight ways, with the list down the left saying where
+//! you are in it and scrolling you to the part you meant.
 //!
 //! **Nothing here is a list of settings.** Every row comes out of the `DOCS`
 //! table the file is *written* from — the name, and the one line saying what
@@ -17,11 +19,14 @@
 //! type cannot give: which strings are a fixed set of choices, and what a
 //! number's limits are.
 //!
-//! **Four files, and only four.** What an input means, what a menu holds,
-//! what a language server is asked — each of those is a shape rather than a
-//! value, and a page of checkboxes is not what any of them wants. They are not
-//! listed here at all: they are opened by name from the palette, which is
-//! where every command with no chord is reached.
+//! **Every answer, and only answers.** What is left out is what an input
+//! *means* and what a menu *holds* — `keymap.json`, `mousemap.json`, the two
+//! the sidebar has of its own, and `menus/`. Each of those is a shape rather
+//! than a value: a chord is a grammar and a menu is a tree, and a page of
+//! checkboxes is not what either wants. They are opened by name from the
+//! palette, which is where every command with no chord is reached. Everything
+//! else the editor keeps an answer in is here — a setting that is not on this
+//! page is a setting nobody can find.
 //!
 //! A change is applied the instant it is made — that is the whole point of
 //! previewing — so the editor beside the window is what the setting does.
@@ -96,6 +101,34 @@ const FILES: &[File] = &[
         docs: crate::user::colors::Colors::DOCS,
         sections: crate::user::colors::SECTIONS,
     },
+    File {
+        group: Group::Lsp,
+        title: "The Language Servers",
+        name: "lsp.json",
+        docs: crate::user::lsp::DOCS,
+        sections: crate::user::lsp::SECTIONS,
+    },
+    File {
+        group: Group::LanguageTool,
+        title: "The Prose Checker",
+        name: "language-tool.json",
+        docs: crate::user::language_tool::DOCS,
+        sections: crate::user::language_tool::SECTIONS,
+    },
+    File {
+        group: Group::Git,
+        title: "What Git Is Asked",
+        name: "git.json",
+        docs: crate::user::git::DOCS,
+        sections: crate::user::git::SECTIONS,
+    },
+    File {
+        group: Group::Find,
+        title: "Finding Files",
+        name: "find.json",
+        docs: crate::user::find::DOCS,
+        sections: crate::user::find::SECTIONS,
+    },
 ];
 
 /// What a value is edited with, where its own type does not say.
@@ -126,6 +159,12 @@ enum Kind {
     MaybeFloat,
     /// A colour, opened with the editor's own wheel.
     Color,
+    /// A list of strings, one to a line: the names a walk goes past, the
+    /// arguments a git command is run with, the rules the prose checker is to
+    /// keep quiet about. A line each rather than a line of commas, because an
+    /// entry may hold a space — `--pretty=format:%h %s` is one argument — and
+    /// a separator that can appear inside an entry is not a separator.
+    Lines,
     /// Not shown at all: a shape a row cannot hold, set from somewhere the
     /// user is already pointing at the thing it is about.
     Skip,
@@ -158,14 +197,32 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
             ("wayland", "Wayland"),
             ("x11", "X11"),
         ]),
+        // What to say to each language server: a map of maps, in whatever
+        // shape that server's own documentation describes. Not a row, and
+        // inventing a widget for it would be inventing a vocabulary the editor
+        // does not have — it is edited in the file, which the heading names.
+        "servers" => Kind::Skip,
         "font" => Kind::TextOnBlur,
+        // The prose checker's server is trimmed of its trailing slashes the
+        // moment it is applied, so a field committed per keystroke could never
+        // be typed past `http:/`.
+        "server" => Kind::TextOnBlur,
         "popup_width" => Kind::MaybeFloat,
         _ => match value {
             Value::Bool(_) => Kind::Bool,
             Value::Number(n) if n.is_f64() => Kind::Float,
             Value::Number(_) => Kind::Int,
             Value::String(_) => Kind::Text,
-            Value::Array(items) if items.len() == 4 => Kind::Edges,
+            // Four numbers are a margin — and only in the file that has
+            // margins: four strings in `git.json` are four arguments.
+            Value::Array(items)
+                if group == Group::Theme
+                    && items.len() == 4
+                    && items.iter().all(Value::is_number) =>
+            {
+                Kind::Edges
+            }
+            Value::Array(items) if items.iter().all(Value::is_string) => Kind::Lines,
             // A value with no type to read: nothing sensible to draw, and
             // drawing something would be inventing an answer.
             _ => Kind::Skip,
@@ -193,6 +250,17 @@ fn range(name: &str) -> Option<(f64, f64)> {
         "sidebar_width" => (140.0, 800.0),
         "minimap_width" => (30.0, 600.0),
         "picker_width" => (160.0, 900.0),
+        // `lsp.json`, at the limits `Lsp::clamped` enforces. `0` is a real
+        // answer in three of them — never, and wait for ever — which is why
+        // the floor is 0 and the clamp lifts anything between.
+        "hover_delay_ms" | "occurrence_delay_ms" => (0.0, 5_000.0),
+        "complete_after_chars" => (1.0, 8.0),
+        "popup_code_width" => (20.0, 400.0),
+        "answer_timeout_ms" => (0.0, 300_000.0),
+        // And `language-tool.json`, the same way.
+        "delay_ms" => (100.0, 60_000.0),
+        "max_chars" => (500.0, 200_000.0),
+        "timeout_ms" => (500.0, 120_000.0),
         _ => return None,
     })
 }
@@ -205,6 +273,10 @@ fn defaults(group: Group) -> &'static Value {
     static SETTINGS: OnceLock<Value> = OnceLock::new();
     static THEME: OnceLock<Value> = OnceLock::new();
     static COLORS: OnceLock<Value> = OnceLock::new();
+    static LSP: OnceLock<Value> = OnceLock::new();
+    static PROSE: OnceLock<Value> = OnceLock::new();
+    static GIT: OnceLock<Value> = OnceLock::new();
+    static FIND: OnceLock<Value> = OnceLock::new();
     match group {
         Group::Settings => SETTINGS.get_or_init(|| {
             serde_json::to_value(crate::user::settings::Settings::default()).unwrap_or_default()
@@ -214,6 +286,19 @@ fn defaults(group: Group) -> &'static Value {
         }),
         Group::Colors => COLORS.get_or_init(|| {
             serde_json::to_value(crate::user::colors::Colors::default()).unwrap_or_default()
+        }),
+        Group::Lsp => LSP.get_or_init(|| {
+            serde_json::to_value(crate::user::lsp::Lsp::default()).unwrap_or_default()
+        }),
+        Group::LanguageTool => PROSE.get_or_init(|| {
+            serde_json::to_value(crate::user::language_tool::LanguageTool::default())
+                .unwrap_or_default()
+        }),
+        Group::Git => GIT.get_or_init(|| {
+            serde_json::to_value(crate::user::git::Git::default()).unwrap_or_default()
+        }),
+        Group::Find => FIND.get_or_init(|| {
+            serde_json::to_value(crate::user::find::Find::default()).unwrap_or_default()
         }),
     }
 }
@@ -327,22 +412,30 @@ fn shown(
     out
 }
 
-/// What the four files say right now. Three serialisations of three small
-/// structs, once per frame in one window — and it is what lets every row be
-/// built from the tables rather than written out by hand.
-fn live_values(state: &AppState) -> [Value; 3] {
+/// What the files say right now. Seven serialisations of seven small structs,
+/// once per frame in one window — and it is what lets every row be built from
+/// the tables rather than written out by hand.
+fn live_values(state: &AppState) -> [Value; 7] {
     [
         serde_json::to_value(state.settings()).unwrap_or_default(),
         serde_json::to_value(state.metrics()).unwrap_or_default(),
         serde_json::to_value(&state.theme().colors).unwrap_or_default(),
+        serde_json::to_value(&*state.lsp_settings).unwrap_or_default(),
+        serde_json::to_value(&*state.language_tool).unwrap_or_default(),
+        serde_json::to_value(&*state.git_settings).unwrap_or_default(),
+        serde_json::to_value(&*state.find_settings).unwrap_or_default(),
     ]
 }
 
-fn live(values: &[Value; 3], group: Group) -> &Value {
+fn live(values: &[Value; 7], group: Group) -> &Value {
     match group {
         Group::Settings => &values[0],
         Group::Theme => &values[1],
         Group::Colors => &values[2],
+        Group::Lsp => &values[3],
+        Group::LanguageTool => &values[4],
+        Group::Git => &values[5],
+        Group::Find => &values[6],
     }
 }
 
@@ -838,7 +931,7 @@ fn page(
     win: u64,
     marks: &Marks,
     search: &str,
-    values: &[Value; 3],
+    values: &[Value; 7],
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
@@ -1300,8 +1393,59 @@ fn widget(
             changed.then(|| Value::from(number))
         }
         Kind::Color => color(state, ui, value),
+        Kind::Lines => lines(ui, value),
         Kind::Skip => None,
     }
+}
+
+/// A list of strings, one to a line, handed over when the box is left.
+///
+/// On blur rather than per keystroke for the reason the font's field is: the
+/// half-typed state of a list is a list — an entry deleted down to nothing is
+/// an empty entry, and applying that would put an empty argument in front of
+/// git. So it is held in egui's memory while it is being typed in, and what
+/// comes out of it drops the blank lines.
+fn lines(ui: &mut egui::Ui, value: &Value) -> Option<Value> {
+    let id = ui.id().with("lines");
+    let live: Vec<String> = value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut text: String = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| live.join("\n"));
+    let response = ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .id(id)
+            .desired_width(240.0)
+            // As tall as it has to be, up to a handful of rows: a list of
+            // twenty ignored rules is not worth twenty rows of page, and it
+            // scrolls inside the box.
+            .desired_rows(live.len().clamp(1, 6)),
+    );
+    if !response.has_focus() && !response.gained_focus() {
+        // Not being typed in: what the file says is what it shows, so a change
+        // from anywhere else is not sitting behind a stale buffer.
+        ui.ctx().data_mut(|d| d.remove_temp::<String>(id));
+        return None;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
+    if !response.lost_focus() {
+        return None;
+    }
+    let now: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    (now != live).then(|| Value::from(now))
 }
 
 /// A colour: the swatch, and the editor's own wheel under it.
@@ -1357,7 +1501,15 @@ mod tests {
     #[test]
     fn a_search_leaves_what_it_names() {
         let of = |group| defaults(group).clone();
-        let values = [of(Group::Settings), of(Group::Theme), of(Group::Colors)];
+        let values = [
+            of(Group::Settings),
+            of(Group::Theme),
+            of(Group::Colors),
+            of(Group::Lsp),
+            of(Group::LanguageTool),
+            of(Group::Git),
+            of(Group::Find),
+        ];
         let all = |needle: &str| -> Vec<&'static str> {
             FILES
                 .iter()
@@ -1386,23 +1538,71 @@ mod tests {
         assert!(all("xyzzy").is_empty());
     }
 
-    /// Every setting in the four files is either drawn or deliberately left
-    /// out — and the ones left out are named here, so a preference added
-    /// tomorrow cannot go missing from the page by accident.
+    /// Every file of ours that holds *answers* is on the page, and the ones
+    /// that are not are named as what they are instead. The match has no
+    /// wildcard, so a file of ours added tomorrow does not compile until
+    /// somebody has said which of the two it is — a setting that is not on
+    /// this page is a setting nobody can find.
+    #[test]
+    fn every_file_of_answers_is_on_the_page() {
+        use crate::user::UserFile;
+        for kind in [
+            UserFile::Settings,
+            UserFile::Theme,
+            UserFile::Colors,
+            UserFile::SyntaxColors,
+            UserFile::Keymap,
+            UserFile::Menus,
+            UserFile::LanguageTool,
+            UserFile::Lsp,
+            UserFile::Git,
+            UserFile::Find,
+            UserFile::Folders,
+        ] {
+            let names: &[&str] = match kind {
+                UserFile::Settings => &["settings.json", "editor.json"],
+                UserFile::Theme => &["theme.json"],
+                UserFile::Colors => &["colors.json"],
+                UserFile::Lsp => &["lsp.json"],
+                UserFile::LanguageTool => &["language-tool.json"],
+                UserFile::Git => &["git.json"],
+                UserFile::Find => &["find.json"],
+                // Not answers. A chord is a grammar and a menu is a tree,
+                // both of them written in a file and opened by name; a scheme
+                // is a list of scope selectors that answers for itself; and
+                // the folders on offer are where you have been, not a
+                // preference about anything.
+                UserFile::Keymap
+                | UserFile::Menus
+                | UserFile::SyntaxColors
+                | UserFile::Folders => &[],
+            };
+            for name in names {
+                assert!(
+                    FILES.iter().any(|file| file.name == *name),
+                    "`{name}` is one of ours and is not on the settings page"
+                );
+            }
+        }
+    }
+
+    /// Every setting in every one of these files is either drawn or
+    /// deliberately left out — and the ones left out are named here, so a
+    /// preference added tomorrow cannot go missing from the page by accident.
     #[test]
     fn every_setting_is_on_the_page_or_named_as_not() {
         let values = [
             serde_json::to_value(crate::user::settings::Settings::default()).unwrap(),
             serde_json::to_value(crate::user::theme::Metrics::default()).unwrap(),
             serde_json::to_value(crate::user::colors::Colors::default()).unwrap(),
+            serde_json::to_value(crate::user::lsp::Lsp::default()).unwrap(),
+            serde_json::to_value(crate::user::language_tool::LanguageTool::default()).unwrap(),
+            serde_json::to_value(crate::user::git::Git::default()).unwrap(),
+            serde_json::to_value(crate::user::find::Find::default()).unwrap(),
         ];
         let mut skipped = Vec::new();
         for file in FILES {
-            let values = match file.group {
-                Group::Settings => &values[0],
-                Group::Theme => &values[1],
-                Group::Colors => &values[2],
-            };
+            let values = live(&values, file.group);
             for (name, _) in file.docs {
                 let value = values.get(name).unwrap_or_else(|| {
                     panic!("`{name}` is documented in {} but is not a field", file.name)
@@ -1412,7 +1612,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(skipped, vec!["syntax_by_extension"]);
+        assert_eq!(skipped, vec!["syntax_by_extension", "servers"]);
     }
 
     /// A field name reads as a caption, and is still the name in the file.

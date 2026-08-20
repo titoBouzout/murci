@@ -1106,6 +1106,14 @@ impl eframe::App for App {
         if colors && let Err(err) = self.state.theme().colors.save() {
             eprintln!("colors: {err}");
         }
+        // And the four the settings window edits, for the same reason: a
+        // hover delay dragged and the editor closed a moment later is a
+        // number that would otherwise never reach the file.
+        for file in self.state.unwritten_user_files() {
+            if let Some(Err(err)) = self.state.write_user_file_now(file) {
+                eprintln!("{file:?}: {err}");
+            }
+        }
         // Everything above is what makes a restart cost the user nothing: the
         // session, the unsaved buffers in it, the places, the undo stacks and
         // the preferences are all on disk before this is read. `main` starts

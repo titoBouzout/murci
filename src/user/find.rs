@@ -11,8 +11,9 @@
 //! So nothing is left out until the user says what to leave out, and the shelf
 //! says when something was.
 //!
-//! The editor never writes this file — nothing in it is changed by a chord or a
-//! menu — so what is on disk is only ever what the user typed there.
+//! Nothing in it is changed by a chord or a menu; the settings window is the
+//! one place the editor writes it, and then it writes exactly what that window
+//! said.
 
 use serde::{Deserialize, Serialize};
 
@@ -86,25 +87,38 @@ fn matches(pattern: &str, name: &str) -> bool {
     }
 }
 
-/// The file as the user reads it. Only the test below calls it, for the reason
-/// `git::Git::to_jsonc` gives: the editor never writes this file, but the
-/// template still has to be what these defaults produce.
-#[cfg(test)]
 impl Find {
+    /// The file as the user reads it — the same text the template ships.
     pub fn to_jsonc(&self) -> Result<String, String> {
         super::documented(self, DOCS)
     }
+
+    /// Write it back, from a worker. See `lsp::Lsp::save`.
+    pub fn save(&self) -> Result<String, String> {
+        super::write_user(super::find_settings_path(), &self.to_jsonc()?)
+    }
 }
 
-#[cfg(test)]
+/// The one entry, and the line above it. Read by the settings window as well
+/// as by the test below.
 pub const DOCS: &[(&str, &str)] = &[(
     "find_named_patterns_ignore",
     "Names that Find Files Named walks past, folders and files alike — for example [\"node_modules\", \"dist\", \".git\"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. Empty means nothing is skipped, and the shelf says when something was.",
 )];
 
+/// Where the settings window puts a heading in this file. One entry, so one
+/// heading — which the page still needs, since a file's first entry has to
+/// start a section for the list down the left to reach it.
+pub const SECTIONS: &[(&str, &str)] = &[("find_named_patterns_ignore", "What a Walk Goes Past")];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_heading_names_an_entry() {
+        super::super::assert_sections(DOCS, SECTIONS);
+    }
 
     #[test]
     fn every_entry_is_documented() {

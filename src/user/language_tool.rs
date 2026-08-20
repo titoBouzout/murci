@@ -485,9 +485,26 @@ pub const DOCS: &[(&str, &str)] = &[
     ("timeout_ms", "How long to wait for the server before giving up on a check."),
 ];
 
+/// Where the settings window puts a heading in this file. See
+/// `lsp::SECTIONS`.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("enabled", "The Checker"),
+    ("language", "What the Prose Is In"),
+    ("picky", "How Much Is Said"),
+    ("scopes", "Where Prose Lives"),
+    ("disabled_rules", "Rules and Categories"),
+    ("username", "A Premium Server"),
+    ("delay_ms", "When a Check Goes Out"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_heading_names_an_entry() {
+        crate::user::assert_sections(DOCS, SECTIONS);
+    }
 
     #[test]
     fn every_entry_is_documented() {

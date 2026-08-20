@@ -204,14 +204,19 @@ impl Lsp {
         config.clamped()
     }
 
-    /// The file as the user reads it. Only the test below calls it: nothing
-    /// here is changed by a chord or a menu, so the editor never writes this
-    /// file — but the template still has to be what these defaults and these
-    /// lines would produce, or the documentation shipped in it could drift
-    /// away from the code it describes.
-    #[cfg(test)]
+    /// The file as the user reads it — the same text the template ships,
+    /// written from the same table, so the documentation in it survives the
+    /// editor rewriting the file.
     pub fn to_jsonc(&self) -> Result<String, String> {
         super::documented(self, DOCS)
+    }
+
+    /// Write it back. Called from a worker: this touches the filesystem, and
+    /// the settings window has already applied what it says. Hands back what
+    /// it wrote, so the notification it causes is recognised as ours (the
+    /// sixth rule).
+    pub fn save(&self) -> Result<String, String> {
+        super::write_user(super::lsp_path(), &self.to_jsonc()?)
     }
 
     pub fn clamped(mut self) -> Lsp {
@@ -244,9 +249,8 @@ impl Lsp {
 
 /// Every entry, in the order the file lists them, and the one line each gets
 /// above it. Checked against the struct by a test, so a setting nobody
-/// described does not get past `cargo test`. Read only there, for the reason
-/// `to_jsonc` gives.
-#[cfg(test)]
+/// described does not get past `cargo test` — and read by the settings
+/// window, which builds its rows out of this and nothing else.
 pub const DOCS: &[(&str, &str)] = &[
     ("hover_delay_ms", "How long the pointer rests on a word before the language server is asked what it is. 0 turns the hover off; the chord still asks."),
     ("occurrence_delay_ms", "How long the caret sits in a name before the server is asked where else in the file that name is used, and those places are underlined. 0 turns the underlines off."),
@@ -260,9 +264,28 @@ pub const DOCS: &[(&str, &str)] = &[
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 
+/// Where the settings window puts a heading in this file: the entry a section
+/// starts at, and what that section is called. In the order the entries are
+/// in, because a heading is a place in the file rather than a grouping of its
+/// own.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("hover_delay_ms", "Asking as You Point"),
+    ("complete_while_typing", "Completion"),
+    ("format_code", "How an Answer Is Laid Out"),
+    ("answer_timeout_ms", "Waiting"),
+    ("signature_while_typing", "Signatures"),
+    ("format_on_save", "Saving"),
+    ("servers", "The Servers"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_heading_names_an_entry() {
+        super::super::assert_sections(DOCS, SECTIONS);
+    }
 
     #[test]
     fn every_setting_is_documented() {

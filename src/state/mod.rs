@@ -712,6 +712,14 @@ pub struct AppState {
     /// And the same pair for `colors.json`, which the settings window picks
     /// colours in. Its own clock, like the two above: choosing a colour is not
     /// a reason to rewrite the preferences beside it.
+    /// The four files the settings window edits that nothing else in the
+    /// editor writes on a stream: `lsp.json`, `language-tool.json`,
+    /// `git.json`, `find.json`. A set rather than a `known` copy of each,
+    /// because the only thing that moves them is the settings window and it
+    /// says so as it does it — and one clock for the four, since a drag is in
+    /// one of them at a time.
+    user_files_touched: std::collections::BTreeSet<crate::user::UserFile>,
+    user_files_at: Option<std::time::Instant>,
     colors_known: crate::user::colors::Colors,
     colors_touched: Option<std::time::Instant>,
     /// Files that changed on disk while the buffer held unsaved work, and
@@ -948,6 +956,8 @@ impl Default for AppState {
             settings_touched: None,
             metrics_known: crate::user::theme::Metrics::default(),
             metrics_touched: None,
+            user_files_touched: std::collections::BTreeSet::new(),
+            user_files_at: None,
             colors_known: crate::user::colors::Colors::default(),
             colors_touched: None,
             conflicts: HashSet::new(),
@@ -1794,8 +1804,8 @@ impl AppState {
                 self.sync_user_watches(w);
             }
             Action::OpenSettings => self.open_settings(),
-            Action::SetSetting { group, name, value } => self.set_setting(group, name, value),
-            Action::ResetSettings { group } => self.reset_settings(group),
+            Action::SetSetting { group, name, value } => self.set_setting(group, name, value, w),
+            Action::ResetSettings { group } => self.reset_settings(group, w),
             Action::CloseSettings { keep } => self.close_settings(keep, w),
             Action::FoldersChanged(folders) => self.folders = folders,
             Action::RememberFolder(folder) => {
@@ -5069,10 +5079,58 @@ impl AppState {
             self.colors_touched = None;
             self.save_colors(w);
         }
-        [settings_left, metrics_left, colors_left]
+        // And the four the settings window edits that nothing else writes on a
+        // stream. One clock for the set, because a drag is in one of them at a
+        // time; each is written once, and only if it is in the set.
+        let user_left = self
+            .user_files_at
+            .and_then(|at| SETTINGS_SETTLE.checked_sub(at.elapsed()));
+        if self.user_files_at.is_some() && user_left.is_none() {
+            self.user_files_at = None;
+            for file in std::mem::take(&mut self.user_files_touched) {
+                self.save_user_file(file, w);
+            }
+        }
+        [settings_left, metrics_left, colors_left, user_left]
             .into_iter()
             .flatten()
             .min()
+    }
+
+    /// Write one of the four back, off the UI thread, saying afterwards what
+    /// was written so the watcher's report of it is recognised as ours.
+    fn save_user_file(&mut self, file: crate::user::UserFile, w: &Workers) {
+        use crate::user::UserFile;
+        let tx = w.actions.clone();
+        // Owned copies, because a worker never reads state (and never mutates
+        // it): what is sent is what was true when the clock ran out.
+        let lsp = self.lsp_settings.clone();
+        let prose = self.language_tool.clone();
+        let git = self.git_settings.clone();
+        let find = self.find_settings.clone();
+        std::thread::spawn(move || {
+            let (name, path, written) = match file {
+                UserFile::Lsp => ("lsp.json", crate::user::lsp_path(), lsp.save()),
+                UserFile::LanguageTool => (
+                    "language-tool.json",
+                    crate::user::language_tool_path(),
+                    prose.save(),
+                ),
+                UserFile::Git => ("git.json", crate::user::git_settings_path(), git.save()),
+                UserFile::Find => {
+                    ("find.json", crate::user::find_settings_path(), find.save())
+                }
+                // Nothing else is ever put in the set: the files above are the
+                // ones the settings window edits and no chord touches.
+                _ => return,
+            };
+            match written {
+                Ok(text) => wrote_user_file(&tx, path, &text),
+                Err(err) => {
+                    let _ = tx.send(Action::Error(format!("{name}: {err}")));
+                }
+            }
+        });
     }
 
     /// What `sync_settings` has not got round to writing yet: the geometry and
@@ -5084,6 +5142,31 @@ impl AppState {
     /// not here because `App::on_exit` writes those whatever happened.
     pub fn unwritten(&self) -> (bool, bool) {
         (self.metrics_touched.is_some(), self.colors_touched.is_some())
+    }
+
+    /// The same question for the four the settings window edits: which of them
+    /// were moved and have not reached disk yet. Written on the way out by
+    /// `App::on_exit`, in the thread that is closing the editor, because there
+    /// is no next frame for the clock to run out in.
+    pub fn unwritten_user_files(&self) -> Vec<crate::user::UserFile> {
+        self.user_files_touched.iter().copied().collect()
+    }
+
+    /// Write one of them here and now, on the thread that is asking. Only the
+    /// way out has any business doing that — everywhere else it is a worker's
+    /// job (`save_user_file`), because it touches the filesystem.
+    pub fn write_user_file_now(
+        &self,
+        file: crate::user::UserFile,
+    ) -> Option<Result<String, String>> {
+        use crate::user::UserFile;
+        Some(match file {
+            UserFile::Lsp => self.lsp_settings.save(),
+            UserFile::LanguageTool => self.language_tool.save(),
+            UserFile::Git => self.git_settings.save(),
+            UserFile::Find => self.find_settings.save(),
+            _ => return None,
+        })
     }
 
     /// Write the preferences back, off the UI thread, saying afterwards what
@@ -6992,6 +7075,10 @@ impl AppState {
             self.settings.clone(),
             self.theme.metrics.clone(),
             self.theme.colors.clone(),
+            (*self.lsp_settings).clone(),
+            (*self.language_tool).clone(),
+            (*self.git_settings).clone(),
+            (*self.find_settings).clone(),
         );
         if let Some(win) = self.win_by_mut(id) {
             win.settings = Some(page);
@@ -7016,6 +7103,15 @@ impl AppState {
         }
     }
 
+    /// Note that one of the four files the settings window also edits has
+    /// moved, so `sync_settings` writes it once the hand stops. The value is
+    /// already in force — this is only the file catching up (the sixth rule:
+    /// state and file agree, always).
+    fn user_file_touched(&mut self, file: crate::user::UserFile) {
+        self.user_files_touched.insert(file);
+        self.user_files_at = Some(std::time::Instant::now());
+    }
+
     /// One setting, from the settings window: applied to the editor now, which
     /// is the preview, and written back to its file by `sync_settings` like
     /// every other preference the editor changes at runtime.
@@ -7023,7 +7119,13 @@ impl AppState {
     /// Through `serde_json` rather than a field per setting: the page is built
     /// from the same `DOCS` tables the files are written from, so a preference
     /// added tomorrow is a line in a table and nothing here.
-    fn set_setting(&mut self, group: SettingsGroup, name: String, value: serde_json::Value) {
+    fn set_setting(
+        &mut self,
+        group: SettingsGroup,
+        name: String,
+        value: serde_json::Value,
+        w: &Workers,
+    ) {
         match group {
             SettingsGroup::Settings => {
                 // The two that are decided when a window is made are not
@@ -7087,6 +7189,41 @@ impl AppState {
                 }
                 self.theme_rev += 1;
             }
+            // The four files that are not the editor's own behaviour but are
+            // still a list of answers: what the language server is asked, how
+            // prose is checked, what the Git menu runs, what a walk goes past.
+            // Each is merged the same way — the struct out to JSON, the one
+            // name replaced, and back — and then applied through whatever
+            // already applies it when the file is read, so the settings window
+            // is not a second way to put one of them in force.
+            SettingsGroup::Lsp => {
+                let Some(next) = merged(&*self.lsp_settings, &name, value) else {
+                    return;
+                };
+                self.set_lsp_settings(next, w);
+                self.user_file_touched(crate::user::UserFile::Lsp);
+            }
+            SettingsGroup::LanguageTool => {
+                let Some(next) = merged(&*self.language_tool, &name, value) else {
+                    return;
+                };
+                self.set_language_tool(next, w);
+                self.user_file_touched(crate::user::UserFile::LanguageTool);
+            }
+            SettingsGroup::Git => {
+                let Some(next) = merged(&*self.git_settings, &name, value) else {
+                    return;
+                };
+                self.git_settings = std::sync::Arc::new(next);
+                self.user_file_touched(crate::user::UserFile::Git);
+            }
+            SettingsGroup::Find => {
+                let Some(next) = merged(&*self.find_settings, &name, value) else {
+                    return;
+                };
+                self.find_settings = std::sync::Arc::new(next);
+                self.user_file_touched(crate::user::UserFile::Find);
+            }
         }
         self.touch_setting(group, name);
     }
@@ -7096,14 +7233,14 @@ impl AppState {
     /// doing, so Cancel takes the whole thing back in one press.
     ///
     /// Bounded by the tables, which are the editor's own and a fixed size.
-    fn reset_settings(&mut self, group: Option<SettingsGroup>) {
+    fn reset_settings(&mut self, group: Option<SettingsGroup>, w: &Workers) {
         let wanted = |g: SettingsGroup| group.is_none_or(|only| only == g);
         if wanted(SettingsGroup::Settings) {
             let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
             let now = serde_json::to_value(&self.settings).unwrap_or_default();
             for (name, value) in defaults.as_object().into_iter().flatten() {
                 if now.get(name) != Some(value) {
-                    self.set_setting(SettingsGroup::Settings, name.clone(), value.clone());
+                    self.set_setting(SettingsGroup::Settings, name.clone(), value.clone(), w);
                 }
             }
         }
@@ -7113,7 +7250,7 @@ impl AppState {
             let now = serde_json::to_value(&self.theme.metrics).unwrap_or_default();
             for (name, value) in defaults.as_object().into_iter().flatten() {
                 if now.get(name) != Some(value) {
-                    self.set_setting(SettingsGroup::Theme, name.clone(), value.clone());
+                    self.set_setting(SettingsGroup::Theme, name.clone(), value.clone(), w);
                 }
             }
         }
@@ -7123,7 +7260,43 @@ impl AppState {
             let now = serde_json::to_value(&self.theme.colors).unwrap_or_default();
             for (name, value) in defaults.as_object().into_iter().flatten() {
                 if now.get(name) != Some(value) {
-                    self.set_setting(SettingsGroup::Colors, name.clone(), value.clone());
+                    self.set_setting(SettingsGroup::Colors, name.clone(), value.clone(), w);
+                }
+            }
+        }
+        // And the four beside them, each compared against its own defaults the
+        // same way: an entry that already says what the editor ships with is
+        // not set, so it is not marked as this window's doing either and
+        // Cancel has nothing to put back for it.
+        for (group, defaults, now) in [
+            (
+                SettingsGroup::Lsp,
+                serde_json::to_value(crate::user::lsp::Lsp::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.lsp_settings).unwrap_or_default(),
+            ),
+            (
+                SettingsGroup::LanguageTool,
+                serde_json::to_value(crate::user::language_tool::LanguageTool::default())
+                    .unwrap_or_default(),
+                serde_json::to_value(&*self.language_tool).unwrap_or_default(),
+            ),
+            (
+                SettingsGroup::Git,
+                serde_json::to_value(crate::user::git::Git::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.git_settings).unwrap_or_default(),
+            ),
+            (
+                SettingsGroup::Find,
+                serde_json::to_value(crate::user::find::Find::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.find_settings).unwrap_or_default(),
+            ),
+        ] {
+            if !wanted(group) {
+                continue;
+            }
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                if now.get(name) != Some(value) {
+                    self.set_setting(group, name.clone(), value.clone(), w);
                 }
             }
         }
@@ -7178,14 +7351,22 @@ impl AppState {
                 let settings = serde_json::to_value(&page.was_settings).unwrap_or_default();
                 let metrics = serde_json::to_value(&page.was_metrics).unwrap_or_default();
                 let colors = serde_json::to_value(&page.was_colors).unwrap_or_default();
+                let lsp = serde_json::to_value(&page.was_lsp).unwrap_or_default();
+                let prose = serde_json::to_value(&page.was_language_tool).unwrap_or_default();
+                let git = serde_json::to_value(&page.was_git).unwrap_or_default();
+                let find = serde_json::to_value(&page.was_find).unwrap_or_default();
                 for (group, name) in &page.touched {
                     let was = match group {
                         SettingsGroup::Settings => settings.get(name),
                         SettingsGroup::Theme => metrics.get(name),
                         SettingsGroup::Colors => colors.get(name),
+                        SettingsGroup::Lsp => lsp.get(name),
+                        SettingsGroup::LanguageTool => prose.get(name),
+                        SettingsGroup::Git => git.get(name),
+                        SettingsGroup::Find => find.get(name),
                     };
                     if let Some(was) = was.cloned() {
-                        self.set_setting(*group, name.clone(), was);
+                        self.set_setting(*group, name.clone(), was, w);
                     }
                 }
             }
@@ -14993,6 +15174,25 @@ pub enum CommentShape {
 /// anyway; a caption asks with one, because a menu opening over a selection of
 /// a hundred thousand lines may not pay for a walk of them, and "Toggle
 /// Comment" is a true thing to say when nobody has looked.
+/// One entry of one of our JSON files replaced, through `serde_json`: the
+/// struct out to a map, the named entry set, and the map back to the struct.
+///
+/// The settings window is built from the `DOCS` tables the files are written
+/// from, so a setting added tomorrow is a line in a table and nothing here.
+/// `None` where the struct will not take the value — a colour where a number
+/// goes — because the widget that produced it is the bug and the answer is to
+/// change nothing.
+fn merged<T>(current: &T, name: &str, value: serde_json::Value) -> Option<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let serde_json::Value::Object(mut map) = serde_json::to_value(current).ok()? else {
+        return None;
+    };
+    map.insert(name.to_string(), value);
+    serde_json::from_value(serde_json::Value::Object(map)).ok()
+}
+
 fn comment_shape(
     doc: &Document,
     first: usize,

@@ -212,19 +212,23 @@ impl Git {
         ]
     }
 
-    /// The file as the user reads it. Only the test below calls it, for the
-    /// reason `lsp::Lsp::to_jsonc` gives: the editor never writes this file,
-    /// but the template still has to be what these defaults produce.
-    #[cfg(test)]
+    /// The file as the user reads it — the same text the template ships,
+    /// written from the same table, so a list edited in the settings window
+    /// comes back with the line above it saying what it runs.
     pub fn to_jsonc(&self) -> Result<String, String> {
         super::documented(self, DOCS)
+    }
+
+    /// Write it back, from a worker. See `lsp::Lsp::save`.
+    pub fn save(&self) -> Result<String, String> {
+        super::write_user(super::git_settings_path(), &self.to_jsonc()?)
     }
 }
 
 /// Every entry, in the order the file lists them, and the one line each gets
 /// above it. Checked against the struct by a test, so an entry nobody
-/// described does not get past `cargo test`.
-#[cfg(test)]
+/// described does not get past `cargo test` — and read by the settings
+/// window, which builds its rows out of this and nothing else.
 pub const DOCS: &[(&str, &str)] = &[
     ("status", "Status. The paths that were picked are appended to every list here, as `-- <paths>`; nothing is appended when the whole repository was picked."),
     ("diff", "Diff: the working tree against HEAD. `-w` ignores re-indentation, and `-U15` is how many lines of context each hunk carries."),
@@ -248,9 +252,26 @@ pub const DOCS: &[(&str, &str)] = &[
     ("remove", "Remove: out of the repository, still on disk — which is what --cached means."),
 ];
 
+/// Where the settings window puts a heading in this file. See
+/// `lsp::SECTIONS`.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("status", "Looking"),
+    ("add", "Committing"),
+    ("revert", "Putting Back"),
+    ("branch_delete", "Branches"),
+    ("init", "Repositories"),
+    ("push", "Remotes"),
+    ("remove", "Files"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_heading_names_an_entry() {
+        super::super::assert_sections(DOCS, SECTIONS);
+    }
 
     #[test]
     fn every_entry_is_documented() {

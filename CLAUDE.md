@@ -334,6 +334,38 @@ and two ways of saying the same thing are one more thing that can disagree.
   default. That is for a *hand-edited* file, which is the only file with a right
   to be out of step, and it is not a licence to keep a field for an old build.
 
+## The fourteenth hard rule: every answer is on the settings page
+
+**A setting nobody can find is a setting that does not exist.** Everything the
+editor keeps an *answer* in is a row in the settings window — `settings.json`,
+`editor.json`, `theme.json`, `colors.json`, `lsp.json`, `language-tool.json`,
+`git.json`, `find.json` — and a preference added tomorrow appears there with no
+code written for it. Adding one is a field on the struct and a line in that
+file's `DOCS`; the page reads the table and the value's own type and builds the
+row.
+
+- **Nothing on that page is a list of settings.** The name, the caption and the
+  line saying what it does come out of `DOCS`, which is the table the file is
+  *written* from — so the page cannot drift from the file. The only tables in
+  `src/ui/settings.rs` are the answers a type cannot give: which strings are a
+  fixed set, what a number's limits are, and which shapes have no row.
+- **A limit on the page is the limit the editor enforces.** A drag that offers
+  a number `clamped()` takes away is a drag that snaps back under the hand, so
+  a new clamp is a new line in `range`.
+- **Leaving something out is argued at the site, in the test.** `Kind::Skip`
+  is for a shape a row cannot hold, and
+  `every_setting_is_on_the_page_or_named_as_not` names every one of them —
+  so a setting cannot go missing from the page by being forgotten, only by
+  somebody writing its name down.
+- **What is left out entirely is what an input *means* and what a menu
+  *holds*** — the keymaps, the mousemaps and `menus/`. Those are a grammar and
+  a tree, not answers, and `every_file_of_answers_is_on_the_page` makes a new
+  file of ours fail to compile until somebody says which of the two it is.
+- **The page edits, so the editor writes that file** — through `set_setting`,
+  applied at once because a preview that is not in force is a lie, marked in
+  `self_writes`, and written back once the hand stops (the sixth rule, which
+  says why a read must never undo it).
+
 ## The thirteenth hard rule: the tree is committed as it stands
 
 **One commit, whatever is in the tree.** Never move code around to shape a
@@ -775,7 +807,10 @@ the gate that does, which is what workflow rule 4 already asks for.
   never root. Runtime override: `TEXTEDITOR_LSP_<LANG>` (empty disables).
 - **A preference:** a field on `Settings`, a line in `settings::APP_DOCS` or
   `settings::EDITOR_DOCS` — whichever file it belongs in, the application or
-  the code — then `TEXTEDITOR_REGEN=1 cargo test` to rewrite the template. A
+  the code — then `TEXTEDITOR_REGEN=1 cargo test` to rewrite the template. It
+  is on the settings page from that moment, which is the fourteenth rule; the
+  same is true of a line in `lsp::DOCS`, `language_tool::DOCS`, `git::DOCS` or
+  `find::DOCS`. A
   gap in the interface is the same, on `Metrics` and `theme::DOCS`, and a
   colour on `Colors` and its table. **Never a literal padding, size or colour
   in the middle of a widget**: every gap the interface leaves is in

@@ -220,6 +220,22 @@ fn indented(text: &str) -> String {
     text.replace('\n', "\n  ")
 }
 
+/// Write one of our files, making the folder it lives in if it is not there
+/// yet, and hand back what was written.
+///
+/// The text is returned rather than dropped because every write of ours is
+/// marked in `self_writes` by what it holds: the watcher's report of it is
+/// then recognised as ours and dropped, instead of being read back over the
+/// answer that caused it (the sixth rule).
+pub fn write_user(path: Option<PathBuf>, text: &str) -> Result<String, String> {
+    let path = path.ok_or("no config directory")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(text.to_string())
+}
+
 /// A template in `assets/` has to *be* what the code would write, or the file
 /// the user is handed documents a version of the editor that no longer exists.
 /// The test asserts it; `TEXTEDITOR_REGEN=1 cargo test` writes it instead, so
@@ -524,7 +540,7 @@ pub fn undo_path() -> Option<PathBuf> {
 /// `settings.json` — the file the editor only writes on the way out — coming
 /// back over preferences the user changed with a chord this session, so
 /// ignoring a word would quietly undo their zoom.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum UserFile {
     /// `settings.json` or `editor.json`: how the editor behaves. One kind for
     /// the two of them, because they are one struct: re-reading either means
