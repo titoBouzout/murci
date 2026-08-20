@@ -8,6 +8,7 @@ pub mod icon;
 pub mod menu;
 pub mod palette;
 pub mod popup;
+pub mod progress;
 pub mod report;
 pub mod settings;
 pub mod shelf;

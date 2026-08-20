@@ -219,7 +219,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // is — nor how wide: when the two ends have already met there is no
         // room for it at all, and it is left out rather than drawn on top of
         // the file's identity.
-        if !state.win().status.is_empty() {
+        //
+        // What is *taking* time goes in the same room, to the left of it: the
+        // two are one subject read together — what the editor is doing now,
+        // and what it last did — and both are things you glance at rather than
+        // aim for. The button is there only while something is on the list,
+        // which is nearly never (`ui::progress`).
+        let busy = !state.tasks().is_empty();
+        if busy || !state.win().status.is_empty() {
             let left = egui::Rect::from_min_max(
                 room.min,
                 egui::pos2(
@@ -235,6 +242,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
                         divider(ui, pad);
+                        actions.extend(super::progress::button(state, ui));
+                        if full.is_empty() {
+                            return;
+                        }
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
                                 left: pad as i8,

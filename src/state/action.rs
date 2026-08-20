@@ -222,6 +222,15 @@ pub enum Action {
     /// boxed for the same reason as the other two.
     UndoHistoryLoaded(Box<crate::user::undo::Store>),
     Status(String),
+    /// A job that outlives a frame saying how it is getting on: it has begun,
+    /// it has got this far, it is over. Sent by whichever worker is doing the
+    /// work, through a `progress::Reporter` which throttles them — the status
+    /// line's button and the list behind it are the whole of what reads them.
+    Task { id: u64, step: crate::state::progress::Step },
+    /// Drop the finished tasks whose linger has run out. Sent by the button
+    /// that draws them, because it is the only thing watching the clock they
+    /// are measured against.
+    SweepTasks,
     Quit,
 
     /// Ask the backend for a clipboard event. The editor already handles

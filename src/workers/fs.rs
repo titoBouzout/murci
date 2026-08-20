@@ -15,6 +15,7 @@ use ropey::Rope;
 use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 
 use crate::state::action::Action;
+use crate::state::progress::Reporter;
 use crate::state::filetree::{DirListing, FsEntry, SearchHit};
 use crate::state::shelf::Match;
 use crate::workers::delete;
@@ -895,8 +896,19 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         }
                     }
                 }
-                FsRequest::Rename { from, to } => match move_path(&from, &to) {
+                FsRequest::Rename { from, to } => {
+                    // A rename is instant and says nothing. The move it falls
+                    // back to when the two ends are on different disks — a cut
+                    // pasted from a stick — is a copy of every byte, and that
+                    // is what the reporter is here for: it is quiet until the
+                    // work outlives `Reporter::DELAY`, so the ordinary rename
+                    // never reaches the list.
+                    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let mut task = Reporter::after(&actions, format!("Moving {name}"), 0);
+                    let moved = move_path(&from, &to, &mut task);
+                    match moved {
                     Ok(()) => {
+                        task.finish(None);
                         // Before the listings: a tab still pointing at the old name
                         // is a tab whose next save writes the file back into
                         // existence where it used to be.
@@ -912,21 +924,47 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         )));
                     }
                     Err(e) => {
-                        let _ = actions.send(Action::Error(format!("rename {}: {e}", from.display())));
+                        let message = format!("rename {}: {e}", from.display());
+                        task.finish(Some(message.clone()));
+                        let _ = actions.send(Action::Error(message));
                     }
-                },
-                FsRequest::Copy { from, to } => match copy_path(&from, &to) {
-                    Ok(()) => {
-                        notify_parent(&actions, &to);
-                        let _ = actions.send(Action::Status(format!(
-                            "copied to {}",
-                            to.file_name().unwrap_or_default().to_string_lossy()
-                        )));
                     }
-                    Err(e) => {
-                        let _ = actions.send(Action::Error(format!("copy {}: {e}", from.display())));
+                }
+                FsRequest::Copy { from, to } => {
+                    // The one thing this worker does that is bounded by the
+                    // *user's* disk rather than by what is on screen: a folder
+                    // of ten thousand files is ten thousand reads and writes,
+                    // and until it is over the only sign the editor is working
+                    // is that nothing has appeared in the tree yet. So it says
+                    // so — through a reporter that stays quiet unless the copy
+                    // outlives `Reporter::DELAY`, which nearly every copy of a
+                    // single file does not.
+                    //
+                    // Bytes rather than files, because that is what the time is
+                    // proportional to, and the total is a walk of `metadata`
+                    // over the same tree the copy is about to walk anyway. It
+                    // is not a recursive walk of anything on screen: it is the
+                    // thing the user asked to be copied, and copying it means
+                    // visiting all of it.
+                    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let mut task = Reporter::after(&actions, format!("Copying {name}"), 0);
+                    task.resize(weigh(&from));
+                    match copy_path(&from, &to, &mut task) {
+                        Ok(()) => {
+                            task.finish(None);
+                            notify_parent(&actions, &to);
+                            let _ = actions.send(Action::Status(format!(
+                                "copied to {}",
+                                to.file_name().unwrap_or_default().to_string_lossy()
+                            )));
+                        }
+                        Err(e) => {
+                            let message = format!("copy {}: {e}", from.display());
+                            task.finish(Some(message.clone()));
+                            let _ = actions.send(Action::Error(message));
+                        }
                     }
-                },
+                }
                 FsRequest::Remove { paths, permanent } => {
                     // Deleting is the one thing the editor does that its own undo
                     // cannot take back, so it goes to the desktop's trash, where
@@ -941,7 +979,24 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let mut removed: Vec<PathBuf> = Vec::new();
                     let mut refused: Vec<PathBuf> = Vec::new();
                     let mut reason = String::new();
+                    // Counted in paths, not in bytes: what a trash takes is a
+                    // rename, and what a permanent delete of a folder takes is
+                    // its entries — neither is proportional to how big the
+                    // files are. Quiet unless the whole thing outlives
+                    // `Reporter::DELAY`, which emptying a handful of files
+                    // does not.
+                    let mut task = Reporter::after(
+                        &actions,
+                        match permanent {
+                            true => "Deleting",
+                            false => "Moving to the trash",
+                        },
+                        paths.len() as u64,
+                    );
                     for path in paths {
+                        task.advance(1, || {
+                            path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                        });
                         // Asked here as well as inside the three operations, which
                         // all refuse it too: without this a path the filter stops
                         // would look to the loop below like a path the *trash*
@@ -1289,14 +1344,18 @@ const BINARY_SNIFF: usize = 8192;
 /// file manager does — and a destination directory that already exists, which
 /// is a merge. Both are a copy followed by removing the source, and the source
 /// only goes once the copy is there.
-fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+fn move_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(rename_failed) => {
             if !from.exists() {
                 return Err(rename_failed);
             }
-            copy_path(from, to)?;
+            // Only now is there anything to weigh: the rename that did not
+            // work cost one syscall, and a stat walk before it would have been
+            // paid by every rename in the editor to say nothing.
+            task.resize(weigh(from));
+            copy_path(from, to, task)?;
             // This arm deletes the source, so it answers to the filter like
             // every other deletion — and it is reached after the copy, which
             // is what makes refusing safe here: nothing is lost, the move
@@ -1306,20 +1365,75 @@ fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-fn copy_path(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
     if !from.is_dir() {
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::copy(from, to)?;
-        return Ok(());
+        return copy_file(from, to, task);
     }
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
-        copy_path(&entry.path(), &to.join(entry.file_name()))?;
+        copy_path(&entry.path(), &to.join(entry.file_name()), task)?;
     }
     Ok(())
+}
+
+/// One file, reporting the bytes as they land.
+///
+/// Under [`CHUNK`] it is `std::fs::copy` and one number at the end: the whole
+/// file is gone in less time than a frame takes, so a bar that moved inside it
+/// would be a bar nobody saw. Past it the same copy is made in chunks — one
+/// `io::copy` of a bounded slice each, which keeps the kernel's own
+/// file-to-file path (`copy_file_range`, `sendfile`) rather than pulling the
+/// bytes through this thread — so that a single enormous file is a bar that
+/// moves rather than a window that has stopped.
+fn copy_file(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
+    /// Eight megabytes: a couple of frames' worth of disk on anything modern,
+    /// so a chunk is neither a stutter nor a bar that crawls.
+    const CHUNK: u64 = 8 * 1024 * 1024;
+    let size = std::fs::metadata(from).map(|meta| meta.len()).unwrap_or(0);
+    let name = || from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if size <= CHUNK {
+        std::fs::copy(from, to)?;
+        task.advance(size, name);
+        return Ok(());
+    }
+    let mut reader = std::fs::File::open(from)?;
+    let mut writer = std::fs::File::create(to)?;
+    loop {
+        let moved = std::io::copy(&mut (&mut reader).take(CHUNK), &mut writer)?;
+        if moved == 0 {
+            break;
+        }
+        task.advance(moved, name);
+    }
+    // `std::fs::copy` carries the permissions over and the chunked path has to
+    // as well, or a script copied because it was big would arrive unrunnable.
+    let permissions = reader.metadata()?.permissions();
+    writer.set_permissions(permissions)?;
+    Ok(())
+}
+
+/// How many bytes are under this path — the denominator of a copy's bar.
+///
+/// `metadata` per entry and nothing opened, so it costs a stat walk of exactly
+/// what is about to be copied. Anything that cannot be measured counts as
+/// nothing rather than failing the copy: a total that is a little short is a
+/// bar that finishes early, and a copy that refused to start because one entry
+/// could not be stat'd would be worse than either.
+fn weigh(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries.flatten().map(|entry| weigh(&entry.path())).sum()
 }
 
 const MAX_HITS: usize = 2000;

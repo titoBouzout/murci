@@ -107,6 +107,12 @@
   // Air inside one thing on the status line — what a clickable one highlights around its caption, and what a plain fact wears too so the gaps stay even.
   "statusbar_item_padding": 4.0,
 
+  // How thick the bar showing how far along a job is gets drawn: the sliver across the bottom of the status line's progress button, and the bar on each row of the list it opens. 0 leaves the captions and no bars.
+  "progress_bar_height": 2.0,
+
+  // How wide one row of that list is, and so how wide its bar is. A row names the job and the file it is on, both of which can be long.
+  "progress_row_width": 280.0,
+
   // Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code.
   "editor_padding": [3.0,0.0,0.0,12.0],
 

@@ -11,6 +11,7 @@ pub mod jumps;
 pub mod palette;
 pub mod paths;
 pub mod popup;
+pub mod progress;
 pub mod settings_page;
 pub mod shelf;
 pub mod window;
@@ -394,6 +395,11 @@ pub struct AppState {
     /// with it, and it goes when that view does. Empty in the common case,
     /// which is what makes drawing it one lookup a frame.
     pub shelves: HashMap<TabId, shelf::Shelf>,
+    /// What is taking time and how far along it is — a folder being copied, a
+    /// selection going to the trash. One list for the program: a paste is a
+    /// paste whichever window asked for it, and the status line's button in
+    /// every window reflects the same work.
+    tasks: progress::Tasks,
     /// Which long-running jobs are in flight. One entry per *subject*, which is
     /// the coalescing rule: a second fetch of the syntax definitions into the
     /// same folder, or a second install of the same server, is the same work
@@ -878,6 +884,7 @@ impl Default for AppState {
             docs: SlotMap::with_key(),
             views: HashMap::new(),
             shelves: HashMap::new(),
+            tasks: progress::Tasks::default(),
             running_jobs: std::collections::HashSet::new(),
             next_tab_id: 1,
             windows: vec![Window::new(WindowId(1))],
@@ -2146,6 +2153,10 @@ impl AppState {
                 crate::workers::os::clipboard(&w.actions, op, paths)
             }
             Action::Status(msg) => self.set_status(msg),
+            Action::Task { id, step } => self.tasks.apply(id, step),
+            Action::SweepTasks => {
+                self.tasks.sweep(std::time::Instant::now());
+            }
             Action::Quit => self.should_quit = true,
             Action::Error(msg) => self.set_status(format!("error: {msg}")),
 
@@ -6371,6 +6382,13 @@ impl AppState {
             }
         }
         first.map(|(_, title)| (title.to_string(), count))
+    }
+
+    /// What is taking time, for the status line's button and the list behind
+    /// it. Read-only: a task is opened, advanced and closed by the worker
+    /// doing the work, through `Action::Task` like every other reply.
+    pub fn tasks(&self) -> &progress::Tasks {
+        &self.tasks
     }
 
     /// The buffer already showing this exact run, if one is open. Bounded by

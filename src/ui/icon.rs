@@ -160,6 +160,11 @@ pub const CHECK_BOX_BLANK: &str = "\u{e835}"; // check_box_outline_blank
 /// one glyph in the window with its own weight and its own idea of centre.
 pub const CHEVRON_DOWN: &str = "\u{e313}"; // keyboard_arrow_down
 pub const CHEVRON_RIGHT: &str = "\u{e315}"; // keyboard_arrow_right
+/// The mark on the status line's progress button: the arc of a circle that is
+/// not closed, which is what every spinner ever drawn is. It is turned by the
+/// button while something is running and left still when nothing is — the same
+/// glyph either way, so there is no second icon to recognise.
+pub const PROGRESS: &str = "\u{e9d0}"; // progress_activity
 /// The branch the file's repository is on: one line splitting into two, which
 /// is what a branch is.
 pub const BRANCH: &str = "\u{e0b6}"; // call_split
@@ -560,6 +565,7 @@ mod tests {
             (super::INFO, "INFO"),
             (super::CHECK_BOX, "CHECK_BOX"),
             (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
+            (super::PROGRESS, "PROGRESS"),
             (super::BRANCH, "BRANCH"),
             (super::RADIO_ON, "RADIO_ON"),
             (super::RADIO_OFF, "RADIO_OFF"),
@@ -596,6 +602,10 @@ mod tests {
         for (icon, name) in [
             (super::MAXIMIZE, "MAXIMIZE"),
             (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
+            // The spinner is an arc, and an arc with ink in the middle of it
+            // is a disc — which would turn on the status line without anything
+            // to see it turn by.
+            (super::PROGRESS, "PROGRESS"),
         ] {
             let ch = icon.chars().next().expect("an icon is one character");
             let glyph = font.glyph_id(ch).with_scale(SIZE);

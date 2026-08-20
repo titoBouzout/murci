@@ -238,6 +238,14 @@ pub struct Metrics {
     /// between the *texts*, so a fact wears the same padding a button does and
     /// the spacing between them is whatever is left of the gap.
     pub statusbar_item_padding: f32,
+    /// How thick the bar under a task is drawn — the sliver across the bottom
+    /// of the status line's progress button, and the bar on each row of the
+    /// list it opens. One number, because they are the same bar at two sizes.
+    pub progress_bar_height: f32,
+    /// How wide one row of that list is, which is how wide its bar is. A row
+    /// says what the job is and what it is on right now, and both are paths:
+    /// this is what stops one of them making the menu as wide as the screen.
+    pub progress_row_width: f32,
 
     // ---- the editor ------------------------------------------------------
     pub editor_padding: Edges,
@@ -433,6 +441,11 @@ impl Default for Metrics {
             statusbar_padding: Edges::symmetric(2.0, 8.0),
             statusbar_gap: 12.0,
             statusbar_item_padding: 4.0,
+            // Two points: the same hairline weight the rest of the chrome is
+            // ruled with, which is all a bar under a caption needs to be read
+            // as a bar.
+            progress_bar_height: 2.0,
+            progress_row_width: 280.0,
 
             editor_padding: Edges::new(3.0, 0.0, 0.0, 12.0),
             gutter_padding: Edges::symmetric(0.0, 4.0),
@@ -639,6 +652,11 @@ impl Metrics {
         // boxes they wear would overlap and the gap the line is tuned to would
         // stop being the gap you see.
         self.statusbar_item_padding = self.statusbar_item_padding.clamp(0.0, self.statusbar_gap / 2.0);
+        // Zero leaves the caption and no bar, which is a legible answer; past
+        // a few points the sliver under the button is taller than the words on
+        // the line beside it.
+        self.progress_bar_height = self.progress_bar_height.clamp(0.0, 12.0);
+        self.progress_row_width = self.progress_row_width.clamp(120.0, 1200.0);
 
         self.editor_padding = edges(self.editor_padding);
         self.gutter_padding = edges(self.gutter_padding);
@@ -735,6 +753,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("statusbar_padding", "Air between the status line's edge and its text."),
     ("statusbar_gap", "Gap between two things in the status line, measured between their texts."),
     ("statusbar_item_padding", "Air inside one thing on the status line — what a clickable one highlights around its caption, and what a plain fact wears too so the gaps stay even."),
+    ("progress_bar_height", "How thick the bar showing how far along a job is gets drawn: the sliver across the bottom of the status line's progress button, and the bar on each row of the list it opens. 0 leaves the captions and no bars."),
+    ("progress_row_width", "How wide one row of that list is, and so how wide its bar is. A row names the job and the file it is on, both of which can be long."),
     ("editor_padding", "Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code."),
     ("gutter_padding", "Air between two columns of the gutter — the diagnostic marks, the line numbers, the fold arrows — and at each end of it. `left` is that gap; `right` is the last one, between the gutter and the rule down its edge."),
     ("fold_scale", "How big a fold arrow is drawn, as a fraction of the editor's font_size — so it stays the size of the line numbers beside it at any font. Its column is exactly that wide, with the gutter's own air on each side. Whether folding happens at all is `folding` in settings.json."),
