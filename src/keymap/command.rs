@@ -616,6 +616,27 @@ impl Command {
             ("Reveal in File Manager".into(), Command::Reveal),
             ("Open With…".into(), Command::OpenWith),
             ("Compare".into(), Command::Compare),
+            // What the file tree's menu does, by name. A command that acts on
+            // paths falls back to the file that is open when nothing was
+            // pointed at (`paths()` above), so each of these means "this file"
+            // from the palette and "the rows I picked" from the sidebar — the
+            // same command, which is why there is no second entry point for
+            // deleting a file. The captions carry "File" where the editor has
+            // an entry of its own under that word: Cut/Copy/Paste are the
+            // text's in the palette, and Duplicate/Rename/Delete would read as
+            // being about lines or symbols.
+            ("Open / Run".into(), Command::OsOpen),
+            ("New File Here…".into(), Command::NewFileHere),
+            ("New Folder Here…".into(), Command::NewFolderHere),
+            ("Duplicate File…".into(), Command::Duplicate),
+            ("Rename File…".into(), Command::Rename),
+            ("Delete File…".into(), Command::Delete),
+            ("Cut Files".into(), Command::ClipboardFiles(ClipOp::Cut)),
+            ("Copy Files".into(), Command::ClipboardFiles(ClipOp::Copy)),
+            ("Paste Files".into(), Command::ClipboardFiles(ClipOp::Paste)),
+            ("Copy Name".into(), Command::CopyName),
+            ("Copy Path".into(), Command::CopyPath),
+            ("Copy Relative Path".into(), Command::CopyRelativePath),
             ("Open File Under Cursor".into(), Command::OpenUnderCursor),
             ("Locate in Sidebar".into(), Command::Locate),
             // The two halves, by name: the motions inside the tree are not
