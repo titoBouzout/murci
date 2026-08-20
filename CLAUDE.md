@@ -830,19 +830,28 @@ the gate that does, which is what workflow rule 4 already asks for.
 
 ## Commands
 
-```sh
-make            # release build
-make run        # build, then open this folder in the editor
-make check      # clippy over every target, and the syntax tests if you have
-                # touched anything they are about
-make syntax-tests   # the syntax tests, which `cargo test` no longer runs
-make bench      # what a line of colouring costs, in microseconds
-make conformance # upstream's own test corpus: what this colours the way
-                # Sublime says, and the prefilter checked against the engine
-make clipboard  # the clipboard tests: they take the clipboard, so they are
-                # `#[ignore]`d and never run by `cargo test` or `make check`
-make install    # -> $INSTALL_DIR (one portable folder) plus a .desktop entry
-```
+**`make help` is the list, and it is the only one.** It is generated from the
+`Makefile` — a target is documented by the `##` comment on its own line — so a
+catalogue kept here as well would be a second place to be wrong. Read it there;
+what is written down here is only what a list of names cannot say.
+
+- **Nothing here hangs, and that is enforced rather than hoped for.** Every
+  long target runs under `tools/budget.sh`, which stops it at a budget and says
+  which budget it was — a build, a test run, the corpus. A run that fires one
+  is a hang until proven otherwise: find out what is wrong before raising it
+  (see "the corpus has a budget" above, which is the same rule with numbers).
+- **`make run` is the exception and it refuses to be run blindly.** It opens a
+  window and does not return, so it declines unless stdout is a terminal.
+  Never reach for `FORCE=1` to get around that from a script or an agent
+  session: the way to verify a change is `make check`, and the ninth rule says
+  why looking at the screen is the user's job and not yours.
+- **`make check` is the gate** (workflow rule 4), and `make install` is what
+  makes a change visible to the user (workflow rule 1).
+- **Never reach into `target/release/deps/`.** The editor binary sits there
+  beside the test harnesses under names that differ only by a hash, and picking
+  the newest by hand gets you the editor — which ignores its arguments, never
+  exits, and is indistinguishable from a hang. `make corpus` exists so that
+  path is never guessed.
 
 Config lives at `<install>/user/shortcuts/keymap.json` (layered over the compiled
 defaults; `$MURCI_KEYMAP` overrides the path).

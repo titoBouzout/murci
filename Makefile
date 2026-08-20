@@ -1,13 +1,18 @@
 # Build and install murci.
 #
-#   make                 release build
-#   make run             build and run against this folder
-#   make syntaxes        re-fetch Sublime's syntax definitions, then rebuild
-#   make bench           what a line of colouring costs, in microseconds
-#   make clipboard       the clipboard tests (they take the clipboard: see below)
-#   make install         install into INSTALL_DIR (no sudo)
-#   make install INSTALL_DIR=/media/stick/murci
-#   make uninstall
+#   make help      every command, what it costs, and which of them block.
+#
+# `make help` is the catalogue and it is generated from this file, so there is
+# one list and it cannot go stale: a target is documented by the `##` comment
+# on its own line, and `#>` starts a section. Nothing else — not the README,
+# not CLAUDE.md — repeats that list; both point here.
+#
+# **Everything here is non-interactive and bounded.** No target prompts, and
+# every one that could run long goes through `tools/budget.sh`, so a hang stops
+# with a message instead of holding the terminal — which matters most for
+# whoever is *not* watching it: a script, a CI job, an agent. The one target
+# that deliberately does not return is `run`, and it refuses to start unless
+# its output is a terminal (`make run FORCE=1` overrides).
 #
 # The editor is portable: an install is *one folder* holding the binary, and
 # the editor keeps everything else it owns — `user/`, `servers/`, `run/` —
@@ -31,14 +36,53 @@ CARGO       ?= cargo
 BIN         := murci
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check bench clipboard syntax-tests syntax-if-touched corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
+# What each of these may take before something is wrong with it. Generous —
+# a cold release build of 470 crates is minutes, and the corpus has its own
+# budget below with its own reasons. They exist so that nothing runs forever,
+# not to make anything fast; raising one is what you do *after* finding out why
+# it fired, never instead.
+BUDGET           := tools/budget.sh
+BUILD_BUDGET     ?= 1800
+CHECK_BUDGET     ?= 1200
+TEST_BUDGET      ?= 600
+SYNTAX_BUDGET    ?= 600
+BENCH_BUDGET     ?= 900
+CLIPBOARD_BUDGET ?= 300
+
+.PHONY: help all build run check test bench clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
+
+# The catalogue. Read out of this file, so a target that is not documented here
+# is a target that does not appear — which is the pressure that keeps it right.
+help:
+	@echo "murci — make targets. Everything is bounded; [blocks] does not return."
+	@echo ""
+	@awk -F'##' '\
+	  /^#> / { sub(/^#> /, ""); printf "\n%s\n", $$0; next } \
+	  /^[a-z][a-z-]*:.*##/ { split($$1, t, ":"); printf "  make %-16s %s\n", t[1], $$2 }' $(MAKEFILE_LIST)
+	@echo ""
+	@echo "Budgets (seconds), override on the command line:"
+	@echo "  BUILD_BUDGET=$(BUILD_BUDGET)  CHECK_BUDGET=$(CHECK_BUDGET)  TEST_BUDGET=$(TEST_BUDGET)  SYNTAX_BUDGET=$(SYNTAX_BUDGET)"
+	@echo "  BENCH_BUDGET=$(BENCH_BUDGET)  CLIPBOARD_BUDGET=$(CLIPBOARD_BUDGET)  CORPUS_BUDGET=$(CORPUS_BUDGET)"
+	@echo ""
+	@echo "INSTALL_DIR=$(INSTALL_DIR)  (name your own in local.mk)"
+
+#> Building
 
 all: build
 
-build:
-	$(CARGO) build --release
+build: ## release build -> target/release/murci (~4 min cold, seconds warm)
+	$(BUDGET) $(BUILD_BUDGET) "build" $(CARGO) build --release
 
-run: build
+# The one target that does not return: it opens a window and runs until the
+# window closes. That is fine when a person asked for it and is looking at the
+# screen, and it is a hung shell when anything else runs it — so it declines
+# unless stdout is a terminal. `FORCE=1` says you meant it anyway.
+run: build ## [blocks] build, then open this folder in the editor
+	@if [ ! -t 1 ] && [ -z "$(FORCE)" ]; then \
+	  echo "make run opens a window and does not return, and this is not a terminal."; \
+	  echo "Use 'make check' to verify a change, or 'make run FORCE=1' to insist."; \
+	  exit 2; \
+	fi
 	$(TARGET) .
 
 # Clippy alone, because clippy *is* a build: it type-checks and lints every
@@ -50,9 +94,17 @@ run: build
 #
 # Its diagnostics go to stderr, so they are no longer thrown away: a warning is
 # the thing this target exists to show (workflow rule 4).
-check:
-	$(CARGO) clippy --all-targets
+#> Checking
+
+check: ## clippy over every target, and the syntax tests if you touched them
+	$(BUDGET) $(CHECK_BUDGET) "check" $(CARGO) clippy --all-targets
 	@$(MAKE) --no-print-directory syntax-if-touched
+
+# The ordinary run: everything that does not load the compiled syntax set.
+# Here so that the catalogue is the whole list — `cargo test` by hand is the
+# same thing without the budget.
+test: ## the ordinary test run (~12 s), no syntax set, no clipboard
+	$(BUDGET) $(TEST_BUDGET) "test" $(CARGO) test
 
 # Cut, copy and paste against the *real* clipboard: what a file manager puts
 # there, what the sidebar puts there, and what each means to a paste. Marked
@@ -62,8 +114,8 @@ check:
 # Run them when you have changed anything about the clipboard, and after
 # re-patching `vendor/egui-winit` (workflow rule 5), which is the thing whose
 # loss they would otherwise hide.
-clipboard:
-	$(CARGO) test -- --ignored --test-threads=1 through_the_real_clipboard
+clipboard: ## the clipboard tests — they take the clipboard while they run
+	$(BUDGET) $(CLIPBOARD_BUDGET) "clipboard" $(CARGO) test -- --ignored --test-threads=1 through_the_real_clipboard
 
 # Ask upstream what it has now.
 #
@@ -79,15 +131,17 @@ clipboard:
 # The definitions are also the user's to refresh without a rebuild, from
 # Code -> Update Sublime Syntaxes... — that writes them into `user/syntaxes/`,
 # where they are read at startup instead of compiled in.
-syntaxes:
+#> Syntax
+
+syntaxes: ## re-fetch Sublime's definitions, then rebuild
 	rm -f .syntaxes/stamp .syntaxes/extra-stamp
-	$(CARGO) build --release
+	$(BUDGET) $(BUILD_BUDGET) "syntaxes" $(CARGO) build --release
 
 # What a line of colouring costs. Release, because a debug build measures the
 # absence of optimisation; `#[ignore]`d and named, because a number that moves
 # with the machine has no business failing `cargo test`.
-bench:
-	$(CARGO) test --release -- --ignored --nocapture what_a_line_costs
+bench: ## what a line of colouring costs, in microseconds
+	$(BUDGET) $(BENCH_BUDGET) "bench" $(CARGO) test --release -- --ignored --nocapture what_a_line_costs
 
 # Upstream's own test corpus: 8 MB of sample code in a couple of hundred
 # languages, with the scopes each line should come out with written in its
@@ -129,8 +183,8 @@ bench:
 # The five skipped by name are the ones with a target of their own: two read
 # upstream's 8 MB corpus (`make conformance`), two are benchmarks
 # (`make bench`), and the last takes the user's clipboard (`make clipboard`).
-syntax-tests:
-	$(CARGO) test -- --ignored \
+syntax-tests: ## the tests that load the compiled syntax set (~22 s)
+	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
 	  --skip what_a_line_costs --skip how_long_does \
 	  --skip through_the_real_clipboard
@@ -164,11 +218,11 @@ syntax-if-touched:
 # reason to time rather than to believe a note.
 CORPUS_BUDGET ?= 300
 
-conformance:
-	timeout $(CORPUS_BUDGET) $(CARGO) test --release -- --ignored --nocapture upstreams_own_tests_say_what_this_colours \
-	  || { echo "*** corpus exceeded $(CORPUS_BUDGET)s — see 'the corpus has a budget' in CLAUDE.md"; exit 1; }
-	timeout $(CORPUS_BUDGET) $(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine \
-	  || { echo "*** prefilter check exceeded $(CORPUS_BUDGET)s — see 'the corpus has a budget' in CLAUDE.md"; exit 1; }
+conformance: ## upstream's corpus: what this colours the way Sublime says (~2 min)
+	$(BUDGET) $(CORPUS_BUDGET) "conformance (scopes)" \
+	  $(CARGO) test --release -- --ignored --nocapture upstreams_own_tests_say_what_this_colours
+	$(BUDGET) $(CORPUS_BUDGET) "conformance (prefilter)" \
+	  $(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine
 
 # One language of the corpus, with a budget of its own: `make corpus LANG=Java`.
 #
@@ -179,13 +233,15 @@ conformance:
 # hanging. That mistake cost three separate measurements.
 LANG ?=
 CORPUS_TEST = syntax::sublime::fork_tests::upstreams_own_tests_say_what_this_colours_correctly
-corpus:
+corpus: ## one language of the corpus: make corpus LANG=Java
 	@test -n "$(LANG)" || { echo "usage: make corpus LANG=Markdown"; exit 2; }
-	MURCI_CORPUS="$(LANG)" timeout $(CORPUS_BUDGET) \
+	@MURCI_CORPUS="$(LANG)" $(BUDGET) $(CORPUS_BUDGET) "corpus $(LANG)" \
 	  $(CARGO) test --release -- --ignored --nocapture --exact $(CORPUS_TEST) \
-	  || echo "*** $(LANG) exceeded $(CORPUS_BUDGET)s, or failed the >150-files assertion a single language cannot meet"
+	  || echo "*** $(LANG) failed, or failed the >150-files assertion a single language cannot meet"
 
-clean:
+#> Housekeeping
+
+clean: ## cargo clean
 	$(CARGO) clean
 
 # The icon font, from the set it comes from. Compiled into the binary, so
@@ -207,7 +263,7 @@ clean:
 ICON_FONT ?= assets/fonts/MaterialSymbolsOutlined-Filled.ttf
 ICON_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0
 
-icons:
+icons: ## re-fetch the icon font from Google Fonts
 	@url=$$(curl -fsSL -H 'User-Agent: Mozilla/4.0' '$(ICON_FONT_CSS)' | grep -o 'https://[^)]*\.ttf'); \
 	  test -n "$$url" || { echo "icon font: no .ttf in the stylesheet"; exit 1; }; \
 	  curl -fsSL -o $(ICON_FONT).new "$$url"
@@ -219,16 +275,17 @@ icons:
 	  echo "icon font: updated — rebuild and commit $(ICON_FONT)"; \
 	fi
 
+install: ## build and install into INSTALL_DIR, plus a desktop entry
 install: install-bin install-desktop
 	@echo "installed $(BIN) to $(INSTALL_DIR)"
 
-install-bin: build
+install-bin: build ## the binary and its icon only
 	install -d $(INSTALL_DIR)
 	install -m 755 $(TARGET) $(INSTALL_DIR)/$(BIN)
 	install -m 644 assets/desktop/murci.svg $(INSTALL_DIR)/$(BIN).svg
 
 # Desktop integration is Linux/BSD only; skip it silently elsewhere.
-install-desktop:
+install-desktop: ## the .desktop entry only
 	@if [ "$$(uname -s)" = "Linux" ]; then \
 	  install -d $(APPDIR); \
 	  sed -e 's|@BIN@|$(INSTALL_DIR)/$(BIN)|' \
@@ -240,7 +297,7 @@ install-desktop:
 # Only the entry outside the install folder. The folder itself is the install,
 # and removing it is `rm -r` on one directory — which is also how you take the
 # settings and the language servers with you, so it is not ours to guess at.
-uninstall:
+uninstall: ## remove the desktop entry (the install is one folder: rm -r it)
 	rm -f $(APPDIR)/$(BIN).desktop
 	@update-desktop-database $(APPDIR) 2>/dev/null || true
 	@echo "removed the desktop entry; the install itself is $(INSTALL_DIR)"
@@ -265,7 +322,7 @@ uninstall:
 # and `Packages/User/` in particular is the user's own and is not written to.
 ORACLE_DIR ?= $(HOME)/.config/sublime-text/Packages/murci-oracle
 
-oracle:
+oracle: ## copy the probe into Sublime Text and run it there
 	@if [ ! -d "$(dir $(ORACLE_DIR))" ]; then \
 	  echo "no Sublime Text packages folder at $(dir $(ORACLE_DIR))"; exit 1; \
 	fi

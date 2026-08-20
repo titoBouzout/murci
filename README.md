@@ -10,10 +10,20 @@ Short for *murciélago* — a bat, which is what the icon is.
 ## Building
 
 ```sh
+make help       # every command, what it costs, and which of them block
 make            # release build -> target/release/murci
-make run        # build, then open this folder in the editor
 make install    # one portable folder -> INSTALL_DIR, plus a .desktop entry
 ```
+
+**`make help` is the list.** It is generated from the `Makefile`, so it is the
+only place the commands are written down and it cannot fall out of step with
+them — this file does not repeat it, and neither does `CLAUDE.md`.
+
+Everything there is non-interactive and runs under a time budget, so a hang
+stops with a message naming the budget rather than holding the terminal. The
+one exception is `make run`, which opens a window and does not return; it
+declines to start unless its output is a terminal, so a script or an agent
+cannot strand itself on it (`make run FORCE=1` insists).
 
 `make install` puts everything in **one folder**: the binary, and the `user/`,
 `servers/` and `run/` folders the editor keeps beside it. Moving that folder
@@ -49,21 +59,11 @@ overrides it on a machine with the headroom.
 
 ## Checking your work
 
-```sh
-make check         # clippy over every target, plus the syntax tests if you
-                   # have touched anything they are about
-make syntax-tests  # the tests that load the compiled syntax set
-make conformance   # upstream's own corpus: what this colours the way Sublime
-                   # says, ~180,000 lines in about half a minute
-make corpus LANG=Java   # one language, every failure printed
-make bench         # what a line of colouring costs, in microseconds
-make clipboard     # the clipboard tests — they take the clipboard, so they
-                   # are never part of an ordinary run
-```
-
-`make check` is the gate: a plain `cargo test` no longer proves the syntax
-pipeline, because every test that loads the set is `#[ignore]`d to keep an
-ordinary run fast.
+`make check` is the gate: clippy over every target, plus the syntax tests when
+you have touched anything they are about. A plain `cargo test` does not prove
+the syntax pipeline, because every test that loads the compiled syntax set is
+`#[ignore]`d to keep an ordinary run fast — `make help` lists the targets that
+do run them, along with the corpus, the benchmark and the clipboard tests.
 
 ## Configuring it
 
