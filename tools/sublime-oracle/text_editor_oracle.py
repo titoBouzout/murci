@@ -64,11 +64,28 @@ import sublime_plugin
 
 OUT = "/tmp/text-editor-oracle"
 
-# The corpus this project measures against. Probes name a real file from it
-# rather than carrying a copy that will drift out of step.
-CORPUS = "/mnt/Data/www/text-editor/.syntaxes/Tests"
-
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def corpus():
+    """Where this checkout's copy of upstream's test corpus is.
+
+    The deployed copy of this probe lives under ST's `Packages/`, nowhere near
+    the checkout it reports on, and a plugin loaded by an already-running ST
+    inherits nothing from the shell that ran `make oracle`. So the path cannot
+    be derived here and cannot come from the environment: `make oracle` writes
+    it into `corpus.txt` beside this file, and this reads it back.
+
+    Missing or unreadable means the probe was copied in by hand. Say so with
+    `None` — `same_as_corpus` then reports "no corpus", which is a finding, and
+    never a comparison against a path that happens to exist on this machine.
+    """
+    try:
+        with open(os.path.join(HERE, "corpus.txt")) as f:
+            path = f.read().strip()
+    except OSError:
+        return None
+    return path or None
 
 # How many test files to run before handing the frame back to ST.
 CHUNK = 3
@@ -122,7 +139,10 @@ def same_as_corpus(resource):
     """
     # Packages/Clojure/tests/syntax_test_shebang.clj -> Clojure/tests/...
     tail = resource.split("/", 1)[1] if "/" in resource else resource
-    mine = os.path.join(CORPUS, tail)
+    root = corpus()
+    if root is None:
+        return {"corpus": None, "identical": None}
+    mine = os.path.join(root, tail)
     if not os.path.exists(mine):
         return {"corpus": None, "identical": None}
     with open(mine, "rb") as f:
@@ -300,7 +320,7 @@ def clojure_shebang():
 
 
 def probes():
-    """The assertion format itself, asked of ST with files built for it.
+    r"""The assertion format itself, asked of ST with files built for it.
 
     Upstream's #678 says a syntax-test header's *tail* is the closing testtoken
     even when it is alphabetic, and that ST "clips each assertion line's selector

@@ -289,6 +289,11 @@ oracle:
 	@# ST reloads a plugin when it sees the file change, and `install` replacing
 	@# it is not a change it notices — a touch afterwards is, and without this
 	@# the reports are the previous run's.
+	@# The deployed copy sits under ST's `Packages/`, nowhere near this
+	@# checkout, and ST is already running so it inherits nothing from this
+	@# shell. This is the only moment either path is known at once, so where
+	@# the corpus is gets written down here rather than guessed there.
+	printf '%s\n' "$(CURDIR)/.syntaxes/Tests" > $(ORACLE_DIR)/corpus.txt
 	touch $(ORACLE_DIR)/*.py
 	@echo "installed the probe to $(ORACLE_DIR)"
 	@echo "reports appear in /tmp/text-editor-oracle/ once ST reloads it"

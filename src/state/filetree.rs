@@ -1738,41 +1738,41 @@ mod tests {
                 .expect("no row for that root")
         };
 
-        let mut tree = rooted(&PathBuf::from("/mnt/Data/www/text-editor"));
-        assert_eq!(name_of(&tree, "/mnt/Data/www/text-editor"), "text-editor");
+        let mut tree = rooted(&PathBuf::from("/disk/www/text-editor"));
+        assert_eq!(name_of(&tree, "/disk/www/text-editor"), "text-editor");
 
         // The second one arrives, and both rows grow by exactly one folder.
-        tree.add_root(PathBuf::from("/mnt/Data/Software/Linux/text-editor"), false);
-        assert_eq!(name_of(&tree, "/mnt/Data/www/text-editor"), "www/text-editor");
+        tree.add_root(PathBuf::from("/disk/Software/Linux/text-editor"), false);
+        assert_eq!(name_of(&tree, "/disk/www/text-editor"), "www/text-editor");
         assert_eq!(
-            name_of(&tree, "/mnt/Data/Software/Linux/text-editor"),
+            name_of(&tree, "/disk/Software/Linux/text-editor"),
             "Linux/text-editor"
         );
 
         // A root that is nobody else's name is left alone by both of them.
-        tree.add_root(PathBuf::from("/home/tito/notes"), false);
-        assert_eq!(name_of(&tree, "/home/tito/notes"), "notes");
+        tree.add_root(PathBuf::from("/home/somebody/notes"), false);
+        assert_eq!(name_of(&tree, "/home/somebody/notes"), "notes");
 
         // A third with the same *parent* name too keeps going until it is its
         // own — and takes only the one that shares it along.
         tree.add_root(PathBuf::from("/backup/www/text-editor"), false);
         assert_eq!(
-            name_of(&tree, "/mnt/Data/www/text-editor"),
-            "Data/www/text-editor"
+            name_of(&tree, "/disk/www/text-editor"),
+            "disk/www/text-editor"
         );
         assert_eq!(
             name_of(&tree, "/backup/www/text-editor"),
             "backup/www/text-editor"
         );
         assert_eq!(
-            name_of(&tree, "/mnt/Data/Software/Linux/text-editor"),
+            name_of(&tree, "/disk/Software/Linux/text-editor"),
             "Linux/text-editor"
         );
 
         // And when the clash goes, the name goes back to being short.
         tree.remove_root(Path::new("/backup/www/text-editor"));
-        tree.remove_root(Path::new("/mnt/Data/Software/Linux/text-editor"));
-        assert_eq!(name_of(&tree, "/mnt/Data/www/text-editor"), "text-editor");
+        tree.remove_root(Path::new("/disk/Software/Linux/text-editor"));
+        assert_eq!(name_of(&tree, "/disk/www/text-editor"), "text-editor");
     }
 
     /// A folder the user has just asked for lands at the top, where the tree

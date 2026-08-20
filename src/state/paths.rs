@@ -341,8 +341,8 @@ mod tests {
         // A space is written `%20`, and a URI with nothing after the name is
         // just the file.
         assert_eq!(
-            file_uri("file:///home/tito/my%20notes.md").map(|s| s.text).as_deref(),
-            Some("/home/tito/my notes.md")
+            file_uri("file:///home/somebody/my%20notes.md").map(|s| s.text).as_deref(),
+            Some("/home/somebody/my notes.md")
         );
         // Everything else stays the desktop's.
         assert_eq!(file_uri("https://example.com/x#L2"), None);
@@ -484,6 +484,78 @@ mod tests {
         assert_eq!(
             at("import x from \"./util.js\";", 20).map(|s| s.text).as_deref(),
             Some("./util.js")
+        );
+    }
+
+    /// Nothing committed here names the machine it was written on.
+    ///
+    /// A path out of somebody's home folder or checkout is invisible to every
+    /// test that runs *on that machine* — it is a string in a test literal, a
+    /// command in a document that works for its author, a tool that finds its
+    /// corpus. It fails only for the next person, silently, and the person who
+    /// wrote it is the one who cannot see it. So the check is derived rather
+    /// than listed: whatever `$HOME` and this checkout are called *now* must
+    /// not appear in anything tracked.
+    ///
+    /// Bounded by `git ls-files`, and the two folders of other people's code —
+    /// `.syntaxes/` and the vendored crates — are skipped; what is ours in
+    /// there (`FORK.md`, `PATCH.md`) is not.
+    #[test]
+    fn nothing_committed_names_one_machine() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+        // What this machine is called: the home folder, this checkout, and
+        // the folders it sits in — the disk a checkout lives on is as personal
+        // as the home folder above it. Not a bare top-level folder, which is
+        // everybody's and is what an example path in a test is made of. Three
+        // components, so this comment cannot name one either: the check reads
+        // the file it is written in.
+        let mut names: Vec<String> = Vec::new();
+        if let Ok(home) = std::env::var("HOME")
+            && home.matches('/').count() >= 2
+        {
+            names.push(home);
+        }
+        let mut dir = Some(root);
+        while let Some(d) = dir {
+            if d.components().count() >= 3 {
+                names.push(d.to_string_lossy().into_owned());
+            }
+            dir = d.parent();
+        }
+        assert!(!names.is_empty(), "no machine-specific path to check for");
+
+        let out = std::process::Command::new("git")
+            .args(["ls-files", "-z"])
+            .current_dir(root)
+            .output()
+            .expect("git ls-files");
+        assert!(out.status.success(), "git ls-files failed");
+
+        let mut found = Vec::new();
+        for file in out.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+            let file = String::from_utf8_lossy(file).into_owned();
+            // Other people's code, which may say whatever it likes; ours in
+            // among it is still ours.
+            let ours = file.ends_with("FORK.md") || file.ends_with("PATCH.md");
+            if !ours && (file.starts_with(".syntaxes/") || file.starts_with("vendor/")) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(root.join(&file)) else {
+                continue; // binary, or gone: neither can name a path
+            };
+            for name in &names {
+                if let Some(at) = text.find(name.as_str()) {
+                    let line = text[..at].matches('\n').count() + 1;
+                    found.push(format!("{file}:{line} names {name}"));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "a path only this machine has, in {} tracked file(s):\n  {}",
+            found.len(),
+            found.join("\n  ")
         );
     }
 }

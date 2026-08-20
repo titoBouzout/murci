@@ -216,12 +216,12 @@ mod tests {
             "/home",
             "/nonexistent-top-level",
             // Somebody's whole account, ours or not.
-            "/home/tito",
+            "/home/somebody",
             "/home/somebody-else",
             "/Users/somebody",
             "/var/home/somebody",
             // And somebody's whole disk, mounted right now or not.
-            "/mnt/Data",
+            "/mnt/disk",
             "/media/backup",
             "/run/media/somebody",
         ] {
@@ -233,7 +233,7 @@ mod tests {
         // Anything below that depth is an ordinary file operation.
         for path in [
             "/home/somebody/notes.txt",
-            "/mnt/Data/www/project",
+            "/mnt/disk/www/project",
             "/usr/share/doc",
             "notes.txt",
         ] {

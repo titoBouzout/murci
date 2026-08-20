@@ -420,8 +420,8 @@ what is active, so the same name works from a chord and from a right-click.
 1. **Rebuild and install after each change.** Run `make install` so the user
    never has to build manually — a plain `make` only refreshes
    `target/release/text-editor`, and the user runs the *installed* binary,
-   which is `$INSTALL_DIR/text-editor` (`local.mk` names it; on this machine
-   `/mnt/Data/Software/Linux/text-editor`), so skipping the install means the
+   which is `$INSTALL_DIR/text-editor` (`local.mk` names it, and `local.mk` is
+   not committed — read it to find out where), so skipping the install means the
    change is invisible to them. `cargo build` (debug) is fine as a fast check
    mid-work, but finish with `make install`.
    Note: `cargo` may not be on `PATH` in a non-login shell; it lives in

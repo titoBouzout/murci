@@ -1748,18 +1748,22 @@ half is change 20.
 have one, and none is in their tracker.
 
 **All of it is ported and committed**, on `text-editor-patches` in the upstream
-clone at `/mnt/Data/www/vendor/syntect` (branched from `4aa7803`, the version
+clone at `$UPSTREAM` (branched from `4aa7803`, the version
 this fork is vendored from). `src/` there is the same code as `src/` here — **the same code, no longer the
 same bytes**: the branch has had the `TEXT-EDITOR FORK:` markers and the paths
 into `tools/sublime-oracle/` stripped out of its comments, because upstream has
 no use for either. The drift check is therefore comments-blind:
 
+`$UPSTREAM` is wherever that clone is on this machine — it is not in this
+repository, and nothing here knows where you keep it:
+
 ```sh
+UPSTREAM=../vendor/syntect   # wherever the upstream clone is
 for f in dumps.rs highlighting/selector.rs parsing/parser.rs parsing/regex.rs \
          parsing/scope.rs parsing/syntax_definition.rs parsing/syntax_set.rs \
          parsing/yaml_load.rs parsing/metadata.rs; do
   diff <(grep -vE '^[[:space:]]*(//|///|//!)' vendor/syntect/src/$f) \
-       <(grep -vE '^[[:space:]]*(//|///|//!)' /mnt/Data/www/vendor/syntect/src/$f) \
+       <(grep -vE '^[[:space:]]*(//|///|//!)' $UPSTREAM/src/$f) \
     || echo "DIFFERS: $f"
 done
 ```
