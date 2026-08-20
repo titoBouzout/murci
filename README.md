@@ -78,6 +78,23 @@ The rest is drop-in: a `.sublime-syntax` in `user/syntaxes/` adds a language
 with no rebuild, a `.tmTheme` in `user/syntaxes-colors/` colours the code, and
 a font in `user/fonts/`.
 
+## Environment
+
+Nothing here has to be set — each names a default the editor is already using.
+
+| variable | what it does |
+| --- | --- |
+| `MURCI_USER_DIR` | the whole user folder; otherwise `user/` beside the binary, and the platform's config folder only when that cannot be written to |
+| `MURCI_KEYMAP` | the keymap file, overriding the one in the user folder |
+| `MURCI_SERVERS_DIR` | where language servers are installed; otherwise `servers/` beside the binary |
+| `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary |
+| `MURCI_LSP_<LANG>` | the command for one language's server — `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`. Empty disables that language's server |
+| `MURCI_SYNTAXES_OFFLINE` | never ask upstream about the syntax definitions, whatever the stamps say |
+| `MURCI_SYNTAXES_SOURCE` | where `build.rs` fetches Sublime's definitions from |
+| `MURCI_CORPUS` | narrow a conformance run to one folder — `make corpus LANG=Java` sets it |
+| `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |
+| `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match: `MURCI_REGEN=1 cargo test` |
+
 ## Licensing
 
 Murci is **dual licensed**:

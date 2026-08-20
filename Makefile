@@ -53,7 +53,7 @@ CLIPBOARD_BUDGET ?= 300
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
-help:
+help: ## this list
 	@echo "murci — make targets. Everything is bounded; [blocks] does not return."
 	@echo ""
 	@awk -F'##' '\
@@ -68,7 +68,7 @@ help:
 
 #> Building
 
-all: build
+all: build ## the default: what a bare `make` does — the release build
 
 build: ## release build -> target/release/murci (~4 min cold, seconds warm)
 	$(BUDGET) $(BUILD_BUDGET) "build" $(CARGO) build --release
@@ -196,7 +196,7 @@ SYNTAX_SOURCES = build.rs src/syntax src/workers/highlight.rs src/user/syntax_co
 # Run them if — and only if — the working tree has touched them. One `git
 # status` against the paths above, which costs nothing and fires exactly while
 # somebody is working on syntax.
-syntax-if-touched:
+syntax-if-touched: ## `make check` uses this: the syntax tests, only if touched
 	@if [ -n "$$(git status --porcelain -- $(SYNTAX_SOURCES) 2>/dev/null)" ]; then \
 	  echo "--- syntax sources are modified: running the syntax tests"; \
 	  $(MAKE) --no-print-directory syntax-tests; \

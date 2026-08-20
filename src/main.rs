@@ -6,6 +6,8 @@ mod state;
 mod syntax;
 mod tabs;
 #[cfg(test)]
+mod hygiene;
+#[cfg(test)]
 mod testing;
 mod ui;
 mod user;
