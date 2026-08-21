@@ -833,11 +833,13 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    // Stringifying the rope is O(n) — deliberately here, not on the
-                    // UI thread, which only paid for an O(1) clone.
+                    // A chunk at a time, off the rope, on the thread that was
+                    // given it — the UI thread only paid for an O(1) clone.
+                    // Never `text.to_string()`: that is a second copy of the
+                    // whole file for as long as the write takes, which for the
+                    // files worth worrying about is the whole point of a rope.
                     let disk = mark_rope(&text);
-                    let text = text.to_string();
-                    match std::fs::write(&path, text) {
+                    match write_rope(&path, &text) {
                         Ok(()) => {
                             // What is on disk now, so the notification this write is
                             // about to cause is recognised as this write.
@@ -1339,6 +1341,22 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<Rope>> {
         }
         Err(e) => Err(e),
     }
+}
+
+/// Write a rope to a file, a chunk at a time.
+///
+/// What `std::fs::write` would do, without the `String` in the middle: a rope
+/// is already the bytes in order, so they go straight into a buffered writer.
+/// Truncating and in place, exactly as before — this is about the copy, not
+/// about how the file is replaced.
+fn write_rope(path: &Path, text: &Rope) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = std::fs::File::create(path)?;
+    let mut out = std::io::BufWriter::new(file);
+    for chunk in text.chunks() {
+        out.write_all(chunk.as_bytes())?;
+    }
+    out.flush()
 }
 
 /// The mark of a text: one number that says "this is what was on disk".

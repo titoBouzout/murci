@@ -260,12 +260,24 @@ clean: ## cargo clean
 # The codepoints are Symbols' own and live in `src/ui/icon.rs`; a test there
 # asks this font whether it has each of them, so a number from the wrong table
 # fails `make check` rather than drawing an unrelated picture.
+#
+# And **only** those codepoints: the file asked for is the subset that holds
+# the glyphs this editor draws and nothing else, which is what `text=` on the
+# stylesheet means. The whole set is 1.43 MB of five thousand icons compiled
+# into the binary to draw thirty-eight of them; the subset is around 9 KB. So
+# `ICON_CHARS` reads the escapes out of `src/ui/icon.rs` — the same list the
+# test asserts against — and an icon added there arrives in the font on the
+# next `make icons`, with the test saying so if it did not.
 ICON_FONT ?= assets/fonts/MaterialSymbolsOutlined-Filled.ttf
 ICON_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0
+ICON_CHARS = $$(grep -oE '\\u\{[0-9a-f]+\}' src/ui/icon.rs | sort -u | sed 's/\\u{\(.*\)}/\\u\1/' | tr -d '\n')
 
 icons: ## re-fetch the icon font from Google Fonts
-	@url=$$(curl -fsSL -H 'User-Agent: Mozilla/4.0' '$(ICON_FONT_CSS)' | grep -o 'https://[^)]*\.ttf'); \
-	  test -n "$$url" || { echo "icon font: no .ttf in the stylesheet"; exit 1; }; \
+	@chars=$$(printf '%b' "$(ICON_CHARS)"); \
+	  test -n "$$chars" || { echo "icon font: no codepoints in src/ui/icon.rs"; exit 1; }; \
+	  url=$$(curl -fsSL -G -H 'User-Agent: Mozilla/4.0' --data-urlencode "text=$$chars" \
+	    '$(ICON_FONT_CSS)' | grep -o 'https://[^)]*'); \
+	  test -n "$$url" || { echo "icon font: no font in the stylesheet"; exit 1; }; \
 	  curl -fsSL -o $(ICON_FONT).new "$$url"
 	@if cmp -s $(ICON_FONT).new $(ICON_FONT); then \
 	  rm -f $(ICON_FONT).new; \

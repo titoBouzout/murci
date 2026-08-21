@@ -1474,6 +1474,12 @@ impl AppState {
             .collect();
         dirs.sort();
         dirs.dedup();
+        // The same set answers the other question about a folder nobody is
+        // showing: not only is it not worth a watch, its listing is not worth
+        // keeping once enough of them have piled up. Here because this is
+        // where the set is already worked out, and it runs when the tree
+        // changes shape rather than per frame.
+        self.tree_cache.prune(&dirs);
         // The sidebar draws these folders' contents, so everything in them
         // counts and there are no particular files to name.
         self.sync_watches(WatchScope::Tree, dirs, Vec::new(), w);

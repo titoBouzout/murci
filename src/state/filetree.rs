@@ -30,6 +30,15 @@ pub enum SelectMode {
     Range,
 }
 
+/// How many entries all the listings together may hold before the ones nobody
+/// is showing are let go — see [`TreeCache::prune`].
+///
+/// Around 200 bytes an entry, measured over a tree of long paths, so this is
+/// four megabytes of directories the user is no longer looking at. A tree that
+/// really is on screen is never pruned however big it is: what is shown is
+/// kept whatever this says.
+const MAX_KEPT: usize = 20_000;
+
 /// What the disk said, shared by every window.
 ///
 /// One listing per directory and one watch per directory, however many windows
@@ -127,6 +136,44 @@ impl TreeCache {
     /// redispatch, however many events there were.
     pub fn went_stale(&mut self, dir: &Path) -> bool {
         self.dirty.remove(dir)
+    }
+
+    /// Let go of the listings for directories no window is showing.
+    ///
+    /// A listing is kept after its folder is collapsed on purpose: reopening
+    /// it then draws the rows this frame instead of spinning while the disk
+    /// answers. But nothing ever gave one back, so the cache was the whole
+    /// history of what had been opened since start — a `node_modules` browsed
+    /// once is 50,000 entries and **9.5 MB** for the rest of the session,
+    /// measured, and there is no end to it. That is the first hard rule
+    /// backwards: the cost was proportional to what had been looked at, not to
+    /// what is on screen.
+    ///
+    /// So the instant reopen is kept while it is cheap, and paid for out of a
+    /// budget: past [`MAX_KEPT`] entries in total, everything nobody is
+    /// showing goes. `shown` is every directory visible in any window — sorted
+    /// and deduplicated, which is what [`FileTree::visible_dirs`] answers and
+    /// what the watches are already computed from. A directory shown anywhere
+    /// keeps its listing, and so do its ancestors, since a directory is only
+    /// on screen when every folder above it is open.
+    ///
+    /// Nothing is lost: a directory whose listing has gone is listed again
+    /// when it is next expanded, exactly as it was the first time.
+    pub fn prune(&mut self, shown: &[PathBuf]) {
+        // One length per listing, not one per entry: bounded by the folders
+        // that have been opened, and only on a frame where the tree changed
+        // shape at all.
+        let held: usize = self.listings.values().map(|l| l.entries.len()).sum();
+        if held <= MAX_KEPT {
+            return;
+        }
+        let before = self.listings.len();
+        self.listings
+            .retain(|dir, _| shown.binary_search(dir).is_ok() || self.inflight.contains(dir));
+        // The rows themselves have not moved — what went is what nothing was
+        // drawing — but a listing gone is a listing `is_dir` can no longer
+        // answer from, so anything derived from this cache is rebuilt.
+        self.rev += (self.listings.len() != before) as u64;
     }
 
     /// Everything filed under a path that is gone. The listings and the
@@ -1126,6 +1173,73 @@ mod tests {
         tree.add_root(root.to_path_buf(), true);
         tree.expand(&Place::root(root.to_path_buf()));
         tree
+    }
+
+    /// What is on screen is kept; what has only been browsed is not.
+    ///
+    /// The listing of a collapsed folder is worth keeping — reopening it draws
+    /// the rows at once — right up until it is the whole history of a session
+    /// spent looking around a big project. Then the ones nobody is showing go,
+    /// and the ones somebody is showing stay however far over the budget the
+    /// tree on screen happens to be.
+    #[test]
+    fn listings_nobody_is_showing_are_let_go_once_there_are_enough_of_them() {
+        let mut cache = TreeCache::default();
+        let listing = |dir: &Path, count: usize| DirListing {
+            entries: (0..count)
+                .map(|n| {
+                    let name = format!("file-{n}.rs");
+                    FsEntry { path: dir.join(&name), name, is_dir: false, is_link: false }
+                })
+                .collect(),
+            error: None,
+        };
+
+        // Two folders on screen, and a browse through a great many that are
+        // not: well past the budget between them.
+        let shown: Vec<PathBuf> =
+            vec![PathBuf::from("/project"), PathBuf::from("/project/src")];
+        for dir in &shown {
+            cache.listed(dir.clone(), listing(dir, 50));
+        }
+        for n in 0..1_000 {
+            let dir = PathBuf::from(format!("/project/node_modules/pkg-{n}"));
+            cache.listed(dir.clone(), listing(&dir, 30));
+        }
+        assert_eq!(cache.listings.len(), 1_002);
+        let rev = cache.rev();
+
+        cache.prune(&shown);
+        assert_eq!(
+            cache.listings.keys().cloned().collect::<std::collections::BTreeSet<_>>(),
+            shown.iter().cloned().collect::<std::collections::BTreeSet<_>>(),
+        );
+        assert!(cache.rev() > rev, "a listing let go is something derived from");
+
+        // Under the budget, a collapsed folder keeps its rows: the whole point
+        // of holding one at all.
+        let mut cache = TreeCache::default();
+        let browsed = PathBuf::from("/project/src/ui");
+        cache.listed(PathBuf::from("/project"), listing(Path::new("/project"), 50));
+        cache.listed(browsed.clone(), listing(&browsed, 50));
+        cache.prune(&[PathBuf::from("/project")]);
+        assert!(
+            cache.has_listing(&browsed),
+            "a hundred entries is not a reason to make the user wait again"
+        );
+
+        // And a listing already on its way is not thrown away for arriving
+        // late: it was asked for, and something is waiting for it.
+        let mut cache = TreeCache::default();
+        for n in 0..1_000 {
+            let dir = PathBuf::from(format!("/project/pkg-{n}"));
+            cache.listed(dir.clone(), listing(&dir, 30));
+        }
+        let coming = PathBuf::from("/project/pkg-1");
+        assert!(cache.claim(&coming));
+        cache.prune(&[]);
+        assert!(cache.has_listing(&coming), "it is in flight and was kept");
+        assert_eq!(cache.listings.len(), 1);
     }
 
     /// A directory has one listing out at a time, and a directory that moves
