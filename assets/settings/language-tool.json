@@ -23,6 +23,9 @@
   // What is not prose even when the selector above covers it, written the same way, and it wins: a tag is not a sentence, an escape or an entity is not a word, and a name a language knows is a name. Two of them are about text that holds code — "text source - comment - string.quoted" is the <script> in a page and the fenced block in markdown, whose own comments and strings are prose again, and "string source" is the SQL or HTML inside a string literal. "Disable Scope" in a report adds the kind of text it was pointed at.
   "skip_scopes": "text source - comment - string.quoted, string source, markup.raw, markup.underline.link, meta.tag, meta.mapping.key, meta.preprocessor.include, comment.block.preprocessor, comment.block.documentation.directive, string.quoted.other, punctuation, constant, entity.name.tag, keyword, storage, support, variable",
 
+  // Which syntaxes are checked at all, by the name the status bar shows ("Plain Text", "Markdown", "Rust"). The scopes above say where prose is *inside* a file; this says which files are asked about, and it is the whole answer — empty checks nothing, and there is no "everything else" behind it. The default is the files that are prose; to have code comments checked, name the languages whose comments you want read ("Rust", "Python"). "Check This Syntax" in the editor adds or removes one. Matched without regard to case.
+  "syntaxes": ["Plain Text","Markdown","MultiMarkdown"],
+
   // Kinds of file never checked, by extension without the dot ("json", "lock", "svg") or by whole name for the ones without an extension ("CHANGELOG"). Matched without regard to case. This is the whole kind, wherever it is; one file by name goes in session/language-tool.json, which "Disable File" writes.
   "skipped_extensions": [],
 

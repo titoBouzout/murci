@@ -4441,8 +4441,27 @@ impl AppState {
                 map,
             } => {
                 let mut redispatch = false;
+                let prose = self.language_tool.clone();
                 if let Some(document) = self.docs.get_mut(doc) {
                     if syntax.is_some() {
+                        // The pass that just came back was asked for while the
+                        // document's syntax was whatever it was before this
+                        // reply — so a file that turns out to be checked was
+                        // coloured without the prose runs, and one that turns
+                        // out not to be was coloured with them. Either way the
+                        // window has to be read again, once, with the right
+                        // answer; it happens on the frame a syntax *changes*,
+                        // which is the frame a file opens and nowhere else.
+                        if document.syntax != syntax
+                            && prose.enabled
+                            && prose.checks_syntax(document.syntax.as_deref())
+                                != prose.checks_syntax(syntax.as_deref())
+                        {
+                            document.dirty_from =
+                                document.dirty_from.min(document.highlight_window.0);
+                            document.prose_sent = None;
+                            document.highlights.dirty = true;
+                        }
                         document.syntax = syntax;
                         // Together, always: the rules are the ones filed under
                         // the scope of *that* syntax, and a document holding one
@@ -4606,6 +4625,30 @@ impl AppState {
                 self.set_status(match skipped {
                     true => format!("not checking {}", path.display()),
                     false => format!("checking {}", path.display()),
+                });
+            }
+            Action::ToggleSyntaxChecked { view } => {
+                self.win_mut().report = None;
+                // The syntax that coloured it, which is the name the entry is
+                // written under. A document nothing has coloured yet has no
+                // name to give, and there is nothing to write down for it.
+                let syntax = self
+                    .views
+                    .get(&view)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .and_then(|d| d.syntax.clone());
+                let Some(syntax) = syntax else {
+                    self.set_status("nothing has coloured this buffer yet");
+                    return;
+                };
+                let mut config = (*self.language_tool).clone();
+                config.toggle_syntax(&syntax);
+                let checked = config.checks_syntax(Some(&syntax));
+                self.set_language_tool(config, w);
+                self.save_language_tool(w);
+                self.set_status(match checked {
+                    true => format!("checking {syntax}"),
+                    false => format!("not checking {syntax}"),
                 });
             }
             Action::IgnoreRule { view, at } => {
@@ -8783,9 +8826,18 @@ impl AppState {
         // live here: what somebody said about this one file beats what they
         // said about its extension, and the worker only obeys the answer.
         let chosen = self.syntax_choice_for(doc);
-        let enabled = self.language_tool.enabled;
-        let prose_scopes = self.language_tool.scopes.clone();
-        let skip_scopes = self.language_tool.skip_scopes.clone();
+        let prose = self.language_tool.clone();
+        // Which files are checked at all is the syntax's answer, and the
+        // syntax is the one that actually coloured this document — not the
+        // extension, which a person may have overruled from the status bar. A
+        // document nothing has coloured yet has no syntax to give and is asked
+        // for; the reply names one, and from the next pass this is exact.
+        let enabled = prose.enabled
+            && prose.checks_syntax(
+                self.docs.get(doc).and_then(|d| d.syntax.as_deref()),
+            );
+        let prose_scopes = prose.scopes.clone();
+        let skip_scopes = prose.skip_scopes.clone();
         // A document is one rope in as many windows as have it open, and the
         // map is the document's — so the swatches are looked for when *any*
         // window is showing them, and each window paints its own answer. The
@@ -8855,13 +8907,18 @@ impl AppState {
         // is read after the map, on the answers, and costs it nothing.
         let recolour = was.enabled != now.enabled
             || was.scopes != now.scopes
-            || was.skip_scopes != now.skip_scopes;
+            || was.skip_scopes != now.skip_scopes
+            // Which syntaxes are checked decides whether the colourer was told
+            // to look for prose at all, so a change to it is a change to what
+            // the map holds.
+            || was.syntaxes != now.syntaxes;
         // Bounded by what is open, which is bounded by the tabs there are.
         let mut needs_colour: Vec<DocId> = Vec::new();
         for (id, doc) in self.docs.iter_mut() {
             let silenced = !now.enabled
                 || recolour
-                || doc.path.as_deref().is_some_and(|p| now.skips_file(p));
+                || doc.path.as_deref().is_some_and(|p| now.skips_file(p))
+                || !now.checks_syntax(doc.syntax.as_deref());
             let version = doc.version;
             match silenced {
                 // Nothing that is up can be trusted: either the checker is off,
@@ -8966,10 +9023,13 @@ impl AppState {
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
-        // A file the user has switched off. Nothing is sent, and whatever the
-        // last check left behind goes with it — a squiggle from before the
-        // switch is exactly the stale answer this editor does not keep.
-        if document.path.as_deref().is_some_and(|p| config.skips_file(p)) {
+        // A file the user has switched off, one at a time or a whole syntax of
+        // them. Nothing is sent, and whatever the last check left behind goes
+        // with it — a squiggle from before the switch is exactly the stale
+        // answer this editor does not keep.
+        if document.path.as_deref().is_some_and(|p| config.skips_file(p))
+            || !config.checks_syntax(document.syntax.as_deref())
+        {
             document.corrections.accept(document.version, Vec::new());
             document.prose_sent = None;
             return;
@@ -23846,6 +23906,62 @@ mod tests {
         assert_eq!(
             left.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             ["fn"],
+        );
+    }
+
+    /// A file of code is not checked unless somebody named its syntax, and the
+    /// marks go the moment they do the naming in reverse. The question is put
+    /// to the syntax that *coloured* the document — what the status bar shows
+    /// — so a file whose syntax was overruled by hand answers as the syntax it
+    /// is being read as.
+    #[test]
+    fn a_syntax_nobody_named_is_not_checked() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].syntax = Some(std::sync::Arc::from("Rust"));
+        assert!(
+            !state.language_tool.checks_syntax(Some("Rust")),
+            "code is not prose until somebody says it is"
+        );
+        assert!(
+            state.language_tool.checks_syntax(Some("Markdown")),
+            "and a document is, out of the box"
+        );
+
+        // Named: files of this syntax are read from here on.
+        let mut config = (*state.language_tool).clone();
+        config.toggle_syntax("Rust");
+        state.set_language_tool(config, &w);
+        assert!(state.language_tool.checks_syntax(Some("Rust")));
+
+        // A mark from that reading, and the same entry taken away again: the
+        // complaint is about text nobody is checking any more, which is the
+        // stale answer this editor does not keep.
+        let version = state.docs[doc].version;
+        state.docs[doc].corrections.accept(
+            version,
+            vec![crate::state::document::Correction {
+                line: 0,
+                start_u16: 3,
+                end_u16: 7,
+                end_line: 0,
+                message: String::new(),
+                short: String::new(),
+                replacements: Vec::new(),
+                rule: "MORFOLOGIK_RULE_EN_US".into(),
+                category: "TYPOS".into(),
+                misspelling: true,
+                text: "main".into(),
+                language: "en-US".into(),
+            }],
+        );
+        let mut config = (*state.language_tool).clone();
+        config.toggle_syntax("Rust");
+        state.set_language_tool(config, &w);
+        assert!(!state.language_tool.checks_syntax(Some("Rust")));
+        assert!(
+            state.docs[doc].corrections.get().is_none_or(|marks| marks.is_empty()),
+            "the marks go with the switch",
         );
     }
 

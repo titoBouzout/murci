@@ -877,6 +877,10 @@ pub enum Action {
     /// Stop checking the prose in this view's file — or start again. Written
     /// to `language-tool.json`, so it outlives the tab.
     ToggleFileChecked { view: TabId },
+    /// Stop checking every file of this view's *syntax* — or start again.
+    /// Written to `language-tool.json` beside the file's own answer, and the
+    /// coarser of the two: "not markdown" rather than "not this one".
+    ToggleSyntaxChecked { view: TabId },
     /// Rewrite a document's line terminators, as one undoable change.
     SetLineEnding {
         view: TabId,

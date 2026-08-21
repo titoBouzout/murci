@@ -438,6 +438,10 @@ pub enum Command {
     IgnoreRule,
     /// Stop checking the prose in this file, or start again.
     ToggleFileChecked,
+    /// Stop checking every file coloured by this one's syntax, or start
+    /// again: the entry in `syntaxes` in `language-tool.json`, which is what
+    /// says a language is worth reading the prose of at all.
+    ToggleSyntaxChecked,
     /// Stop checking the kind of text this was found in — the scope, added to
     /// `skip_scopes` in `language-tool.json`.
     SkipScope,
@@ -836,6 +840,7 @@ impl Command {
             ("Ignore Word".into(), Command::IgnoreWord),
             ("Ignore Rule".into(), Command::IgnoreRule),
             ("Check This File".into(), Command::ToggleFileChecked),
+            ("Check This Syntax".into(), Command::ToggleSyntaxChecked),
             ("Stop Checking This Scope".into(), Command::SkipScope),
             ("Go To Line…".into(), Command::GotoLinePrompt),
             ("Go To Symbol…".into(), Command::GotoSymbol),
@@ -1037,6 +1042,15 @@ impl Command {
                     .and_then(|v| state.docs.get(v.doc))
                     .and_then(|d| d.path.as_deref())?;
                 !state.language_tool.skips_file(path)
+            }
+            // The same, one step out: ticked means files of this syntax are
+            // read at all, which is the answer the file's own is inside of.
+            Command::ToggleSyntaxChecked => {
+                let syntax = view
+                    .and_then(|v| state.views.get(&v))
+                    .and_then(|v| state.docs.get(v.doc))
+                    .and_then(|d| d.syntax.clone())?;
+                state.language_tool.checks_syntax(Some(&syntax))
             }
             Command::ToggleSidebar => state.settings().sidebar_visible,
             Command::ToggleFolding => Self::view_prefs(state, view)?.folding(state.settings()),
@@ -1332,6 +1346,7 @@ impl Command {
             "ignore_word" => Command::IgnoreWord,
             "ignore_rule" => Command::IgnoreRule,
             "toggle_file_checked" | "skip_file" => Command::ToggleFileChecked,
+            "toggle_syntax_checked" | "skip_syntax" => Command::ToggleSyntaxChecked,
             "skip_scope" | "stop_checking_scope" => Command::SkipScope,
             "indent_using_tabs" => Command::SetIndent { tabs: true },
             "indent_using_spaces" => Command::SetIndent { tabs: false },
@@ -2123,6 +2138,7 @@ impl Command {
                 Action::IgnoreRule { view, at }
             }
             Command::ToggleFileChecked => Action::ToggleFileChecked { view: view? },
+            Command::ToggleSyntaxChecked => Action::ToggleSyntaxChecked { view: view? },
             Command::SkipScope => {
                 let view = view?;
                 let at = at_or_caret(view)?;

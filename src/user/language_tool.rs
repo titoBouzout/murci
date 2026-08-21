@@ -81,6 +81,30 @@ const SKIP_SCOPES: &str = "text source - comment - string.quoted, string source,
                            string.quoted.other, punctuation, constant, \
                            entity.name.tag, keyword, storage, support, variable";
 
+/// Which syntaxes are checked at all, by the name the definition gives itself
+/// — the name the status bar shows and the syntax menu picks from.
+///
+/// The selector above says where prose lives *inside* a file; this says which
+/// files are worth asking about, and it is the coarser question of the two. A
+/// file of code is mostly not prose, and the comments in it are written in the
+/// shorthand of the thing they are about: identifiers, abbreviations, snippets
+/// of the language. Checked by default, that is a screen of squiggles under
+/// words that are spelled the way the code spells them, which is why the
+/// default names only the files that *are* prose.
+///
+/// A list of names rather than a selector, because that is the vocabulary the
+/// rest of the editor already uses for a syntax, and it is what
+/// [`crate::state::document::Document::syntax`] holds — so the question is
+/// asked of the syntax that actually answered for this file, not of the
+/// extension, which may have been overruled.
+///
+/// **Empty checks nothing**: the list is the whole answer, with no "everything
+/// else" behind it, so one entry means one syntax and turning a syntax on or
+/// off is adding or removing a line. Checking code comments is naming the
+/// languages whose comments you want checked — "Rust", "Python" — which is the
+/// same act as naming Markdown.
+const SYNTAXES: &[&str] = &["Plain Text", "Markdown", "MultiMarkdown"];
+
 /// The rules that are about *prose on a page* and are wrong about a file of
 /// code, off from the start rather than switched off one report at a time.
 ///
@@ -233,6 +257,10 @@ pub struct LanguageTool {
     /// and a URL is not a sentence. This one wins.
     #[serde(deserialize_with = "selector")]
     pub skip_scopes: String,
+    /// The syntaxes whose files are checked at all, by name (`Plain Text`,
+    /// `Markdown`, `Rust`). Empty checks nothing — see [`SYNTAXES`], which is
+    /// where the reasoning is.
+    pub syntaxes: Vec<String>,
     /// Extensions never to check, bare and without the dot (`json`, `lock`,
     /// `svg`), or a whole file name for the files that have no extension worth
     /// the name. Compared without regard to case.
@@ -304,6 +332,7 @@ impl Default for LanguageTool {
             picky: false,
             scopes: SCOPES.to_string(),
             skip_scopes: SKIP_SCOPES.to_string(),
+            syntaxes: SYNTAXES.iter().map(|s| s.to_string()).collect(),
             skipped_extensions: Vec::new(),
             ignored_words: Vec::new(),
             skipped_files: Vec::new(),
@@ -434,9 +463,43 @@ impl LanguageTool {
         }
     }
 
-    /// Nothing to check for: no selector, so the colourer never even looks.
+    /// Nothing to check for: no selector, or no syntax named, so the colourer
+    /// never even looks.
     pub fn checks_nothing(&self) -> bool {
-        self.scopes.trim().is_empty()
+        self.scopes.trim().is_empty() || self.syntaxes.is_empty()
+    }
+
+    /// Is this the kind of file the checker was asked to look at? The syntax
+    /// is the one that answered for the document, by name.
+    ///
+    /// A document nothing has coloured yet has no name to give, and is checked
+    /// — the colourer replies with the syntax it used within the frame or two
+    /// it takes to read the window, and the answer settles then. Refusing on
+    /// the way in would mean a file that is checked comes up unchecked and
+    /// stays that way until it is touched.
+    ///
+    /// Compared without regard to case, like every other list here: a person
+    /// types these, and "markdown" is what they mean.
+    pub fn checks_syntax(&self, syntax: Option<&str>) -> bool {
+        let Some(syntax) = syntax else {
+            return true;
+        };
+        self.syntaxes.iter().any(|s| s.trim().eq_ignore_ascii_case(syntax.trim()))
+    }
+
+    /// Stop checking files of this syntax, or start again: the one entry
+    /// toggles, because the one menu row does.
+    pub fn toggle_syntax(&mut self, syntax: &str) {
+        match self
+            .syntaxes
+            .iter()
+            .position(|s| s.trim().eq_ignore_ascii_case(syntax.trim()))
+        {
+            Some(at) => {
+                self.syntaxes.remove(at);
+            }
+            None => self.syntaxes.push(syntax.trim().to_string()),
+        }
     }
 
     /// Is this term already one of the ones being skipped? Compared as it was
@@ -472,6 +535,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("picky", "Ask for the rules that are off by default because they are opinionated: style, typography, a comma on this side of a clause. More suggestions, more of them arguable."),
     ("scopes", "Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and \" - \" to exclude. A `.sublime-syntax` roots a document at \"text\" and a program at \"source\", so \"text\" is every prose format there is a definition for — markdown, plain text, HTML, LaTeX, a commit message, one you dropped in yourself — and inside a program the prose is \"source comment\" and \"source string.quoted\". Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look."),
     ("skip_scopes", "What is not prose even when the selector above covers it, written the same way, and it wins: a tag is not a sentence, an escape or an entity is not a word, and a name a language knows is a name. Two of them are about text that holds code — \"text source - comment - string.quoted\" is the <script> in a page and the fenced block in markdown, whose own comments and strings are prose again, and \"string source\" is the SQL or HTML inside a string literal. \"Disable Scope\" in a report adds the kind of text it was pointed at."),
+    ("syntaxes", "Which syntaxes are checked at all, by the name the status bar shows (\"Plain Text\", \"Markdown\", \"Rust\"). The scopes above say where prose is *inside* a file; this says which files are asked about, and it is the whole answer — empty checks nothing, and there is no \"everything else\" behind it. The default is the files that are prose; to have code comments checked, name the languages whose comments you want read (\"Rust\", \"Python\"). \"Check This Syntax\" in the editor adds or removes one. Matched without regard to case."),
     ("skipped_extensions", "Kinds of file never checked, by extension without the dot (\"json\", \"lock\", \"svg\") or by whole name for the ones without an extension (\"CHANGELOG\"). Matched without regard to case. This is the whole kind, wherever it is; one file by name goes in session/language-tool.json, which \"Disable File\" writes."),
     ("disabled_rules", "Rules never to hear from again, by id. What ships here is the set that is about prose on a page and wrong about a file of code: a comment does not start with a capital or end with a full stop, \"->\" is an operator and not an arrow, \"3x4\" is a size, \"id\" is a field name, two spaces are a column somebody aligned, and an unpaired bracket in a comment is code being talked about. Delete a line to hear from that rule again; \"Disable Rule\" in a report adds one. Spelling is \"MORFOLOGIK_RULE_EN_US\", if you ever want it off."),
     ("enabled_rules", "Rules to switch on that the server leaves off, by the same ids."),
@@ -500,6 +564,49 @@ pub const SECTIONS: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which files are looked at at all. Prose out of the box, code only when
+    /// somebody says so — a comment is written in the shorthand of the code
+    /// around it, and checked by default it is a screen of squiggles.
+    #[test]
+    fn only_the_syntaxes_named_are_checked() {
+        let config = LanguageTool::default();
+        assert!(config.checks_syntax(Some("Markdown")));
+        assert!(config.checks_syntax(Some("Plain Text")));
+        assert!(!config.checks_syntax(Some("Rust")));
+        // A person types these, so "markdown" is what they mean.
+        assert!(config.checks_syntax(Some("markdown")));
+        // Nothing has coloured it yet: checked, and the answer settles when
+        // the colourer says which syntax it used.
+        assert!(config.checks_syntax(None));
+
+        // The list is the whole answer, so an empty one is nothing to check
+        // and the colourer is not asked to look for prose at all.
+        let empty = LanguageTool {
+            syntaxes: Vec::new(),
+            ..LanguageTool::default()
+        };
+        assert!(!empty.checks_syntax(Some("Markdown")));
+        assert!(empty.checks_nothing());
+    }
+
+    /// One entry, both ways, because one menu row does both.
+    #[test]
+    fn a_syntax_is_switched_on_and_off_by_the_same_entry() {
+        let mut config = LanguageTool::default();
+        config.toggle_syntax("Rust");
+        assert!(config.checks_syntax(Some("Rust")));
+        config.toggle_syntax("Rust");
+        assert!(!config.checks_syntax(Some("Rust")));
+        // And the one that was already there goes away rather than being
+        // written down twice.
+        config.toggle_syntax("markdown");
+        assert!(!config.checks_syntax(Some("Markdown")));
+        assert_eq!(
+            config.syntaxes,
+            vec!["Plain Text".to_string(), "MultiMarkdown".to_string()]
+        );
+    }
 
     #[test]
     fn every_heading_names_an_entry() {

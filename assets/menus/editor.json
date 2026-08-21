@@ -19,6 +19,7 @@
   { "caption": "Pick Colour…", "command": "pick_color" },
   { "caption": "-" },
   { "caption": "Language Tool", "command": "toggle_language_tool" },
+  { "caption": "Check This Syntax", "command": "toggle_syntax_checked" },
   { "caption": "-" },
   { "caption": "Git", "file": "menus/git.json" }
 ]
