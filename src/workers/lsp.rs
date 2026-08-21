@@ -2573,8 +2573,24 @@ fn spawn_writer(mut stdin: ChildStdin) -> Sender<Value> {
     tx
 }
 
+/// The largest message this will read from a server, in bytes.
+///
+/// A `Content-Length` is a number written by another program, and the buffer
+/// for it used to be allocated on that word alone. Every question asked here
+/// is about one file or one project's symbol names; anything past this is a
+/// server that has lost its place in its own stream, and the answer to that is
+/// to stop reading it rather than to make room.
+const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+
+/// How large a message buffer is worth keeping between messages. Past this the
+/// buffer is let go rather than held for the rest of the session.
+const KEEP_BUFFER: usize = 1024 * 1024;
+
 fn read_loop(
-    stdout: std::process::ChildStdout,
+    // Any reader, so the loop can be tested with a pipe of bytes rather than
+    // only with a server on the end of it: what it does with a header nobody
+    // should send is exactly what a test wants to pin.
+    stdout: impl std::io::Read,
     key: Key,
     supervisor: Sender<LspMessage>,
     actions: Sender<Action>,
@@ -2596,6 +2612,10 @@ fn read_loop(
         }
     };
     let mut reader = BufReader::new(stdout);
+    // One buffer for every message this server ever sends, rather than one
+    // allocation per message: a server publishing diagnostics as a project
+    // builds sends thousands of them.
+    let mut body: Vec<u8> = Vec::new();
     loop {
         // Headers.
         let mut length: Option<usize> = None;
@@ -2629,7 +2649,22 @@ fn read_loop(
         }
 
         let Some(len) = length else { continue };
-        let mut body = vec![0u8; len];
+        // The length is the *server's* word for how much to allocate, and
+        // until this it was believed: a header saying a terabyte was a
+        // terabyte asked for, and `panic = "abort"` means the editor goes with
+        // it. Nothing this side of it asks a question whose answer is anywhere
+        // near [`MAX_MESSAGE`] — the largest is a workspace symbol list — so a
+        // header past that is a server this cannot talk to rather than a
+        // message to make room for.
+        if len > MAX_MESSAGE {
+            let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
+                key,
+                format!("message of {len} bytes, past what this reads"),
+            )));
+            return;
+        }
+        body.clear();
+        body.resize(len, 0);
         if reader.read_exact(&mut body).is_err() {
             let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
                 key,
@@ -2637,7 +2672,13 @@ fn read_loop(
             )));
             return;
         }
-        let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+        let parsed = serde_json::from_slice::<Value>(&body);
+        // A reply that was once enormous must not leave its buffer that way
+        // for the rest of the session; anything ordinary is kept and reused.
+        if body.capacity() > KEEP_BUFFER {
+            body = Vec::new();
+        }
+        let Ok(msg) = parsed else {
             continue;
         };
 
@@ -3597,6 +3638,76 @@ mod tests {
     /// answers for all three of the languages it is listed under, so all three
     /// share a key and therefore a process — which is also what makes a `.d.ts`
     /// named by a JavaScript answer a file that server already knows about.
+    /// A `Content-Length` is a number another program wrote, and it used to be
+    /// believed: `vec![0u8; len]` on the server's word alone. A header saying
+    /// a terabyte asked the allocator for a terabyte, and with `panic =
+    /// "abort"` the editor goes down with it — a wedged server taking the
+    /// user's unsaved work with it, over a number in a header.
+    ///
+    /// Now it is a server this cannot talk to: the reader says so and stops,
+    /// which the supervisor already handles as a server that ended, restarting
+    /// it and reopening the files. And an ordinary message still parses.
+    #[test]
+    fn a_header_promising_more_than_can_be_read_ends_the_conversation() {
+        let key: Key = ("test-server".to_string(), None);
+        let plumbing = || {
+            let (supervisor, heard) = crossbeam_channel::unbounded::<LspMessage>();
+            let (actions, _actions_rx) = crossbeam_channel::unbounded::<Action>();
+            let (writer, _writer_rx) = crossbeam_channel::unbounded::<Value>();
+            (supervisor, heard, actions, writer, _actions_rx, _writer_rx)
+        };
+
+        // Sixty-four megabytes is far past anything asked for here; a
+        // petabyte is a server that has lost its place in its own stream.
+        let (supervisor, heard, actions, writer, _a, _w) = plumbing();
+        read_loop(
+            std::io::Cursor::new(b"Content-Length: 1125899906842624\r\n\r\n".to_vec()),
+            key.clone(),
+            supervisor,
+            actions,
+            writer,
+            Arc::new(Mutex::new(String::new())),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let said = heard.try_iter().find_map(|msg| match msg {
+            LspMessage::Internal(Internal::Exited(_, why)) => Some(why),
+            _ => None,
+        });
+        let said = said.expect("the reader gave up on it");
+        assert!(said.contains("past what this reads"), "{said}");
+
+        // And a message of an ordinary size is read and handed on: the reply
+        // to a request that is in the map comes back as that request's answer.
+        let (supervisor, heard, actions, writer, actions_rx, _w) = plumbing();
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        pending
+            .lock()
+            .unwrap()
+            .insert(7, (99, Ask::Hover, PathBuf::from("/tmp/x.rs")));
+        let body = json!({ "jsonrpc": "2.0", "id": 7, "result": { "contents": "the word" } })
+            .to_string();
+        let msg = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        read_loop(
+            std::io::Cursor::new(msg.into_bytes()),
+            key,
+            supervisor,
+            actions,
+            writer,
+            Arc::new(Mutex::new(String::new())),
+            pending,
+        );
+        let answer = actions_rx.try_iter().find_map(|action| match action {
+            Action::LspReply { request, reply } => Some((request, reply)),
+            _ => None,
+        });
+        let (request, reply) = answer.expect("the hover was answered");
+        assert_eq!(request, 99);
+        assert!(matches!(&reply, LspReply::Hover(text) if text == "the word"), "{reply:?}");
+        // The reader ran off the end of the pipe, which is a server that
+        // closed its stdout — said once, and not as a failure of the message.
+        assert!(heard.try_iter().count() >= 1);
+    }
+
     #[test]
     fn the_languages_one_server_answers_for_share_it() {
         let js = server_id(Language::JavaScript).expect("a server for JavaScript");
