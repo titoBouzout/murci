@@ -790,7 +790,12 @@ pub enum Action {
 
     // ---- worker replies --------------------------------------------------
     DirListed { path: PathBuf, listing: DirListing },
-    FileLoaded { path: PathBuf, text: String, disk: Option<u64> },
+    /// The text is a `Rope` and not a `String` on purpose: building one is
+    /// O(n) — a tenth of a second for a fifty megabyte file — and the UI
+    /// thread is the one place that must never pay it. The worker reads the
+    /// file straight into the rope, and this hands it over as a move. The
+    /// write path has always worked this way round (`FsRequest::WriteFile`).
+    FileLoaded { path: PathBuf, text: ropey::Rope, disk: Option<u64> },
     /// A read that never produced a document. It carries the path because the
     /// claim taken on that path has to be given back — a file nobody managed
     /// to open must not stay held by the window that failed to.
@@ -801,7 +806,7 @@ pub enum Action {
     /// failed: this editor never held it.
     FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
-    FileReloaded { path: PathBuf, text: String, disk: Option<u64> },
+    FileReloaded { path: PathBuf, text: ropey::Rope, disk: Option<u64> },
     /// What a file holds, for a buffer that has never agreed with it: a
     /// document put back from the session with unsaved work in it. Nothing is
     /// read into the buffer — this is only what makes "has it changed since?"

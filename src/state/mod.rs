@@ -3719,7 +3719,11 @@ impl AppState {
                             // holding unsaved, so there is nothing the buffer
                             // and the file agree on to remember.
                             self.apply(
-                                Action::FileLoaded { path: path.clone(), text, disk: None },
+                                Action::FileLoaded {
+                                    path: path.clone(),
+                                    text: Rope::from(text.as_str()),
+                                    disk: None,
+                                },
                                 w,
                             );
                             if let Some(doc) = self
@@ -3791,7 +3795,7 @@ impl AppState {
                     Some(doc) => doc,
                     None => self
                         .docs
-                        .insert(Document::new(Some(path.clone()), Rope::from_str(&text))),
+                        .insert(Document::new(Some(path.clone()), text)),
                 };
                 // What this buffer and the file now agree on, worked out by
                 // whoever had the bytes. A re-read carries it back out, and one
@@ -3859,7 +3863,7 @@ impl AppState {
                 // Where everything in this buffer moved to. Worked out before
                 // the rope is replaced, because it is the two texts that say
                 // it — and once for the buffer, not once per caret.
-                let new = Rope::from_str(&text);
+                let new = text;
                 let moved = document::Reload::new(&doc.text, &new);
                 // A notification is not a change. A program that writes a file
                 // twice, one that rewrites it byte for byte, a touch, a
@@ -18292,7 +18296,7 @@ mod tests {
 
         let loaded = |text: &str| Action::FileLoaded {
             path: path.clone(),
-            text: text.to_string(),
+            text: text.into(),
             disk: None,
         };
         state.apply(loaded("fn main() {}\n"), &w);
@@ -21135,7 +21139,7 @@ mod tests {
             state.apply(
                 Action::FileReloaded {
                     path: path.clone(),
-                    text: format!("fn main() {{ {n} }}\n"),
+                    text: format!("fn main() {{ {n} }}\n").into(),
                     disk: Some(n as u64 + 1),
                 },
                 &w,
@@ -21160,7 +21164,7 @@ mod tests {
 
         let huge = "x".repeat(crate::user::undo::MAX_DOC_BYTES * 4);
         state.apply(
-            Action::FileReloaded { path, text: huge.clone(), disk: Some(1) },
+            Action::FileReloaded { path, text: huge.as_str().into(), disk: Some(1) },
             &w,
         );
         assert_eq!(state.docs[doc].text.to_string(), huge);
@@ -21191,7 +21195,7 @@ mod tests {
         let version = state.docs[doc].version;
         assert!(!state.docs[doc].history.is_empty());
 
-        state.apply(Action::FileReloaded { path, text, disk: None }, &w);
+        state.apply(Action::FileReloaded { path, text: text.into(), disk: None }, &w);
 
         let doc = &state.docs[state.views[&tab].doc];
         assert_eq!(doc.version, version, "the buffer was rewritten with itself");
@@ -21221,7 +21225,7 @@ mod tests {
         state.apply(Action::ScrollTo { tab, y: 1.0, x: 0.0, follow: false }, &w);
 
         state.apply(
-            Action::FileReloaded { path, text: before.replace("false", "true"), disk: None },
+            Action::FileReloaded { path, text: before.replace("false", "true").into(), disk: None },
             &w,
         );
 
@@ -24205,7 +24209,7 @@ mod tests {
         state.apply(
             Action::FileLoaded {
                 path: path.clone(),
-                text: "line\n".repeat(60),
+                text: "line\n".repeat(60).into(),
                 disk: None,
             },
             &w,
@@ -24244,7 +24248,7 @@ mod tests {
         // Ten lines arrive above everything, from outside the editor.
         let text = format!("{}{}", "new\n".repeat(10), "line\n".repeat(200));
         state.apply(
-            Action::FileReloaded { path, text, disk: Some(1) },
+            Action::FileReloaded { path, text: text.into(), disk: Some(1) },
             &w,
         );
 
