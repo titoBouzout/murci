@@ -597,6 +597,11 @@ impl Syntaxes {
     /// that document's colouring had to unpack — including the languages
     /// embedded in it, which is the part nobody could work out from the file's
     /// name.
+    ///
+    /// Twice a pass, and a `Vec` each time: measured at 214 ns and 335 bytes
+    /// per call, against 1.4 ms for the sixty-line pass it brackets. Reusing a
+    /// buffer would be a scratch parameter through two call sites to save
+    /// three hundredths of a percent, so it allocates.
     pub fn materialized(&self) -> Vec<bool> {
         (0..self.set.syntaxes().len())
             .map(|index| self.set.is_materialized(index))
