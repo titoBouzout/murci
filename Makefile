@@ -270,14 +270,14 @@ clean: ## cargo clean
 # next `make icons`, with the test saying so if it did not.
 ICON_FONT ?= assets/fonts/MaterialSymbolsOutlined-Filled.ttf
 ICON_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0
-ICON_CHARS = $$(grep -oE '\\u\{[0-9a-f]+\}' src/ui/icon.rs | sort -u | sed 's/\\u{\(.*\)}/\\u\1/' | tr -d '\n')
+ICON_CHARS = $$(grep -oiE '\\u\{[0-9a-f]+\}' src/ui/icon.rs | sort -u | sed 's/\\u{\(.*\)}/\\u\1/' | tr -d '\n')
 
 icons: ## re-fetch the icon font from Google Fonts
 	@chars=$$(printf '%b' "$(ICON_CHARS)"); \
 	  test -n "$$chars" || { echo "icon font: no codepoints in src/ui/icon.rs"; exit 1; }; \
 	  url=$$(curl -fsSL -G -H 'User-Agent: Mozilla/4.0' --data-urlencode "text=$$chars" \
-	    '$(ICON_FONT_CSS)' | grep -o 'https://[^)]*'); \
-	  test -n "$$url" || { echo "icon font: no font in the stylesheet"; exit 1; }; \
+	    '$(ICON_FONT_CSS)' | grep "format('truetype')" | grep -o 'https://[^)]*'); \
+	  test -n "$$url" || { echo "icon font: no truetype font in the stylesheet"; exit 1; }; \
 	  curl -fsSL -o $(ICON_FONT).new "$$url"
 	@if cmp -s $(ICON_FONT).new $(ICON_FONT); then \
 	  rm -f $(ICON_FONT).new; \

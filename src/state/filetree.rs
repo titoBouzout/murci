@@ -150,16 +150,19 @@ impl TreeCache {
     /// what is on screen.
     ///
     /// So the instant reopen is kept while it is cheap, and paid for out of a
-    /// budget: past [`MAX_KEPT`] entries in total, everything nobody is
-    /// showing goes. `shown` is every directory visible in any window — sorted
-    /// and deduplicated, which is what [`FileTree::visible_dirs`] answers and
-    /// what the watches are already computed from. A directory shown anywhere
-    /// keeps its listing, and so do its ancestors, since a directory is only
-    /// on screen when every folder above it is open.
+    /// budget: past [`MAX_KEPT`] entries in total, everything nothing needs
+    /// goes. `keep` is sorted and deduplicated, and is every directory visible
+    /// in any window — which is what [`FileTree::visible_dirs`] answers and
+    /// what the watches are computed from — plus what a selection is filed
+    /// under, since a pick outlives its folder being collapsed and the
+    /// question asked about it is answered out of the parent's listing. A
+    /// directory named there keeps its listing, and so do the ancestors of a
+    /// visible one, since a directory is only on screen when every folder
+    /// above it is open.
     ///
     /// Nothing is lost: a directory whose listing has gone is listed again
     /// when it is next expanded, exactly as it was the first time.
-    pub fn prune(&mut self, shown: &[PathBuf]) {
+    pub fn prune(&mut self, keep: &[PathBuf]) {
         // One length per listing, not one per entry: bounded by the folders
         // that have been opened, and only on a frame where the tree changed
         // shape at all.
@@ -169,7 +172,7 @@ impl TreeCache {
         }
         let before = self.listings.len();
         self.listings
-            .retain(|dir, _| shown.binary_search(dir).is_ok() || self.inflight.contains(dir));
+            .retain(|dir, _| keep.binary_search(dir).is_ok() || self.inflight.contains(dir));
         // The rows themselves have not moved — what went is what nothing was
         // drawing — but a listing gone is a listing `is_dir` can no longer
         // answer from, so anything derived from this cache is rebuilt.

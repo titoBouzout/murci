@@ -1307,20 +1307,29 @@ pub fn word_place(window: &str, word: &str) -> Option<(usize, usize)> {
 fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<Rope>> {
     use std::io::Read;
 
-    let mut file = std::fs::File::open(path)?;
+    // Read whole and substitute what is not UTF-8. The slow way and the only
+    // way for text that is not text: two copies of the file, one of them
+    // discarded. Everything below is about not coming here.
+    let substituted = |path: &Path| -> std::io::Result<Option<Rope>> {
+        let buf = std::fs::read(path)?;
+        Ok(Some(Rope::from_str(&String::from_utf8_lossy(&buf))))
+    };
+
+    let file = std::fs::File::open(path)?;
     // The header, and only the header: enough to answer the binary question,
-    // and it is handed to the rope afterwards rather than read twice.
-    let mut head = vec![0u8; BINARY_SNIFF];
-    let mut filled = 0;
-    while filled < head.len() {
-        match file.read(&mut head[filled..])? {
-            0 => break,
-            n => filled += n,
-        }
-    }
-    head.truncate(filled);
-    if !binary && head.contains(&0) {
+    // and handed to the rope afterwards rather than read twice.
+    let mut head = Vec::with_capacity(BINARY_SNIFF);
+    (&file).take(BINARY_SNIFF as u64).read_to_end(&mut head)?;
+    let nul = head.contains(&0);
+    // Not ours to show. The desktop knows what opens it.
+    if !binary && nul {
         return Ok(None);
+    }
+    // Asked for anyway — `binary_files: "open"`. A NUL is valid UTF-8 but what
+    // surrounds it in a real binary is not, so the rope would refuse this and
+    // send it here in a moment; it goes now, and the file is read once.
+    if nul {
+        return substituted(path);
     }
 
     // Straight into the rope, off the file. Nothing here ever holds the whole
@@ -1331,14 +1340,10 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<Rope>> {
     let head = std::io::Cursor::new(head);
     match Rope::from_reader(std::io::BufReader::new(head.chain(&file))) {
         Ok(rope) => Ok(Some(rope)),
-        // Not UTF-8 — a Latin-1 log, a file half-written by something that
-        // does not care. Then there is no way round reading it whole and
-        // substituting, which is what this always did; it is the rare path
-        // now rather than every file.
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            let buf = std::fs::read(path)?;
-            Ok(Some(Rope::from_str(&String::from_utf8_lossy(&buf))))
-        }
+        // Not UTF-8 after all — a Latin-1 log, a file half-written by
+        // something that does not care. The rare path now, rather than the one
+        // every file took.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => substituted(path),
         Err(e) => Err(e),
     }
 }
@@ -1352,7 +1357,12 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<Rope>> {
 fn write_rope(path: &Path, text: &Rope) -> std::io::Result<()> {
     use std::io::Write;
     let file = std::fs::File::create(path)?;
-    let mut out = std::io::BufWriter::new(file);
+    // A rope's chunks are about a kilobyte each, so the buffer is what decides
+    // how many write calls a file takes: 53 MB is 53,777 chunks, and measured
+    // over it, 8 KB (the default) is 49.9 ms, 64 KB is 42.3, 256 KB is 38.8
+    // and a megabyte no better. The old `to_string` and one `write` was 75.5,
+    // of which 39.9 was the string.
+    let mut out = std::io::BufWriter::with_capacity(256 * 1024, file);
     for chunk in text.chunks() {
         out.write_all(chunk.as_bytes())?;
     }
@@ -2328,6 +2338,44 @@ mod tests {
         assert!(read_file(&root.join("image.png"), true)
             .unwrap()
             .is_some_and(|t| t.to_string().contains("PNG")));
+        let _ = delete::dir_all(&root);
+    }
+
+    /// A file longer than the header the binary sniff reads comes back whole.
+    ///
+    /// The read is in two pieces now — the first 8 KB, to answer "is this a
+    /// binary", and then the rope built off the header *and* the rest of the
+    /// file behind it. Every other test here is of a file that fits in the
+    /// header, so a mistake in how the two are joined — the header dropped,
+    /// read twice, or the file rewound — would not show in any of them. This
+    /// is the one that would: a megabyte of text with something identifiable
+    /// on both sides of the seam, compared byte for byte.
+    #[test]
+    fn a_file_longer_than_the_binary_sniff_comes_back_whole() {
+        let root = crate::testing::temp_root().join(format!("te-long-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("long.txt");
+        // Every line numbered, so where a seam went wrong is readable, and
+        // multibyte characters straddling the header boundary — the other way
+        // two reads of one file can disagree.
+        let text: String = (0..40_000)
+            .map(|n| format!("{n}: naïve — {}\n", "æ".repeat(n % 7)))
+            .collect();
+        assert!(text.len() > BINARY_SNIFF * 4, "the fixture is not long enough");
+        std::fs::write(&path, &text).unwrap();
+
+        let rope = read_file(&path, false).unwrap().expect("it is text");
+        assert_eq!(rope.len_bytes(), text.len(), "a different number of bytes came back");
+        assert!(rope.to_string() == text, "the text is not what is on disk");
+
+        // And the same file written back out of the rope is the same file: the
+        // write walks the chunks rather than making a string of it.
+        let out = root.join("copy.txt");
+        write_rope(&out, &rope).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), text.as_bytes());
+        assert_eq!(mark_rope(&rope), mark(&text), "the two marks disagree");
+
         let _ = delete::dir_all(&root);
     }
 

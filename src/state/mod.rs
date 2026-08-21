@@ -1474,12 +1474,31 @@ impl AppState {
             .collect();
         dirs.sort();
         dirs.dedup();
-        // The same set answers the other question about a folder nobody is
-        // showing: not only is it not worth a watch, its listing is not worth
-        // keeping once enough of them have piled up. Here because this is
-        // where the set is already worked out, and it runs when the tree
+        // Nearly the same set answers the other question about a folder nobody
+        // is showing: not only is it not worth a watch, its listing is not
+        // worth keeping once enough of them have piled up. Here because this
+        // is where the set is already worked out, and it runs when the tree
         // changes shape rather than per frame.
-        self.tree_cache.prune(&dirs);
+        //
+        // Nearly, because a *selection* survives its folder being collapsed —
+        // the rows are gone from the screen and the pick is not — and the one
+        // question asked about a picked path is whether it is a folder, which
+        // is answered out of its parent's listing (`TreeCache::is_dir`). Drop
+        // that and a new file would be made in the folder above the one that
+        // is picked. So what is picked, and what holds it, is kept as well;
+        // bounded by the selection, which is a hand-made thing.
+        let mut keep = dirs.clone();
+        for win in &self.windows {
+            for path in win.tree.targets() {
+                if let Some(parent) = path.parent() {
+                    keep.push(parent.to_path_buf());
+                }
+                keep.push(path);
+            }
+        }
+        keep.sort();
+        keep.dedup();
+        self.tree_cache.prune(&keep);
         // The sidebar draws these folders' contents, so everything in them
         // counts and there are no particular files to name.
         self.sync_watches(WatchScope::Tree, dirs, Vec::new(), w);

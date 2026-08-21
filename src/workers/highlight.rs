@@ -509,6 +509,11 @@ fn highlight(
         cache.syntax = syntax.name.clone();
         cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
         cache.checkpoints.clear();
+        // And what it was read through before is not what it is read through
+        // now. Kept, this document would go on holding Perl unpacked because
+        // it was Perl until the status bar said otherwise — the pass about to
+        // run files what it actually needs.
+        cache.uses.clear();
     }
     let rules = cache.rules.clone();
     // Everything the edit could not reach survives. Checkpoint `i` describes
@@ -712,6 +717,11 @@ fn scope_at(
         cache.syntax = syntax.name.clone();
         cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
         cache.checkpoints.clear();
+        // And what it was read through before is not what it is read through
+        // now. Kept, this document would go on holding Perl unpacked because
+        // it was Perl until the status bar said otherwise — the pass about to
+        // run files what it actually needs.
+        cache.uses.clear();
     }
     cache.checkpoints.truncate(dirty_from / STRIDE + 1);
     if cache.checkpoints.is_empty() {
@@ -1589,6 +1599,46 @@ mod tests {
         colour(&syntaxes, &mut docs, rust, "fn main() { let x = 1; }\n", Language::Rust);
         for index in &rust_uses {
             assert!(syntaxes.materialized()[*index], "{index} did not come back");
+        }
+
+        // A document that is told it is a different language stops holding the
+        // one it used to be. Without this, a file coloured as Perl once and
+        // then set to Plain Text from the status bar went on paying for Perl
+        // for as long as it stayed open.
+        let was = docs[&rust].uses.clone();
+        let mut req = Box::new(HighlightRequest {
+            doc: rust,
+            version: 2,
+            language: Language::Rust,
+            path: None,
+            // The status bar's menu, for this one file.
+            syntax_choice: Some(std::sync::Arc::from("Plain Text")),
+            text: Rope::from_str("fn main() { let x = 1; }\n"),
+            dirty_from: 0,
+            window: (0, 1),
+            priority: Priority::Front,
+            segments: Vec::new(),
+            prose_scopes: String::new(),
+            skip_scopes: String::new(),
+            color_scopes: String::new(),
+        });
+        loop {
+            match highlight(&syntaxes, &mut docs, req) {
+                Pass::Done(..) => break,
+                Pass::More(more) => req = more,
+            }
+        }
+        let now = docs[&rust].uses.clone();
+        assert!(
+            was.iter().any(|index| !now.contains(index)),
+            "it is Plain Text now and still filed under {was:?}"
+        );
+        forget_unused(&mut syntaxes, &docs);
+        for index in was.iter().filter(|at| !now.contains(at) && !embedded.contains(at)) {
+            assert!(
+                !syntaxes.materialized()[*index],
+                "nothing is read through {index} any more and it is still unpacked"
+            );
         }
     }
 
