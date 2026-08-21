@@ -260,6 +260,13 @@ pub struct LanguageTool {
     /// The syntaxes whose files are checked at all, by name (`Plain Text`,
     /// `Markdown`, `Rust`). Empty checks nothing — see [`SYNTAXES`], which is
     /// where the reasoning is.
+    ///
+    /// The one entry here whose *missing* case is not the empty list: a hand
+    /// edited file that has never heard of this entry means "I have said
+    /// nothing about which files are prose", and answering that with "then
+    /// none of them" is a checker that silently stops. Written out it is an
+    /// answer like any other, `[]` included.
+    #[serde(default = "default_syntaxes")]
     pub syntaxes: Vec<String>,
     /// Extensions never to check, bare and without the dot (`json`, `lock`,
     /// `svg`), or a whole file name for the files that have no extension worth
@@ -315,6 +322,11 @@ pub struct LanguageTool {
     pub timeout_ms: u64,
 }
 
+/// [`SYNTAXES`] as the list serde fills a missing entry with.
+fn default_syntaxes() -> Vec<String> {
+    SYNTAXES.iter().map(|s| s.to_string()).collect()
+}
+
 impl Default for LanguageTool {
     fn default() -> Self {
         LanguageTool {
@@ -332,7 +344,7 @@ impl Default for LanguageTool {
             picky: false,
             scopes: SCOPES.to_string(),
             skip_scopes: SKIP_SCOPES.to_string(),
-            syntaxes: SYNTAXES.iter().map(|s| s.to_string()).collect(),
+            syntaxes: default_syntaxes(),
             skipped_extensions: Vec::new(),
             ignored_words: Vec::new(),
             skipped_files: Vec::new(),
@@ -588,6 +600,17 @@ mod tests {
         };
         assert!(!empty.checks_syntax(Some("Markdown")));
         assert!(empty.checks_nothing());
+    }
+
+    /// A file written before this entry existed is a file that has said
+    /// nothing about it, and the answer to that is the default rather than
+    /// silence. Saying it outright — `[]` — is still nothing checked.
+    #[test]
+    fn a_file_that_never_heard_of_the_entry_checks_prose() {
+        let quiet: LanguageTool = crate::user::jsonc::from_str("{ \"picky\": true }").unwrap();
+        assert_eq!(quiet.syntaxes, LanguageTool::default().syntaxes);
+        let said: LanguageTool = crate::user::jsonc::from_str("{ \"syntaxes\": [] }").unwrap();
+        assert!(said.syntaxes.is_empty());
     }
 
     /// One entry, both ways, because one menu row does both.
