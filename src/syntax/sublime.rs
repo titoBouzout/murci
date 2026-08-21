@@ -570,14 +570,52 @@ impl Syntaxes {
         })
     }
 
-    /// Where in the set the answer came from, for a test to assert on.
-    #[cfg(test)]
+    /// Where in the set the answer came from.
+    ///
+    /// What the highlight worker files a document's colouring under, so that
+    /// [`Syntaxes::forget_all_but`] knows which definitions are still being
+    /// read through; and what a test asserts a tier with.
     pub fn index_of(&self, found: &Resolved<'_>) -> usize {
         self.set
             .syntaxes()
             .iter()
             .position(|syntax| std::ptr::eq(syntax, found.syntax))
             .expect("the syntax came out of this set")
+    }
+
+    /// Which definitions are carrying unpacked contexts, one flag per index.
+    ///
+    /// A definition costs almost nothing until something parses with it: the
+    /// set holds it as the bytes it was dumped as, and only the first parse
+    /// unpacks those into linked contexts and compiled patterns — a megabyte
+    /// or two of them for a language of any size, and Oniguruma's share of
+    /// that is not even on this heap. Which is a cache with no end to it: a
+    /// session that has opened forty kinds of file is carrying forty
+    /// languages' worth of it, however few of them are still open.
+    ///
+    /// So the worker takes one of these either side of a pass and knows what
+    /// that document's colouring had to unpack — including the languages
+    /// embedded in it, which is the part nobody could work out from the file's
+    /// name.
+    pub fn materialized(&self) -> Vec<bool> {
+        (0..self.set.syntaxes().len())
+            .map(|index| self.set.is_materialized(index))
+            .collect()
+    }
+
+    /// Give back the contexts of every definition not named here.
+    ///
+    /// Nothing is lost: the dumped bytes stay, and the next parse with one of
+    /// them unpacks it again. So this is the first rule about a cache the user
+    /// cannot see — what is held is proportional to what is open, and a
+    /// language whose last file was closed stops being paid for.
+    ///
+    /// Answers how many were given back, which is what the test asserts on.
+    pub fn forget_all_but(&mut self, keep: &[usize]) -> usize {
+        (0..self.set.syntaxes().len())
+            .filter(|index| !keep.contains(index))
+            .filter(|&index| self.set.forget_contexts(index))
+            .count()
     }
 
     /// Which tier answered, for a test to assert on. Never used to decide

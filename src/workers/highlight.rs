@@ -200,6 +200,38 @@ struct DocCache {
     /// Checkpoint `i` is the state before line `i * STRIDE`. Contiguous from
     /// zero, always — a gap would be a state nobody can reconstruct.
     checkpoints: Vec<Checkpoint>,
+    /// Which definitions in the set this document is read through: its own,
+    /// and every language embedded in it that a pass has had to unpack.
+    ///
+    /// A definition costs a megabyte or two once something has parsed with it
+    /// (`Syntaxes::materialized` says what and why), and nothing in the set
+    /// ever gave one back — so a session that had opened forty kinds of file
+    /// carried forty languages of it, whatever was still open. This is what
+    /// says it is still worth carrying: when a document goes, everything no
+    /// remaining one is filed against is handed back.
+    ///
+    /// Bounded by the languages in one file, which is one for nearly every
+    /// file and a handful for a page of HTML.
+    uses: Vec<usize>,
+}
+
+impl DocCache {
+    /// File under this document whatever the pass just run had to unpack.
+    ///
+    /// `before` is [`Syntaxes::materialized`] as it stood when the pass
+    /// started: what is unpacked now and was not then is what colouring *this*
+    /// document needed. Its own definition goes in whether or not this pass
+    /// was the one that unpacked it — another document may have got there
+    /// first, and this one needs it just the same.
+    fn used(&mut self, own: usize, before: &[bool], syntaxes: &Syntaxes) {
+        let now = syntaxes.materialized();
+        let unpacked = (0..now.len()).filter(|&at| now[at] && !before.get(at).is_some_and(|b| *b));
+        for index in std::iter::once(own).chain(unpacked) {
+            if !self.uses.contains(&index) {
+                self.uses.push(index);
+            }
+        }
+    }
 }
 
 fn run(rx: Receiver<Message>, actions: Sender<Action>) {
@@ -283,6 +315,17 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 // pass that was still waiting its turn when it went.
                 resume = resume.filter(|req| req.doc != doc);
                 pending.retain(|req| req.doc != doc);
+                // And its languages go with it, unless another document is
+                // read through them: a definition unpacked is a megabyte or
+                // two that nothing here ever handed back, so the last Perl
+                // file closing used to leave Perl's contexts and Oniguruma's
+                // compiled patterns behind for the rest of the session. See
+                // `DocCache::uses`.
+                //
+                // Here rather than on a timer, because this is the only moment
+                // the answer can change, and it is a moment the user is
+                // already waiting on nothing.
+                forget_unused(&mut syntaxes, &docs);
             }
             Message::Reload => {
                 syntaxes = Syntaxes::load();
@@ -334,6 +377,24 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             }
         }
     }
+}
+
+/// Hand back every definition no open document is read through.
+///
+/// The keep list is the union of what each remaining document has needed
+/// ([`DocCache::uses`]) — its own language and whatever is embedded in it — so
+/// a language is given up only when the last file in it has gone. Nothing is
+/// lost either way: a definition given back is unpacked again from the bytes
+/// the set still holds, and the document that needs it files it under itself
+/// on that pass, so a wrong guess here costs one unpack and cannot repeat.
+///
+/// Answers how many were given back, which is what the test asserts on.
+fn forget_unused(syntaxes: &mut Syntaxes, docs: &HashMap<DocId, DocCache>) -> usize {
+    let keep: Vec<usize> = docs
+        .values()
+        .flat_map(|cache| cache.uses.iter().copied())
+        .collect();
+    syntaxes.forget_all_but(&keep)
 }
 
 /// Put a request in the queue: one entry per document, always.
@@ -432,11 +493,17 @@ fn highlight(
         &first_line,
     );
     let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
+    // Either side of the walk, so that what it had to unpack is filed under
+    // this document and given back when the last document needing it goes.
+    // See `DocCache::uses`.
+    let own = syntaxes.index_of(&Resolved { set, syntax });
+    let unpacked_before = syntaxes.materialized();
 
     let cache = docs.entry(doc).or_insert_with(|| DocCache {
         syntax: syntax.name.clone(),
         rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
         checkpoints: Vec::new(),
+        uses: Vec::new(),
     });
     if cache.syntax != syntax.name {
         cache.syntax = syntax.name.clone();
@@ -579,8 +646,10 @@ fn highlight(
         // The progress is in the checkpoints now, and throwing them away on
         // the next pass is the one thing that would make this loop forever.
         req.dirty_from = usize::MAX;
+        cache.used(own, &unpacked_before, syntaxes);
         return Pass::More(req);
     }
+    cache.used(own, &unpacked_before, syntaxes);
 
     Pass::Done(
         HighlightMap {
@@ -627,11 +696,17 @@ fn scope_at(
     let Resolved { set, syntax } =
         syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line);
     let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
+    // The same bookkeeping the colourer does, for the same reason: this walk
+    // unpacks definitions too, and a caret in a `<script>` block is how the
+    // embedded one gets unpacked without a window of it ever being coloured.
+    let own = syntaxes.index_of(&Resolved { set, syntax });
+    let unpacked_before = syntaxes.materialized();
 
     let cache = docs.entry(doc).or_insert_with(|| DocCache {
         syntax: syntax.name.clone(),
         rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
         checkpoints: Vec::new(),
+        uses: Vec::new(),
     });
     if cache.syntax != syntax.name {
         cache.syntax = syntax.name.clone();
@@ -667,6 +742,7 @@ fn scope_at(
         }
         // A syntax that cannot make progress leaves a stack nobody should
         // report as fact.
+        cache.used(own, &unpacked_before, syntaxes);
         return (Vec::new(), Some(name));
     }
 
@@ -686,6 +762,7 @@ fn scope_at(
         }
     }
 
+    cache.used(own, &unpacked_before, syntaxes);
     (
         stack.as_slice().iter().map(|s| s.build_string()).collect(),
         Some(name),
@@ -1417,6 +1494,102 @@ mod tests {
             "a parenthesised sum was read as a function: {:?}",
             runs(&map, 0)
         );
+    }
+
+    /// A language stops being paid for when its last file closes.
+    ///
+    /// Unpacking a definition is a megabyte or two, most of it Oniguruma's,
+    /// and nothing here ever handed one back: a session that had opened Perl
+    /// once carried Perl for the rest of the day. So a document going tells
+    /// the set to give up everything no remaining document is read through —
+    /// and, just as load-bearing, to keep what one still is, whether that is
+    /// its own language or one embedded in it.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_language_nobody_has_open_is_given_back() {
+        if crate::syntax::sublime::without_sublimes_definitions(
+            "a_language_nobody_has_open_is_given_back",
+        ) {
+            return;
+        }
+        let mut syntaxes = Syntaxes::load();
+        let mut docs: HashMap<DocId, DocCache> = HashMap::new();
+        let mut keys = slotmap::SlotMap::<DocId, ()>::with_key();
+        let (rust, page) = (keys.insert(()), keys.insert(()));
+
+        fn colour(
+            syntaxes: &Syntaxes,
+            docs: &mut HashMap<DocId, DocCache>,
+            doc: DocId,
+            source: &str,
+            language: Language,
+        ) {
+            let mut req = Box::new(HighlightRequest {
+                doc,
+                version: 1,
+                language,
+                path: None,
+                syntax_choice: None,
+                text: Rope::from_str(source),
+                dirty_from: 0,
+                window: (0, 4),
+                priority: Priority::Front,
+                segments: Vec::new(),
+                prose_scopes: String::new(),
+                skip_scopes: String::new(),
+                color_scopes: String::new(),
+            });
+            loop {
+                match highlight(syntaxes, docs, req) {
+                    Pass::Done(..) => return,
+                    Pass::More(more) => req = more,
+                }
+            }
+        }
+        colour(&syntaxes, &mut docs, rust, "fn main() { let x = 1; }\n", Language::Rust);
+        colour(
+            &syntaxes,
+            &mut docs,
+            page,
+            "<html><script>var x = 1;</script></html>\n",
+            Language::Html,
+        );
+
+        // The page needed more than one definition — that is the case a name
+        // alone could never work out, and the reason `uses` is measured rather
+        // than derived.
+        let embedded = docs[&page].uses.clone();
+        assert!(
+            embedded.len() > 1,
+            "an HTML page with a script in it unpacked only {embedded:?}"
+        );
+
+        // Nothing goes while both are open.
+        assert_eq!(forget_unused(&mut syntaxes, &docs), 0);
+
+        // Rust closes: Rust goes, and everything the page reads through stays.
+        let rust_uses = docs[&rust].uses.clone();
+        docs.remove(&rust);
+        assert!(forget_unused(&mut syntaxes, &docs) > 0);
+        for index in &embedded {
+            assert!(
+                syntaxes.materialized()[*index],
+                "the page still needs {index} and it was given back"
+            );
+        }
+        for index in rust_uses.iter().filter(|at| !embedded.contains(at)) {
+            assert!(
+                !syntaxes.materialized()[*index],
+                "nothing has {index} open and it is still unpacked"
+            );
+        }
+
+        // And a definition given back is unpacked again by the next pass that
+        // needs it — the cost of a wrong guess is one unpack, never an answer.
+        colour(&syntaxes, &mut docs, rust, "fn main() { let x = 1; }\n", Language::Rust);
+        for index in &rust_uses {
+            assert!(syntaxes.materialized()[*index], "{index} did not come back");
+        }
     }
 
     /// And when the answer arrives on a *later line*, the lines already

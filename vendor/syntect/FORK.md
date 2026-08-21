@@ -1701,6 +1701,40 @@ every `load_defaults` with the metadata feature on came back
 `the_vendored_parser_is_still_patched`, which now greps for
 `"indentSquareBrackets"` as well.
 
+## 38. A definition can be given back — `syntax_set.rs`
+
+Not a correction: an API upstream has no equivalent of, and the only change
+here that is about memory rather than about what a line comes out as.
+
+A `SyntaxReference` carries its contexts twice. `serialized_lazy_contexts` is
+the bytes they were dumped as, always; `lazy_contexts` is the `OnceLock` the
+first parse fills with the linked `Context`s, the `CaptureMapping`s and the
+`Regex`es — and once Oniguruma has compiled the patterns in one of them, a
+language of any size is a megabyte or two, most of it on the C heap where
+nothing in Rust can see it. There was no way to ask which syntaxes were
+carrying that, and no way to stop.
+
+For a highlighter run over a corpus that does not matter, because the process
+ends. For an editor it is a cache with no end to it: measured over the worker,
+forty languages opened one after another took it from 15 MB to 63 MB and left
+it there, whether or not a single one of those files was still open.
+
+`is_materialized(index)` answers whether a syntax is carrying the second copy,
+and `forget_contexts(index)` takes it back — `OnceLock::take`, so the next
+parse unpacks the bytes again exactly as the first one did. `&mut self` is the
+whole safety argument, since a materialized context is handed out as
+`&Context`. A `ContextId` is a pair of indices into a deterministic dump, so it
+still means what it meant across a forget: nothing that holds one — a
+`ParseState` in a checkpoint, most of all — has to be told.
+
+The editor's side is in `src/workers/highlight.rs`: each `DocCache` records the
+definitions its passes had to unpack, which is how a language *embedded* in a
+document is kept (nothing about the name `index.html` says the set will need
+JavaScript), and a document closing hands back everything no remaining one is
+filed against. The same forty languages then plateau at 22 MB. A wrong guess
+costs one unpack and cannot repeat, because the pass that needs it files it
+under itself.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass

@@ -492,6 +492,41 @@ impl SyntaxSet {
     }
 }
 
+impl SyntaxSet {
+    /// MURCI FORK: whether this syntax's contexts have been unpacked.
+    ///
+    /// A `SyntaxReference` carries its contexts twice: as the bytes they were
+    /// dumped as, and — once anything has parsed with it — as the linked
+    /// `Context`s [`SyntaxReference::lazy_contexts`] holds. The second copy is
+    /// the expensive one, a megabyte or two per language once Oniguruma has
+    /// compiled the patterns in it, and upstream has no way to ask which
+    /// syntaxes are carrying it.
+    pub fn is_materialized(&self, index: usize) -> bool {
+        self.syntaxes
+            .get(index)
+            .is_some_and(|syntax| syntax.lazy_contexts.get().is_some())
+    }
+
+    /// MURCI FORK: give that second copy back.
+    ///
+    /// The dumped bytes stay, so this is not a loss of anything — the next
+    /// parse with this syntax unpacks them again, exactly as the first one
+    /// did, and a `ContextId` is a pair of indices into a deterministic dump
+    /// and so still means what it meant. What it costs is that unpacking, once.
+    ///
+    /// `&mut self` is the whole safety argument: a materialized context is
+    /// handed out as `&Context`, and nothing can be holding one while this is
+    /// called.
+    ///
+    /// Returns whether there was anything to give back.
+    pub fn forget_contexts(&mut self, index: usize) -> bool {
+        match self.syntaxes.get_mut(index) {
+            Some(syntax) => syntax.lazy_contexts.take().is_some(),
+            None => false,
+        }
+    }
+}
+
 impl SyntaxReference {
     pub(crate) fn context_ids(&self) -> &HashMap<String, ContextId> {
         &self.lazy_contexts().context_ids
