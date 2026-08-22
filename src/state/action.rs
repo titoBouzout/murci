@@ -486,7 +486,7 @@ pub enum Action {
     /// has never closed a file.
     OpenFolder(PathBuf),
     /// Write the active tab. `format` is whether the formatter is allowed to
-    /// run first when `format_on_save` is on — `false` is the save that says
+    /// run first when `format.on_save` is on — `false` is the save that says
     /// "as I wrote it", and is the only way past a setting that is otherwise
     /// about every save.
     Save { format: bool },
@@ -582,6 +582,16 @@ pub enum Action {
     /// built once, from this text, rather than built from what the server sent
     /// and composed a second time underneath the reader.
     Formatted { request: u64, markdown: String },
+    /// What laying a whole document out came to, from the formatter the
+    /// project itself uses. Not [`Action::Formatted`], which is the same act
+    /// on a fragment a server sent: this one carries *edits*, computed on the
+    /// worker against the text it was given, and the save that may be waiting
+    /// behind it happens whichever way it went.
+    LaidOut { request: u64, laid: crate::workers::format::Laid },
+    /// Lay this view's document out now, because somebody asked by name. The
+    /// formatter the project uses if one matches the file, the language server
+    /// if not.
+    LayOut { view: TabId },
     /// Walk the list of completions, wrapping. Nothing to do when there is no
     /// list, which is what leaves the arrow keys to the carets.
     MoveCompletion { by: isize },

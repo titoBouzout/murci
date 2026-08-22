@@ -129,6 +129,13 @@ const FILES: &[File] = &[
         docs: crate::user::find::DOCS,
         sections: crate::user::find::SECTIONS,
     },
+    File {
+        group: Group::Format,
+        title: "Laying Code Out",
+        name: "format.json",
+        docs: crate::user::format::DOCS,
+        sections: crate::user::format::SECTIONS,
+    },
 ];
 
 /// What a value is edited with, where its own type does not say.
@@ -202,6 +209,12 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // inventing a widget for it would be inventing a vocabulary the editor
         // does not have — it is edited in the file, which the heading names.
         "servers" => Kind::Skip,
+        // The formatters: a list of entries, each of them a name, two lists of
+        // what it answers for, a list of files that have to exist and an argv.
+        // A row cannot hold that, and a widget invented for it would be a
+        // second grammar for a file whose whole point is that a person reads
+        // it end to end. Edited in the file, which the heading names.
+        "formatters" => Kind::Skip,
         "font" => Kind::TextOnBlur,
         // The prose checker's server is trimmed of its trailing slashes the
         // moment it is applied, so a field committed per keystroke could never
@@ -236,7 +249,18 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
 /// page cannot offer a number the editor will refuse — one list would have
 /// been better, but a clamp is code and this is data, and the test below is
 /// what keeps them the same shape.
-fn range(name: &str) -> Option<(f64, f64)> {
+fn range(group: Group, name: &str) -> Option<(f64, f64)> {
+    // Two files call a number `timeout_ms` and they are not the same number:
+    // one is how long a prose checker may be waited for, the other how long a
+    // formatter may run. Keyed by the name alone, one of them would have been
+    // offered the other's limits — which is the drag that snaps back this
+    // table exists to stop.
+    if name == "timeout_ms" {
+        return Some(match group {
+            Group::Format => (100.0, 120_000.0),
+            _ => (500.0, 120_000.0),
+        });
+    }
     Some(match name {
         "font_size" => (6.0, 48.0),
         "tab_width" => (1.0, 16.0),
@@ -278,6 +302,7 @@ fn defaults(group: Group) -> &'static Value {
     static PROSE: OnceLock<Value> = OnceLock::new();
     static GIT: OnceLock<Value> = OnceLock::new();
     static FIND: OnceLock<Value> = OnceLock::new();
+    static FORMAT: OnceLock<Value> = OnceLock::new();
     match group {
         Group::Settings => SETTINGS.get_or_init(|| {
             serde_json::to_value(crate::user::settings::Settings::default()).unwrap_or_default()
@@ -300,6 +325,9 @@ fn defaults(group: Group) -> &'static Value {
         }),
         Group::Find => FIND.get_or_init(|| {
             serde_json::to_value(crate::user::find::Find::default()).unwrap_or_default()
+        }),
+        Group::Format => FORMAT.get_or_init(|| {
+            serde_json::to_value(crate::user::format::Format::default()).unwrap_or_default()
         }),
     }
 }
@@ -416,7 +444,7 @@ fn shown(
 /// What the files say right now. Seven serialisations of seven small structs,
 /// once per frame in one window — and it is what lets every row be built from
 /// the tables rather than written out by hand.
-fn live_values(state: &AppState) -> [Value; 7] {
+fn live_values(state: &AppState) -> [Value; 8] {
     [
         serde_json::to_value(state.settings()).unwrap_or_default(),
         serde_json::to_value(state.metrics()).unwrap_or_default(),
@@ -425,10 +453,11 @@ fn live_values(state: &AppState) -> [Value; 7] {
         serde_json::to_value(&*state.language_tool).unwrap_or_default(),
         serde_json::to_value(&*state.git_settings).unwrap_or_default(),
         serde_json::to_value(&*state.find_settings).unwrap_or_default(),
+        serde_json::to_value(&*state.format_settings).unwrap_or_default(),
     ]
 }
 
-fn live(values: &[Value; 7], group: Group) -> &Value {
+fn live(values: &[Value; 8], group: Group) -> &Value {
     match group {
         Group::Settings => &values[0],
         Group::Theme => &values[1],
@@ -437,6 +466,7 @@ fn live(values: &[Value; 7], group: Group) -> &Value {
         Group::LanguageTool => &values[4],
         Group::Git => &values[5],
         Group::Find => &values[6],
+        Group::Format => &values[7],
     }
 }
 
@@ -932,7 +962,7 @@ fn page(
     win: u64,
     marks: &Marks,
     search: &str,
-    values: &[Value; 7],
+    values: &[Value; 8],
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
@@ -1173,7 +1203,7 @@ fn row(
                         value: default.clone(),
                     });
                 }
-                if let Some(value) = widget(state, ui, &kind, name, &shown) {
+                if let Some(value) = widget(state, ui, group, &kind, name, &shown) {
                     actions.push(Action::SetSetting {
                         group,
                         name: name.to_string(),
@@ -1254,6 +1284,7 @@ fn title_case(name: &str) -> String {
 fn widget(
     state: &AppState,
     ui: &mut egui::Ui,
+    group: Group,
     kind: &Kind,
     name: &str,
     value: &Value,
@@ -1267,7 +1298,7 @@ fn widget(
         }
         Kind::Int => {
             let mut number = value.as_f64().unwrap_or(0.0);
-            let (min, max) = range(name).unwrap_or((0.0, u32::MAX as f64));
+            let (min, max) = range(group, name).unwrap_or((0.0, u32::MAX as f64));
             let response = ui.add(
                 egui::DragValue::new(&mut number)
                     .speed(1.0)
@@ -1280,7 +1311,7 @@ fn widget(
         }
         Kind::Float => {
             let mut number = value.as_f64().unwrap_or(0.0);
-            let (min, max) = range(name).unwrap_or((0.0, 4000.0));
+            let (min, max) = range(group, name).unwrap_or((0.0, 4000.0));
             // A step that suits the size of the thing: a scale of 0.85 and a
             // width of 800 are both numbers, and one speed for both would make
             // one of them impossible to land on.
@@ -1510,6 +1541,7 @@ mod tests {
             of(Group::LanguageTool),
             of(Group::Git),
             of(Group::Find),
+            of(Group::Format),
         ];
         let all = |needle: &str| -> Vec<&'static str> {
             FILES
@@ -1558,6 +1590,7 @@ mod tests {
             UserFile::Lsp,
             UserFile::Git,
             UserFile::Find,
+            UserFile::Format,
             UserFile::Folders,
         ] {
             let names: &[&str] = match kind {
@@ -1568,6 +1601,7 @@ mod tests {
                 UserFile::LanguageTool => &["language-tool.json"],
                 UserFile::Git => &["git.json"],
                 UserFile::Find => &["find.json"],
+                UserFile::Format => &["format.json"],
                 // Not answers. A chord is a grammar and a menu is a tree,
                 // both of them written in a file and opened by name; a scheme
                 // is a list of scope selectors that answers for itself; and
@@ -1600,6 +1634,7 @@ mod tests {
             serde_json::to_value(crate::user::language_tool::LanguageTool::default()).unwrap(),
             serde_json::to_value(crate::user::git::Git::default()).unwrap(),
             serde_json::to_value(crate::user::find::Find::default()).unwrap(),
+            serde_json::to_value(crate::user::format::Format::default()).unwrap(),
         ];
         let mut skipped = Vec::new();
         for file in FILES {
@@ -1613,7 +1648,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(skipped, vec!["syntax_by_extension", "servers"]);
+        assert_eq!(skipped, vec!["syntax_by_extension", "servers", "formatters"]);
     }
 
     /// A field name reads as a caption, and is still the name in the file.
@@ -1649,7 +1684,7 @@ mod tests {
         use crate::user::settings::Settings;
         let defaults = serde_json::to_value(Settings::default()).unwrap();
         for name in ["font_size", "tab_width", "zoom", "scroll_off", "place_lines"] {
-            let (min, max) = range(name).unwrap();
+            let (min, max) = range(Group::Settings, name).unwrap();
             assert!(min <= max);
             let mut over = defaults.clone();
             // Past the ceiling, in whatever kind of number the field holds: a

@@ -210,6 +210,26 @@ struct Opening {
     asked: Option<popup::Asked>,
 }
 
+/// A document being laid out by a formatter of the project's: what it was
+/// about, and what to do with the answer.
+///
+/// The same shape and the same rules as [`PendingAsk`], which is not an
+/// accident — it is the same act asked of a different program, and a save
+/// waiting behind it can be lost in exactly the same ways.
+struct PendingFormat {
+    /// The view that asked, which is what the save is about and where the
+    /// status line goes.
+    view: TabId,
+    doc: DocId,
+    /// Buffer version at the moment of asking. Edits computed against *that*
+    /// text; if the document has moved on, they are thrown away.
+    version: u64,
+    /// The file is to be written once this is answered. Every road out of here
+    /// writes it — laid out, unchanged, declined, failed, killed, or about
+    /// text that has moved on.
+    save: bool,
+}
+
 /// A query in flight: what it was about, and what to do with the answer.
 struct PendingAsk {
     kind: Ask,
@@ -230,7 +250,8 @@ struct PendingAsk {
     /// round again.
     formatted: bool,
     /// The file is to be saved once this has been answered: what
-    /// `format_on_save` comes to, and only ever set on a formatting question.
+    /// `format.on_save` comes to when the language server is the one laying
+    /// the file out, and only ever set on a formatting question.
     ///
     /// A save that waits on a round trip is a save that can be lost, so every
     /// road out of one of these checks it — the answer arriving, the answer
@@ -530,6 +551,11 @@ pub struct AppState {
     /// worker takes a copy, so a file edited mid-walk is the next question's
     /// answer rather than this one's.
     pub find_settings: std::sync::Arc<crate::user::find::Find>,
+    /// How a file is laid out on the way to disk, and by what:
+    /// `settings/format.json`. Program-wide like the three above — it is about
+    /// the tool the *project* is kept with, and every window that has that
+    /// file open is looking at the same project.
+    pub format_settings: std::sync::Arc<crate::user::format::Format>,
     /// How the last find-files row was left — the mode and whether capitals
     /// counted. The next one comes up that way: somebody who searched
     /// case-sensitively is usually about to do it again, and there is a tab per
@@ -675,6 +701,15 @@ pub struct AppState {
     /// newest few can still be about a popup that is up.
     chases: HashMap<u64, Chase>,
     next_ask: u64,
+    /// Documents being laid out by a formatter of the project's, by request
+    /// id. At most one per document — a second Ctrl+S while one is in flight
+    /// is the same save, not another one — and a reply about a version that
+    /// has moved on is dropped, exactly as a server's answer is.
+    formats: HashMap<u64, PendingFormat>,
+    /// Formatters this session has already complained about not finding. A
+    /// project configured for a tool nobody installed would otherwise say so
+    /// on every save, which is the status line reporting on Ctrl+S.
+    format_complaints: std::collections::HashSet<String>,
     /// When we last wrote a file ourselves, and which kind of write it was.
     /// The watcher reports our own saves like anyone else's, and reloading a
     /// file we just wrote would throw away its undo history for nothing.
@@ -918,6 +953,7 @@ impl Default for AppState {
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
             git_settings: std::sync::Arc::new(crate::user::git::Git::default()),
             find_settings: std::sync::Arc::new(crate::user::find::Find::default()),
+            format_settings: std::sync::Arc::new(crate::user::format::Format::default()),
             find_mode: shelf::Match::Plain,
             find_case: false,
             find_generation: 0,
@@ -948,6 +984,8 @@ impl Default for AppState {
             asks: HashMap::new(),
             chases: HashMap::new(),
             next_ask: 1,
+            formats: HashMap::new(),
+            format_complaints: std::collections::HashSet::new(),
             user_marks: HashMap::new(),
             settings: Settings::default(),
             settings_known: Settings::default(),
@@ -3104,6 +3142,10 @@ impl AppState {
                 };
                 self.show_answer(ask, markdown, w);
             }
+            // And the other formatter's say: a whole document, laid out by the
+            // tool the project itself uses.
+            Action::LaidOut { request, laid } => self.laid_out(request, laid, w),
+            Action::LayOut { view } => self.lay_out(view, w),
             Action::ClosePopup => self.close_popup(w),
             Action::CloseAllPopups => self.close_popups_from(0, w),
             Action::PinPopup { view } => {
@@ -4825,6 +4867,7 @@ impl AppState {
         self.set_lsp_settings(crate::user::lsp::Lsp::load(), w);
         self.git_settings = std::sync::Arc::new(crate::user::git::Git::load());
         self.find_settings = std::sync::Arc::new(crate::user::find::Find::load());
+        self.format_settings = std::sync::Arc::new(crate::user::format::Format::load());
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
         let message = match self.first_settings_error() {
@@ -4874,6 +4917,13 @@ impl AppState {
             // half way through would answer neither.
             UserFile::Find => {
                 self.find_settings = std::sync::Arc::new(crate::user::find::Find::load())
+            }
+            // Read when the next file is saved, and by nothing else: a format
+            // already out there is a subprocess that was started with what the
+            // file said at the time, and re-deciding it half way through would
+            // apply one tool's answer under another tool's name.
+            UserFile::Format => {
+                self.format_settings = std::sync::Arc::new(crate::user::format::Format::load())
             }
             UserFile::Folders => self.folders = crate::user::folders::load(),
         }
@@ -5176,6 +5226,7 @@ impl AppState {
         let prose = self.language_tool.clone();
         let git = self.git_settings.clone();
         let find = self.find_settings.clone();
+        let format = self.format_settings.clone();
         std::thread::spawn(move || {
             let (name, path, written) = match file {
                 UserFile::Lsp => ("lsp.json", crate::user::lsp_path(), lsp.save()),
@@ -5188,6 +5239,11 @@ impl AppState {
                 UserFile::Find => {
                     ("find.json", crate::user::find_settings_path(), find.save())
                 }
+                UserFile::Format => (
+                    "format.json",
+                    crate::user::format_settings_path(),
+                    format.save(),
+                ),
                 // Nothing else is ever put in the set: the files above are the
                 // ones the settings window edits and no chord touches.
                 _ => return,
@@ -5233,6 +5289,7 @@ impl AppState {
             UserFile::LanguageTool => self.language_tool.save(),
             UserFile::Git => self.git_settings.save(),
             UserFile::Find => self.find_settings.save(),
+            UserFile::Format => self.format_settings.save(),
             _ => return None,
         })
     }
@@ -7140,13 +7197,16 @@ impl AppState {
         }
         let id = self.open_window();
         let page = crate::state::settings_page::SettingsPage::new(
-            self.settings.clone(),
-            self.theme.metrics.clone(),
-            self.theme.colors.clone(),
-            (*self.lsp_settings).clone(),
-            (*self.language_tool).clone(),
-            (*self.git_settings).clone(),
-            (*self.find_settings).clone(),
+            crate::state::settings_page::Was {
+                settings: self.settings.clone(),
+                metrics: self.theme.metrics.clone(),
+                colors: self.theme.colors.clone(),
+                lsp: (*self.lsp_settings).clone(),
+                language_tool: (*self.language_tool).clone(),
+                git: (*self.git_settings).clone(),
+                find: (*self.find_settings).clone(),
+                format: (*self.format_settings).clone(),
+            },
         );
         if let Some(win) = self.win_by_mut(id) {
             win.settings = Some(page);
@@ -7292,6 +7352,13 @@ impl AppState {
                 self.find_settings = std::sync::Arc::new(next);
                 self.user_file_touched(crate::user::UserFile::Find);
             }
+            SettingsGroup::Format => {
+                let Some(next) = merged(&*self.format_settings, &name, value) else {
+                    return;
+                };
+                self.format_settings = std::sync::Arc::new(next.clamped());
+                self.user_file_touched(crate::user::UserFile::Format);
+            }
         }
         self.touch_setting(group, name);
     }
@@ -7358,6 +7425,11 @@ impl AppState {
                 serde_json::to_value(crate::user::find::Find::default()).unwrap_or_default(),
                 serde_json::to_value(&*self.find_settings).unwrap_or_default(),
             ),
+            (
+                SettingsGroup::Format,
+                serde_json::to_value(crate::user::format::Format::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.format_settings).unwrap_or_default(),
+            ),
         ] {
             if !wanted(group) {
                 continue;
@@ -7416,13 +7488,14 @@ impl AppState {
                 }
             }
             false => {
-                let settings = serde_json::to_value(&page.was_settings).unwrap_or_default();
-                let metrics = serde_json::to_value(&page.was_metrics).unwrap_or_default();
-                let colors = serde_json::to_value(&page.was_colors).unwrap_or_default();
-                let lsp = serde_json::to_value(&page.was_lsp).unwrap_or_default();
-                let prose = serde_json::to_value(&page.was_language_tool).unwrap_or_default();
-                let git = serde_json::to_value(&page.was_git).unwrap_or_default();
-                let find = serde_json::to_value(&page.was_find).unwrap_or_default();
+                let settings = serde_json::to_value(&page.was.settings).unwrap_or_default();
+                let metrics = serde_json::to_value(&page.was.metrics).unwrap_or_default();
+                let colors = serde_json::to_value(&page.was.colors).unwrap_or_default();
+                let lsp = serde_json::to_value(&page.was.lsp).unwrap_or_default();
+                let prose = serde_json::to_value(&page.was.language_tool).unwrap_or_default();
+                let git = serde_json::to_value(&page.was.git).unwrap_or_default();
+                let find = serde_json::to_value(&page.was.find).unwrap_or_default();
+                let format = serde_json::to_value(&page.was.format).unwrap_or_default();
                 for (group, name) in &page.touched {
                     let was = match group {
                         SettingsGroup::Settings => settings.get(name),
@@ -7432,6 +7505,7 @@ impl AppState {
                         SettingsGroup::LanguageTool => prose.get(name),
                         SettingsGroup::Git => git.get(name),
                         SettingsGroup::Find => find.get(name),
+                        SettingsGroup::Format => format.get(name),
                     };
                     if let Some(was) = was.cloned() {
                         self.set_setting(*group, name.clone(), was, w);
@@ -8588,7 +8662,7 @@ impl AppState {
     }
 
     /// Write a tab. `format` is the caller's permission for the formatter to
-    /// run first, not the setting: `format_on_save` says what a save does, and
+    /// run first, not the setting: `format.on_save` says what a save does, and
     /// `false` here is the user asking for this one save to skip it — the file
     /// exactly as it is on the screen. Everything that saves on the user's
     /// behalf rather than at their word — Save All, the dialog on a close —
@@ -8623,17 +8697,18 @@ impl AppState {
         // The whole file, never the selection: laying out only the lines that
         // happen to be selected is a thing to ask for by name, and it would be
         // a surprising thing for Ctrl+S to do.
-        if format && self.lsp_settings.format_on_save && !self.formatting_to_save(tab) {
-            let detail = match self.ask_detail(tab, Ask::Format, None) {
-                Detail::Layout { width, spaces, .. } => Detail::Layout { width, spaces, run: None },
-                other => other,
-            };
-            self.lsp_query(
-                tab,
-                Question { auto: true, detail, save: true, ..Question::about(Ask::Format) },
-                w,
-            );
-            return;
+        if format
+            && self.format_settings.on_save
+            && !self.formatting_to_save(tab)
+            && !self.laying_out(doc_id)
+        {
+            // The project's own tool first, and the server only where nothing
+            // here matches the file — `lay_out_with` is the one place that
+            // order is decided, so a save and the Format command cannot come
+            // to different answers about the same file.
+            if self.lay_out_with(tab, true, w) {
+                return;
+            }
         }
         self.write_now(tab, w);
     }
@@ -8648,6 +8723,223 @@ impl AppState {
         self.asks
             .values()
             .any(|ask| ask.save && ask.view == view)
+    }
+
+    /// Whether this *document* already has a formatter running over it.
+    ///
+    /// The document and not the view: two views of one file are one buffer
+    /// (the fourth rule), so two of them saving is one rope laid out once. A
+    /// second job would be a second subprocess over text the first is about to
+    /// change, and the later of the two answers would be applied to a document
+    /// the other had already moved.
+    fn laying_out(&self, doc: DocId) -> bool {
+        self.formats.values().any(|job| job.doc == doc)
+    }
+
+    /// Lay a view's document out, by whatever answers for it.
+    ///
+    /// The one place the order is decided, so a save and the Format command
+    /// cannot disagree about the same file: a formatter named in
+    /// `format.json` that matches this file first — it is what the project's
+    /// own build runs, and it reads the project's own config — and the
+    /// language server only where nothing there does.
+    ///
+    /// `true` when something was dispatched and there is now an answer to wait
+    /// for. `false` is "nothing lays this file out", and the caller does
+    /// whatever it was going to do anyway — which for a save is write it.
+    ///
+    /// Whether an entry's `when` holds is *not* decided here: it is a question
+    /// for the filesystem, and this runs on the UI thread. What is decided
+    /// here is whether any entry could answer at all, which is a look at an
+    /// extension and a name.
+    fn lay_out_with(&mut self, tab: TabId, save: bool, w: &Workers) -> bool {
+        let Some(view) = self.views.get(&tab) else { return false };
+        let doc_id = view.doc;
+        let Some(doc) = self.docs.get(doc_id) else { return false };
+        // Composed text — a hover, a list of places — has no file to lay out.
+        if doc.read_only {
+            return false;
+        }
+        let dispatch = doc.path.clone().and_then(|path| {
+            // What the colourer says it is actually using, which is `None`
+            // until the first window of colours has arrived. That only costs
+            // the entries matched by syntax rather than by extension — the
+            // ones for files with no extension to go on — and a file being
+            // saved is a file that has been on the screen.
+            let syntax = doc.syntax.clone();
+            let formatters: Vec<crate::user::format::Formatter> = self
+                .format_settings
+                .candidates(&path, syntax.as_deref())
+                .into_iter()
+                .cloned()
+                .collect();
+            (!formatters.is_empty()).then(|| crate::workers::format::Job {
+                path,
+                text: doc.text.clone(),
+                ending: doc.line_ending.as_str(),
+                tabs: doc.indent_tabs,
+                tab_width: self.settings().tab_width,
+                timeout_ms: self.format_settings.timeout_ms,
+                formatters,
+            })
+        });
+        let version = doc.version;
+        if let Some(job) = dispatch {
+            let request = self.next_ask;
+            self.next_ask += 1;
+            self.formats
+                .insert(request, PendingFormat { view: tab, doc: doc_id, version, save });
+            crate::workers::format::lay_out(&w.actions, request, job);
+            return true;
+        }
+        self.lay_out_by_server(tab, save, w)
+    }
+
+    /// The other half: ask the language server, which is what is left when the
+    /// project names no formatter for this file.
+    ///
+    /// A save's question carries no range — the whole file, never the
+    /// selection, because laying out only the lines that happen to be selected
+    /// would be a surprising thing for Ctrl+S to do. Asked by name it carries
+    /// whatever is selected, which is the one thing a server can do that a
+    /// command line formatter cannot.
+    fn lay_out_by_server(&mut self, tab: TabId, save: bool, w: &Workers) -> bool {
+        if !self.format_settings.language_server {
+            return false;
+        }
+        let detail = match self.ask_detail(tab, Ask::Format, None) {
+            Detail::Layout { width, spaces, run } => Detail::Layout {
+                width,
+                spaces,
+                run: match save {
+                    true => None,
+                    false => run,
+                },
+            },
+            other => other,
+        };
+        // `lsp_query` writes the file itself down every road out of it — no
+        // server, no file, no answer — so handing the save over is safe.
+        self.lsp_query(
+            tab,
+            Question { auto: save, detail, save, ..Question::about(Ask::Format) },
+            w,
+        );
+        true
+    }
+
+    /// Somebody asked for this file to be laid out, by name.
+    fn lay_out(&mut self, tab: TabId, w: &Workers) {
+        if self.laying_out(self.views.get(&tab).map(|v| v.doc).unwrap_or_default()) {
+            return;
+        }
+        if !self.lay_out_with(tab, false, w) {
+            self.set_status("nothing here lays this file out");
+        }
+    }
+
+    /// What a formatter of the project's said about a document.
+    ///
+    /// Every arm ends in the file being written when a save was waiting on it.
+    /// That is the whole of the rule: a formatter that is missing, refuses,
+    /// hangs, or answers about text the user has since typed over must not
+    /// cost somebody their Ctrl+S.
+    fn laid_out(&mut self, request: u64, laid: crate::workers::format::Laid, w: &Workers) {
+        use crate::workers::format::Laid;
+        let Some(job) = self.formats.remove(&request) else { return };
+        let save = job.save;
+        let write = |state: &mut AppState, w: &Workers| {
+            if save {
+                state.write_now(job.view, w);
+            }
+        };
+        if !self.views.contains_key(&job.view) {
+            return;
+        }
+        // Lazy, never stale: edits computed against text that has since been
+        // typed over would land on the wrong characters. The save still
+        // happens — the point of a save is the text, and the laying out was
+        // the part that could be missed.
+        if self.docs.get(job.doc).map(|d| d.version) != Some(job.version) {
+            write(self, w);
+            return;
+        }
+        match laid {
+            Laid::Edits(splices) => {
+                self.apply_splices(job.doc, &splices, w);
+                write(self, w);
+            }
+            Laid::Unchanged => match save {
+                true => write(self, w),
+                false => self.set_status("already laid out that way"),
+            },
+            // Nothing the project names answers for this file after all —
+            // every entry that matched is either not configured here or not
+            // installed. The server is what is left, and it is asked exactly
+            // as it would have been if no entry had matched.
+            Laid::Declined(missing) => {
+                if let Some(name) = missing
+                    && self.format_complaints.insert(name.clone())
+                {
+                    self.set_status(format!("{name} is not installed"));
+                }
+                if !self.lay_out_by_server(job.view, save, w) {
+                    write(self, w);
+                }
+            }
+            Laid::Failed(why) => {
+                self.set_status(why);
+                write(self, w);
+            }
+        }
+    }
+
+    /// Make the changes a formatter asked for.
+    ///
+    /// The same path a server's edits take (`apply_lsp_edits`), for the same
+    /// reasons: one transaction, so undo takes the whole laying out back in
+    /// one press; `follow_edits`, so every caret in every view of this
+    /// document rides the change rather than being put back at an offset that
+    /// has moved; and the highlighter and the server told afterwards, once.
+    fn apply_splices(
+        &mut self,
+        doc_id: DocId,
+        splices: &[crate::workers::format::Splice],
+        w: &Workers,
+    ) {
+        let Some(document) = self.docs.get(doc_id) else { return };
+        if document.read_only {
+            return;
+        }
+        let last = document.len_chars();
+        let mut edits: Vec<Edit> = splices
+            .iter()
+            .filter(|splice| splice.start <= splice.end && splice.end <= last)
+            .map(|splice| Edit {
+                start: splice.start,
+                removed: document.text.slice(splice.start..splice.end).to_string(),
+                inserted: splice.text.clone(),
+            })
+            .filter(|edit| edit.removed != edit.inserted)
+            .collect();
+        // Back to front, so every `start` is still true when its splice runs.
+        edits.sort_by_key(|edit| edit.start);
+        edits.reverse();
+        if edits.is_empty() {
+            return;
+        }
+        let Some(document) = self.docs.get_mut(doc_id) else { return };
+        for edit in &edits {
+            document.apply_edit(edit);
+        }
+        self.follow_edits(None, doc_id, &edits);
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Nobodys, edits),
+            history::Grouping::Alone,
+        );
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
     }
 
     /// Take the trailing whitespace off the lines that have been edited, as one
@@ -24863,8 +25155,14 @@ fn main() { pri
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
-        let settings = crate::user::lsp::Lsp { format_on_save: true, ..Default::default() };
-        state.lsp_settings = std::sync::Arc::new(settings);
+        // On, and with no formatter of the project's named — which is what
+        // makes the language server the one that answers.
+        let settings = crate::user::format::Format {
+            on_save: true,
+            formatters: Vec::new(),
+            ..Default::default()
+        };
+        state.format_settings = std::sync::Arc::new(settings);
 
         // The question goes out and nothing is written yet: what is written is
         // to be the formatted text.
@@ -24889,6 +25187,147 @@ fn main() { pri
         assert!(state.saving.contains_key(&path), "the save happened anyway");
     }
 
+    /// A formatter the project names answers before the language server does:
+    /// it is what the project's own build runs, and it reads the project's own
+    /// config.
+    #[test]
+    fn the_projects_own_formatter_answers_first() {
+        let (mut state, w, _tab) = with_a_file();
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            on_save: true,
+            ..Default::default()
+        });
+        // A `.rs` file, and the shipped table names `rustfmt` for one.
+        state.apply(Action::Save { format: true }, &w);
+        assert_eq!(state.formats.len(), 1, "the project's own tool was asked");
+        assert!(!state.asks.values().any(|ask| ask.save), "and the server was not");
+    }
+
+    /// Two Ctrl+S in the time one formatter takes is one save. A second job
+    /// would be a second subprocess over text the first is about to change,
+    /// and the later answer would land on a document the other had moved.
+    #[test]
+    fn two_saves_in_one_round_trip_are_one() {
+        let (mut state, w, _tab) = with_a_file();
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            on_save: true,
+            ..Default::default()
+        });
+        state.apply(Action::Save { format: true }, &w);
+        state.apply(Action::Save { format: true }, &w);
+        assert_eq!(state.formats.len(), 1, "one job, not two");
+    }
+
+    /// Ctrl+S is a file written, whatever a formatter of the project's does —
+    /// missing, refusing, killed at the budget, or answering about text that
+    /// has since been typed over.
+    #[test]
+    fn laying_out_never_loses_the_save() {
+        use crate::workers::format::Laid;
+        let ways = [
+            Laid::Declined(Some("prettier".into())),
+            Laid::Declined(None),
+            Laid::Failed("gave up after 5000ms".into()),
+            Laid::Unchanged,
+        ];
+        for way in ways {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            let path = state.docs[doc].path.clone().unwrap();
+            state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+                on_save: true,
+                // Nothing behind the formatters either, so a declined answer
+                // has nowhere left to go and must write.
+                language_server: false,
+                ..Default::default()
+            });
+            state.apply(Action::Save { format: true }, &w);
+            let request = *state.formats.keys().next().expect("a job with a save behind it");
+            assert!(!state.saving.contains_key(&path), "waiting on the formatter");
+            state.apply(Action::LaidOut { request, laid: way }, &w);
+            assert!(state.saving.contains_key(&path), "the save happened anyway");
+        }
+
+        // And the one that is not the formatter's fault: the answer describes
+        // text the user has since typed over. The edits are dropped and the
+        // file is written as it now stands.
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            on_save: true,
+            language_server: false,
+            ..Default::default()
+        });
+        state.apply(Action::Save { format: true }, &w);
+        let request = *state.formats.keys().next().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        let before = state.docs[doc].text.to_string();
+        state.apply(
+            Action::LaidOut {
+                request,
+                laid: Laid::Edits(vec![crate::workers::format::Splice {
+                    start: 0,
+                    end: 2,
+                    text: "NO".into(),
+                }]),
+            },
+            &w,
+        );
+        assert_eq!(state.docs[doc].text.to_string(), before, "stale edits are dropped");
+        assert!(state.saving.contains_key(&path), "and the save happened anyway");
+    }
+
+    /// What a formatter changed is one undo step, and every caret rides it —
+    /// the one after the change moves with the text rather than staying at an
+    /// offset that has moved underneath it.
+    #[test]
+    fn the_carets_ride_what_a_formatter_changed() {
+        use crate::workers::format::{Laid, Splice};
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        assert_eq!(state.docs[doc].text.to_string(), "fn main() {}\n");
+        // A caret at the end of the line, past where the change lands.
+        if let Some(view) = state.views.get_mut(&tab) {
+            view.set_carets(vec![Caret { cursor: 12, anchor: 12, goal_col: None, primary: true }]);
+        }
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            on_save: false,
+            ..Default::default()
+        });
+        state.apply(Action::LayOut { view: tab }, &w);
+        let request = *state.formats.keys().next().expect("a job");
+        state.apply(
+            Action::LaidOut {
+                request,
+                // `fn main() {}` -> `fn  main() {}`: two characters in, one
+                // character longer.
+                laid: Laid::Edits(vec![Splice { start: 2, end: 3, text: "  ".into() }]),
+            },
+            &w,
+        );
+        assert_eq!(state.docs[doc].text.to_string(), "fn  main() {}\n");
+        assert_eq!(state.views[&tab].cursor(), 13, "the caret came with it");
+        // One press takes the whole laying out back.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "fn main() {}\n");
+    }
+
+    /// A file the project names no formatter for is the language server's, and
+    /// it is asked exactly as it always was.
+    #[test]
+    fn a_file_with_no_formatter_falls_to_the_server() {
+        let (mut state, w, _tab) = with_a_file();
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            on_save: true,
+            formatters: Vec::new(),
+            ..Default::default()
+        });
+        state.apply(Action::Save { format: true }, &w);
+        assert!(state.formats.is_empty(), "nothing of the project's to run");
+        assert!(state.asks.values().any(|ask| ask.save), "the server was asked");
+    }
+
     /// The way past the setting, for the one file the formatter would be wrong
     /// about: the file is written straight out, with no question asked and
     /// nothing to wait for.
@@ -24897,12 +25336,17 @@ fn main() { pri
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
-        let settings = crate::user::lsp::Lsp { format_on_save: true, ..Default::default() };
-        state.lsp_settings = std::sync::Arc::new(settings);
+        let settings = crate::user::format::Format {
+            on_save: true,
+            formatters: Vec::new(),
+            ..Default::default()
+        };
+        state.format_settings = std::sync::Arc::new(settings);
 
         state.apply(Action::Save { format: false }, &w);
         assert!(state.saving.contains_key(&path), "written as it stands");
         assert!(!state.asks.values().any(|ask| ask.save), "nothing was asked");
+        assert!(state.formats.is_empty(), "and nothing was dispatched either");
     }
 
     fn ask(state: &mut AppState, view: TabId, kind: Ask) -> u64 {

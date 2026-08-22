@@ -101,7 +101,7 @@ pub enum Command {
     MaximizeWindow,
     Save,
     /// Write the file exactly as it is on the screen, with the formatter left
-    /// out — the way past `format_on_save` for the one save where the
+    /// out — the way past `format.on_save` for the one save where the
     /// formatter would be wrong: a file the project does not format, a
     /// half-written line, a server that lays it out badly. The same command
     /// with the setting off is simply Save.
@@ -493,10 +493,17 @@ pub enum Command {
     /// import that is missing, the refactor for what is selected. Answered
     /// with a list in the palette, and picking a row is that thing happening.
     CodeActions,
-    /// Lay this file out as the language's own formatter would, through the
-    /// language server. What is selected when something is, the whole file
-    /// when nothing is.
+    /// Lay this file out as the project itself lays it out: the formatter
+    /// named in `format.json` that matches this file, and the language server
+    /// where none does. A command line formatter is handed the whole document;
+    /// the server takes what is selected when something is, which is the one
+    /// thing it can do that a formatter reading stdin cannot.
     Format,
+    /// Turn "lay a file out every time it is saved" on or off — `on_save` in
+    /// `format.json`, which is the one switch for both ways of doing it. A
+    /// preference, so it is written back to the file rather than held until
+    /// exit (the sixth rule).
+    FormatOnSaveToggle,
     /// Offer to install the language server for what is being edited: a tab
     /// naming what was looked for and what would be run, with the offer to run
     /// it on the shelf above.
@@ -850,6 +857,7 @@ impl Command {
             ("Rename Symbol".into(), Command::RenameSymbol),
             ("What Can Be Done Here".into(), Command::CodeActions),
             ("Format".into(), Command::Format),
+            ("Format On Save: Toggle".into(), Command::FormatOnSaveToggle),
             (
                 "Go to Definition".into(),
                 Command::Goto { kind: Ask::Definition },
@@ -1367,6 +1375,7 @@ impl Command {
             "rename_symbol" | "rename_at_caret" => Command::RenameSymbol,
             "code_actions" | "code_action" | "quick_fix" => Command::CodeActions,
             "format" | "format_document" | "format_selection" => Command::Format,
+            "format_on_save_toggle" | "toggle_format_on_save" => Command::FormatOnSaveToggle,
             "goto_definition" | "go_to_definition" => Command::Goto { kind: Ask::Definition },
             "goto_type_definition" | "go_to_type" | "goto_type" => Command::Goto { kind: Ask::TypeDefinition },
             "goto_implementation" | "go_to_implementation" => Command::Goto { kind: Ask::Implementation },
@@ -2188,11 +2197,11 @@ impl Command {
                 at: at(),
                 auto: false,
             },
-            Command::Format => Action::LspQuery {
-                view: view?,
-                kind: Ask::Format,
-                at: at(),
-                auto: false,
+            Command::Format => Action::LayOut { view: view? },
+            Command::FormatOnSaveToggle => Action::SetSetting {
+                group: crate::state::settings_page::Group::Format,
+                name: "on_save".into(),
+                value: serde_json::Value::Bool(!state.format_settings.on_save),
             },
             // All three are nothing to do without a list, and that is the
             // whole of how they share their chords with the editor: an

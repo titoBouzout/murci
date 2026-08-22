@@ -677,6 +677,609 @@ fn attempt(language: Language, code: &str, width: usize) -> Option<String> {
     None
 }
 
+// ---------------------------------------------------------------------------
+// Laying out a whole document, with the formatter the project itself uses.
+//
+// The other half of this file. Above is the hover formatter, which wraps a
+// signature a server sent; this is the one that rewrites the file the user is
+// editing, and the difference in what it may cost is the whole of why it is
+// written differently.
+//
+// Three rules it keeps that the hover path does not have to:
+//
+// * **stdin and stdout are drained at the same time.** `attempt` writes the
+//   whole of its input and only then reads the output, which is fine for a
+//   signature and deadlocks on a document: past a pipe buffer the child stops
+//   reading stdin until somebody reads its stdout, and nobody is. A thread
+//   each, and this one waits.
+// * **There is a budget.** A formatter that will not finish is killed and the
+//   file is written exactly as it is on the screen. A save is never lost to
+//   one.
+// * **The line ending is the document's.** Formatters emit `\n`; the rope
+//   holds whatever the file had, and `SetLineEnding` is a command the user
+//   has. Re-encoding before the diff is what stops a CRLF file coming back as
+//   one edit per line and being silently converted.
+//
+// And what comes back is not text but *edits*: the diff is here, on this
+// thread, so the UI thread never walks the document. Carets ride those edits
+// like any other (`follow_edits`), which is what makes formatting keep the
+// place the user was typing in rather than putting the caret back where its
+// offset used to be.
+
+/// One replacement, in character offsets into the text the worker was given.
+/// The version the reply carries is what says those offsets still mean
+/// something.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Splice {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+/// What laying a document out came to.
+#[derive(Clone, Debug)]
+pub enum Laid {
+    /// It ran, and this is what to change.
+    Edits(Vec<Splice>),
+    /// It ran and had nothing to change.
+    Unchanged,
+    /// Nothing here answers for this file: no entry's `when` held, or the ones
+    /// that matched are not installed. `Some` names the last one tried, which
+    /// is worth saying once; `None` is "this project is not kept with any of
+    /// them", which is not news.
+    Declined(Option<String>),
+    /// One ran and said no. What it said on stderr, first line.
+    Failed(String),
+}
+
+/// Everything the worker needs, owned. A worker never reads state.
+pub struct Job {
+    /// The file, absolute and canonical — what the formatter is told it is
+    /// laying out, and the folder it is run in. Both, because tools split on
+    /// which one they read their configuration relative to, and a project's
+    /// own config is the point of all of this.
+    pub path: std::path::PathBuf,
+    /// The document as it stands. A rope, so this costs nothing to hand over.
+    pub text: ropey::Rope,
+    /// What the document's lines end with, which the answer is brought back to.
+    pub ending: &'static str,
+    /// Whether this document is indented with tabs, and how wide one is: the
+    /// two substitutions, for the formatters that have nowhere else to read
+    /// them from.
+    pub tabs: bool,
+    pub tab_width: usize,
+    pub timeout_ms: u64,
+    /// The entries that match this file by extension or syntax, best first.
+    /// Which of them actually answers is decided here, because deciding it
+    /// means asking the filesystem.
+    pub formatters: Vec<crate::user::format::Formatter>,
+}
+
+/// Lay a document out on a thread of its own, and send the answer back.
+///
+/// A thread per job rather than a worker with a queue: there is at most one of
+/// these in flight per document (`AppState` refuses a second), a job is one
+/// subprocess and then it is over, and a queue would be a backlog of formats
+/// of text that has since moved on — which is the thing "coalesce, don't
+/// queue" exists to stop.
+pub fn lay_out(actions: &Sender<Action>, request: u64, job: Job) {
+    let actions = actions.clone();
+    std::thread::spawn(move || {
+        let laid = perform(&job);
+        let _ = actions.send(Action::LaidOut { request, laid });
+    });
+}
+
+fn perform(job: &Job) -> Laid {
+    let dir = job.path.parent().unwrap_or(std::path::Path::new("."));
+    // The first entry whose condition holds *and* whose program is there. A
+    // configured formatter that is not installed is not a reason to stop
+    // looking: `biome.json` and a `.prettierrc` in one project is exactly the
+    // case, and so is a machine where only one of the two is installed.
+    let mut missing: Option<String> = None;
+    for formatter in &job.formatters {
+        if formatter.command.is_empty() || !holds(&formatter.when, dir) {
+            continue;
+        }
+        let words: Vec<String> = formatter.command.iter().map(|w| expand(w, job)).collect();
+        let (program, args) = words.split_first().expect("checked not empty");
+        let Some(program) = resolve(program, dir) else {
+            missing = Some(formatter.name.clone());
+            continue;
+        };
+        let before = job.text.to_string();
+        return match pipe(&program, args, dir, &before, job.timeout_ms) {
+            Err(why) => Laid::Failed(format!("{}: {why}", formatter.name)),
+            Ok(after) => {
+                // A formatter that says nothing at all has not laid the file
+                // out, it has lost it. Never an edit that empties the buffer.
+                if after.trim().is_empty() && !before.trim().is_empty() {
+                    return Laid::Failed(format!("{} said nothing", formatter.name));
+                }
+                let after = reencode(&after, job.ending);
+                match splices(&before, &after) {
+                    edits if edits.is_empty() => Laid::Unchanged,
+                    edits => Laid::Edits(edits),
+                }
+            }
+        };
+    }
+    Laid::Declined(missing)
+}
+
+/// Whether one of these names exists in this folder or above it.
+///
+/// An empty list is an entry that always answers. Bounded by how deep the file
+/// is, walked once per format, and never a listing — each step asks about the
+/// handful of names by name.
+fn holds(names: &[String], from: &std::path::Path) -> bool {
+    if names.is_empty() {
+        return true;
+    }
+    let mut dir = Some(from);
+    while let Some(here) = dir {
+        if names.iter().any(|name| here.join(name).exists()) {
+            return true;
+        }
+        dir = here.parent();
+    }
+    false
+}
+
+/// Where the program actually is: the project's own copy first.
+///
+/// `node_modules/.bin/prettier` is the version the project pins and the one
+/// its CI runs, so a global install shadowing it would lay the file out one
+/// way here and another way in the build. The same walk `holds` does, and only
+/// for a bare name — a command written with a path in it is that path.
+fn resolve(program: &str, from: &std::path::Path) -> Option<std::path::PathBuf> {
+    if program.contains('/') || program.contains('\\') {
+        let path = std::path::PathBuf::from(program);
+        return path.is_file().then_some(path);
+    }
+    let mut dir = Some(from);
+    while let Some(here) = dir {
+        let path = here.join("node_modules").join(".bin").join(program);
+        if path.is_file() {
+            return Some(path);
+        }
+        dir = here.parent();
+    }
+    on_path(program)
+}
+
+/// Where `PATH` has an executable of this name — `which` without the
+/// subprocess.
+///
+/// Looked up here rather than left to the spawn for two reasons. "Not
+/// installed" has to be told apart from "ran and failed", because the first
+/// tries the next entry and the second is an answer. And what comes back is
+/// the *path*, not the name: the child is spawned with a working directory of
+/// its own, and a bare name is one `PATH` entry of `.` away from meaning
+/// something else there.
+fn on_path(program: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        // Windows names the same file with an extension on it. Appended
+        // rather than set, because a program may have a dot in its own name.
+        for suffix in [".exe", ".cmd", ".bat"] {
+            let candidate = dir.join(format!("{program}{suffix}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// The substitutions, anywhere inside a word — so `--assume-filename={file}`
+/// is one argument and not two.
+fn expand(word: &str, job: &Job) -> String {
+    if !word.contains('{') {
+        return word.to_string();
+    }
+    let dir = job.path.parent().unwrap_or(std::path::Path::new("."));
+    word.replace("{file}", &job.path.to_string_lossy())
+        .replace("{dir}", &dir.to_string_lossy())
+        .replace("{tabs}", if job.tabs { "true" } else { "false" })
+        .replace("{tab_width}", &job.tab_width.to_string())
+}
+
+/// Run it: the text in on stdin, the text out on stdout, a budget over both.
+///
+/// A thread for each pipe, because a child that is writing a megabyte to
+/// stdout stops reading stdin until somebody drains it — write-then-read
+/// deadlocks on any document big enough to fill a pipe buffer, which is
+/// around sixty kilobytes. This thread does neither and only waits, which is
+/// also what lets the budget be a budget: it is the one that can still notice
+/// the clock and kill the child.
+fn pipe(
+    program: &std::path::Path,
+    args: &[String],
+    cwd: &std::path::Path,
+    input: &str,
+    budget_ms: u64,
+) -> Result<String, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+
+    let writer = child.stdin.take().map(|mut stdin| {
+        let text = input.to_string();
+        std::thread::spawn(move || {
+            // A formatter that refuses the input closes its stdin and exits;
+            // the broken pipe that causes is its answer, not an error of ours.
+            let _ = stdin.write_all(text.as_bytes());
+        })
+    });
+    let reader = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
+            out
+        })
+    });
+    let complaint = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stderr, &mut out);
+            out
+        })
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Err(err) => return Err(err.to_string()),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("gave up after {budget_ms}ms"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        }
+    };
+
+    let joined = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
+        handle.and_then(|h| h.join().ok()).unwrap_or_default()
+    };
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    let out = joined(reader);
+    let err = joined(complaint);
+    if !status.success() {
+        let said = String::from_utf8_lossy(&err);
+        let first = said.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+        return Err(match first.is_empty() {
+            true => format!("exit {}", status.code().unwrap_or(-1)),
+            false => first.trim().to_string(),
+        });
+    }
+    // Not lossy: a formatter that hands back bytes that are not text has not
+    // laid the file out, and writing the replacement characters into the
+    // user's file would be the worst possible way to say so.
+    String::from_utf8(out).map_err(|_| "answered with something that is not text".to_string())
+}
+
+/// Bring what the formatter said back to the document's own line ending.
+///
+/// Formatters emit `\n`. The rope holds what the file had, and which one that
+/// is is an answer the user can change (`SetLineEnding`). Without this a CRLF
+/// document diffs as every line changed, the formatter converts the file
+/// nobody asked it to, and the diff in the project is unreadable.
+fn reencode(text: &str, ending: &str) -> String {
+    if ending == "\n" {
+        return match text.contains('\r') {
+            false => text.to_string(),
+            true => text.replace("\r\n", "\n").replace('\r', "\n"),
+        };
+    }
+    let flat = text.replace("\r\n", "\n").replace('\r', "\n");
+    flat.replace('\n', ending)
+}
+
+/// How far a line diff may go before it is not worth the walk.
+///
+/// `D` is the number of lines that differ; the work is `O((n + m) * D)`. A
+/// file being laid out for the first time changes nearly every line, and a
+/// diff of it is a whole-file replacement however carefully it is computed —
+/// so past this the answer is one edit and the walk stops. Two thousand is a
+/// long way past any reformatting of a file that was already formatted, which
+/// is the case worth being precise about.
+const MAX_DIVERGENCE: usize = 2_000;
+
+/// The changed runs, as replacements in character offsets into `before`.
+///
+/// Lines, not characters: a formatter moves lines about, and a character diff
+/// of two thousand lines would find its own imaginative way to say so. The
+/// common start and end come off first — which is most of a file, most of the
+/// time — and what is left goes through Myers.
+///
+/// Then each replacement has its own common start and end taken off, in
+/// characters. That is what makes a line whose indentation changed into an
+/// edit of the indentation, so a caret in the middle of it keeps its column
+/// instead of being pushed to wherever the line was rewritten from.
+pub fn splices(before: &str, after: &str) -> Vec<Splice> {
+    if before == after {
+        return Vec::new();
+    }
+    let old: Vec<&str> = before.split_inclusive('\n').collect();
+    let new: Vec<&str> = after.split_inclusive('\n').collect();
+
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let at = |lines: &[&str], upto: usize| -> usize {
+        lines[..upto].iter().map(|line| line.chars().count()).sum()
+    };
+    let start = at(&old, head);
+    let old_mid = &old[head..old.len() - tail];
+    let new_mid = &new[head..new.len() - tail];
+
+    let ops = match myers(old_mid, new_mid, MAX_DIVERGENCE) {
+        Some(ops) => ops,
+        // Too far apart to be worth describing in pieces: one replacement of
+        // everything between the parts that did match.
+        None => vec![Op::Del(old_mid.len()), Op::Ins(new_mid.len())],
+    };
+
+    let mut out: Vec<Splice> = Vec::new();
+    let (mut a, mut b, mut offset) = (0usize, 0usize, start);
+    let mut index = 0;
+    while index < ops.len() {
+        match ops[index] {
+            Op::Eq(n) => {
+                offset += at(&old_mid[a..a + n], n);
+                a += n;
+                b += n;
+                index += 1;
+            }
+            // A delete and the insert that follows it are one replacement, so
+            // that the common characters between them can come off.
+            Op::Del(n) => {
+                let inserted = match ops.get(index + 1) {
+                    Some(Op::Ins(m)) => *m,
+                    _ => 0,
+                };
+                let removed: String = old_mid[a..a + n].concat();
+                let text: String = new_mid[b..b + inserted].concat();
+                out.push(trimmed(offset, removed, text));
+                offset += at(&old_mid[a..a + n], n);
+                a += n;
+                b += inserted;
+                index += 1 + usize::from(inserted > 0);
+            }
+            Op::Ins(m) => {
+                let text: String = new_mid[b..b + m].concat();
+                out.push(Splice { start: offset, end: offset, text });
+                b += m;
+                index += 1;
+            }
+        }
+    }
+    out.retain(|splice| splice.start != splice.end || !splice.text.is_empty());
+    out
+}
+
+/// One replacement with the characters both sides agree on taken off each end.
+fn trimmed(start: usize, removed: String, text: String) -> Splice {
+    let head = removed
+        .chars()
+        .zip(text.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let tail = removed[..]
+        .chars()
+        .rev()
+        .zip(text.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(removed.chars().count() - head)
+        .min(text.chars().count() - head);
+    let cut = |s: &str, from: usize, upto: usize| -> String {
+        s.chars().skip(from).take(upto.saturating_sub(from)).collect()
+    };
+    let removed_len = removed.chars().count();
+    let text_len = text.chars().count();
+    Splice {
+        start: start + head,
+        end: start + removed_len - tail,
+        text: cut(&text, head, text_len - tail),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Eq(usize),
+    Del(usize),
+    Ins(usize),
+}
+
+/// Myers' greedy diff, with a ceiling.
+///
+/// The textbook algorithm, with the one change that the diagonals are kept
+/// inside the rectangle rather than left to run off it: `k` is clamped to
+/// `[-m, n]`, and the two moves out of a clamped edge are forced instead of
+/// compared, because the neighbour a comparison would read is a diagonal no
+/// path can be on. Without that a document whose formatted version is much
+/// shorter than the original walks off the end of `b` and reports a distance
+/// it did not find.
+///
+/// `None` when the two are further apart than `max_d` lines.
+fn myers(a: &[&str], b: &[&str], max_d: usize) -> Option<Vec<Op>> {
+    let (n, m) = (a.len(), b.len());
+    if n == 0 && m == 0 {
+        return Some(Vec::new());
+    }
+    let offset = (n + m) as isize;
+    let mut v = vec![0usize; 2 * (n + m) + 1];
+    let mut trace: Vec<Vec<usize>> = Vec::new();
+    let cap = max_d.min(n + m);
+    for d in 0..=cap {
+        trace.push(v.clone());
+        let (lo, hi) = band(d, n, m);
+        let mut k = lo;
+        while k <= hi {
+            // Nothing has been moved yet at the origin, so there is no
+            // predecessor to have come from.
+            let mut x = match d {
+                0 => 0,
+                _ => step(&v, k, d, n, m, offset).1,
+            };
+            let mut y = (x as isize - k) as usize;
+            while x < n && y < m && a[x] == b[y] {
+                x += 1;
+                y += 1;
+            }
+            v[(k + offset) as usize] = x;
+            if x >= n && y >= m {
+                return Some(backtrack(&trace, n, m, offset, d));
+            }
+            k += 2;
+        }
+    }
+    None
+}
+
+/// The diagonals a path can be on after `d` moves: within `d` of the origin,
+/// inside the rectangle, and on `d`'s own parity.
+///
+/// Both ends are brought back onto the parity — `lo` up and `hi` down — so
+/// that the band is exactly the set of diagonals row `d` of the table holds.
+/// [`step`] tests membership of it, which is what tells a forced move from a
+/// chosen one, so a band that named a diagonal no path is on would read the
+/// table where nothing was written.
+fn band(d: usize, n: usize, m: usize) -> (isize, isize) {
+    let d = d as isize;
+    let mut lo = (-d).max(-(m as isize));
+    let mut hi = d.min(n as isize);
+    if (d - lo).rem_euclid(2) != 0 {
+        lo += 1;
+    }
+    if (d - hi).rem_euclid(2) != 0 {
+        hi -= 1;
+    }
+    (lo, hi)
+}
+
+/// Which diagonal the point on diagonal `k` after `d` moves came from, and the
+/// `x` that move lands on.
+///
+/// One function so that walking forward and walking back cannot disagree about
+/// which neighbour was chosen — they read the same row of the same table and
+/// have to make the same choice from it.
+///
+/// The two numbers are not the same thing, and the difference is the whole of
+/// the backtrack: the `x` here is where the move *ends*, while the
+/// predecessor's own `x` is `v[prev_k]`. Walking back wants the second and
+/// looks it up rather than taking this one.
+///
+/// Down is an insertion — `y` grows, `x` does not — and right is a deletion.
+/// Which of them it was is a comparison only where both were available: at the
+/// edges of the previous row one of the two diagonals does not exist, and
+/// reading it would be reading a cell nothing wrote.
+fn step(v: &[usize], k: isize, d: usize, n: usize, m: usize, offset: isize) -> (isize, usize) {
+    let ki = (k + offset) as usize;
+    let (lo, hi) = band(d - 1, n, m);
+    let down = match (k < hi, k > lo) {
+        (true, false) => true,
+        (false, true) => false,
+        // Both, or — at the very first move away from a degenerate rectangle —
+        // neither, in which case the one that stays inside it is the answer
+        // and the comparison picks it.
+        _ => v[ki - 1] < v[ki + 1],
+    };
+    match down {
+        true => (k + 1, v[ki + 1]),
+        false => (k - 1, v[ki - 1] + 1),
+    }
+}
+
+/// Walk the recorded rows back from the corner, turning each move into an op.
+fn backtrack(trace: &[Vec<usize>], n: usize, m: usize, offset: isize, end: usize) -> Vec<Op> {
+    let mut ops: Vec<Op> = Vec::new();
+    let (mut x, mut y) = (n, m);
+    for d in (0..=end).rev() {
+        let v = &trace[d];
+        let k = x as isize - y as isize;
+        // The predecessor's own corner, not where the move off it landed. At
+        // the origin there is no predecessor and no move — only the run of
+        // lines both texts start with.
+        let (prev_x, prev_y) = match d {
+            0 => (0, 0),
+            _ => {
+                let (prev_k, _) = step(v, k, d, n, m, offset);
+                let prev_x = v[(prev_k + offset) as usize];
+                (prev_x, (prev_x as isize - prev_k).max(0) as usize)
+            }
+        };
+        // Undo the diagonal run first: it is the lines both texts have, and it
+        // ends exactly where the one move that got here started.
+        while x > prev_x && y > prev_y {
+            push(&mut ops, Op::Eq(1));
+            x -= 1;
+            y -= 1;
+        }
+        if d == 0 {
+            break;
+        }
+        // What is left is that one move: `x` unmoved means it came down, which
+        // is a line the new text has and the old one does not.
+        match x == prev_x {
+            true => {
+                push(&mut ops, Op::Ins(1));
+                y -= 1;
+            }
+            false => {
+                push(&mut ops, Op::Del(1));
+                x -= 1;
+            }
+        }
+    }
+    ops.reverse();
+    // Built backwards, so a delete and the insert that replaces it may have
+    // come out the other way round. They are at the same place either way —
+    // there is nothing between them — and `splices` reads a delete followed by
+    // an insert as one replacement, which is what lets the characters they
+    // have in common come off.
+    let mut index = 0;
+    while index + 1 < ops.len() {
+        if let (Op::Ins(inserted), Op::Del(removed)) = (ops[index], ops[index + 1]) {
+            ops[index] = Op::Del(removed);
+            ops[index + 1] = Op::Ins(inserted);
+        }
+        index += 1;
+    }
+    ops
+}
+
+/// Add one move to the run being built, rather than one op per line.
+fn push(ops: &mut Vec<Op>, op: Op) {
+    match (ops.last_mut(), op) {
+        (Some(Op::Eq(n)), Op::Eq(_)) => *n += 1,
+        (Some(Op::Del(n)), Op::Del(_)) => *n += 1,
+        (Some(Op::Ins(n)), Op::Ins(_)) => *n += 1,
+        _ => ops.push(op),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,5 +1550,351 @@ mod tests {
         let rust = formatters(Language::Rust, 72).remove(0);
         assert!(rust.iter().any(|a| a.contains("max_width=72")), "{rust:?}");
     }
+    // -----------------------------------------------------------------------
+    // Laying a whole document out.
+
+    /// Make the changes, the way `AppState::apply_splices` does — back to
+    /// front, so every offset is still true when its splice runs. Every test
+    /// below ends here: a diff that does not reproduce the formatter's answer
+    /// exactly is a diff that would corrupt the user's file.
+    fn applied(before: &str, splices: &[Splice]) -> String {
+        let mut chars: Vec<char> = before.chars().collect();
+        let mut splices = splices.to_vec();
+        splices.sort_by_key(|s| s.start);
+        for splice in splices.iter().rev() {
+            let text: Vec<char> = splice.text.chars().collect();
+            chars.splice(splice.start..splice.end, text);
+        }
+        chars.into_iter().collect()
+    }
+
+    /// Whatever the two texts are, the edits turn one into the other.
+    fn round_trips(before: &str, after: &str) -> Vec<Splice> {
+        let out = splices(before, after);
+        assert_eq!(applied(before, &out), after, "edits do not reproduce the answer");
+        // Disjoint and in order, which is what the state's overlap check and
+        // the back-to-front application both assume.
+        for pair in out.windows(2) {
+            assert!(pair[0].end <= pair[1].start, "overlapping edits: {out:?}");
+        }
+        out
+    }
+
+    /// A file the formatter had nothing to say about is not an edit, not a
+    /// transaction, and not an undo step.
+    #[test]
+    fn nothing_changed_is_no_edits() {
+        assert!(splices("a\nb\nc\n", "a\nb\nc\n").is_empty());
+        assert!(splices("", "").is_empty());
+    }
+
+    /// The lines that did not move are not touched, so the carets in them do
+    /// not move either.
+    #[test]
+    fn only_what_changed_is_edited() {
+        let before = "one\ntwo\nthree\nfour\nfive\n";
+        let after = "one\ntwo\nTHREE\nfour\nfive\n";
+        let out = round_trips(before, after);
+        assert_eq!(out.len(), 1);
+        // The terminator the two lines have in common comes off the end, so
+        // what is replaced is the word and not the line — which is what leaves
+        // a caret sitting after it where it was.
+        assert_eq!(&before[out[0].start..out[0].end], "three");
+        assert_eq!(out[0].text, "THREE");
+    }
+
+    /// The case the whole within-line trim exists for: a line re-indented is
+    /// an edit of its indentation, not of the line.
+    #[test]
+    fn re_indenting_edits_the_indentation() {
+        let before = "fn f() {\n    let x = 1;\n}\n";
+        let after = "fn f() {\n\tlet x = 1;\n}\n";
+        let out = round_trips(before, after);
+        assert_eq!(out.len(), 1);
+        assert_eq!(&before[out[0].start..out[0].end], "    ");
+        assert_eq!(out[0].text, "\t");
+    }
+
+    /// Lines added, lines taken away, and lines moved about — each of them a
+    /// run of its own rather than one replacement of everything between the
+    /// first and last change.
+    #[test]
+    fn scattered_changes_stay_scattered() {
+        let before = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let after = "a\nB\nc\nd\ne\nf\nG\nh\n";
+        let out = round_trips(before, after);
+        assert_eq!(out.len(), 2, "{out:?}");
+        // Pure insertion, pure deletion, and one of each at the ends.
+        round_trips("a\nc\n", "a\nb\nc\n");
+        round_trips("a\nb\nc\n", "a\nc\n");
+        round_trips("", "a\n");
+        round_trips("a\n", "");
+        round_trips("a\nb\n", "b\na\n");
+    }
+
+    /// A file with no trailing newline, one that gains one, and one that loses
+    /// it: the last line is a line like any other.
+    #[test]
+    fn the_last_line_is_a_line() {
+        round_trips("a\nb", "a\nb\n");
+        round_trips("a\nb\n", "a\nb");
+        round_trips("a", "b");
+    }
+
+    /// Past the ceiling the answer is one replacement of everything between
+    /// the parts that did match — still exactly the formatter's text, which is
+    /// the only thing that must never give.
+    #[test]
+    fn too_far_apart_is_one_edit() {
+        let before: String = (0..200).map(|n| format!("line {n}\n")).collect();
+        let after: String = (0..200).map(|n| format!("{n} enil\n")).collect();
+        // The real ceiling is two thousand lines; this asks the same question
+        // at a size a test can read.
+        assert!(myers(
+            &before.split_inclusive('\n').collect::<Vec<_>>(),
+            &after.split_inclusive('\n').collect::<Vec<_>>(),
+            8
+        )
+        .is_none());
+        round_trips(&before, &after);
+    }
+
+    /// Every pair of a set of small texts, both ways round. The one property
+    /// that matters is that the edits reproduce the answer, and a hundred
+    /// cases ask it of every shape at once.
+    #[test]
+    fn every_pair_round_trips() {
+        let texts = [
+            "",
+            "a\n",
+            "a\nb\n",
+            "b\na\n",
+            "a\nb\nc\n",
+            "a\nc\n",
+            "c\n",
+            "a\na\na\n",
+            "\n\n\n",
+            "a\nb\nc\nd\ne\n",
+            "e\nd\nc\nb\na\n",
+            "  a\n  b\n",
+            "\ta\n\tb\n",
+            "a",
+            "aa\nbb\ncc",
+        ];
+        for before in texts {
+            for after in texts {
+                round_trips(before, after);
+            }
+        }
+    }
+
+    /// A document that ends its lines with CRLF comes back with CRLF, and only
+    /// the line that changed is an edit — not every line in the file, which is
+    /// what a formatter's bare `\n` would otherwise make of it.
+    #[test]
+    fn a_crlf_document_stays_crlf() {
+        let before = "a\r\nb\r\nc\r\n";
+        // What a formatter hands back, having converted the lot.
+        let said = "a\nB\nc\n";
+        let after = reencode(said, "\r\n");
+        assert_eq!(after, "a\r\nB\r\nc\r\n");
+        let out = round_trips(before, &after);
+        assert_eq!(out.len(), 1);
+        assert_eq!(&before[out[0].start..out[0].end], "b");
+    }
+
+    /// And a document that ends them with LF is not given a formatter's stray
+    /// carriage returns either.
+    #[test]
+    fn an_lf_document_stays_lf() {
+        assert_eq!(reencode("a\r\nb\r\n", "\n"), "a\nb\n");
+        assert_eq!(reencode("a\nb\n", "\n"), "a\nb\n");
+        assert_eq!(reencode("a\rb\r", "\r"), "a\rb\r");
+    }
+
+    /// The substitutions go anywhere inside a word, so a flag that takes its
+    /// value with an `=` is still one argument.
+    #[test]
+    fn the_substitutions_are_inside_a_word() {
+        let job = Job {
+            path: std::path::PathBuf::from("/a b/c.ts"),
+            text: ropey::Rope::new(),
+            ending: "\n",
+            tabs: true,
+            tab_width: 4,
+            timeout_ms: 1000,
+            formatters: Vec::new(),
+        };
+        assert_eq!(expand("--assume-filename={file}", &job), "--assume-filename=/a b/c.ts");
+        assert_eq!(expand("{dir}", &job), "/a b");
+        assert_eq!(expand("{tabs}", &job), "true");
+        assert_eq!(expand("{tab_width}", &job), "4");
+        assert_eq!(expand("--stdin", &job), "--stdin");
+    }
+
+    /// `when` is what says a project is kept with a tool: it walks up from the
+    /// file, and an entry with nothing to find always answers.
+    #[test]
+    fn a_condition_is_looked_for_above_the_file() {
+        let root = crate::testing::temp_path("format-when");
+        let deep = root.join("src").join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(root.join("biome.json"), "{}").unwrap();
+
+        assert!(holds(&[], &deep), "nothing to find always answers");
+        assert!(holds(&["biome.json".to_string()], &deep), "found above");
+        assert!(!holds(&["nothing-is-called-this".to_string()], &deep));
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// The project's own copy of a tool before whatever is on `PATH`: it is
+    /// the version the project pins and the one its build runs.
+    #[test]
+    fn the_projects_own_copy_wins() {
+        let root = crate::testing::temp_path("format-resolve");
+        let deep = root.join("src");
+        let bin = root.join("node_modules").join(".bin");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        // A name `PATH` certainly has, so the local one has something to beat.
+        std::fs::write(bin.join("sh"), "").unwrap();
+
+        assert_eq!(resolve("sh", &deep), Some(bin.join("sh")));
+        // And with no project copy above it, whatever `PATH` finds — as a
+        // path, so the child's own working directory cannot change what the
+        // name means.
+        let from_path = resolve("sh", std::path::Path::new("/")).expect("sh is on PATH");
+        assert!(from_path.is_absolute() && from_path.is_file(), "{from_path:?}");
+        assert_eq!(resolve("nothing-is-called-this", &deep), None);
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// The whole path through a real subprocess: text in on stdin, text out on
+    /// stdout, and a path with a space in it left alone — which is what
+    /// spawning the argv rather than joining it with spaces buys.
+    #[test]
+    fn a_real_formatter_reads_stdin_and_writes_stdout() {
+        let program = std::path::PathBuf::from("/usr/bin/tr");
+        if !program.is_file() {
+            eprintln!("no tr; skipped");
+            return;
+        }
+        let cwd = std::env::temp_dir();
+        let out = pipe(&program, &["a-z".into(), "A-Z".into()], &cwd, "hello\n", 5_000).unwrap();
+        assert_eq!(out, "HELLO\n");
+    }
+
+    /// More than a pipe buffer in both directions at once. Written the naive
+    /// way — the whole of stdin, then the output — this hangs for ever, which
+    /// is the reason the two are on threads of their own.
+    #[test]
+    fn a_document_bigger_than_a_pipe_does_not_deadlock() {
+        let program = std::path::PathBuf::from("/usr/bin/cat");
+        if !program.is_file() {
+            eprintln!("no cat; skipped");
+            return;
+        }
+        let big: String = (0..200_000).map(|n| format!("line {n}\n")).collect();
+        assert!(big.len() > 1_000_000);
+        let cwd = std::env::temp_dir();
+        let out = pipe(&program, &[], &cwd, &big, 30_000).unwrap();
+        assert_eq!(out.len(), big.len());
+    }
+
+    /// A formatter that says no says what it said, and one that will not
+    /// finish is killed at the budget. Neither is allowed to become a hang.
+    #[test]
+    fn a_formatter_that_fails_or_hangs_is_an_answer() {
+        let cwd = std::env::temp_dir();
+        let refused = pipe(
+            std::path::Path::new("/usr/bin/false"),
+            &[],
+            &cwd,
+            "x\n",
+            5_000,
+        );
+        if std::path::Path::new("/usr/bin/false").is_file() {
+            assert!(refused.is_err(), "a non-zero exit is not an answer to apply");
+        }
+        // Nothing of that name: not installed, which is a different thing from
+        // having run and failed, and is what makes the next entry get a turn.
+        assert!(pipe(
+            std::path::Path::new("/nothing/is/here"),
+            &[],
+            &cwd,
+            "x\n",
+            5_000
+        )
+        .is_err());
+        let sleep = std::path::Path::new("/usr/bin/sleep");
+        if sleep.is_file() {
+            let started = std::time::Instant::now();
+            let out = pipe(sleep, &["30".into()], &cwd, "", 250);
+            assert!(out.is_err(), "the budget fired");
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "and fired on time");
+        }
+    }
+
+    /// A formatter that hands back nothing has lost the file, not laid it out.
+    /// Never an edit that empties the buffer.
+    #[test]
+    fn an_empty_answer_is_refused() {
+        let program = match std::path::Path::new("/usr/bin/true").is_file() {
+            true => "/usr/bin/true",
+            false => return,
+        };
+        let job = Job {
+            path: std::env::temp_dir().join("empty.zzz"),
+            text: ropey::Rope::from_str("fn main() {}\n"),
+            ending: "\n",
+            tabs: false,
+            tab_width: 4,
+            timeout_ms: 5_000,
+            formatters: vec![crate::user::format::Formatter {
+                name: "nothing".into(),
+                command: vec![program.into()],
+                ..Default::default()
+            }],
+        };
+        assert!(matches!(perform(&job), Laid::Failed(_)), "an empty answer is refused");
+    }
+
+    /// An entry that matches but is not installed is not the end of the list:
+    /// the next one gets a turn, and only when none of them answered is it
+    /// declined — naming the one that was missing, so it can be said once.
+    #[test]
+    fn a_missing_program_lets_the_next_entry_answer() {
+        let entry = |name: &str, command: &[&str]| crate::user::format::Formatter {
+            name: name.into(),
+            command: command.iter().map(|w| (*w).to_string()).collect(),
+            ..Default::default()
+        };
+        let job = Job {
+            path: std::env::temp_dir().join("a.zzz"),
+            text: ropey::Rope::from_str("hello\n"),
+            ending: "\n",
+            tabs: false,
+            tab_width: 4,
+            timeout_ms: 5_000,
+            formatters: vec![entry("ghost", &["nothing-is-called-this-either"])],
+        };
+        assert!(matches!(perform(&job), Laid::Declined(Some(name)) if name == "ghost"));
+
+        if !std::path::Path::new("/usr/bin/tr").is_file() {
+            return;
+        }
+        let job = Job {
+            formatters: vec![
+                entry("ghost", &["nothing-is-called-this-either"]),
+                entry("tr", &["/usr/bin/tr", "a-z", "A-Z"]),
+            ],
+            ..job
+        };
+        let Laid::Edits(edits) = perform(&job) else {
+            panic!("the second entry should have answered")
+        };
+        assert_eq!(applied("hello\n", &edits), "HELLO\n");
+    }
+
 }
 

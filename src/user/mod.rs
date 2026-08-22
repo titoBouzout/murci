@@ -22,6 +22,7 @@
 pub mod colors;
 pub mod find;
 pub mod folders;
+pub mod format;
 pub mod git;
 pub mod jsonc;
 pub mod language_tool;
@@ -108,6 +109,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     (lsp::LSP, lsp::DEFAULT_LSP),
     (git::GIT, git::DEFAULT_GIT),
     (find::FIND, find::DEFAULT_FIND),
+    (format::FORMAT, format::DEFAULT_FORMAT),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (KEYMAP_TREE, DEFAULT_KEYMAP_TREE),
@@ -503,6 +505,12 @@ pub fn find_settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(find::FIND))
 }
 
+/// How a file is laid out, and by what. Watched like the rest, and written
+/// back when the settings window moves one of its answers.
+pub fn format_settings_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(format::FORMAT))
+}
+
 /// The colours of the interface. Watched like the rest, and written back when
 /// the settings window picks one — see `colors::Colors::save`.
 pub fn colors_path() -> Option<PathBuf> {
@@ -568,6 +576,8 @@ pub enum UserFile {
     Git,
     /// `find.json`: what a search walks past.
     Find,
+    /// `format.json`: how a file is laid out on the way to disk, and by what.
+    Format,
     /// `folders.json`: the folders on offer.
     Folders,
 }
@@ -622,6 +632,9 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     }
     if is(find_settings_path()) {
         return Some(UserFile::Find);
+    }
+    if is(format_settings_path()) {
+        return Some(UserFile::Format);
     }
     if folders::is_folders_file(path) {
         return Some(UserFile::Folders);
@@ -781,6 +794,7 @@ mod tests {
             (lsp::LSP, Some(UserFile::Lsp)),
             (git::GIT, Some(UserFile::Git)),
             (find::FIND, Some(UserFile::Find)),
+            (format::FORMAT, Some(UserFile::Format)),
             (language_tool::LANGUAGE_TOOL, Some(UserFile::LanguageTool)),
             (language_tool::IGNORED_WORDS, Some(UserFile::LanguageTool)),
             ("menus/tab.json", Some(UserFile::Menus)),

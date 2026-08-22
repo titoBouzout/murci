@@ -23,9 +23,6 @@
   // Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking.
   "signature_while_typing": true,
 
-  // Lay a file out with its own language's formatter, as the language server runs it, every time it is saved. Off by default: a formatter that disagrees with how a project is kept would rewrite the file on a save asked for something else. A file where it would be wrong — a project that is not kept formatted — is saved with `save_without_formatting` instead, which writes it exactly as it is on the screen.
-  "format_on_save": false,
-
   // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before.
   "servers": {
     "typescript-language-server": {

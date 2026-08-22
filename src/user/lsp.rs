@@ -95,18 +95,6 @@ pub struct Lsp {
     /// chord still opens it. What it turns off is the round trip on the
     /// opening bracket and on every comma after it.
     pub signature_while_typing: bool,
-    /// Whether saving a file lays it out again first, with the language's own
-    /// formatter, as the server runs it.
-    ///
-    /// Off by default, and it is the one setting here that changes what ends
-    /// up in a file rather than what is shown about it — which is exactly why
-    /// it is off: a formatter that disagrees with how a project is kept
-    /// rewrites the file under the user on a save they asked for something
-    /// else with, and a diff nobody meant is worse than a file that was not
-    /// tidied. Turn it on for a project that is kept formatted; with it on,
-    /// the one file it would be wrong for is saved with
-    /// `save_without_formatting`, which is the same Ctrl+S with Shift on it.
-    pub format_on_save: bool,
     /// What to say to each language server, by the name it is started under —
     /// `rust-analyzer`, `pylsp`, `typescript-language-server`.
     ///
@@ -168,7 +156,6 @@ impl Default for Lsp {
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
-            format_on_save: false,
             servers: default_servers(),
         }
     }
@@ -260,7 +247,6 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_code_width", "How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
     ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
-    ("format_on_save", "Lay a file out with its own language's formatter, as the language server runs it, every time it is saved. Off by default: a formatter that disagrees with how a project is kept would rewrite the file on a save asked for something else. A file where it would be wrong — a project that is not kept formatted — is saved with `save_without_formatting` instead, which writes it exactly as it is on the screen."),
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 
@@ -274,7 +260,6 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("format_code", "How an Answer Is Laid Out"),
     ("answer_timeout_ms", "Waiting"),
     ("signature_while_typing", "Signatures"),
-    ("format_on_save", "Saving"),
     ("servers", "The Servers"),
 ];
 

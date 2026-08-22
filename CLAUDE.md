@@ -339,8 +339,8 @@ and two ways of saying the same thing are one more thing that can disagree.
 **A setting nobody can find is a setting that does not exist.** Everything the
 editor keeps an *answer* in is a row in the settings window — `settings.json`,
 `editor.json`, `theme.json`, `colors.json`, `lsp.json`, `language-tool.json`,
-`git.json`, `find.json` — and a preference added tomorrow appears there with no
-code written for it. Adding one is a field on the struct and a line in that
+`git.json`, `find.json`, `format.json` — and a preference added tomorrow appears
+there with no code written for it. Adding one is a field on the struct and a line in that
 file's `DOCS`; the page reads the table and the value's own type and builds the
 row.
 
@@ -550,7 +550,7 @@ assets/           laid out as the user folder is, so a template and the file it
                   becomes are at the same path under a different root
   settings/       settings.json (the app) and editor.json (the code),
                   language-tool.json (+ -ignore.json), lsp.json, git.json,
-                  find.json
+                  find.json, format.json
   theme/          theme.json (the geometry) and colors.json (the interface's
                   colours, which follow the syntax scheme unless pinned)
   syntaxes-colors/  the README: where .tmTheme schemes are dropped in
@@ -667,8 +667,10 @@ one struct behind two files, both a window's the same way. `language-tool.json`
 is how prose is checked, `lsp.json` what the language server is asked —
 including how long the pointer rests on a word before it is asked at all —
 `git.json` the argv the Git menu runs, one list of words per operation,
-`find.json` the names a find-files walk goes past, and `session.json` only what
-was open.
+`find.json` the names a find-files walk goes past, `format.json` how a file is
+laid out on the way to disk and by what — one switch for both ways of doing it,
+the formatters the project itself uses first and the language server where none
+of them matches — and `session.json` only what was open.
 
 **Every file here is JSON with comments**, read through `user::jsonc` — `//`,
 `/* … */` and a trailing comma. `settings.json`, `editor.json` and `theme.json`

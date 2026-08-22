@@ -58,7 +58,7 @@ impl Find {
 /// Walked rather than compiled: a handful of patterns are asked about every
 /// entry of a walk, and a regex per entry — or a regex cache keyed by a string
 /// — costs more than this does.
-fn matches(pattern: &str, name: &str) -> bool {
+pub(super) fn matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(first) = parts.next() else {
         return true;

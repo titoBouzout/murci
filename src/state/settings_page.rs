@@ -2,7 +2,7 @@
 //!
 //! The window shows every file of ours that is a list of *answers* as one page
 //! — `settings.json`, `editor.json`, `theme.json`, `colors.json`, `lsp.json`,
-//! `language-tool.json`, `git.json`, `find.json` — and every change it makes is applied to the
+//! `language-tool.json`, `git.json`, `find.json`, `format.json` — and every change it makes is applied to the
 //! editor the moment it is made, because that is the only honest preview: a
 //! preference held in here and not in `AppState` would be a second answer to
 //! what the editor is, and the file on disk would be a third (the sixth rule
@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::user::colors::Colors;
 use crate::user::find::Find;
+use crate::user::format::Format;
 use crate::user::git::Git;
 use crate::user::language_tool::LanguageTool;
 use crate::user::lsp::Lsp;
@@ -46,18 +47,31 @@ pub enum Group {
     Git,
     /// What a find-files walk goes past: `find.json`.
     Find,
+    /// How a file is laid out, and by what: `format.json`.
+    Format,
+}
+
+/// What the files said when the window opened, one snapshot each.
+///
+/// A struct rather than eight arguments, and it earns it the way `Group` does:
+/// a file added to the page adds a field here and nothing else, and the call
+/// site reads as a list of files rather than as a row of values whose order
+/// nobody can check.
+pub struct Was {
+    pub settings: Settings,
+    pub metrics: Metrics,
+    pub colors: Colors,
+    pub lsp: Lsp,
+    pub language_tool: LanguageTool,
+    pub git: Git,
+    pub find: Find,
+    pub format: Format,
 }
 
 pub struct SettingsPage {
     /// What the files said when the window opened. Read for one thing only:
     /// what to put back for a setting this window has moved.
-    pub was_settings: Settings,
-    pub was_metrics: Metrics,
-    pub was_colors: Colors,
-    pub was_lsp: Lsp,
-    pub was_language_tool: LanguageTool,
-    pub was_git: Git,
-    pub was_find: Find,
+    pub was: Was,
     /// What this window has moved, by name. Cancel walks this and nothing
     /// else.
     pub touched: BTreeSet<(Group, String)>,
@@ -73,26 +87,8 @@ pub struct SettingsPage {
 }
 
 impl SettingsPage {
-    pub fn new(
-        settings: Settings,
-        metrics: Metrics,
-        colors: Colors,
-        lsp: Lsp,
-        language_tool: LanguageTool,
-        git: Git,
-        find: Find,
-    ) -> SettingsPage {
-        SettingsPage {
-            was_settings: settings,
-            was_metrics: metrics,
-            was_colors: colors,
-            was_lsp: lsp,
-            was_language_tool: language_tool,
-            was_git: git,
-            was_find: find,
-            touched: BTreeSet::new(),
-            pending: BTreeMap::new(),
-        }
+    pub fn new(was: Was) -> SettingsPage {
+        SettingsPage { was, touched: BTreeSet::new(), pending: BTreeMap::new() }
     }
 
     /// Whether there is anything to keep or to throw away — what the close
