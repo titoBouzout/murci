@@ -25201,10 +25201,12 @@ fn main() { pri
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
-        // On, and with no formatter of the project's named — which is what
-        // makes the language server the one that answers.
+        // On, with the server allowed and no formatter of the project's
+        // named — which is what makes the language server the one that
+        // answers.
         let settings = crate::user::format::Format {
             on_save: true,
+            language_server: true,
             formatters: Vec::new(),
             ..Default::default()
         };
@@ -25419,6 +25421,7 @@ fn main() { pri
         let (mut state, w, _tab) = with_a_file();
         state.format_settings = std::sync::Arc::new(crate::user::format::Format {
             on_save: true,
+            language_server: true,
             formatters: Vec::new(),
             ..Default::default()
         });

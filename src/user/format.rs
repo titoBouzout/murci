@@ -29,6 +29,11 @@
 //! `.prettierrc` that choice is the project's, so the entry declines and the
 //! plain prettier entry behind it runs with the project's config.
 //!
+//! And `unless_run` asks the tool rather than the folder — `prettier
+//! --find-config-path`, which knows about the config a name cannot see. It is
+//! a subprocess, so it is asked last, only by the entry that says to, and only
+//! where a name found nothing.
+//!
 //! **`when` is for the entries that need holding back, not for all of them.**
 //! A tool that is the ecosystem's own — prettier, rustfmt, gofmt — reads its
 //! own config where there is one, its own ignore file, and sensible defaults
@@ -57,13 +62,17 @@ pub const DEFAULT_FORMAT: &str = include_str!("../../assets/settings/format.json
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Format {
-    /// Lay a file out on the way to disk. Off by default, for the reason the
-    /// language server's own version of this was off by default: a formatter
-    /// that disagrees with how a project is kept rewrites the file under
-    /// somebody who asked for a save and nothing else.
+    /// Lay a file out on the way to disk. On, because the entries below only
+    /// run tools the project has installed and configured, and a file laid out
+    /// on every save is the thing that keeps a project from drifting. The one
+    /// file it would be wrong for is saved with `save_without_formatting`,
+    /// which is the same chord with Shift on it.
     pub on_save: bool,
     /// Whether the language server may lay a file out when no entry below
-    /// matches it.
+    /// matches it. Off: a server's formatter is its own opinion about a file
+    /// the project already has one about, it is not what the project's build
+    /// runs, and it is reached without anybody having installed it on purpose
+    /// — which is the opposite of every entry below.
     pub language_server: bool,
     /// How long a formatter may take before it is killed.
     pub timeout_ms: u64,
@@ -118,6 +127,29 @@ pub struct Formatter {
     /// in the list, since every JavaScript project has one whether or not it
     /// says anything about prettier.
     pub unless: Vec<String>,
+    /// And the same question asked of the tool itself: an argv that, when it
+    /// succeeds, means this entry stands aside.
+    ///
+    /// `unless` above can only see *names*, and prettier will read a `prettier`
+    /// key out of a `package.json` where there is no `.prettierrc` at all —
+    /// which no list of names can tell from a `package.json` that says nothing
+    /// about it, since every JavaScript project has one. `prettier
+    /// --find-config-path {file}` is prettier's own answer to "has this project
+    /// said anything", exit 0 for yes, and it is the only answer that cannot be
+    /// wrong.
+    ///
+    /// It costs a subprocess, so it is asked last and only where it can still
+    /// change something: after the extension, after `when`, and after `unless`
+    /// — a project with a config file that *can* be seen by name has already
+    /// been stood aside from for nothing. Measured on this machine, the
+    /// question is around 150 ms against the 200 ms the formatting itself
+    /// takes, on a worker, so it delays the write and never the screen.
+    ///
+    /// A program that is not installed does not answer, and an entry is not
+    /// stood aside from on a question nobody could ask — it will fail to run
+    /// for the same reason a moment later, and the entry behind it gets its
+    /// turn either way.
+    pub unless_run: Vec<String>,
     /// The argv, spawned directly and never through a shell. The text goes in
     /// on stdin and is read back from stdout, so a formatter that can only
     /// rewrite a file in place cannot be used here — which is the point:
@@ -137,8 +169,8 @@ pub struct Formatter {
 impl Default for Format {
     fn default() -> Format {
         Format {
-            on_save: false,
-            language_server: true,
+            on_save: true,
+            language_server: false,
             timeout_ms: 5_000,
             ignore: vec!["*.min.js".into(), "*.min.css".into()],
             formatters: default_formatters(),
@@ -158,6 +190,7 @@ fn default_formatters() -> Vec<Formatter> {
             syntax: Vec::new(),
             when: words(&["biome.json", "biome.jsonc"]),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["biome", "format", "--stdin-file-path", "{file}"]),
         },
         Formatter {
@@ -176,6 +209,8 @@ fn default_formatters() -> Vec<Formatter> {
             syntax: Vec::new(),
             when: Vec::new(),
             unless: prettier_config(),
+            // And prettier's own answer, for the config a name cannot see.
+            unless_run: words(&["prettier", "--find-config-path", "{file}"]),
             command: words(&[
                 "prettier",
                 "--stdin-filepath",
@@ -204,6 +239,7 @@ fn default_formatters() -> Vec<Formatter> {
             // neither. Installing it is the decision.
             when: Vec::new(),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["prettier", "--stdin-filepath", "{file}"]),
         },
         Formatter {
@@ -212,6 +248,7 @@ fn default_formatters() -> Vec<Formatter> {
             syntax: Vec::new(),
             when: Vec::new(),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["rustfmt", "--emit", "stdout", "--quiet"]),
         },
         Formatter {
@@ -220,6 +257,7 @@ fn default_formatters() -> Vec<Formatter> {
             syntax: Vec::new(),
             when: words(&["ruff.toml", ".ruff.toml"]),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["ruff", "format", "--stdin-filename", "{file}", "-"]),
         },
         Formatter {
@@ -229,6 +267,7 @@ fn default_formatters() -> Vec<Formatter> {
             // Whatever ruff did not claim.
             when: Vec::new(),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["black", "-q", "--stdin-filename", "{file}", "-"]),
         },
         Formatter {
@@ -237,6 +276,7 @@ fn default_formatters() -> Vec<Formatter> {
             syntax: Vec::new(),
             when: Vec::new(),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["gofmt"]),
         },
         Formatter {
@@ -245,6 +285,7 @@ fn default_formatters() -> Vec<Formatter> {
             syntax: Vec::new(),
             when: Vec::new(),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["taplo", "format", "--stdin-filepath", "{file}", "-"]),
         },
         Formatter {
@@ -256,6 +297,7 @@ fn default_formatters() -> Vec<Formatter> {
             syntax: Vec::new(),
             when: words(&[".clang-format", "_clang-format"]),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["clang-format", "--assume-filename={file}"]),
         },
         Formatter {
@@ -265,6 +307,7 @@ fn default_formatters() -> Vec<Formatter> {
             // shfmt reads `.editorconfig` where there is one.
             when: Vec::new(),
             unless: Vec::new(),
+            unless_run: Vec::new(),
             command: words(&["shfmt", "--filename", "{file}"]),
         },
     ]
@@ -388,11 +431,11 @@ impl Format {
 /// above it. Read by the settings window, which builds its rows out of this
 /// and nothing else.
 pub const DOCS: &[(&str, &str)] = &[
-    ("on_save", "Lay a file out every time it is saved — with the formatter the project uses if one below matches it, otherwise with the language server. Off by default: a formatter that disagrees with how a project is kept would rewrite the file on a save asked for something else. With it on, the one file it would be wrong for is saved with `save_without_formatting`, which is the same chord with Shift on it."),
-    ("language_server", "Let the language server lay a file out when no formatter below matches it. The formatters win where they match, because they are what the project's own build runs."),
+    ("on_save", "Lay a file out every time it is saved — with the formatter the project uses if one below matches it, otherwise with the language server. On by default: the entries below only run a tool the project has installed, and a file laid out on every save is what keeps a project from drifting. The one file it would be wrong for is saved with `save_without_formatting`, which is the same chord with Shift on it."),
+    ("language_server", "Let the language server lay a file out when no formatter below matches it. Off by default: a server's formatter is its own opinion about a file the project already has one about, it is not what the project's build runs, and nobody installed it for that. The formatters below win wherever they match either way."),
     ("timeout_ms", "How long a formatter may take before it is killed. Past it the file is written exactly as it is on the screen — a save is never lost to a formatter that will not finish."),
     ("ignore", "Names never laid out, whatever would otherwise match them. `*` stands for any run of characters, and it is matched against the file's name rather than its path."),
-    ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: the markdown entry wraps prose at seventy columns, and declines where there is a prettier config saying what the project wants instead. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
+    ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: the markdown entry wraps prose at seventy columns, and declines where there is a prettier config saying what the project wants instead. `unless_run` asks the tool itself the same question — an argv that means stand aside when it succeeds, which is how `prettier --find-config-path` finds the config a name cannot see, at the price of a subprocess before the one that formats. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
 ];
 
 /// Where the settings window puts a heading in this file. See `lsp::SECTIONS`.

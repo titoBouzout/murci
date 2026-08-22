@@ -781,6 +781,13 @@ fn perform(job: &Job) -> Laid {
         if formatter.command.is_empty() || !answers_here(formatter, dir) {
             continue;
         }
+        // The last question, and the only one that costs anything: the tool's
+        // own answer to whether this project has already said how it wants to
+        // be laid out. Asked here, after everything free has agreed the entry
+        // applies, so nothing pays for it that was not about to run anyway.
+        if stands_aside(formatter, job, dir) {
+            continue;
+        }
         let words: Vec<String> = formatter.command.iter().map(|w| expand(w, job)).collect();
         let (program, args) = words.split_first().expect("checked not empty");
         let Some(program) = resolve(program, dir) else {
@@ -814,6 +821,36 @@ fn answers_here(formatter: &crate::user::format::Formatter, dir: &std::path::Pat
     let when = formatter.when.is_empty() || found(&formatter.when, dir);
     let unless = formatter.unless.is_empty() || !found(&formatter.unless, dir);
     when && unless
+}
+
+/// Whether the tool itself says this entry should keep out of the way.
+///
+/// The argv in `unless_run` is run with the same substitutions and the same
+/// budget as the formatter, and its *exit status* is the answer: zero means
+/// yes, there is something here that has already said what it wants. Nothing
+/// is read from it — `prettier --find-config-path` prints the path it found,
+/// which is worth nothing to us beyond the fact that it found one.
+///
+/// A program that is not there cannot answer, and an entry is never stood
+/// aside from on a question nobody could ask: it would fail to run a moment
+/// later for the same reason, and the entry behind it gets its turn either
+/// way.
+fn stands_aside(
+    formatter: &crate::user::format::Formatter,
+    job: &Job,
+    dir: &std::path::Path,
+) -> bool {
+    if formatter.unless_run.is_empty() {
+        return false;
+    }
+    let words: Vec<String> = formatter.unless_run.iter().map(|w| expand(w, job)).collect();
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    let Some(program) = resolve(program, dir) else {
+        return false;
+    };
+    pipe(&program, args, dir, "", job.timeout_ms).is_ok()
 }
 
 /// Whether one of these names exists in this folder or above it.
@@ -1798,6 +1835,54 @@ mod tests {
         };
         assert_eq!(chosen(&plain), "prettier (markdown)");
         assert_eq!(chosen(&configured), "prettier");
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// The config a name cannot see, asked of prettier itself: a `prettier`
+    /// key inside a `package.json` is a project that has said what it wants,
+    /// and no list of file names can tell that `package.json` from the one
+    /// every other JavaScript project has.
+    #[test]
+    fn the_tool_is_asked_about_the_config_a_name_cannot_see() {
+        if resolve("prettier", std::path::Path::new("/")).is_none() {
+            eprintln!("no prettier; skipped");
+            return;
+        }
+        let root = crate::testing::temp_path("format-unless-run");
+        let plain = root.join("plain");
+        let inside = root.join("inside");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        // Says nothing about prettier, and must not be taken for a project
+        // that has.
+        std::fs::write(plain.join("package.json"), r#"{ "name": "plain" }"#).unwrap();
+        std::fs::write(
+            inside.join("package.json"),
+            r#"{ "name": "inside", "prettier": { "proseWrap": "preserve" } }"#,
+        )
+        .unwrap();
+
+        let config = crate::user::format::Format::default();
+        let chosen = |dir: &std::path::Path| -> String {
+            let path = dir.join("notes.md");
+            let job = Job {
+                path: path.clone(),
+                text: ropey::Rope::new(),
+                ending: "\n",
+                tabs: false,
+                tab_width: 4,
+                timeout_ms: 30_000,
+                formatters: Vec::new(),
+            };
+            config
+                .candidates(&path, Some("Markdown"))
+                .into_iter()
+                .find(|f| answers_here(f, dir) && !stands_aside(f, &job, dir))
+                .map(|f| f.name.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(chosen(&plain), "prettier (markdown)", "nothing was said here");
+        assert_eq!(chosen(&inside), "prettier", "the project said it in package.json");
         let _ = crate::workers::delete::dir_all(&root);
     }
 
