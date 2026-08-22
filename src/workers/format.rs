@@ -1923,6 +1923,46 @@ mod tests {
         assert_eq!(out, "HELLO\n");
     }
 
+    /// A path with a space in it is a path. The argv is spawned, never joined
+    /// into a command line and handed to a shell — which is what the plugin
+    /// this grew out of did, and what makes `/a folder/a file.md` arrive as
+    /// two arguments and the formatter fail on a file that is perfectly fine.
+    ///
+    /// Proved by having the formatter read the file *by name*: `cat {file}`
+    /// only produces the text if `{file}` reached it whole.
+    #[test]
+    fn a_path_with_a_space_in_it_survives() {
+        let program = std::path::PathBuf::from("/usr/bin/cat");
+        if !program.is_file() {
+            eprintln!("no cat; skipped");
+            return;
+        }
+        let root = crate::testing::temp_path("format spaces");
+        let dir = root.join("a folder");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a file.md");
+        std::fs::write(&path, "what is on disk\n").unwrap();
+
+        let job = Job {
+            path,
+            text: ropey::Rope::from_str("what is in the buffer\n"),
+            ending: "\n",
+            tabs: false,
+            tab_width: 4,
+            timeout_ms: 5_000,
+            formatters: vec![crate::user::format::Formatter {
+                name: "cat".into(),
+                command: vec!["/usr/bin/cat".into(), "{file}".into()],
+                ..Default::default()
+            }],
+        };
+        let Laid::Edits(edits) = perform(&job) else {
+            panic!("the formatter did not answer — the path did not arrive whole")
+        };
+        assert_eq!(applied("what is in the buffer\n", &edits), "what is on disk\n");
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// More than a pipe buffer in both directions at once. Written the naive
     /// way — the whole of stdin, then the output — this hangs for ever, which
     /// is the reason the two are on threads of their own.

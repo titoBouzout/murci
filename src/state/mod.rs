@@ -25436,6 +25436,34 @@ fn main() { pri
         assert_eq!(state.formats.len(), 1, "one job, not two");
     }
 
+    /// Two views of one file are one buffer (the fourth rule), so two of them
+    /// saving is one rope laid out once.
+    ///
+    /// Keyed by the document and not by the view: a second job would be a
+    /// second subprocess over text the first one is about to change, and the
+    /// later of the two answers would land on a document the other had already
+    /// moved.
+    #[test]
+    fn two_views_of_one_document_are_one_format() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        // A second tab onto the same rope — its own carets and scroll, the
+        // same buffer.
+        state.open_doc_tab(doc);
+        assert_eq!(state.win().tabs.len(), 2);
+        assert_eq!(state.views.values().filter(|view| view.doc == doc).count(), 2);
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            on_save: true,
+            ..Default::default()
+        });
+
+        state.win_mut().active_tab = Some(0);
+        state.apply(Action::Save { format: true }, &w);
+        state.win_mut().active_tab = Some(1);
+        state.apply(Action::Save { format: true }, &w);
+        assert_eq!(state.formats.len(), 1, "one buffer, one formatter running over it");
+    }
+
     /// Ctrl+S is a file written, whatever a formatter of the project's does —
     /// missing, refusing, killed at the budget, or answering about text that
     /// has since been typed over.

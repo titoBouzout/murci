@@ -2367,7 +2367,10 @@ mod tests {
 
         let rope = read_file(&path, false).unwrap().expect("it is text");
         assert_eq!(rope.len_bytes(), text.len(), "a different number of bytes came back");
-        assert!(rope.to_string() == text, "the text is not what is on disk");
+        // Compared against the rope rather than a string made out of it: this
+        // fixture is a megabyte, and `to_string` would build a second copy of
+        // it to answer a question ropey answers chunk by chunk.
+        assert!(rope == text, "the text is not what is on disk");
 
         // And the same file written back out of the rope is the same file: the
         // write walks the chunks rather than making a string of it.
