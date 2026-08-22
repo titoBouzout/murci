@@ -234,6 +234,12 @@ whichever it is, whichever one opened it, and whether or not it was the first.
 Only closing the last one is quitting, because there is nowhere left to look;
 Quit closes them all.
 
+- **Closing the last tab is closing the last window**, and it leaves the tab
+  alone. There is nothing to look at afterwards either way, so the gesture is
+  the same one — and the tab stays open, because `session.json` is written on
+  the way out from what is open and a tab closed first cannot come back.
+  Nothing is asked about unsaved work there: the session carries a dirty
+  buffer's text whole, so quitting keeps it.
 - **`close_window` is the judge of it.** No window is a parent of another and
   none of them inherits anything (`open_window` copies the folders on show,
   which is what it is *looking at*, and nothing else).

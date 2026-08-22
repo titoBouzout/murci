@@ -8497,6 +8497,25 @@ impl AppState {
         let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
             return;
         };
+        // The last tab of the last window is the editor: closing it is
+        // quitting, and quitting is *all* it does — the tab is not closed on
+        // the way out. What was on the screen when the editor went is what
+        // comes back when it starts, and a tab taken out of `session.json`
+        // first is the one thing that cannot come back. This is the same
+        // gesture as the window's own close button, which has always left its
+        // tabs alone, and now they agree.
+        //
+        // Nothing is asked, because nothing is lost: `session()` carries an
+        // unsaved buffer whole. Where it will not — a buffer past
+        // `MAX_UNSAVED`, which comes back as its file — the question is worth
+        // asking and is asked below, exactly as it was.
+        if self.closing_it_is_quitting(index)
+            && (!self.would_lose_work(view) || self.session_will_keep(view))
+        {
+            let id = self.win().id;
+            self.close_window(id, w);
+            return;
+        }
         if !self.would_lose_work(view) {
             self.close_last_tab(index, w);
             return;
@@ -8524,6 +8543,43 @@ impl AppState {
     /// than a habit every call site has to keep.
     fn ask(&mut self, dialog: dialog::Dialog) {
         self.win_mut().dialog = Some(dialog);
+    }
+
+    /// Whether closing this tab would leave the editor with nothing open
+    /// anywhere — which makes closing it the same gesture as closing the last
+    /// window, and therefore quitting.
+    ///
+    /// The settings window is not somewhere left to look: it is a page about
+    /// the editor, with no tabs and no sidebar. The same judgement
+    /// `close_window` makes about the same question, and it has to stay the
+    /// same one, or the tab would be closed here and the window would decline
+    /// to quit after it.
+    fn closing_it_is_quitting(&self, index: usize) -> bool {
+        if self.win().tabs.len() != 1 || index != 0 {
+            return false;
+        }
+        let here = self.win().id;
+        !self
+            .windows
+            .iter()
+            .any(|win| win.id != here && win.settings.is_none())
+    }
+
+    /// Whether quitting would bring this tab back with its work in it.
+    ///
+    /// `session()` writes an unsaved buffer's text out whole, so quitting
+    /// keeps it — that is what makes closing the last tab a question worth not
+    /// asking. Two things it will not carry: a buffer past
+    /// `session::MAX_UNSAVED`, which comes back as its file, and a document
+    /// with nothing to come back to at all.
+    fn session_will_keep(&self, view: TabId) -> bool {
+        let Some(doc) = self.doc_of(view) else {
+            return false;
+        };
+        if doc.read_only || doc.commit.is_some() {
+            return false;
+        }
+        doc.text.len_bytes() <= session::MAX_UNSAVED
     }
 
     /// Close one tab — and the window with it, when it was the last one.
@@ -20221,6 +20277,7 @@ mod tests {
         let doc = state.view(tab).unwrap().doc;
         state.docs[doc].history.mark_saved();
         state.docs[doc].disk = Some(12);
+        somewhere_else_to_look(&mut state);
         state.apply(Action::CloseTab(0), &w);
         assert!(state.docs.get(doc).is_none(), "the buffer went with the tab");
 
@@ -20473,6 +20530,7 @@ mod tests {
         let doc = state.view(tab).unwrap().doc;
         state.docs[doc].history.mark_saved();
         state.docs[doc].disk = Some(12);
+        somewhere_else_to_look(&mut state);
         state.apply(Action::CloseTab(0), &w);
 
         // Opened again and not touched: nothing claimed the entry, and the
@@ -20579,6 +20637,7 @@ mod tests {
 
         // Closed and the changes discarded — "Don't Save", which is the
         // dialog's answer, straight to the close it was asking about.
+        somewhere_else_to_look(&mut state);
         state.apply(Action::CloseView(tab), &w);
         assert!(state.docs.get(doc).is_none());
         assert!(
@@ -20595,7 +20654,9 @@ mod tests {
         state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
         let doc = state.view(tab).unwrap().doc;
         state.docs[doc].history.mark_saved();
-        state.apply(Action::CloseTab(0), &w);
+        // By view rather than by index: the blank tab the first close left
+        // behind is at 0, and this is about the file.
+        state.apply(Action::CloseView(tab), &w);
         assert!(state.undo_store.get(&path).is_some());
     }
 
@@ -20683,6 +20744,7 @@ mod tests {
         let doc = state.view(tab).unwrap().doc;
         state.docs[doc].history.mark_saved();
         state.docs[doc].disk = Some(12);
+        somewhere_else_to_look(&mut state);
         state.apply(Action::CloseTab(0), &w);
 
         // Something else wrote it while nothing held it — the same length, so
@@ -23691,6 +23753,61 @@ mod tests {
 
     fn doc_of(state: &AppState, tab: TabId) -> DocId {
         state.views[&tab].doc
+    }
+
+    /// Closing the last tab of the last window is quitting, and it leaves the
+    /// tab exactly where it is.
+    ///
+    /// The tab is what comes back: `session.json` is written on the way out
+    /// from what is open, so a tab closed first is a tab that cannot be
+    /// restored. This is the same gesture as the window's own close button,
+    /// which has always left its tabs alone.
+    #[test]
+    fn closing_the_last_tab_quits_and_keeps_it() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+
+        state.apply(Action::CloseTab(0), &w);
+        assert!(state.should_quit, "the editor is going");
+        assert_eq!(state.win().tabs.len(), 1, "and the tab is still there");
+        assert!(state.docs.get(doc).is_some(), "so is the buffer");
+        // Which is what the session about to be written says.
+        assert_eq!(state.session().tabs.len(), 1);
+
+        // Unsaved work is not a question here, because nothing is lost: the
+        // session carries the text of a dirty buffer whole.
+        let (mut state, w, tab) = with_a_file();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        assert!(state.docs[state.views[&tab].doc].is_dirty());
+        state.apply(Action::CloseTab(0), &w);
+        assert!(state.win().dialog.is_none(), "nothing to ask about");
+        assert!(state.should_quit);
+        assert_eq!(state.session().tabs[0].text.as_deref(), Some("xfn main() {}\n"));
+
+        // And with a tab beside it, closing one is closing one.
+        let (mut state, w, _tab) = with_a_file();
+        somewhere_else_to_look(&mut state);
+        state.apply(Action::CloseTab(0), &w);
+        assert!(!state.should_quit, "there is somewhere left to look");
+        assert_eq!(state.win().tabs.len(), 1);
+    }
+
+    /// A second, empty tab behind the one a test is about, so that closing
+    /// that one is closing a tab.
+    ///
+    /// The last tab of the last window is a different gesture — it is the
+    /// editor going, and it deliberately leaves the tab open so the session
+    /// brings it back (`closing_the_last_tab_quits_and_keeps_it`). A test
+    /// about what closing a tab *does* has to be closing one, in a window
+    /// that carries on afterwards so there is somewhere to look at what it
+    /// left behind.
+    ///
+    /// Appended, so the tab under test keeps the index it had, and the
+    /// keyboard put back on it.
+    fn somewhere_else_to_look(state: &mut AppState) {
+        let was = state.win().active_tab;
+        state.open_blank();
+        state.win_mut().active_tab = was;
     }
 
     fn with_a_file() -> (AppState, Workers, TabId) {
@@ -27439,8 +27556,10 @@ fn main(el: DOMElement)
         assert_eq!(written.tabs.len(), 1);
         assert_eq!(written.tabs[0].view.carets.len(), 2);
 
+        somewhere_else_to_look(&mut state);
         state.apply(Action::CloseTab(0), &w);
-        assert!(state.win().tabs.is_empty());
+        // Gone, leaving the blank tab it was closed in front of.
+        assert_eq!(state.win().tabs.len(), 1);
 
         // Reopened by hand. The file is not on disk, so the document is put
         // back the way the open path would have — what matters here is that
@@ -29761,8 +29880,10 @@ fn main(el: DOMElement)
         assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
         assert_eq!(state.win().tabs.len(), 1);
 
+        somewhere_else_to_look(&mut state);
         state.apply(Action::CloseTab(0), &w);
-        assert_eq!(state.win().tabs.len(), 0);
+        // The blank one it was closed in front of is what is left.
+        assert_eq!(state.win().tabs.len(), 1);
         // The command, not a path: there is no file this tab could be read
         // back from, which is what used to leave the stack with nothing to
         // pop and reopen showing something else entirely.
@@ -29774,8 +29895,9 @@ fn main(el: DOMElement)
         assert_eq!(git.rel, vec!["a.txt"]);
 
         state.apply(Action::ReopenClosedTab, &w);
-        assert_eq!(state.win().tabs.len(), 1, "the git tab did not come back");
-        let doc = state.views[&state.win().tabs[0].id].doc;
+        assert_eq!(state.win().tabs.len(), 2, "the git tab did not come back");
+        let back = state.win().active_tab.expect("it came back in front");
+        let doc = state.views[&state.win().tabs[back].id].doc;
         assert_eq!(state.docs[doc].title(), "Diff: a.txt");
         assert!(state.docs[doc].git.is_some());
         assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
@@ -29848,6 +29970,7 @@ fn main(el: DOMElement)
         assert!(state.git_asks.is_empty());
 
         // And the watch goes when the last file in the repository closes.
+        somewhere_else_to_look(&mut state);
         state.apply(Action::CloseTab(0), &w);
         state.sync_doc_watches(&w);
         assert!(state.watching[&WatchScope::Repos].0.is_empty());
