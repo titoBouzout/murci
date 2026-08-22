@@ -11,7 +11,7 @@
   // Names never laid out, whatever would otherwise match them. `*` stands for any run of characters, and it is matched against the file's name rather than its path.
   "ignore": ["*.min.js","*.min.css"],
 
-  // The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the config files that have to exist in the folder or above it, and is what keeps a project that never asked for a formatter from getting one. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say.
+  // The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say.
   "formatters": [
     {
       "command": [
@@ -75,18 +75,7 @@
         "json",
         "yaml"
       ],
-      "when": [
-        ".prettierrc",
-        ".prettierrc.json",
-        ".prettierrc.yaml",
-        ".prettierrc.yml",
-        ".prettierrc.js",
-        ".prettierrc.mjs",
-        ".prettierrc.cjs",
-        "prettier.config.js",
-        "prettier.config.mjs",
-        "prettier.config.cjs"
-      ]
+      "when": []
     },
     {
       "command": [
@@ -100,9 +89,7 @@
       ],
       "name": "rustfmt",
       "syntax": [],
-      "when": [
-        "Cargo.toml"
-      ]
+      "when": []
     },
     {
       "command": [
@@ -137,9 +124,7 @@
       ],
       "name": "black",
       "syntax": [],
-      "when": [
-        "pyproject.toml"
-      ]
+      "when": []
     },
     {
       "command": [
@@ -150,9 +135,7 @@
       ],
       "name": "gofmt",
       "syntax": [],
-      "when": [
-        "go.mod"
-      ]
+      "when": []
     },
     {
       "command": [
@@ -167,10 +150,7 @@
       ],
       "name": "taplo",
       "syntax": [],
-      "when": [
-        "taplo.toml",
-        ".taplo.toml"
-      ]
+      "when": []
     },
     {
       "command": [
@@ -213,9 +193,7 @@
       ],
       "name": "shfmt",
       "syntax": [],
-      "when": [
-        ".editorconfig"
-      ]
+      "when": []
     }
   ]
 }

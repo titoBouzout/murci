@@ -22,6 +22,18 @@
 //! command line would quietly overrule the file every contributor shares. The
 //! substitutions exist for the tools that have nowhere else to read them from.
 //!
+//! **`when` is for the entries that need holding back, not for all of them.**
+//! A tool that is the ecosystem's own — prettier, rustfmt, gofmt — reads its
+//! own config where there is one, its own ignore file, and sensible defaults
+//! where there is not, so a file it recognises is a file it should lay out.
+//! The condition is there for the two cases where running would be wrong: an
+//! entry that has to *yield* to another one (biome only where there is a
+//! `biome.json`, so prettier gets everything else; ruff only where there is a
+//! `ruff.toml`, so black gets the rest), and a tool whose defaults are a style
+//! in their own right, which would reformat a project to something it never
+//! chose (`clang-format` without a `.clang-format` is LLVM's house style, not
+//! yours).
+//!
 //! Matched in three passes, so the specific entry wins over the general one:
 //! by extension, then by the name of the syntax the file is coloured with
 //! (which is how a `.prettierrc` — JSON with no extension to go on — finds
@@ -69,11 +81,17 @@ pub struct Formatter {
     /// for `JavaScript (Babel)`. Read only when no entry claimed the
     /// extension. Empty does not narrow.
     pub syntax: Vec<String>,
-    /// One of these names has to exist in the file's folder or above it. This
-    /// is the whole of "is this project kept with prettier": no config file,
-    /// no formatting. Empty means it always answers, which is worth saying out
-    /// loud — that entry reformats files belonging to projects that never
-    /// asked for it.
+    /// One of these names has to exist in the file's folder or above it.
+    /// Empty — which most entries are — means it always answers.
+    ///
+    /// Two things it is for. Making one entry *yield* to another: `biome.json`
+    /// on the biome entry is what leaves everything that is not a biome
+    /// project to prettier. And holding back a tool whose defaults are a style
+    /// of their own, which would lay a project out as something it never chose
+    /// — `clang-format` with no `.clang-format` above it is LLVM's house
+    /// style. A tool that reads the project's config where there is one and is
+    /// the ecosystem's default where there is not needs no condition: having
+    /// installed it is the decision.
     pub when: Vec<String>,
     /// The argv, spawned directly and never through a shell. The text goes in
     /// on stdin and is read back from stdout, so a formatter that can only
@@ -129,25 +147,17 @@ fn default_formatters() -> Vec<Formatter> {
             // For the config files that have no extension at all: `.prettierrc`
             // is JSON, and the syntax is the only thing that says so.
             syntax: words(&["json", "yaml"]),
-            when: words(&[
-                ".prettierrc",
-                ".prettierrc.json",
-                ".prettierrc.yaml",
-                ".prettierrc.yml",
-                ".prettierrc.js",
-                ".prettierrc.mjs",
-                ".prettierrc.cjs",
-                "prettier.config.js",
-                "prettier.config.mjs",
-                "prettier.config.cjs",
-            ]),
+            // No condition: prettier reads whatever config the project has,
+            // obeys its `.prettierignore`, and has defaults where there is
+            // neither. Installing it is the decision.
+            when: Vec::new(),
             command: words(&["prettier", "--stdin-filepath", "{file}"]),
         },
         Formatter {
             name: "rustfmt".into(),
             extensions: words(&["rs"]),
             syntax: Vec::new(),
-            when: words(&["Cargo.toml"]),
+            when: Vec::new(),
             command: words(&["rustfmt", "--emit", "stdout", "--quiet"]),
         },
         Formatter {
@@ -161,21 +171,22 @@ fn default_formatters() -> Vec<Formatter> {
             name: "black".into(),
             extensions: words(&["py", "pyi"]),
             syntax: Vec::new(),
-            when: words(&["pyproject.toml"]),
+            // Whatever ruff did not claim.
+            when: Vec::new(),
             command: words(&["black", "-q", "--stdin-filename", "{file}", "-"]),
         },
         Formatter {
             name: "gofmt".into(),
             extensions: words(&["go"]),
             syntax: Vec::new(),
-            when: words(&["go.mod"]),
+            when: Vec::new(),
             command: words(&["gofmt"]),
         },
         Formatter {
             name: "taplo".into(),
             extensions: words(&["toml"]),
             syntax: Vec::new(),
-            when: words(&["taplo.toml", ".taplo.toml"]),
+            when: Vec::new(),
             command: words(&["taplo", "format", "--stdin-filepath", "{file}", "-"]),
         },
         Formatter {
@@ -192,9 +203,8 @@ fn default_formatters() -> Vec<Formatter> {
             name: "shfmt".into(),
             extensions: words(&["sh", "bash", "zsh", "ksh"]),
             syntax: Vec::new(),
-            // shfmt reads `.editorconfig` itself, so that file is both the
-            // condition and the configuration.
-            when: words(&[".editorconfig"]),
+            // shfmt reads `.editorconfig` where there is one.
+            when: Vec::new(),
             command: words(&["shfmt", "--filename", "{file}"]),
         },
     ]
@@ -292,7 +302,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("language_server", "Let the language server lay a file out when no formatter below matches it. The formatters win where they match, because they are what the project's own build runs."),
     ("timeout_ms", "How long a formatter may take before it is killed. Past it the file is written exactly as it is on the screen — a save is never lost to a formatter that will not finish."),
     ("ignore", "Names never laid out, whatever would otherwise match them. `*` stands for any run of characters, and it is matched against the file's name rather than its path."),
-    ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the config files that have to exist in the folder or above it, and is what keeps a project that never asked for a formatter from getting one. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
+    ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
 ];
 
 /// Where the settings window puts a heading in this file. See `lsp::SECTIONS`.

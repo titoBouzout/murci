@@ -361,9 +361,12 @@ pub enum Action {
     /// the watcher was looking. Everything open at it — or under it, when it
     /// is a folder — follows, keeping its rope, its history and its carets.
     PathMoved { from: PathBuf, to: PathBuf },
-    /// A Save As landed. The buffer is now the file at that path — a retarget,
-    /// not a second open — and it is saved as of this moment.
-    SavedAs { doc: DocId, path: PathBuf, disk: Option<u64> },
+    /// A Save As said where the buffer goes. The buffer becomes the file at
+    /// that path — a retarget, not a second open — and is then written by the
+    /// ordinary save, so the formatter runs over it like it does over Ctrl+S.
+    /// Nothing has been written when this arrives. `close` is a view that goes
+    /// once the write has landed.
+    SavedAs { doc: DocId, path: PathBuf, close: Option<TabId> },
     MoveTab { from: usize, to: usize },
     /// Slide the tab strip. Only reachable once the tabs have shrunk as far as
     /// they may and still overflow; `max` is how far the bar can go, which only

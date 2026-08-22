@@ -2271,7 +2271,7 @@ impl AppState {
                         let Some(doc) = self.views.get(&view).map(|v| v.doc) else {
                             return;
                         };
-                        self.save_as_dialog(w, doc, vec![Action::CloseView(view)]);
+                        self.save_as_dialog(w, doc, Some(view));
                     }
                 }
             }
@@ -2474,7 +2474,7 @@ impl AppState {
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
             Action::PathMoved { from, to } => self.retarget(&from, &to, w),
-            Action::SavedAs { doc, path, disk } => self.saved_as(doc, path, disk, w),
+            Action::SavedAs { doc, path, close } => self.saved_as(doc, path, close, w),
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
             }
@@ -8684,7 +8684,7 @@ impl AppState {
 
         let path = doc.path.clone();
         if force_dialog || path.is_none() {
-            self.save_as_dialog(w, doc_id, Vec::new());
+            self.save_as_dialog(w, doc_id, None);
             return;
         }
 
@@ -9041,14 +9041,24 @@ impl AppState {
         self.notify_lsp_change(doc_id, w);
     }
 
-    /// Ask where a document goes and write it there, off this thread, then
-    /// hand back `then` — what the answer to a question was waiting on, a tab
-    /// closing after being saved in particular. A cancelled dialog produces
-    /// nothing at all, which cancels whatever was waiting with it.
-    fn save_as_dialog(&self, w: &Workers, doc: DocId, then: Vec<Action>) {
+    /// Ask where a document goes, and then save it there the ordinary way.
+    ///
+    /// The dialog answers with a *path* and nothing else. It used to write the
+    /// file itself, on the dialog's own thread, which made Save As the one
+    /// save that never went through anything a save goes through — no
+    /// formatter, no trailing whitespace trimmed, and its own copy of the
+    /// bookkeeping `FileSaved` already does. Now the buffer is retargeted to
+    /// the new name and `save_tab` writes it, so "Save As" is Ctrl+S with a
+    /// different name on the front and nothing else about it is different.
+    ///
+    /// `close` is a view that goes once the write has landed — an untitled tab
+    /// being saved on its way out. It waits for the write like every other
+    /// close does (`close_after_save`), so a write that fails leaves the tab,
+    /// and the work in it, exactly where it was. A cancelled dialog produces
+    /// nothing at all, which cancels the close with it.
+    fn save_as_dialog(&self, w: &Workers, doc: DocId, close: Option<TabId>) {
         let Some(document) = self.docs.get(doc) else { return };
         let tx = w.actions.clone();
-        let text = document.text.clone();
         let start = self.cwd();
         let suggested = document.title();
         ask_the_desktop(move || {
@@ -9066,23 +9076,13 @@ impl AppState {
                 dialog = dialog.set_directory(dir);
             }
             let Some(path) = dialog.save_file() else { return };
-            let text = text.to_string();
-            let disk = Some(crate::workers::fs::mark(&text));
-            if let Err(e) = std::fs::write(&path, text) {
-                let error = format!("save {}: {e}", path.display());
-                let _ = tx.send(Action::SaveFailed { path, error });
-                return;
-            }
             // The buffer *becomes* the file at the new path — it is not opened
             // a second time there. Sending `OpenPath` used to read what had
             // just been written into a second document with a second undo
             // history, leaving the original tab still pointing at the old name
             // and two ropes for one file: exactly the state the editor exists
             // to make impossible.
-            let _ = tx.send(Action::SavedAs { doc, path, disk });
-            for action in then {
-                let _ = tx.send(action);
-            }
+            let _ = tx.send(Action::SavedAs { doc, path, close });
         });
     }
 
@@ -11516,15 +11516,20 @@ impl AppState {
         self.set_status(format!("line endings: {}", ending.label()));
     }
 
-    /// A Save As wrote the buffer somewhere new. The buffer moves there: same
-    /// rope, same undo history, same carets, new name — and it is clean, since
-    /// what is on disk is exactly what is in it.
+    /// A Save As said where the buffer goes. The buffer moves there — same
+    /// rope, same undo history, same carets, new name — and is then saved the
+    /// ordinary way.
+    ///
+    /// Nothing has been written when this runs. That is the point: the write
+    /// goes through `save_tab` like every other, so the formatter runs, the
+    /// trailing whitespace goes, and `FileSaved` does the bookkeeping once
+    /// rather than twice. "Save As" is Ctrl+S with a different name on it.
     ///
     /// An untitled buffer has no old path to move *from*, so it is given one;
     /// anything else goes through `retarget`, which is the one place that knows
     /// everything a path is filed under.
-    fn saved_as(&mut self, doc: DocId, path: PathBuf, disk: Option<u64>, w: &Workers) {
-        let path = path.canonicalize().unwrap_or(path);
+    fn saved_as(&mut self, doc: DocId, path: PathBuf, close: Option<TabId>, w: &Workers) {
+        let path = canonical_target(path);
         let had = self.docs.get(doc).and_then(|d| d.path.clone());
         match had {
             Some(from) => self.retarget(&from, &path, w),
@@ -11547,19 +11552,37 @@ impl AppState {
                 self.ask_git(&path, w);
             }
         }
-        if let Some(document) = self.docs.get_mut(doc) {
-            document.history.mark_saved();
-            document.touched.saved();
-        }
-        // What the file holds, worked out where the bytes were: the watcher is
-        // about to report this write, and this is what makes it not news. And
-        // the folder it landed in is one to watch now.
-        if let Some(document) = self.docs.get_mut(doc) {
-            document.disk = disk;
-        }
+        // Whatever the disagreement with the disk was, it was about the old
+        // name. And the folder it is going into is one to watch now.
         self.conflicts.remove(&path);
         self.sync_doc_watches(w);
-        self.set_status(format!("saved {}", path.display()));
+        // A tab that is only still open because it had nowhere to be saved
+        // goes when the write lands — the same queue an ordinary save-and-close
+        // waits in, so a write that fails leaves it where it is.
+        if let Some(view) = close {
+            self.close_after_save.entry(path).or_default().push(view);
+        }
+        // And now the save itself, through the one path a save goes through.
+        let Some(view) = self.a_view_of(doc) else { return };
+        let Some((window, index)) = self.locate_view(view) else { return };
+        self.window = window;
+        self.save_tab(index, w, false, true);
+    }
+
+    /// Some view of this document, preferring the one being worked in. Save As
+    /// is about a document and the save is about a view, and for a document
+    /// with two views either of them writes the same rope to the same path.
+    fn a_view_of(&self, doc: DocId) -> Option<TabId> {
+        let active = self.win().active_tab.and_then(|index| self.win().tabs.get(index));
+        if let Some(tab) = active
+            && self.views.get(&tab.id).is_some_and(|view| view.doc == doc)
+        {
+            return Some(tab.id);
+        }
+        self.views
+            .iter()
+            .find(|(_, view)| view.doc == doc)
+            .map(|(id, _)| *id)
     }
 
     /// Whether a read should hand back the bytes of a file that has no text in
@@ -15412,6 +15435,27 @@ fn resolve_motion(
     (folds.step_out(to, forward), goal)
 }
 
+/// The canonical form of a path a Save As chose.
+///
+/// Canonical because of the fourth rule: a symlink, a relative path and an
+/// absolute one are one file, and a buffer filed under a name that is not the
+/// canonical one is a second way to have the same file open twice. The file is
+/// usually not there yet — that is what is about to be written — so the folder
+/// is canonicalised and the name put back on the end, and the whole path only
+/// where it does already exist, which is the overwrite that has just been
+/// agreed to in the dialog.
+fn canonical_target(path: PathBuf) -> PathBuf {
+    if let Ok(there) = path.canonicalize() {
+        return there;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(dir) = parent.canonicalize()
+    {
+        return dir.join(name);
+    }
+    path
+}
+
 /// Split a run of text off its line terminator: `"foo\r\n"` -> `("foo", "\r\n")`.
 /// What a syntax pin is keyed by: the extension, or the whole file name when
 /// there is nothing worth calling an extension.
@@ -19215,13 +19259,15 @@ mod tests {
         assert!(!state.views[&second].folds.is_empty());
 
         // Save the first one over the second: one path, so one buffer.
-        state.apply(Action::SavedAs { doc: a, path: two.clone(), disk: None }, &w);
+        state.apply(Action::SavedAs { doc: a, path: two.clone(), close: None }, &w);
 
         assert_eq!(state.docs.len(), 1, "not two documents for one path");
         assert_eq!(state.doc_by_path(&two), Some(a));
         assert_eq!(state.doc_by_path(&one), None);
         assert_eq!(state.docs.get(a).unwrap().text.to_string(), "first\n");
-        assert!(!state.docs.get(a).unwrap().is_dirty(), "just written out");
+        // The write is on its way rather than already done: Save As is the
+        // ordinary save now, so the buffer is clean when `FileSaved` says so.
+        assert!(state.saving.contains_key(&two), "the write went out");
         // Both tabs are still there, and both now show the one rope.
         assert_eq!(state.win().tabs.len(), 2);
         for tab in state.win().tabs.iter() {
@@ -25185,6 +25231,59 @@ fn main() { pri
             &w,
         );
         assert!(state.saving.contains_key(&path), "the save happened anyway");
+    }
+
+    /// Save As is the ordinary save with a different name on the front: the
+    /// buffer moves to the new path and is then written the way Ctrl+S writes
+    /// it — through the formatter, and through `FileSaved` afterwards. It used
+    /// to write the file on the dialog's own thread, which made it the one
+    /// save that skipped both.
+    #[test]
+    fn save_as_is_the_ordinary_save() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        // An untitled buffer, so this is the half of Save As with no old path.
+        if let Some(document) = state.docs.get_mut(doc) {
+            document.path = None;
+        }
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            on_save: true,
+            ..Default::default()
+        });
+        let path = crate::testing::temp_path("saved-as.rs");
+        state.apply(Action::SavedAs { doc, path: path.clone(), close: None }, &w);
+
+        assert_eq!(state.docs[doc].path.as_deref(), Some(path.as_path()), "it moved there");
+        assert_eq!(state.formats.len(), 1, "and went through the formatter");
+        assert!(!state.saving.contains_key(&path), "which the write is waiting on");
+
+        // And every road out of that still writes it.
+        let request = *state.formats.keys().next().unwrap();
+        state.apply(
+            Action::LaidOut { request, laid: crate::workers::format::Laid::Unchanged },
+            &w,
+        );
+        assert!(state.saving.contains_key(&path), "the save happened");
+    }
+
+    /// An untitled tab saved on its way out waits for the write like any other
+    /// — so a write that fails leaves the tab, and the work in it, where it
+    /// was. It used to be closed the moment the dialog answered.
+    #[test]
+    fn a_tab_saved_on_its_way_out_waits_for_the_write() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        if let Some(document) = state.docs.get_mut(doc) {
+            document.path = None;
+        }
+        let path = crate::testing::temp_path("saved-as-closing.txt");
+        state.apply(Action::SavedAs { doc, path: path.clone(), close: Some(tab) }, &w);
+        assert_eq!(
+            state.close_after_save.get(&path).map(|views| views.as_slice()),
+            Some([tab].as_slice()),
+            "the tab is waiting on the write"
+        );
+        assert!(state.win().tabs.iter().any(|t| t.id == tab), "and is still open");
     }
 
     /// A formatter the project names answers before the language server does:
