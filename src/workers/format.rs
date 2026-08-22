@@ -833,6 +833,15 @@ fn holds(names: &[String], from: &std::path::Path) -> bool {
 /// way here and another way in the build. The same walk `holds` does, and only
 /// for a bare name — a command written with a path in it is that path.
 fn resolve(program: &str, from: &std::path::Path) -> Option<std::path::PathBuf> {
+    // A tool installed under the user's own home is written the way they would
+    // write it in a shell, and nothing else here would expand that — this is
+    // an argv, not a command line, and there is no shell to do it.
+    if let Some(rest) = program.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        let path = std::path::PathBuf::from(home).join(rest);
+        return path.is_file().then_some(path);
+    }
     if program.contains('/') || program.contains('\\') {
         let path = std::path::PathBuf::from(program);
         return path.is_file().then_some(path);
@@ -1085,7 +1094,7 @@ fn trimmed(start: usize, removed: String, text: String) -> Splice {
         .zip(text.chars())
         .take_while(|(a, b)| a == b)
         .count();
-    let tail = removed[..]
+    let tail = removed
         .chars()
         .rev()
         .zip(text.chars().rev())

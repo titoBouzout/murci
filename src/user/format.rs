@@ -80,6 +80,10 @@ pub struct Formatter {
     /// rewrite a file in place cannot be used here — which is the point:
     /// nothing of the user's is written twice.
     ///
+    /// The program is looked for in the project's own `node_modules/.bin`
+    /// first, walking up from the file, and then on `PATH`. A `~/` on the
+    /// front is the user's home, since there is no shell here to expand it.
+    ///
     /// Substituted anywhere inside a word: `{file}` the file's absolute path,
     /// `{dir}` the folder it is in (which is also the working directory the
     /// formatter runs in), `{tabs}` `true` or `false` for whether this
@@ -288,7 +292,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("language_server", "Let the language server lay a file out when no formatter below matches it. The formatters win where they match, because they are what the project's own build runs."),
     ("timeout_ms", "How long a formatter may take before it is killed. Past it the file is written exactly as it is on the screen — a save is never lost to a formatter that will not finish."),
     ("ignore", "Names never laid out, whatever would otherwise match them. `*` stands for any run of characters, and it is matched against the file's name rather than its path."),
-    ("formatters", "The formatters, best first. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the config files that have to exist in the folder or above it, and is what keeps a project that never asked for a formatter from getting one. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
+    ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the config files that have to exist in the folder or above it, and is what keeps a project that never asked for a formatter from getting one. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
 ];
 
 /// Where the settings window puts a heading in this file. See `lsp::SECTIONS`.
