@@ -778,7 +778,7 @@ fn perform(job: &Job) -> Laid {
     // case, and so is a machine where only one of the two is installed.
     let mut missing: Option<String> = None;
     for formatter in &job.formatters {
-        if formatter.command.is_empty() || !holds(&formatter.when, dir) {
+        if formatter.command.is_empty() || !answers_here(formatter, dir) {
             continue;
         }
         let words: Vec<String> = formatter.command.iter().map(|w| expand(w, job)).collect();
@@ -807,15 +807,22 @@ fn perform(job: &Job) -> Laid {
     Laid::Declined(missing)
 }
 
+/// Whether this entry answers for a file in this folder: its `when` is
+/// satisfied and its `unless` is not in the way. An empty list on either side
+/// says nothing, which is most entries.
+fn answers_here(formatter: &crate::user::format::Formatter, dir: &std::path::Path) -> bool {
+    let when = formatter.when.is_empty() || found(&formatter.when, dir);
+    let unless = formatter.unless.is_empty() || !found(&formatter.unless, dir);
+    when && unless
+}
+
 /// Whether one of these names exists in this folder or above it.
 ///
-/// An empty list is an entry that always answers. Bounded by how deep the file
-/// is, walked once per format, and never a listing — each step asks about the
-/// handful of names by name.
-fn holds(names: &[String], from: &std::path::Path) -> bool {
-    if names.is_empty() {
-        return true;
-    }
+/// Bounded by how deep the file is, walked once per format, and never a
+/// listing — each step asks about the handful of names by name. An empty list
+/// finds nothing, which is why the two questions above it spell out what empty
+/// means for each rather than leaving it to this.
+fn found(names: &[String], from: &std::path::Path) -> bool {
     let mut dir = Some(from);
     while let Some(here) = dir {
         if names.iter().any(|name| here.join(name).exists()) {
@@ -1741,8 +1748,9 @@ mod tests {
         assert_eq!(expand("--stdin", &job), "--stdin");
     }
 
-    /// `when` is what says a project is kept with a tool: it walks up from the
-    /// file, and an entry with nothing to find always answers.
+    /// `when` and `unless` are the two halves of "does this entry answer
+    /// here": both walk up from the file, and an entry that says neither
+    /// always answers.
     #[test]
     fn a_condition_is_looked_for_above_the_file() {
         let root = crate::testing::temp_path("format-when");
@@ -1750,9 +1758,46 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(root.join("biome.json"), "{}").unwrap();
 
-        assert!(holds(&[], &deep), "nothing to find always answers");
-        assert!(holds(&["biome.json".to_string()], &deep), "found above");
-        assert!(!holds(&["nothing-is-called-this".to_string()], &deep));
+        let entry = |when: &[&str], unless: &[&str]| crate::user::format::Formatter {
+            when: when.iter().map(|n| (*n).to_string()).collect(),
+            unless: unless.iter().map(|n| (*n).to_string()).collect(),
+            ..Default::default()
+        };
+        assert!(answers_here(&entry(&[], &[]), &deep), "nothing said always answers");
+        assert!(answers_here(&entry(&["biome.json"], &[]), &deep), "found above");
+        assert!(!answers_here(&entry(&["nothing-is-called-this"], &[]), &deep));
+        // And backwards: an entry stands aside where the name it names is
+        // above the file, and answers where it is not.
+        assert!(!answers_here(&entry(&[], &["biome.json"]), &deep), "stood aside");
+        assert!(answers_here(&entry(&[], &["nothing-is-called-this"]), &deep));
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// The whole point of `unless`, end to end: a markdown file in a project
+    /// with no prettier config gets the entry that wraps its prose, and the
+    /// same file under a `.prettierrc` gets the plain entry behind it, which
+    /// lets the project's own config say what happens.
+    #[test]
+    fn an_entry_stands_aside_for_a_project_that_has_said() {
+        let root = crate::testing::temp_path("format-unless");
+        let plain = root.join("plain");
+        let configured = root.join("configured");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&configured).unwrap();
+        std::fs::write(configured.join(".prettierrc"), "{}").unwrap();
+
+        let config = crate::user::format::Format::default();
+        let chosen = |dir: &std::path::Path| -> String {
+            let path = dir.join("notes.md");
+            config
+                .candidates(&path, Some("Markdown"))
+                .into_iter()
+                .find(|f| answers_here(f, dir))
+                .map(|f| f.name.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(chosen(&plain), "prettier (markdown)");
+        assert_eq!(chosen(&configured), "prettier");
         let _ = crate::workers::delete::dir_all(&root);
     }
 

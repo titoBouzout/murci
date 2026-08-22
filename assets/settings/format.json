@@ -11,7 +11,7 @@
   // Names never laid out, whatever would otherwise match them. `*` stands for any run of characters, and it is matched against the file's name rather than its path.
   "ignore": ["*.min.js","*.min.css"],
 
-  // The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say.
+  // The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: the markdown entry wraps prose at seventy columns, and declines where there is a prettier config saying what the project wants instead. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say.
   "formatters": [
     {
       "command": [
@@ -35,10 +35,50 @@
       ],
       "name": "biome",
       "syntax": [],
+      "unless": [],
       "when": [
         "biome.json",
         "biome.jsonc"
       ]
+    },
+    {
+      "command": [
+        "prettier",
+        "--stdin-filepath",
+        "{file}",
+        "--prose-wrap",
+        "always",
+        "--print-width",
+        "70"
+      ],
+      "extensions": [
+        "md",
+        "mdx",
+        "markdown"
+      ],
+      "name": "prettier (markdown)",
+      "syntax": [],
+      "unless": [
+        ".prettierrc",
+        ".prettierrc.json",
+        ".prettierrc.json5",
+        ".prettierrc.yml",
+        ".prettierrc.yaml",
+        ".prettierrc.toml",
+        ".prettierrc.js",
+        ".prettierrc.mjs",
+        ".prettierrc.cjs",
+        ".prettierrc.ts",
+        ".prettierrc.mts",
+        ".prettierrc.cts",
+        "prettier.config.js",
+        "prettier.config.mjs",
+        "prettier.config.cjs",
+        "prettier.config.ts",
+        "prettier.config.mts",
+        "prettier.config.cts"
+      ],
+      "when": []
     },
     {
       "command": [
@@ -75,6 +115,7 @@
         "json",
         "yaml"
       ],
+      "unless": [],
       "when": []
     },
     {
@@ -89,6 +130,7 @@
       ],
       "name": "rustfmt",
       "syntax": [],
+      "unless": [],
       "when": []
     },
     {
@@ -105,6 +147,7 @@
       ],
       "name": "ruff",
       "syntax": [],
+      "unless": [],
       "when": [
         "ruff.toml",
         ".ruff.toml"
@@ -124,6 +167,7 @@
       ],
       "name": "black",
       "syntax": [],
+      "unless": [],
       "when": []
     },
     {
@@ -135,6 +179,7 @@
       ],
       "name": "gofmt",
       "syntax": [],
+      "unless": [],
       "when": []
     },
     {
@@ -150,6 +195,7 @@
       ],
       "name": "taplo",
       "syntax": [],
+      "unless": [],
       "when": []
     },
     {
@@ -174,6 +220,7 @@
       ],
       "name": "clang-format",
       "syntax": [],
+      "unless": [],
       "when": [
         ".clang-format",
         "_clang-format"
@@ -193,6 +240,7 @@
       ],
       "name": "shfmt",
       "syntax": [],
+      "unless": [],
       "when": []
     }
   ]
