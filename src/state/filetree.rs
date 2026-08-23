@@ -1141,21 +1141,9 @@ pub fn tail_eq(a: &Path, b: &Path, take: usize) -> bool {
     names(a, take).eq(names(b, take))
 }
 
-#[derive(Default)]
-pub struct SearchState {
-    pub query: String,
-    /// What *Replace All* writes in place of each match.
-    pub replacement: String,
-    /// The folder searched, when it is not every folder on show.
-    pub scope: Option<PathBuf>,
-    pub case_sensitive: bool,
-    pub running: bool,
-    /// Bumped per search so replies from a superseded query can be dropped.
-    pub generation: u64,
-    pub results: Vec<SearchHit>,
-    pub truncated: bool,
-}
-
+/// One line of one file that matched a contents search. What is written into
+/// the tab under the shelf that asked — the path, where in it, and the line
+/// itself, so the answer can be read without opening anything.
 #[derive(Clone, Debug)]
 pub struct SearchHit {
     pub path: PathBuf,

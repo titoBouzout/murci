@@ -138,6 +138,7 @@ pub enum FsRequest {
         query: String,
         case_sensitive: bool,
         generation: u64,
+        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
     },
     /// Which files under `root` are *called* something like this. A walk and a
     /// string compare per entry: no file is opened, which is what lets it
@@ -290,12 +291,24 @@ impl FsHandle {
     pub fn remove(&self, paths: Vec<PathBuf>, permanent: bool) {
         let _ = self.io.send(FsRequest::Remove { paths, permanent });
     }
-    pub fn search(&self, roots: Vec<PathBuf>, query: String, case_sensitive: bool, generation: u64) {
+    /// `asked` is the shelf's own, and does the job it does for
+    /// [`Fs::find_files`]: the walk reads it between files and stops the moment
+    /// it is not the generation it was sent with, so Stop stops a walk rather
+    /// than only agreeing to ignore it.
+    pub fn search(
+        &self,
+        roots: Vec<PathBuf>,
+        query: String,
+        case_sensitive: bool,
+        generation: u64,
+        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) {
         let _ = self.io.send(FsRequest::Search {
             roots,
             query,
             case_sensitive,
             generation,
+            asked,
         });
     }
     /// `asked` is the shelf's own: it holds the generation that shelf is
@@ -1073,12 +1086,13 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     query,
                     case_sensitive,
                     generation,
+                    asked,
                 } => {
                     // A dedicated thread per search: a slow walk over a huge tree
                     // must not delay directory listings or file opens.
                     let actions = actions.clone();
                     std::thread::spawn(move || {
-                        search(&roots, &query, case_sensitive, generation, actions)
+                        search(&roots, &query, case_sensitive, generation, &asked, actions)
                     });
                 }
                 FsRequest::FindFiles {
@@ -1524,6 +1538,7 @@ fn search(
     query: &str,
     case_sensitive: bool,
     generation: u64,
+    asked: &std::sync::atomic::AtomicU64,
     actions: Sender<Action>,
 ) {
     if query.is_empty() {
@@ -1549,6 +1564,12 @@ fn search(
     // a person can read, not what a folder may contribute.
     'walk: for root in roots {
         for result in WalkBuilder::new(root).hidden(false).build() {
+        // Asked between entries, before the file is read: the question this
+        // walk is answering has been superseded or called off, and reading one
+        // more file to answer it is work nobody is waiting for.
+        if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
+            return;
+        }
         let Ok(entry) = result else { continue };
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;

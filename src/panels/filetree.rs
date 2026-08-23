@@ -6,7 +6,7 @@ use crate::state::action::Action;
 use crate::ui::Ctx;
 use crate::user::menus::MenuId;
 
-use super::{Panel, PanelId};
+use super::Panel;
 
 /// Where the name starts, measured from the row's indent: the icon lives to
 /// the left of it. Clicking before this expands, clicking after it selects, so
@@ -96,10 +96,6 @@ impl Viewport {
 pub struct FileTreePanel;
 
 impl Panel for FileTreePanel {
-    fn id(&self) -> PanelId {
-        PanelId::Files
-    }
-
     /// The narrowest the sidebar can be with every open row's name whole.
     /// Proportional to what the user has expanded — which is what it has to
     /// measure, and it only runs when they ask for it by double-clicking the

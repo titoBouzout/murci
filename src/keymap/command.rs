@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
 use crate::state::shelf;
@@ -264,10 +263,12 @@ pub enum Command {
     /// What shape the caret is: a line, a block, or a bar underneath.
     CaretStyle(CaretStyle),
     ToggleWordWrap,
-    ShowPanel(PanelId),
     SidebarSide(Side),
     RefreshTree,
-    /// Show the search panel, scoped to the target folder.
+    /// Open the tab that answers "what is in these files", scoped to the
+    /// target folder. A tab and not a panel, for the reason find-files is one:
+    /// the answer is a document, one hit a line, and the question is the row
+    /// above it.
     Find,
     /// Open the tab that lists the files called something, scoped to the
     /// target folder. A tab and not a panel: the answer is a document, one
@@ -280,6 +281,8 @@ pub enum Command {
     /// Whether that field matches the capitals as written. About the shelf on
     /// screen, like the modes beside it.
     ShelfCase,
+    /// Rewrite every match the shelf on screen would find. About that row, so
+    /// it means nothing when there is not one.
     ReplaceAll,
 
     // ---- zoom ------------------------------------------------------------
@@ -920,11 +923,6 @@ impl Command {
             ("Toggle Word Wrap".into(), Command::ToggleWordWrap),
             ("Sidebar Left".into(), Command::SidebarSide(Side::Left)),
             ("Sidebar Right".into(), Command::SidebarSide(Side::Right)),
-            ("Show Files Panel".into(), Command::ShowPanel(PanelId::Files)),
-            (
-                "Show Search Panel".into(),
-                Command::ShowPanel(PanelId::Search),
-            ),
             ("Refresh File Tree".into(), Command::RefreshTree),
             ("Zoom In".into(), Command::AdjustZoom(0.1)),
             ("Zoom Out".into(), Command::AdjustZoom(-0.1)),
@@ -1245,11 +1243,6 @@ impl Command {
                 other => return Err(format!("unknown match mode `{other}`")),
             }),
             "replace_all" => Command::ReplaceAll,
-            "show_panel" => Command::ShowPanel(match string("panel")?.as_str() {
-                "files" | "filetree" | "explorer" => PanelId::Files,
-                "search" | "find" => PanelId::Search,
-                other => return Err(format!("unknown panel `{other}`")),
-            }),
             "sidebar_side" => Command::SidebarSide(match string("side")?.as_str() {
                 "left" => Side::Left,
                 "right" => Side::Right,
@@ -1821,7 +1814,6 @@ impl Command {
             Command::ToggleTreeStickyParents => Action::ToggleTreeStickyParents,
             Command::CaretStyle(style) => Action::SetCaretStyle(*style),
             Command::ToggleWordWrap => Action::ToggleWordWrap,
-            Command::ShowPanel(id) => Action::ActivatePanel(*id),
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),
             Command::RefreshTree => Action::RefreshTree,
             // Scoped to the folder that was right-clicked, and to the whole
@@ -1853,8 +1845,11 @@ impl Command {
                 view: files_shelf(state)?,
                 mode: *mode,
             },
-            Command::ShelfCase => Action::ToggleShelfCase { view: files_shelf(state)? },
-            Command::ReplaceAll => Action::ReplaceAll,
+            Command::ShelfCase => Action::ToggleShelfCase { view: query_shelf(state)? },
+            // The row on screen, and only when it is one that searches files:
+            // Replace All is about the query in that field and the text in the
+            // box beside it, and there is nothing it could mean without them.
+            Command::ReplaceAll => Action::ReplaceAll { view: find_shelf(state)? },
 
             Command::AdjustZoom(delta) => Action::AdjustZoom(*delta),
             Command::SetZoom(zoom) => Action::SetZoom(*zoom),
@@ -2226,7 +2221,7 @@ impl Command {
             // fall back to the active one — never the view the keyboard is in,
             // which may be a popup over it.
             Command::RunShelf => Action::RunShelf { view: shelved(state, tab)? },
-            Command::StopShelf => Action::StopShelf { view: files_shelf(state)? },
+            Command::StopShelf => Action::StopShelf { view: query_shelf(state)? },
             Command::DismissShelf => Action::DismissShelf { view: shelved(state, tab)? },
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
@@ -2345,6 +2340,21 @@ fn files_shelf(state: &AppState) -> Option<TabId> {
     state
         .active_shelf()
         .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.files().is_some()))
+}
+
+/// The find-in-files shelf on screen, if that is what is on screen. The same
+/// question as [`files_shelf`], about the other search.
+fn find_shelf(state: &AppState) -> Option<TabId> {
+    state
+        .active_shelf()
+        .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.find().is_some()))
+}
+
+/// Either of the two shelves you can type a search into: the case box and Stop
+/// mean the same thing on both, and a command that means one of them means it
+/// about whichever row is up.
+fn query_shelf(state: &AppState) -> Option<TabId> {
+    files_shelf(state).or_else(|| find_shelf(state))
 }
 
 fn join(parts: impl Iterator<Item = String>) -> String {

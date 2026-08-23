@@ -6,7 +6,6 @@
 
 use std::path::PathBuf;
 
-use crate::panels::PanelId;
 use crate::state::document::{Correction, DocId, Diagnostic, Severity};
 use crate::state::filetree::{DirListing, SearchHit, SelectMode};
 use crate::state::shelf::{self, Job};
@@ -119,7 +118,6 @@ pub enum Action {
     SetPickerWidth(f32),
     SetSidebarSide(Side),
     SetSidebarWidth(f32),
-    ActivatePanel(PanelId),
     /// Editor text size, in points.
     SetFontSize(f32),
     AdjustFontSize(f32),
@@ -631,6 +629,10 @@ pub enum Action {
     /// query lives, so this is what changes it — nothing runs until the shelf
     /// is asked to (`RunShelf`), which is what Enter and the Search button do.
     SetShelfQuery { view: TabId, text: String },
+    /// What is typed in the second box, on the one row that has two: what each
+    /// match becomes when Replace All is pressed. Nothing is rewritten until
+    /// it is.
+    SetShelfReplacement { view: TabId, text: String },
     /// How that field's words are matched: plainly, as a regex, or fuzzily.
     SetShelfMode { view: TabId, mode: shelf::Match },
     /// Whether the capitals in the field have to be the capitals in the path.
@@ -786,20 +788,20 @@ pub enum Action {
     PasteConflict { cut: bool, items: Vec<Landing> },
 
     // ---- search ----------------------------------------------------------
-    SetSearchQuery(String),
-    SetSearchReplacement(String),
-    ToggleSearchCase,
-    /// Show the search panel, scoped to a folder (or every folder on show). Contents:
-    /// what a file is *called* is the find-files tab, which is a different
+    /// Open — or come back to — the tab that answers "what is in these files",
+    /// scoped to a folder or to every folder on show. The question is the shelf
+    /// above it, and the answer is the document under it, one hit a line.
+    /// What a file is *called* is `FindFilesNamed`, which is a different
     /// question with a different answer and no replacement.
     StartSearch { scope: Option<PathBuf> },
-    RunSearch,
     /// Open — or come back to — the tab that answers "which files are called
     /// something like this", scoped to a folder or to every folder on show. The
     /// question is the shelf above it; the answer is the document under it.
     FindFilesNamed { scopes: Vec<PathBuf> },
-    /// Rewrite every match in the current scope, on the fs worker.
-    ReplaceAll,
+    /// Rewrite every match this shelf's search would find, on the fs worker.
+    /// Everything it uses is on the row: the query, the replacement, the
+    /// folders — never a search that is no longer on screen.
+    ReplaceAll { view: TabId },
 
     // ---- worker replies --------------------------------------------------
     DirListed { path: PathBuf, listing: DirListing },

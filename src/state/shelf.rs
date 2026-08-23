@@ -59,6 +59,42 @@ pub enum Kind {
     /// Files whose path matches what is typed in the field. The tab under it
     /// is the answer — one path a line — and the row is the question.
     Files(Files),
+    /// Text found *inside* the files under the folders searched, and what it
+    /// is to be replaced with. The other half of the same gesture: `Files`
+    /// asks what a file is called, this asks what is in it.
+    ///
+    /// It is a shelf and not a sidebar panel because the answer is a document
+    /// — one place a line, exactly as a compiler writes them — and a document
+    /// belongs in a tab, under the row that asked for it. That is what the
+    /// panel could never be: a list eighteen characters wide beside the text,
+    /// holding lines of code that had to be cropped to fit it.
+    Find(Find),
+}
+
+/// The question a find-in-files shelf is asking.
+///
+/// What is *typed* is not here — the query is `Shelf::field` and the
+/// replacement is `Shelf::replace`, for the reason [`Files`] gives: a field is
+/// the shelf's, and every shelf that grows one is read the same way.
+#[derive(Clone)]
+pub struct Find {
+    /// Whether the capitals in the query have to be the capitals in the file.
+    pub case: bool,
+    /// The folders looked through, empty meaning the folders the window shows
+    /// — resolved when the search runs rather than remembered here, exactly as
+    /// [`Files::roots`] is.
+    pub roots: Vec<std::path::PathBuf>,
+    /// Bumped per run and unique across the editor: hits carry it, and it is
+    /// what finds the tab they belong to.
+    pub generation: u64,
+    /// How many hits have arrived for this run.
+    pub found: usize,
+    /// Whether the walk stopped because it had found all a person can read.
+    pub truncated: bool,
+    /// Which question the walk behind this shelf should still be answering.
+    /// The walk reads it between files and stops the moment it is not the
+    /// generation it was sent with — which is what Stop does.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The question a find-files shelf is asking.
@@ -248,8 +284,14 @@ impl Button {
 /// count in the editor.
 pub struct Shelf {
     pub kind: Kind,
-    /// What can be typed on the row, when anything can.
+    /// What can be typed on the row, when anything can. The question: what is
+    /// being looked for.
     pub field: Option<Field>,
+    /// A second field, for the one row that asks two things: what is found,
+    /// and what it becomes. Separate from `field` rather than a list of them
+    /// because they are not interchangeable — Enter in either runs the search,
+    /// and only this one is what Replace All writes.
+    pub replace: Option<Field>,
     /// The sentence on the left: what this is about, in the present tense.
     pub message: String,
     /// In the order they are drawn, the one you are most likely to want first.
@@ -267,7 +309,7 @@ impl Shelf {
     pub fn job(&self) -> Option<Job> {
         match &self.kind {
             Kind::Job { job, .. } => Some(*job),
-            Kind::Files(_) => None,
+            _ => None,
         }
     }
 
@@ -275,7 +317,7 @@ impl Shelf {
     pub fn plan(&self) -> Option<&Plan> {
         match &self.kind {
             Kind::Job { plan, .. } => plan.as_ref(),
-            Kind::Files(_) => None,
+            _ => None,
         }
     }
 
@@ -285,6 +327,20 @@ impl Shelf {
             Kind::Files(files) => Some(files),
             _ => None,
         }
+    }
+
+    /// The find-in-files question this shelf is asking, when that is what it
+    /// is.
+    pub fn find(&self) -> Option<&Find> {
+        match &self.kind {
+            Kind::Find(find) => Some(find),
+            _ => None,
+        }
+    }
+
+    /// What is typed in its second field, empty when it has none.
+    pub fn replacement(&self) -> &str {
+        self.replace.as_ref().map(|f| f.text.as_str()).unwrap_or("")
     }
 
     /// What is typed in its field, empty when it has none.

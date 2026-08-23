@@ -89,7 +89,15 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                 .max_rect(room)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                actions.extend(field(state, ui, view, shelf));
+                actions.extend(field(state, ui, view, shelf, Which::Query));
+                // The second box, on the one row that asks two things, and only
+                // when there is one: what each match becomes. Beside the
+                // question rather than under it, because the shelf is one row
+                // and a row that grew a second one would shove the document
+                // down the window every time a search was opened.
+                if shelf.replace.is_some() {
+                    actions.extend(field(state, ui, view, shelf, Which::Replacement));
+                }
                 actions.extend(buttons(state, ui, shelf, true));
                 message(state, ui, shelf);
             },
@@ -121,15 +129,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     actions
 }
 
-/// The field, when the shelf has one.
+/// Which of a shelf's two boxes is being drawn: the question, or what the
+/// answer becomes. They are the same widget and differ in exactly two things —
+/// where what is typed goes, and whether a pattern is coloured as one.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Which {
+    Query,
+    Replacement,
+}
+
+/// One of the shelf's fields, when it has that one.
 fn field(
     state: &AppState,
     ui: &mut egui::Ui,
     view: TabId,
     shelf: &crate::state::shelf::Shelf,
+    which: Which,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    let Some(field) = &shelf.field else {
+    let Some(field) = (match which {
+        Which::Query => &shelf.field,
+        Which::Replacement => &shelf.replace,
+    }) else {
         return actions;
     };
     let theme = state.theme();
@@ -142,7 +163,11 @@ fn field(
     // A pattern is code, and code is coloured — the same argument the editor
     // is built on, applied to the one line of it that is typed into a widget.
     // Nothing else about the field knows what mode it is in.
-    let regex = shelf.files().is_some_and(|f| f.mode == crate::state::shelf::Match::Regex);
+    // What is *searched for* may be a pattern; what it is replaced with is
+    // text, so colouring it as machinery would be saying something untrue
+    // about the `.` somebody typed to mean a full stop.
+    let regex = which == Which::Query
+        && shelf.files().is_some_and(|f| f.mode == crate::state::shelf::Match::Regex);
     let mut painter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
         let mut job = match regex {
             true => pattern(state, text.as_str(), size),
@@ -180,7 +205,10 @@ fn field(
         })
         .inner;
     if text != field.text {
-        actions.push(Action::SetShelfQuery { view, text });
+        actions.push(match which {
+            Which::Query => Action::SetShelfQuery { view, text },
+            Which::Replacement => Action::SetShelfReplacement { view, text },
+        });
     }
     // The keyboard, on the frame the row goes up and not after: a shelf that
     // grabbed it whenever it was drawn would take back every click that landed

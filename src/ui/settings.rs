@@ -187,7 +187,6 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // nowhere to put and no list of syntaxes to offer.
         "syntax_by_extension" => Kind::Skip,
         "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
-        "panel" => Kind::Choice(&[("files", "Files"), ("search", "Search")]),
         "caret_style" => Kind::Choice(&[
             ("thin", "Thin"),
             ("line", "Line"),

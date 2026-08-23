@@ -1,6 +1,6 @@
 # Murci
 
-A native, multiplatform code editor in pure Rust: `eframe`/`egui` shell with a command palette, tab bar, flippable sidebar with pluggable panels, a lazy file tree,
+A native, multiplatform code editor in pure Rust: `eframe`/`egui` shell with a command palette, tab bar, a flippable sidebar holding a lazy file tree,
 and a custom viewport-virtualized editor widget with Sublime-syntax highlighting
 and an LSP client.
 
@@ -547,7 +547,8 @@ src/
   git/            what git can be asked, per repository: the Git menu's vocabulary
   user/           the user folder: settings, keymap, menus, session
   ui/             command palette, tab bar, sidebar host, status bar, theme
-  panels/         Panel trait + registry: filetree, search
+  panels/         the file tree: what the sidebar holds, and all it holds.
+                  `Panel` stays a trait for the reason that matters: `&self`
   tabs/           TabContent trait + registry: editor
   workers/        fs walk/watch, syntax highlight, LSP client, git, desktop
   syntax/         language registry, .sublime-syntax set, scope -> color,
@@ -818,8 +819,14 @@ the gate that does, which is what workflow rule 4 already asks for.
   the command what it is about to do here (`Command::caption_for`), which is
   how a row reads "Uncomment Lines"; any other caption is the file's word and
   is never overwritten.
-- **A panel:** implement `Panel` in `src/panels/`, register it in
-  `src/panels/mod.rs`.
+- **Something to say beside a tab — a search, a job, a question:** a shelf, not
+  a sidebar panel. `src/state/shelf.rs` is the row under the tab bar and the
+  answer goes in a *tab*, where it is a document: a list of paths, a list of
+  hits written `path:line:col: text` the way every compiler writes them, output
+  from an install. That is what a panel could never be — a column eighteen
+  characters wide holding cropped lines of code, reachable only by clicking one
+  pixel of it. The sidebar is the file tree, and there is nothing to switch it
+  to.
 - **A tab type:** implement `TabContent` in `src/tabs/`, register it in
   `src/tabs/mod.rs`.
 - **Syntax colours:** nothing to add — a scheme is a `.tmTheme` dropped into

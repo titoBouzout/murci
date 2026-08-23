@@ -13,7 +13,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::panels::PanelId;
 use crate::state::action::Side;
 
 pub const DEFAULT_SETTINGS: &str = include_str!("../../assets/settings/settings.json");
@@ -115,7 +114,6 @@ pub struct Settings {
     pub font: String,
     pub sidebar_side: Side,
     pub sidebar_visible: bool,
-    pub panel: PanelId,
     /// Whether a row in the sidebar's tree slides to where it now belongs
     /// instead of simply being there.
     ///
@@ -403,7 +401,6 @@ impl Default for Settings {
             font: String::new(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
-            panel: PanelId::Files,
             tree_animation: false,
             tree_sticky_parents: true,
             scroll_past_end: true,
@@ -669,7 +666,6 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
     ("sidebar_visible", "Whether the sidebar is shown at all."),
-    ("panel", "Which sidebar panel a new window opens on: \"files\" or \"search\"."),
     ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
     ("tree_sticky_parents", "Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside."),
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
@@ -803,7 +799,6 @@ mod tests {
         assert_eq!(from_template.minimap, defaults.minimap);
         assert_eq!(from_template.current_line, defaults.current_line);
         assert_eq!(from_template.sidebar_side, defaults.sidebar_side);
-        assert_eq!(from_template.panel, defaults.panel);
         assert_eq!(from_template.scroll_past_end, defaults.scroll_past_end);
         assert_eq!(
             from_template.popup_current_line,

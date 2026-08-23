@@ -1,3 +1,4 @@
+use crate::panels::Panel;
 use crate::state::action::{Action, Side};
 use crate::state::AppState;
 
@@ -19,8 +20,8 @@ pub fn window_buttons_shown(state: &AppState) -> bool {
     !state.settings().window_decorations
 }
 
-/// The sidebar host. Flipping sides is a state read, not a rebuild: the panel
-/// list and the active panel are identical either way.
+/// The sidebar host. Flipping sides is a state read, not a rebuild: what is in
+/// it is identical either way.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     if !state.settings().sidebar_visible {
@@ -76,10 +77,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // now the bar reaches, and the panel below it starts with its own
             // padding like the one on the other side.
             //
-            // No panel switcher either. Which panel is showing is a question
-            // asked rarely and answered by name — "Files", "Search" in the
-            // palette, or the chord — not something worth a permanent pair of
-            // icons in every window.
+            // No panel switcher either, and nothing to switch between: the
+            // sidebar is the file tree. Everything else the editor has to put
+            // in front of somebody is a shelf over the tab it is about, where
+            // the answer can be a document rather than a column of cropped
+            // lines beside one.
 
             // Claiming the width, still: a panel reports the width of what is
             // *in* it, and a sidebar showing a short file name would otherwise
@@ -91,9 +93,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 tab: state.active_tab_id(),
                 is_active_tab: false,
             };
-            if let Some(panel) = state.panels.iter().find(|p| p.id() == state.settings().panel) {
-                actions.extend(panel.ui(&cx, ui));
-            }
+            actions.extend(crate::panels::filetree::FileTreePanel.ui(&cx, ui));
         });
 
     // The resize handle: a strip of pointer straddling the sidebar's inner
@@ -155,11 +155,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             tab: state.active_tab_id(),
             is_active_tab: false,
         };
-        let fit = state
-            .panels
-            .iter()
-            .find(|p| p.id() == state.settings().panel)
-            .and_then(|p| p.preferred_width(&cx, ui.ctx()))
+        let fit = crate::panels::filetree::FileTreePanel
+            .preferred_width(&cx, ui.ctx())
             .map(|w| w.clamp(WIDTH_RANGE.min, WIDTH_RANGE.max));
         if let Some(fit) = fit {
             actions.push(Action::SetSidebarWidth(fit));
