@@ -12,7 +12,7 @@ use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
-use crate::state::tab::{Caret, EditOp, EditorView, Motion, TabId};
+use crate::state::tab::{Caret, EditOp, EditorView, Matches, Motion, TabId};
 use crate::ui::theme::Theme;
 use crate::user::settings::CaretStyle;
 use crate::ui::Ctx;
@@ -598,6 +598,15 @@ fn draw(
             });
         }
     }
+
+    // And the same for the search on the row above, if there is one: the frame
+    // is what notices that the answer on hand is no longer about the text or
+    // the question, which is the same job it does for the colours a few lines
+    // up. `wants_matches` is two comparisons and a lookup, and it is false in
+    // every frame of an editor nobody is searching in.
+    if state.wants_matches(tab) {
+        actions.push(Action::FindMatches { view: tab });
+    }
     let painter =
         full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
     // Whether what fills a row runs past where the text stops. It does in a
@@ -683,6 +692,19 @@ fn draw(
             &ranges[first..last]
         })
         .unwrap_or(&[]);
+    // Every place the row under the tab bar matches, when there is a row and
+    // its answer is about this text. Sorted, so the ones a window touches are
+    // a contiguous slice — the same shape the occurrences above are read with,
+    // and the reason a document with forty thousand matches in it costs a
+    // paint pass no more than one with four.
+    let found = state.find_matches(tab);
+    let matched: &[usize] = found
+        .map(|found| {
+            let (from, to) = layout.span();
+            found.touching(from, to)
+        })
+        .unwrap_or(&[]);
+    let match_width = found.map(|found| found.width).unwrap_or(0);
     // A popup answers what its own preference says, because what it shows is
     // read rather than edited: a band across a hover is a caret nobody put
     // there.
@@ -848,6 +870,29 @@ fn draw(
                 0.0,
                 theme.current_line,
             );
+        }
+
+        // The other places the search matches, banded under the text. Under,
+        // and in a colour of the theme's own, for the reason the occurrence
+        // underlines are the colour they are: the code keeps its own colours,
+        // and the thing that changes is what is *behind* it. The match the
+        // carets are on is not drawn here at all — it is a selection, and the
+        // loop below draws it as one, so "where I am" and "where else it is"
+        // never look the same.
+        for at in matched.iter().copied() {
+            let end = at + match_width;
+            if end <= abs_start || at > abs_end {
+                continue;
+            }
+            let x1 = x_of(at.clamp(abs_start, abs_end) - line.start);
+            let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
+            if x2 > x1 {
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
+                    0.0,
+                    theme.find_match,
+                );
+            }
         }
 
         // Selection bands, one per caret. A selection that continues past this
@@ -1661,6 +1706,14 @@ fn draw(
     }
     if let Some(rail) = &bar {
         draw_scrollbar(&full_painter, theme, rail);
+    }
+    // The marks go on last, over the strip and over the thumb: a match under
+    // the thumb is a match, and a mark the thumb covered would disappear
+    // exactly where the reader is looking.
+    if let Some(found) = found {
+        for rail in [map.as_ref(), bar.as_ref()].into_iter().flatten() {
+            draw_match_marks(&full_painter, theme, rail, doc, folds, visible_count, found);
+        }
     }
 
     // The horizontal scrollbar, overlaid on the bottom of the text rather than
@@ -3935,6 +3988,86 @@ impl Rail {
         }
         let line = self.map_top + (y - self.rect.top()) / self.row;
         (line - self.view_rows * 0.5).clamp(0.0, self.max_scroll)
+    }
+}
+
+/// Mark every line holding a match, down whichever strip is on the right.
+///
+/// The one thing drawn from the whole document rather than from the rows on
+/// screen — which is what "mark every match" asks for — and it still costs the
+/// strip rather than the file: a mark is at most a pixel row, so the loop is
+/// over the *pixels* of the strip and each one asks the sorted list whether
+/// anything falls in the lines it stands for. Two binary searches a pixel, a
+/// few hundred pixels, whether the file has four matches in it or forty
+/// thousand.
+///
+/// The minimap and the bar stand for different things and are marked
+/// accordingly: the map is a sliding window over the lines it is showing, and
+/// the bar is the whole file at once. With both on screen the map says where
+/// the matches are in what you are reading and the bar says where they are in
+/// the file.
+fn draw_match_marks(
+    painter: &egui::Painter,
+    theme: &Theme,
+    rail: &Rail,
+    doc: &Document,
+    folds: &Folds,
+    visible_count: usize,
+    found: &Matches,
+) {
+    if found.at.is_empty() || visible_count == 0 {
+        return;
+    }
+    // What one pixel row of the strip stands for, in the lines the folds
+    // leave visible: a row of the map, or a slice of the whole file.
+    let rows = (rail.rect.height().floor().max(1.0)) as usize;
+    let color = theme.find_match;
+    let (x0, x1) = (rail.rect.left() + 2.0, rail.rect.right() - 1.0);
+    let mut painted = f32::NEG_INFINITY;
+    for step in 0..rows {
+        let (first, last, y, height) = match rail.minimap {
+            true => {
+                let row = rail.map_top.floor() as usize + step;
+                if row >= visible_count {
+                    break;
+                }
+                let y = rail.rect.top() + (row as f32 - rail.map_top) * rail.row;
+                (row, row + 1, y, rail.row.max(1.0))
+            }
+            false => {
+                let scale = visible_count as f32 / rows as f32;
+                let first = (step as f32 * scale) as usize;
+                let last = (((step + 1) as f32 * scale) as usize).max(first + 1);
+                (
+                    first.min(visible_count - 1),
+                    last.min(visible_count),
+                    rail.rect.top() + step as f32,
+                    2.0,
+                )
+            }
+        };
+        // Off the bottom of the strip: on the map a row is several pixels, so
+        // the loop over the strip's pixels runs out of strip before it runs out
+        // of steps.
+        if y >= rail.rect.bottom() {
+            break;
+        }
+        // Two marks a pixel apart are one mark: at a thousand lines to a
+        // hundred pixels every row would otherwise be painted ten times over.
+        if y < painted + 1.0 {
+            continue;
+        }
+        let from = doc.line_range(folds.to_doc(first)).0;
+        let to = doc.line_range(folds.to_doc(last.saturating_sub(1))).1;
+        if found.touching(from, to).is_empty() {
+            continue;
+        }
+        painted = y;
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + height)),
+            0.0,
+            color,
+        );
     }
 }
 

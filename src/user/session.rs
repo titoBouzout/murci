@@ -119,6 +119,15 @@ pub struct Session {
     /// *built* with — which is why `main` reads the session rather than
     /// leaving all of it to `App::new`.
     pub geometry: Geometry,
+    /// What has been searched for, most recent first — what Up in a query box
+    /// walks back through.
+    ///
+    /// The editor's and not a window's, like the places cache and unlike
+    /// everything else at this level: it is the same list wherever the next
+    /// search is typed. Bounded where it is kept
+    /// (`AppState::remember_search`), so this is at most a few dozen short
+    /// strings.
+    pub searches: Vec<String>,
     /// What the compositor calls the set of windows this program had open,
     /// where the compositor keeps such a thing (`xdg-session-management-v1`,
     /// which KDE has and most do not yet).

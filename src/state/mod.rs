@@ -8,6 +8,7 @@ pub mod filetree;
 pub mod fold;
 pub mod history;
 pub mod jumps;
+pub mod needle;
 pub mod palette;
 pub mod paths;
 pub mod popup;
@@ -17,7 +18,7 @@ pub mod shelf;
 pub mod window;
 pub mod tab;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ropey::Rope;
@@ -58,6 +59,7 @@ use popup::{Popup, PopupKind};
 use shelf::Job;
 use settings_page::Group as SettingsGroup;
 use window::{Pane, Window, WindowId};
+use needle::{preserving, Needle};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
@@ -568,6 +570,28 @@ pub struct AppState {
     /// questions — a name half remembered is remembered without its capitals,
     /// and a word looked for in code usually has the ones it was typed with.
     pub search_case: bool,
+    /// And the same three answers for the search that is about *one file*:
+    /// whether capitals count, whether a match has to be a whole word, and
+    /// whether a replacement wears the capitals of what it lands on. Kept for
+    /// as long as the editor is open, like the two above and for the same
+    /// reason — a row is opened and closed dozens of times an hour, and one
+    /// that forgot how it was last set would be answered by hand each time.
+    ///
+    /// `preserve_case` is one answer for both rows that can replace: it is
+    /// about what a replacement *means*, which does not change between a
+    /// buffer and a tree.
+    pub buffer_case: bool,
+    pub buffer_whole_word: bool,
+    pub preserve_case: bool,
+    /// What has been searched for, most recent first, without repeats — what
+    /// Up in a query box walks back through.
+    ///
+    /// The editor's, not a window's and not a view's: it is the same list
+    /// wherever the next search is typed, which is what somebody pressing Up
+    /// is asking for. Bounded by [`MAX_SEARCHES`] and written to
+    /// `session.json`, because a history that went at exit would be half a
+    /// feature.
+    pub searches: Vec<String>,
     /// Which question the next find-files run is. Unique across the editor,
     /// because an answer finds its tab by it and there is a tab per search.
     pub find_generation: u64,
@@ -907,6 +931,13 @@ struct GitPending {
 /// and the line would show the first sixty characters of it.
 const GIT_STATUS_MAX: usize = 250;
 
+/// Searches remembered for the Up key in a query box.
+///
+/// A list somebody walks one key at a time, so it is short on purpose: past a
+/// few dozen, getting back to a question is quicker to retype than to walk to,
+/// and the list is written to `session.json`, which is not a log book.
+const MAX_SEARCHES: usize = 50;
+
 /// One name the pointer stopped on, the run of text it was written across, and
 /// the answer — `None` while the worker still has the question. Carries the
 /// version it was read at, so an answer about text that has since been edited
@@ -961,6 +992,10 @@ impl Default for AppState {
             find_mode: shelf::Match::Plain,
             find_case: false,
             search_case: false,
+            buffer_case: false,
+            buffer_whole_word: false,
+            preserve_case: false,
+            searches: Vec::new(),
             find_generation: 0,
             search_generation: 0,
             clipboard: Vec::new(),
@@ -3172,7 +3207,28 @@ impl AppState {
             Action::RunShelf { view } => self.run_shelf(view, w),
             Action::StopShelf { view } => self.stop_shelf(view),
             Action::DismissShelf { view } => {
+                // Escape on a find that has not been accepted is *put it
+                // back*: the row moved the view while it was being typed in,
+                // and the key pressed to close it is the key pressed to mean
+                // "I did not mean this". Once something has been accepted —
+                // Enter, Next, a replacement — the origin is gone and closing
+                // the row leaves the reader wherever the search took them.
+                let origin = self
+                    .shelves
+                    .get(&view)
+                    .and_then(|s| s.buffer())
+                    .and_then(|b| b.origin.clone());
+                if let Some(origin) = origin {
+                    self.restore(view, origin);
+                }
                 self.shelves.remove(&view);
+                // Nothing is looking for anything here any more, so nothing is
+                // banded, marked or counted. The answer goes with the row that
+                // asked for it rather than being left to be drawn over the
+                // next search.
+                if let Some(editor) = self.views.get_mut(&view) {
+                    editor.matches.clear();
+                }
             }
             Action::InstallOutput { job, line } => self.append_to_job(job, &line, w),
             Action::InstallFinished { job, ok, detail } => match job {
@@ -3663,9 +3719,76 @@ impl AppState {
             Action::ReplaceAll { view } => self.replace_all(view, w),
 
             Action::FindFilesNamed { scopes } => self.find_files_named(scopes, w),
+            Action::FindInFile { view } => self.find_in_file(view),
+            Action::FindStep { view, forward } => self.find_step(view, forward, w),
+            Action::ReplaceNext { view } => self.replace_next(view, w),
+            Action::TogglePreserveCase { view } => {
+                self.preserve_case = !self.preserve_case;
+                match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                    Some(shelf::Kind::Buffer(buffer)) => buffer.preserve = self.preserve_case,
+                    Some(shelf::Kind::Find(find)) => find.preserve = self.preserve_case,
+                    _ => {}
+                }
+                // Nothing is searched again: this says what a replacement
+                // *does*, not what a match *is*, so the hits on screen are
+                // still the right hits.
+                self.rebuild_shelf_row(view);
+            }
+            Action::ToggleWholeWord { view } => {
+                if let Some(shelf::Kind::Buffer(buffer)) =
+                    self.shelves.get_mut(&view).map(|s| &mut s.kind)
+                {
+                    buffer.whole_word = !buffer.whole_word;
+                    self.buffer_whole_word = buffer.whole_word;
+                    // What a match *is* has changed, so what is banded, marked
+                    // and counted was found under the other rule: the view goes
+                    // back to the first match of the question as it now stands,
+                    // exactly as the capitals box does.
+                    self.rebuild_shelf_row(view);
+                    self.seek(view);
+                }
+            }
+            Action::ShelfHistory { view, older } => self.shelf_history(view, older),
+            Action::FindMatches { view } => self.request_matches(view, w),
+            Action::Matched { view, version, matches } => {
+                // Two guards, and they answer different questions: the version
+                // says whether this is about the text on screen, and the query
+                // says whether it is about the question in the box. A reply for
+                // the query typed two keystrokes ago is about text that never
+                // changed, so only the second one catches it.
+                let asking = self
+                    .shelves
+                    .get(&view)
+                    .and_then(|s| s.buffer().map(|b| (s.query().to_string(), b.case, b.whole_word)));
+                let Some((query, case, whole_word)) = asking else {
+                    return;
+                };
+                if !matches.asks(&query, case, whole_word) {
+                    return;
+                }
+                if let Some(editor) = self.views.get_mut(&view) {
+                    editor.matches.inflight = false;
+                    editor.matches.accept(version, matches);
+                }
+                self.report_matches(view);
+            }
             Action::SetShelfQuery { view, text } => {
-                if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.field.as_mut()) {
-                    field.text = text;
+                if let Some(shelf) = self.shelves.get_mut(&view) {
+                    if let Some(field) = shelf.field.as_mut() {
+                        field.text = text;
+                    }
+                    // Typing is a new question, so the box is showing what was
+                    // typed rather than something walked back to.
+                    shelf.history = None;
+                }
+                // Incremental: the view moves as the query grows, which is the
+                // whole of what this row is for. Only the *first* match from
+                // where the reader was is looked for, so a keystroke costs the
+                // distance to it and not the file; every match in the document
+                // is a separate question, asked of a worker, and it is what the
+                // marks in the rail are drawn from.
+                if self.shelves.get(&view).is_some_and(|s| s.buffer().is_some()) {
+                    self.seek(view);
                 }
             }
             Action::SetShelfReplacement { view, text } => {
@@ -3712,6 +3835,16 @@ impl AppState {
                     if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
                         self.run_find_in_files(view, w);
                     }
+                }
+                // And once more for the file under the row. Nothing is asked
+                // of a worker here — the answer on screen is thrown away by
+                // the same rule, and the view goes back to the first match of
+                // the question as it now stands.
+                Some(shelf::Kind::Buffer(buffer)) => {
+                    buffer.case = !buffer.case;
+                    self.buffer_case = buffer.case;
+                    self.rebuild_shelf_row(view);
+                    self.seek(view);
                 }
                 _ => {}
             },
@@ -5495,6 +5628,9 @@ impl AppState {
             // The first window's, at the top level like the rest of its shape.
             // `main` reads this one before there is a window to ask.
             geometry: first.geometry,
+            // Not any window's: one list of questions for the editor, which is
+            // what somebody pressing Up in a box is asking for.
+            searches: self.searches.clone(),
             // Filled in on the way out by the frame loop, which is where the
             // window layer can be asked what the compositor called this set of
             // windows. Nothing in `AppState` knows it, and nothing here can:
@@ -5831,6 +5967,8 @@ impl AppState {
                 geometry: session.geometry,
             },
         )];
+        self.searches = session.searches;
+        self.searches.truncate(MAX_SEARCHES);
         for window in extra {
             // How it looks and behaves is not restored, because it is not
             // this window's: `settings.json` and `theme.json` have been read
@@ -10866,6 +11004,26 @@ impl AppState {
     /// same frame that moves the caret out of the word stops drawing them, and
     /// the answer is still there if it moves back before anything is asked
     /// again.
+    /// Every match of the row's search in this view, when the answer on hand
+    /// is about the text on screen and the question in the box.
+    ///
+    /// Both guards, and nothing is drawn while either fails: an edit moves
+    /// every offset after it, and a band left over the character it used to be
+    /// under is the screen disagreeing with the state — which is the one thing
+    /// laziness is never allowed to become. It comes back the frame the worker
+    /// answers, a frame or two later.
+    pub fn find_matches(&self, view: TabId) -> Option<&tab::Matches> {
+        let shelf = self.shelves.get(&view)?;
+        let buffer = shelf.buffer()?;
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let found = editor.matches.get()?;
+        let asking = !shelf.query().is_empty()
+            && found.asks(shelf.query(), buffer.case, buffer.whole_word)
+            && !editor.matches.is_stale(doc.version);
+        asking.then_some(found)
+    }
+
     pub fn caret_occurrences(&self, view: TabId) -> Option<&Occurrences> {
         let editor = self.views.get(&view)?;
         let doc = self.docs.get(editor.doc)?;
@@ -12204,6 +12362,7 @@ impl AppState {
             message,
             buttons,
             busy: running,
+            history: None,
         }
     }
 
@@ -12232,6 +12391,11 @@ impl AppState {
             return;
         }
         match shelf.job() {
+            // Enter in the query box. On the two rows that ask a *walk*, that
+            // is the walk; on the row about this file the search has already
+            // happened as it was typed, so what is left to mean is "the next
+            // one".
+            None if shelf.buffer().is_some() => self.find_step(view, true, w),
             None => match shelf.find().is_some() {
                 true => self.run_find_in_files(view, w),
                 false => self.run_find_files(view, w),
@@ -12351,6 +12515,7 @@ impl AppState {
                 false => vec![shelf::Button::new("Fetch Again", Command::RunShelf)],
             },
             busy: running,
+            history: None,
         }
     }
 
@@ -12578,6 +12743,7 @@ impl AppState {
             message,
             buttons,
             busy: running,
+            history: None,
         }
     }
 
@@ -12682,6 +12848,11 @@ impl AppState {
         // the row above it must not be readable for the length of a walk.
         self.empty_answer_tab(view, files_title(&query));
         self.set_status(format!("looking through {}…", self.scope_words(&files.roots)));
+        // The same one list every query box walks. A name and a word are
+        // different kinds of question, but they are typed into the same box by
+        // the same person a minute apart, and two lists would mean a rule about
+        // which of them Up meant.
+        self.remember_search(query.clone());
         w.fs.find_files(
             roots,
             query,
@@ -12821,6 +12992,7 @@ impl AppState {
         // usually about to do it again.
         let find = shelf::Find {
             case: self.search_case,
+            preserve: self.preserve_case,
             roots,
             generation: 0,
             found: 0,
@@ -12891,6 +13063,9 @@ impl AppState {
             shelf::Button::new("Aa", Command::ShelfCase)
                 .check(find.case)
                 .hinted("match capitals"),
+            shelf::Button::new("Keep case", Command::ShelfPreserveCase)
+                .check(find.preserve)
+                .hinted("a replacement wears the capitals of what it replaces"),
         ];
         buttons.push(match running {
             true => shelf::Button::new("Stop", Command::StopShelf).hinted("call the walk off"),
@@ -12918,6 +13093,7 @@ impl AppState {
             message,
             buttons,
             busy: running,
+            history: None,
         }
     }
 
@@ -12982,6 +13158,10 @@ impl AppState {
         // when the first of the new ones arrives.
         self.empty_answer_tab(view, find_title(&query));
         self.set_status(format!("looking through {}…", self.scope_words(&find.roots)));
+        // One list of questions for the editor, whichever box was typed in:
+        // somebody who searched a tree for a word is as likely to look for it
+        // in a file next as the other way round.
+        self.remember_search(query.clone());
         w.fs.search(roots, query, find.case, generation, find.asked.clone());
     }
 
@@ -13067,6 +13247,12 @@ impl AppState {
         let Some(shelf) = self.shelves.get(&view) else {
             return;
         };
+        // Two rows can replace, and Replace All means the one on screen: the
+        // file under it, or every file under the folders it names.
+        if shelf.buffer().is_some() {
+            self.replace_in_file(view, w);
+            return;
+        }
         let Some(find) = shelf.find().cloned() else {
             return;
         };
@@ -13084,8 +13270,634 @@ impl AppState {
             self.apply(Action::AskForFolder(Box::new(Action::ReplaceAll { view })), w);
             return;
         }
-        w.fs.replace(roots, query, replacement, find.case);
+        w.fs.replace(roots, query.clone(), replacement, find.case, find.preserve);
+        self.remember_search(query);
         self.set_status("replacing…");
+    }
+
+    // ---- the search that is about one file ---------------------------------
+
+    /// Put the find-and-replace row over this view.
+    ///
+    /// Over the *view*, not over a tab of answers: what this search finds is
+    /// the text itself, banded where it is, so there is nothing to put in a
+    /// document and nothing to open. The row that is already there is not
+    /// replaced — the caret goes back into its field, which is what the chord
+    /// means when it is pressed twice, and a row asking about a *tree* keeps
+    /// asking: it has a walk behind it and a tab of hits under it, and neither
+    /// of those is something Ctrl+F should throw away.
+    fn find_in_file(&mut self, view: TabId) {
+        if self.shelves.contains_key(&view) {
+            if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.field.as_mut()) {
+                field.grab = true;
+            }
+            return;
+        }
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return;
+        };
+        // What is selected is what is being looked for, nearly always — and
+        // when nothing is, the last thing that was, so the row comes up asking
+        // the question it was last asked. A selection spanning lines is not a
+        // query anybody typed, so it is left alone.
+        let picked = editor.primary().range();
+        let selected: String = match picked.1 > picked.0 && picked.1 <= doc.len_chars() {
+            true => doc.text.slice(picked.0..picked.1).chars().collect(),
+            false => String::new(),
+        };
+        let query = match selected.contains('\n') || selected.is_empty() {
+            true => self.searches.first().cloned().unwrap_or_default(),
+            false => selected,
+        };
+        let buffer = shelf::Buffer {
+            case: self.buffer_case,
+            whole_word: self.buffer_whole_word,
+            preserve: self.preserve_case,
+            // Where the reader is, before a keystroke in the field moves them.
+            origin: Some(shelf::Origin {
+                carets: editor.carets().to_vec(),
+                scroll_y: editor.scroll_y,
+                scroll_row: editor.scroll_row,
+                scroll_x: editor.scroll_x,
+            }),
+        };
+        let row = self.buffer_row(&buffer, query, String::new(), true, None);
+        self.shelves.insert(view, row);
+        // The row comes up already showing what it is about: a query carried
+        // over from the selection has an answer, and waiting for a keystroke to
+        // show it would be the row asking a question it can already answer.
+        self.seek(view);
+    }
+
+    /// What the find-in-this-file row says and offers.
+    ///
+    /// One place, for the reason [`AppState::find_shelf`] is one: a row built
+    /// in two places is a row that can say two different things about one
+    /// state. No count on it — a number that changes as the query is typed,
+    /// beside the field being typed in, is a number in the wrong place, so it
+    /// goes to the status line with every other count in the editor.
+    fn buffer_row(
+        &self,
+        buffer: &shelf::Buffer,
+        query: String,
+        replacement: String,
+        grab: bool,
+        history: Option<(usize, String)>,
+    ) -> shelf::Shelf {
+        // How a match is decided, then how to walk them, then the two that
+        // rewrite the file — last, and never the answer the keyboard starts
+        // on: the row goes up over what somebody was reading (the tenth rule).
+        let buttons = vec![
+            shelf::Button::new("Aa", Command::ShelfCase)
+                .check(buffer.case)
+                .hinted("match capitals"),
+            shelf::Button::new("Word", Command::ShelfWholeWord)
+                .check(buffer.whole_word)
+                .hinted("only where the query is a whole word"),
+            shelf::Button::new("Keep case", Command::ShelfPreserveCase)
+                .check(buffer.preserve)
+                .hinted("a replacement wears the capitals of what it replaces"),
+            shelf::Button::new("Previous", Command::FindPrevious).hinted("the match before the caret"),
+            shelf::Button::new("Next", Command::FindNext).hinted("or press Enter"),
+            shelf::Button::new("Replace", Command::ReplaceNext).hinted("rewrite this one and go on"),
+            shelf::Button::new("Replace All", Command::ReplaceAll).hinted("rewrite every match in this file"),
+        ];
+        shelf::Shelf {
+            kind: shelf::Kind::Buffer(buffer.clone()),
+            field: Some(shelf::Field {
+                text: query,
+                hint: "Find…".into(),
+                grab,
+            }),
+            replace: Some(shelf::Field {
+                text: replacement,
+                hint: "Replace with…".into(),
+                // Never this one: the caret starts in the question.
+                grab: false,
+            }),
+            message: "in this file".into(),
+            buttons,
+            busy: false,
+            history,
+        }
+    }
+
+    /// Say a row again from what its shelf now holds, whichever of the three it
+    /// is. What every command aimed at a row calls once it has changed
+    /// something on it.
+    fn rebuild_shelf_row(&mut self, view: TabId) {
+        match self.shelves.get(&view).map(|s| &s.kind) {
+            Some(shelf::Kind::Files(_)) => self.rebuild_files_shelf(view, false),
+            Some(shelf::Kind::Find(_)) => self.rebuild_find_shelf(view, false),
+            Some(shelf::Kind::Buffer(_)) => {
+                let Some(shelf) = self.shelves.get(&view) else {
+                    return;
+                };
+                let Some(buffer) = shelf.buffer().cloned() else {
+                    return;
+                };
+                let query = shelf.query().to_string();
+                let replacement = shelf.replacement().to_string();
+                let grab = shelf.field.as_ref().is_some_and(|f| f.grab);
+                let history = shelf.history.clone();
+                let row = self.buffer_row(&buffer, query, replacement, grab, history);
+                self.shelves.insert(view, row);
+            }
+            // A row reporting a job says what the job said; there is nothing
+            // on it that a command changes.
+            Some(shelf::Kind::Job { .. }) | None => {}
+        }
+    }
+
+    /// What the row over this view is looking for, as a needle — `None` when
+    /// there is no row, or nothing typed in it.
+    fn buffer_needle(&self, view: TabId) -> Option<Needle> {
+        let shelf = self.shelves.get(&view)?;
+        let buffer = shelf.buffer()?;
+        let query = shelf.query();
+        (!query.is_empty()).then(|| {
+            Needle::new(
+                query,
+                buffer.case,
+                buffer.whole_word,
+                &self.settings().word_separators,
+            )
+        })
+    }
+
+    /// Put the reader back where the row went up over them: every caret, and
+    /// the scroll. The third rule — a search started with five carets in the
+    /// text puts five carets back.
+    fn restore(&mut self, view: TabId, origin: shelf::Origin) {
+        let Some(editor) = self.views.get_mut(&view) else {
+            return;
+        };
+        if !origin.carets.is_empty() {
+            editor.set_carets(origin.carets);
+        }
+        editor.scroll_y = origin.scroll_y;
+        editor.scroll_row = origin.scroll_row;
+        editor.scroll_x = origin.scroll_x;
+        // The scroll above *is* where the reader was, so the view must not
+        // then chase a caret back onto the screen and undo it.
+        editor.follow_cursor = false;
+    }
+
+    /// The search has been taken up on purpose — Enter, Next, a replacement —
+    /// so there is no longer a place to be put back to, and the query is worth
+    /// remembering.
+    ///
+    /// Typing in the field is not this: what a keystroke does is a look, and a
+    /// look is what Escape takes back.
+    fn accept_find(&mut self, view: TabId) {
+        let query = self.shelves.get(&view).map(|s| s.query().to_string());
+        if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            buffer.origin = None;
+        }
+        if let Some(query) = query.filter(|q| !q.is_empty()) {
+            self.remember_search(query);
+        }
+    }
+
+    /// One more question asked, at the front of the list and only once.
+    ///
+    /// Bounded by [`MAX_SEARCHES`], which is what keeps a list somebody walks
+    /// with one key a list and not a log. Asking the same thing again moves it
+    /// to the front rather than adding a second copy: Up is for getting back to
+    /// what you typed, and a history that repeats itself makes that further
+    /// away rather than nearer.
+    fn remember_search(&mut self, query: String) {
+        self.searches.retain(|old| *old != query);
+        self.searches.insert(0, query);
+        self.searches.truncate(MAX_SEARCHES);
+    }
+
+    /// Move to the first match from where the reader was — the search that
+    /// happens as the query is typed.
+    ///
+    /// From the *origin* and not from the caret, which is what makes typing
+    /// feel like one search growing narrower rather than a series of jumps
+    /// forward: `fo` and `foo` are answered by the same place, and a letter
+    /// deleted goes back to where a letter typed came from. Once the search
+    /// has been accepted there is no origin left and the caret is where the
+    /// looking starts, which is the same rule read the other way.
+    ///
+    /// Cost is the distance to the first hit (`Needle::next` stops there), not
+    /// the file — every match in it is a separate question, asked of a worker.
+    fn seek(&mut self, view: TabId) {
+        let Some(shelf) = self.shelves.get(&view) else {
+            return;
+        };
+        let Some(buffer) = shelf.buffer() else {
+            return;
+        };
+        // Nothing to look for: the row is empty again, so the reader goes back
+        // to where they were rather than being left at the last thing a
+        // half-typed query happened to match.
+        let Some(needle) = self.buffer_needle(view) else {
+            if let Some(origin) = buffer.origin.clone() {
+                self.restore(view, origin);
+            }
+            return;
+        };
+        let from = buffer
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.carets.iter().find(|c| c.primary))
+            .map(|caret| caret.range().0);
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let from = from.unwrap_or_else(|| editor.primary().range().0);
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return;
+        };
+        match needle.next(&doc.text, from.min(doc.len_chars())) {
+            Some(at) => {
+                let width = needle.width();
+                self.select_match(view, at, width);
+                self.report_matches(view);
+            }
+            // Said, and nothing moved: a query with a typo in it leaves the
+            // reader looking at where they were rather than at the last place
+            // its first three letters matched.
+            None => self.set_status("no match"),
+        }
+    }
+
+    /// Select a match and take the view to it.
+    ///
+    /// One caret, deliberately, and it is the one place in the editor that
+    /// collapses them: a search says *this place*, and answering it with the
+    /// old carets still standing would leave a selection over there and the
+    /// screen over here. The carets that were there are not lost — they are in
+    /// the row's origin, and Escape puts every one of them back.
+    fn select_match(&mut self, view: TabId, at: usize, width: usize) {
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return;
+        };
+        // Whether the hit is already on screen decides how it is arrived at:
+        // stepping through the matches on this screenful should not jump the
+        // page about, and a hit a thousand lines away should land in the middle
+        // with its neighbours around it.
+        let line = doc.text.char_to_line(at.min(doc.len_chars()));
+        let row = editor.folds.to_visible(line) as f32;
+        let showing = row >= editor.scroll_y && row < editor.scroll_y + editor.rows as f32;
+        let Some(editor) = self.views.get_mut(&view) else {
+            return;
+        };
+        editor.set_carets(vec![Caret {
+            anchor: at,
+            cursor: at + width,
+            goal_col: None,
+            primary: true,
+        }]);
+        editor.follow_cursor = true;
+        editor.center_cursor = !showing;
+    }
+
+    /// The next match after the carets, or the one before them.
+    ///
+    /// What is looked for is the row's query when there is a row, and what is
+    /// under the caret when there is not — which is the whole of "find what I
+    /// am pointing at, without opening anything": no row, no field, no mode,
+    /// just the word and a chord.
+    ///
+    /// Every caret moves, not the primary one: the third rule. Five carets in
+    /// five calls to one function all step to their own next occurrence, and
+    /// the primary stays the primary so the view still follows one place.
+    fn find_step(&mut self, view: TabId, forward: bool, w: &Workers) {
+        let separators = self.settings().word_separators.clone();
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return;
+        };
+        let needle = match self.buffer_needle(view) {
+            Some(needle) => needle,
+            None => {
+                // What the caret is on: the selection when there is one, and
+                // the word it is standing in when there is not. Capitals count
+                // and a word matches whole words — both read off the text
+                // rather than held as a mode, exactly as `occurrences` does it,
+                // so the gesture says what it is pointing at and nothing else.
+                let primary = editor.primary();
+                let (start, end) = match primary.has_selection() {
+                    true => primary.range(),
+                    false => word_at(&doc.text, primary.cursor.min(doc.len_chars()), &separators),
+                };
+                if end <= start {
+                    return;
+                }
+                let whole_word = word_bounded(&doc.text, start, end, &separators)
+                    && doc.text.slice(start..end).chars().all(|c| is_word_char(c, &separators));
+                Needle::of(&doc.text, start, end, true, whole_word, &separators)
+            }
+        };
+        let width = needle.width();
+        // Per caret, each from its own end of its own selection: forwards is
+        // "past what is selected", backwards is "before it", which is what
+        // makes pressing one and then the other come back to where it started.
+        let mut carets: Vec<Caret> = Vec::with_capacity(editor.carets().len());
+        for caret in editor.carets() {
+            let (start, end) = caret.range();
+            let found = match forward {
+                true => needle.next(&doc.text, end.min(doc.len_chars())),
+                false => needle.previous(&doc.text, start.min(doc.len_chars())),
+            };
+            let Some(at) = found else {
+                self.set_status("no match");
+                return;
+            };
+            carets.push(Caret {
+                anchor: at,
+                cursor: at + width,
+                goal_col: None,
+                primary: caret.primary,
+            });
+        }
+        if carets.is_empty() {
+            return;
+        }
+        let Some(editor) = self.views.get_mut(&view) else {
+            return;
+        };
+        editor.set_carets(carets);
+        editor.follow_cursor = true;
+        self.accept_find(view);
+        self.report_matches(view);
+        // The bands and the marks are about the row's query; a step with no row
+        // is about a word, and nothing is drawn for it beyond the selection.
+        self.request_matches(view, w);
+    }
+
+    /// Rewrite the match the carets are sitting on, and go to the next.
+    ///
+    /// The first press is safe by construction: with the carets somewhere else,
+    /// nothing is on a match and this is exactly Next, which is what puts them
+    /// on one. So the gesture is *look, then replace*, and there is no press of
+    /// it that can rewrite text nobody was shown.
+    fn replace_next(&mut self, view: TabId, w: &Workers) {
+        let Some(needle) = self.buffer_needle(view) else {
+            return;
+        };
+        let replacement = self.shelves.get(&view).map(|s| s.replacement().to_string()).unwrap_or_default();
+        let preserve = self.shelves.get(&view).and_then(|s| s.buffer()).is_some_and(|b| b.preserve);
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return;
+        };
+        let width = needle.width();
+        // Which carets are on a match, and what each of them is to become. A
+        // selection is on one when it is exactly a match — the same characters
+        // in the same place — so a selection that merely overlaps one is not
+        // replaced, it is stepped past.
+        let mut on: Vec<Caret> = Vec::new();
+        let mut fills: Vec<String> = Vec::new();
+        for caret in editor.carets() {
+            let (start, end) = caret.range();
+            if end - start != width || end > doc.len_chars() {
+                continue;
+            }
+            if needle.find_in(&doc.text, start, end, 1).first() != Some(&start) {
+                continue;
+            }
+            let was: String = doc.text.slice(start..end).chars().collect();
+            fills.push(match preserve {
+                true => preserving(&was, &replacement),
+                false => replacement.clone(),
+            });
+            on.push(*caret);
+        }
+        if on.is_empty() {
+            self.find_step(view, true, w);
+            return;
+        }
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.set_carets(on);
+        }
+        self.edit(view, EditOp::Fill(fills), w);
+        self.accept_find(view);
+        // On to the next one, which is what makes this a gesture you can lean
+        // on rather than one that has to be aimed each time.
+        self.find_step(view, true, w);
+    }
+
+    /// Rewrite every match in this file, in one edit.
+    ///
+    /// The one place here that reads the whole document on the UI thread, and
+    /// it is asked for: "replace all" is a question about the file, the answer
+    /// has to be exact, and it happens once when a button is pressed rather
+    /// than as anybody types. Every match becomes a caret, so it is one edit,
+    /// one undo step, and the carets end up where the replacements are.
+    fn replace_in_file(&mut self, view: TabId, w: &Workers) {
+        let Some(needle) = self.buffer_needle(view) else {
+            self.set_status("nothing to replace");
+            return;
+        };
+        let replacement = self.shelves.get(&view).map(|s| s.replacement().to_string()).unwrap_or_default();
+        let preserve = self.shelves.get(&view).and_then(|s| s.buffer()).is_some_and(|b| b.preserve);
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return;
+        };
+        let width = needle.width();
+        let found = needle.find_in(&doc.text, 0, doc.len_chars(), usize::MAX);
+        if found.is_empty() {
+            self.set_status("nothing found");
+            return;
+        }
+        let fills: Vec<String> = match preserve {
+            true => found
+                .iter()
+                .map(|at| {
+                    let was: String = doc.text.slice(*at..at + width).chars().collect();
+                    preserving(&was, &replacement)
+                })
+                .collect(),
+            false => vec![replacement.clone(); found.len()],
+        };
+        let carets: Vec<Caret> = found
+            .iter()
+            .enumerate()
+            .map(|(index, at)| Caret {
+                anchor: *at,
+                cursor: at + width,
+                goal_col: None,
+                primary: index == 0,
+            })
+            .collect();
+        let count = carets.len();
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.set_carets(carets);
+        }
+        self.edit(view, EditOp::Fill(fills), w);
+        self.accept_find(view);
+        self.set_status(match count {
+            1 => "replaced 1 match".to_string(),
+            count => format!("replaced {count} matches"),
+        });
+    }
+
+    /// Walk the query box back through the searches already made, and forward
+    /// again to what was being typed.
+    ///
+    /// What was typed is kept beside the place in the list, so walking back
+    /// past the end of the walk gives it back rather than leaving the box
+    /// holding somebody else's question. Nothing runs: on the row about this
+    /// file the view moves, because that is what every keystroke in that box
+    /// does, and on the two that walk a tree the query is put in the box and
+    /// Enter is left to mean the walk.
+    fn shelf_history(&mut self, view: TabId, older: bool) {
+        if self.searches.is_empty() {
+            return;
+        }
+        let Some(shelf) = self.shelves.get(&view) else {
+            return;
+        };
+        let last = self.searches.len() - 1;
+        let walked = match (shelf.history.clone(), older) {
+            (None, true) => Some((0, shelf.query().to_string())),
+            // Nothing newer than what is being typed.
+            (None, false) => return,
+            (Some((at, draft)), true) => Some(((at + 1).min(last), draft)),
+            (Some((0, draft)), false) => {
+                self.set_shelf_query(view, draft);
+                if let Some(shelf) = self.shelves.get_mut(&view) {
+                    shelf.history = None;
+                }
+                self.seek(view);
+                return;
+            }
+            (Some((at, draft)), false) => Some((at - 1, draft)),
+        };
+        let Some((at, draft)) = walked else {
+            return;
+        };
+        let query = self.searches[at].clone();
+        self.set_shelf_query(view, query);
+        if let Some(shelf) = self.shelves.get_mut(&view) {
+            shelf.history = Some((at, draft));
+        }
+        self.seek(view);
+    }
+
+    /// Put text in the query box, leaving everything else about the row alone.
+    fn set_shelf_query(&mut self, view: TabId, text: String) {
+        if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.field.as_mut()) {
+            field.text = text;
+        }
+    }
+
+    /// Whether the matches this view holds are still about the text on screen
+    /// and the question in the box — and so whether the frame should ask for
+    /// them again.
+    ///
+    /// Asked by the widget, once a frame, and it is two comparisons and a
+    /// lookup: the answer to "is this stale" must never cost more than the
+    /// answer it is about.
+    pub fn wants_matches(&self, view: TabId) -> bool {
+        let Some(shelf) = self.shelves.get(&view) else {
+            return false;
+        };
+        let Some(buffer) = shelf.buffer() else {
+            return false;
+        };
+        if shelf.query().is_empty() {
+            return false;
+        }
+        let Some(editor) = self.views.get(&view) else {
+            return false;
+        };
+        if editor.matches.inflight {
+            return false;
+        }
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return false;
+        };
+        editor.matches.is_stale(doc.version)
+            || !editor
+                .matches
+                .get()
+                .is_some_and(|m| m.asks(shelf.query(), buffer.case, buffer.whole_word))
+    }
+
+    /// Ask the find worker where every match in this document is.
+    ///
+    /// One in flight per view: the flag is the coalescing, and the frame is
+    /// what redispatches — a query typed at speed leaves one job running and
+    /// one question outstanding rather than a queue of both.
+    fn request_matches(&mut self, view: TabId, w: &Workers) {
+        if !self.wants_matches(view) {
+            return;
+        }
+        let Some((query, case, whole_word)) = self
+            .shelves
+            .get(&view)
+            .and_then(|s| s.buffer().map(|b| (s.query().to_string(), b.case, b.whole_word)))
+        else {
+            return;
+        };
+        let separators = self.settings().word_separators.clone();
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return;
+        };
+        // A rope snapshot is a refcount, not a copy: this is what makes handing
+        // the whole document to a worker cheap enough to do on a keystroke.
+        let request = crate::workers::find::Request {
+            view,
+            version: doc.version,
+            text: doc.text.clone(),
+            query,
+            case,
+            whole_word,
+            separators,
+        };
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.matches.inflight = true;
+        }
+        w.find.matches(request);
+    }
+
+    /// Say where the caret is in the answer: "3 of 17", which is the count the
+    /// row deliberately does not carry.
+    ///
+    /// Only from the list the worker found, so it is silent until that has
+    /// arrived — a number counted here would be a second walk of the document
+    /// on the UI thread to say something the worker is already saying.
+    fn report_matches(&mut self, view: TabId) {
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let at = editor.primary().range().0;
+        let Some(found) = editor.matches.get() else {
+            return;
+        };
+        if found.at.is_empty() {
+            self.set_status("no match");
+            return;
+        }
+        let total = found.at.len();
+        let index = found.at.partition_point(|start| *start < at) + 1;
+        let index = index.min(total);
+        self.set_status(match found.truncated {
+            true => format!("{index} of at least {total}"),
+            false => format!("{index} of {total}"),
+        });
     }
 
     /// Call off whatever walk this shelf is waiting on.
@@ -15411,7 +16223,7 @@ fn word_or_blank_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize)
 /// separator and is not whitespace. Stated this way round so a script whose
 /// letters nobody thought about — Greek, Cyrillic, CJK — is words by default
 /// rather than by an alphabet the editor happens to know.
-fn is_word_char(c: char, separators: &str) -> bool {
+pub(crate) fn is_word_char(c: char, separators: &str) -> bool {
     !c.is_whitespace() && !separators.contains(c)
 }
 
@@ -15422,72 +16234,6 @@ fn word_bounded(text: &Rope, start: usize, end: usize, separators: &str) -> bool
     let after = text.chars_at(end).next();
     !before.is_some_and(|c| is_word_char(c, separators))
         && !after.is_some_and(|c| is_word_char(c, separators))
-}
-
-/// Where `needle` occurs inside `start..end`, in document order.
-///
-/// One pass over the characters in that span — the rope is walked once, and a
-/// window of the needle's length is all that is held. `first_only` stops at the
-/// first hit, which is what "the next occurrence" costs: the distance to it,
-/// not the length of the file. Selecting *every* occurrence is the one place
-/// that reads the whole document, and it does so because the user asked for an
-/// answer about the whole document; nothing draws it, the carets do.
-fn find_in(
-    text: &Rope,
-    needle: &[char],
-    start: usize,
-    end: usize,
-    whole_word: bool,
-    separators: &str,
-    first_only: bool,
-) -> Vec<usize> {
-    let width = needle.len();
-    let end = end.min(text.len_chars());
-    if width == 0 || end.saturating_sub(start) < width {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    let mut window: VecDeque<char> = VecDeque::with_capacity(width);
-    let mut chars = text.chars_at(start);
-    let mut at = start;
-    while at < end {
-        let Some(c) = chars.next() else { break };
-        window.push_back(c);
-        if window.len() > width {
-            window.pop_front();
-        }
-        at += 1;
-        if window.len() == width && window.iter().copied().eq(needle.iter().copied()) {
-            let from = at - width;
-            if !whole_word || word_bounded(text, from, at, separators) {
-                found.push(from);
-                if first_only {
-                    break;
-                }
-            }
-        }
-    }
-    found
-}
-
-/// The first occurrence at or after `from`, wrapping past the end of the file
-/// back to the beginning — the search a "next occurrence" chord does.
-fn find_next(
-    text: &Rope,
-    needle: &[char],
-    from: usize,
-    whole_word: bool,
-    separators: &str,
-) -> Option<usize> {
-    let len = text.len_chars();
-    find_in(text, needle, from, len, whole_word, separators, true)
-        .first()
-        .copied()
-        .or_else(|| {
-            find_in(text, needle, 0, from + needle.len(), whole_word, separators, true)
-                .first()
-                .copied()
-        })
 }
 
 /// The carets after "select the next one", "select every one", or "not this
@@ -15535,9 +16281,13 @@ fn occurrences(
     if end <= start {
         return Some(grown);
     }
-    let needle: Vec<char> = text.slice(start..end).chars().collect();
+    let width = end - start;
+    // What is looked for is exactly what is selected, capitals and all: this
+    // gesture is about the text under the caret, and folding it would put a
+    // caret on a word somebody can see is spelled differently.
     let whole_word = word_bounded(text, start, end, separators)
-        && needle.iter().all(|c| is_word_char(*c, separators));
+        && text.slice(start..end).chars().all(|c| is_word_char(c, separators));
+    let needle = needle::Needle::of(text, start, end, true, whole_word, separators);
     // A word just grown under a bare caret is the whole gesture for "next":
     // the word itself is the first occurrence.
     if mode == Occurrence::Next && !view.has_selection() {
@@ -15546,13 +16296,13 @@ fn occurrences(
 
     let caret_at = |at: usize, primary: bool| Caret {
         anchor: at,
-        cursor: at + needle.len(),
+        cursor: at + width,
         goal_col: None,
         primary,
     };
 
     if mode == Occurrence::All {
-        let found = find_in(text, &needle, 0, text.len_chars(), whole_word, separators, false);
+        let found = needle.find_in(text, 0, text.len_chars(), usize::MAX);
         if found.is_empty() {
             return Some(grown);
         }
@@ -15584,7 +16334,7 @@ fn occurrences(
     let mut from = end;
     let mut next = None;
     for _ in 0..=kept.len() {
-        let Some(at) = find_next(text, &needle, from, whole_word, separators) else {
+        let Some(at) = needle.next(text, from) else {
             break;
         };
         if !taken.contains(&at) {
@@ -16566,6 +17316,8 @@ fn apply_at_carets(
             let parts: Vec<&str> = text.split('\n').collect();
             (parts.len() == targets.len()).then_some(parts)
         }
+        // Already one per caret, by construction: this op exists to say so.
+        EditOp::Fill(parts) => Some(parts.iter().map(String::as_str).collect()),
         _ => None,
     };
 
@@ -16577,7 +17329,7 @@ fn apply_at_carets(
         let own;
         let op = match &split {
             Some(parts) => {
-                own = EditOp::Insert(parts[index].to_string());
+                own = EditOp::Insert(parts.get(index).copied().unwrap_or_default().to_string());
                 &own
             }
             None => op,
@@ -17578,6 +18330,11 @@ fn build_edits(
             (edits, after)
         }
 
+        // Never reached: `Fill` says "one string per caret", and the loop that
+        // walks the carets has already handed this one its own `Insert` by the
+        // time an op arrives here. The arm is what states that, rather than a
+        // catch-all that would swallow a real op somebody forgot.
+        EditOp::Fill(_) => return None,
         EditOp::CloseTag => {
             let name = unclosed_tag_before(text, sel_start, tags.scan)?;
             let inserted = format!("</{name}>");
@@ -30728,5 +31485,209 @@ fn main(el: DOMElement)
         }
 
         let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// A file with something in it to look for, on its own tab.
+    fn with_text(text: &str) -> (AppState, Workers, TabId) {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(crate::testing::temp_path("find.rs")),
+            Rope::from_str(text),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        (state, workers, tab)
+    }
+
+    /// The row is over the file, the view moves as the query is typed, and
+    /// Escape is *put it back* — every caret and the scroll.
+    ///
+    /// The whole of what "incremental" means: `fo` and `foo` are answered from
+    /// the same place, so typing narrows one search rather than walking
+    /// forward through the file, and nothing that happened while it was being
+    /// typed survives closing the row without taking it up.
+    #[test]
+    fn typing_in_the_find_row_moves_the_view_and_escape_puts_it_back() {
+        let (mut state, w, tab) = with_text("alpha\nbeta\nneedle\ngamma\nneedle\n");
+        let start = vec![
+            Caret { anchor: 0, cursor: 0, goal_col: None, primary: true },
+            Caret { anchor: 3, cursor: 3, goal_col: None, primary: false },
+        ];
+        state.views.get_mut(&tab).unwrap().set_carets(start.clone());
+
+        state.apply(Action::FindInFile { view: tab }, &w);
+        let shelf = state.shelves.get(&tab).expect("no row over the file");
+        assert!(shelf.buffer().is_some(), "the row is about this file");
+        assert!(shelf.field.as_ref().unwrap().grab, "the caret starts in the question");
+        assert!(!shelf.replace.as_ref().unwrap().grab);
+
+        // Typed a letter at a time: each keystroke is answered from where the
+        // reader was, not from where the last letter left the caret.
+        state.apply(Action::SetShelfQuery { view: tab, text: "nee".into() }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (11, 14));
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        assert_eq!(
+            state.views[&tab].primary().range(),
+            (11, 17),
+            "the first match from where the reader was, not the second"
+        );
+        assert_eq!(state.views[&tab].carets().len(), 1, "a search says one place");
+
+        // Nothing to look for is nothing to show: the reader goes back rather
+        // than being left at whatever three letters happened to match.
+        state.apply(Action::SetShelfQuery { view: tab, text: String::new() }, &w);
+        assert_eq!(state.views[&tab].carets(), start.as_slice());
+
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        state.apply(Action::DismissShelf { view: tab }, &w);
+        assert!(!state.shelves.contains_key(&tab), "the row is gone");
+        assert_eq!(
+            state.views[&tab].carets(),
+            start.as_slice(),
+            "and every caret that was there is back, not merely the primary"
+        );
+    }
+
+    /// Taken up on purpose, the place is kept: Escape after a Next leaves the
+    /// reader at the match rather than yanking them back to where they were
+    /// three matches ago.
+    #[test]
+    fn a_search_taken_up_is_not_taken_back() {
+        let (mut state, w, tab) = with_text("needle\nx\nneedle\n");
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        state.apply(Action::FindStep { view: tab, forward: true }, &w);
+        let found = state.views[&tab].primary().range();
+        assert_eq!(found, (9, 15), "the one after the one it was showing");
+        assert!(
+            state.shelves[&tab].buffer().unwrap().origin.is_none(),
+            "there is nowhere to be put back to any more"
+        );
+        state.apply(Action::DismissShelf { view: tab }, &w);
+        assert_eq!(state.views[&tab].primary().range(), found);
+        // And the question is remembered, for the next row and for the Up key.
+        assert_eq!(state.searches.first().map(String::as_str), Some("needle"));
+    }
+
+    /// The chord that needs no row: what is under the caret, forwards and
+    /// backwards, for every caret there is.
+    #[test]
+    fn find_next_takes_the_word_under_the_caret_with_no_row_at_all() {
+        let (mut state, w, tab) = with_text("needle one\nneedle two\nneedle three\n");
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: 0,
+            cursor: 3,
+            goal_col: None,
+            primary: true,
+        }]);
+        state.apply(Action::FindStep { view: tab, forward: true }, &w);
+        assert!(!state.shelves.contains_key(&tab), "nothing was opened");
+        assert_eq!(state.views[&tab].primary().range(), (11, 14), "the next `nee`");
+
+        state.apply(Action::FindStep { view: tab, forward: false }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (0, 3), "and back again");
+
+        // Every caret moves, not the primary one (the third rule): two carets
+        // in two words each step to their own next occurrence.
+        state.views.get_mut(&tab).unwrap().set_carets(vec![
+            Caret { anchor: 0, cursor: 6, goal_col: None, primary: true },
+            Caret { anchor: 11, cursor: 17, goal_col: None, primary: false },
+        ]);
+        state.apply(Action::FindStep { view: tab, forward: true }, &w);
+        let carets = state.views[&tab].carets();
+        assert_eq!(carets.len(), 2, "both of them are still there");
+        assert_eq!(carets[0].range(), (11, 17));
+        assert_eq!(carets[1].range(), (22, 28));
+    }
+
+    /// Replace rewrites the one the caret is on and goes to the next, and the
+    /// first press — with the caret nowhere near a match — is exactly Next.
+    /// So there is no press of it that rewrites text nobody was shown.
+    #[test]
+    fn replace_next_rewrites_the_match_it_is_on_and_moves_on() {
+        let (mut state, w, tab) = with_text("Needle x needle y NEEDLE\n");
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        state.apply(Action::SetShelfReplacement { view: tab, text: "pin".into() }, &w);
+        // Case off, so the row is showing the first of the three.
+        assert_eq!(state.views[&tab].primary().range(), (0, 6));
+
+        state.apply(Action::ReplaceNext { view: tab }, &w);
+        let doc = state.views[&tab].doc;
+        assert_eq!(state.docs[doc].text.to_string(), "pin x needle y NEEDLE\n");
+        assert_eq!(state.views[&tab].primary().range(), (6, 12), "on to the next one");
+
+        // And with the capitals kept, each replacement is dressed like what it
+        // replaced rather than like what was typed in the box.
+        state.apply(Action::TogglePreserveCase { view: tab }, &w);
+        state.apply(Action::ReplaceAll { view: tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "pin x pin y PIN\n");
+    }
+
+    /// Up walks back through what has been searched for and Down walks
+    /// forward, and walking past the end of the walk gives back what was being
+    /// typed — not somebody else's question.
+    #[test]
+    fn the_query_box_walks_back_through_the_searches() {
+        let (mut state, w, tab) = with_text("alpha beta\n");
+        state.searches = vec!["beta".into(), "alpha".into()];
+
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "al".into() }, &w);
+        state.apply(Action::ShelfHistory { view: tab, older: true }, &w);
+        assert_eq!(state.shelves[&tab].query(), "beta");
+        assert_eq!(state.views[&tab].primary().range(), (6, 10), "and the view goes there");
+        state.apply(Action::ShelfHistory { view: tab, older: true }, &w);
+        assert_eq!(state.shelves[&tab].query(), "alpha");
+        state.apply(Action::ShelfHistory { view: tab, older: true }, &w);
+        assert_eq!(state.shelves[&tab].query(), "alpha", "the end of the list is the end");
+
+        state.apply(Action::ShelfHistory { view: tab, older: false }, &w);
+        assert_eq!(state.shelves[&tab].query(), "beta");
+        state.apply(Action::ShelfHistory { view: tab, older: false }, &w);
+        assert_eq!(state.shelves[&tab].query(), "al", "what was being typed, back again");
+        assert!(state.shelves[&tab].history.is_none());
+    }
+
+    /// The marks come from the worker, and only while they are about this text
+    /// and this question: an answer for a query two keystrokes old is dropped,
+    /// and an edit takes the bands away until the next answer arrives.
+    #[test]
+    fn the_marks_are_dropped_when_they_stop_being_about_what_is_asked() {
+        let (mut state, w, tab) = with_text("needle needle\n");
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+
+        let answer = |query: &str, at: Vec<usize>| tab::Matches {
+            query: query.into(),
+            case: false,
+            whole_word: false,
+            width: query.chars().count(),
+            at,
+            truncated: false,
+        };
+        // The question that is no longer being asked.
+        state.apply(
+            Action::Matched { view: tab, version, matches: answer("needl", vec![0, 7]) },
+            &w,
+        );
+        assert!(state.find_matches(tab).is_none(), "not about what is in the box");
+
+        state.apply(
+            Action::Matched { view: tab, version, matches: answer("needle", vec![0, 7]) },
+            &w,
+        );
+        let found = state.find_matches(tab).expect("the answer to what was asked");
+        assert_eq!(found.at, [0, 7]);
+        assert_eq!(found.touching(7, 13), [7], "what a window touches is a slice of it");
+
+        // An edit moves every offset after it, so what is on hand describes
+        // text that is gone and nothing is drawn from it.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        assert!(state.find_matches(tab).is_none(), "not about this text any more");
+        assert!(state.wants_matches(tab), "and the frame asks again");
     }
 }

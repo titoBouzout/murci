@@ -1,4 +1,5 @@
 pub mod delete;
+pub mod find;
 pub mod format;
 pub mod fs;
 pub mod git;
@@ -20,6 +21,9 @@ use crate::state::action::Action;
 /// arrive as `Action`s on a single channel, drained at the top of each frame.
 pub struct Workers {
     pub fs: fs::FsHandle,
+    /// Every match of a search in one document — what the minimap and the rail
+    /// mark, and the only thing here that reads a whole file to answer.
+    pub find: find::FindHandle,
     pub highlight: highlight::HighlightHandle,
     pub lsp: lsp::LspHandle,
     /// Spelling and grammar, from a LanguageTool server the user runs.
@@ -72,6 +76,7 @@ impl Workers {
         });
         let workers = Workers {
             fs: fs::spawn(tx.clone()),
+            find: find::spawn(tx.clone()),
             highlight: highlight::spawn(tx.clone()),
             lsp: lsp::spawn(tx.clone()),
             prose: languagetool::spawn(tx.clone()),

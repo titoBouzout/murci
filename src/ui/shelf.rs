@@ -219,6 +219,35 @@ fn field(
         }
         actions.push(Action::ShelfFieldFocused { view });
     }
+    // Up and Down walk the searches already made, and Escape puts the row
+    // away. All three are read here rather than from the keymap for one
+    // reason: a focused text field owns the bare keys (`Keymap::dispatch_for`
+    // leaves them to it), so a chord without a modifier never reaches the
+    // dispatcher while the caret is in this box. They are still *commands* —
+    // resolved through `press` like every button on the row — so what they
+    // mean is one place and one vocabulary, and the field is only what heard
+    // them.
+    if edit.has_focus() {
+        // Escape means the row, wherever the caret is in it; the two arrows are
+        // the *question's* history and mean nothing in the box beside it.
+        let query = which == Which::Query;
+        let (older, newer, away) = ui.input_mut(|input| {
+            (
+                query && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                query && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            )
+        });
+        if older {
+            press(state, &Command::ShelfHistoryOlder, &mut actions);
+        }
+        if newer {
+            press(state, &Command::ShelfHistoryNewer, &mut actions);
+        }
+        if away {
+            press(state, &Command::DismissShelf, &mut actions);
+        }
+    }
     // Enter is the search, and the caret stays where it is — egui takes the
     // focus off a single-line field when Enter is pressed in it, and a field
     // you have to click back into to try again is a field that answered once.

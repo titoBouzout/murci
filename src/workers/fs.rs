@@ -202,6 +202,9 @@ pub enum FsRequest {
         query: String,
         replacement: String,
         case_sensitive: bool,
+        /// Whether each replacement wears the capitals of the match it lands
+        /// on rather than its own.
+        preserve: bool,
     },
     /// Which branch the repository containing `dir` is on. A walk *up* one
     /// path and one small read — never a `git` subprocess, and never anything
@@ -407,12 +410,14 @@ impl FsHandle {
         query: String,
         replacement: String,
         case_sensitive: bool,
+        preserve: bool,
     ) {
         let _ = self.io.send(FsRequest::Replace {
             roots,
             query,
             replacement,
             case_sensitive,
+            preserve,
         });
     }
 }
@@ -1121,12 +1126,13 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     query,
                     replacement,
                     case_sensitive,
+                    preserve,
                 } => {
                     // Same reasoning as search, and it rewrites files: a long one
                     // must not hold up the tree.
                     let actions = actions.clone();
                     std::thread::spawn(move || {
-                        replace_all(&roots, &query, &replacement, case_sensitive, actions)
+                        replace_all(&roots, &query, &replacement, case_sensitive, preserve, actions)
                     });
                 }
             }
@@ -1890,11 +1896,13 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn replace_all(
     roots: &[PathBuf],
     query: &str,
     replacement: &str,
     case_sensitive: bool,
+    preserve: bool,
     actions: Sender<Action>,
 ) {
     if query.is_empty() {
@@ -1924,7 +1932,8 @@ fn replace_all(
             // Replacing inside a file we cannot decode would corrupt it.
             continue;
         };
-        let Some((rewritten, count)) = replace_in(&text, query, replacement, case_sensitive) else {
+        let Some((rewritten, count)) = replace_in(&text, query, replacement, case_sensitive, preserve)
+        else {
             continue;
         };
         match std::fs::write(entry.path(), rewritten) {
@@ -1960,13 +1969,37 @@ fn replace_in(
     query: &str,
     replacement: &str,
     case_sensitive: bool,
+    // Whether each replacement wears the capitals of what it replaced, decided
+    // per match by [`crate::state::needle::preserving`] — the same answer the
+    // row over one file gives, because it is the same question.
+    preserve: bool,
 ) -> Option<(String, usize)> {
-    if case_sensitive {
+    if case_sensitive && !preserve {
         let count = text.matches(query).count();
         if count == 0 {
             return None;
         }
         return Some((text.replace(query, replacement), count));
+    }
+    if case_sensitive {
+        let mut out = String::with_capacity(text.len());
+        let mut count = 0usize;
+        let mut at = 0usize;
+        while let Some(idx) = text[at..].find(query) {
+            let start = at + idx;
+            out.push_str(&text[at..start]);
+            out.push_str(&crate::state::needle::preserving(
+                &text[start..start + query.len()],
+                replacement,
+            ));
+            at = start + query.len();
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        out.push_str(&text[at..]);
+        return Some((out, count));
     }
     // Case-insensitive: match on a lowered copy, but splice from the original
     // so everything around the match keeps its own case.
@@ -1978,7 +2011,18 @@ fn replace_in(
     while let Some(idx) = haystack[at..].find(&needle) {
         let start = at + idx;
         out.push_str(&text[at..start]);
-        out.push_str(replacement);
+        // The lowered copy is matched in, and the original is what is read
+        // back out of: the capitals a replacement is to keep are the ones in
+        // the file, not the ones in the query.
+        // `get`, not an index: the haystack is a *lowered* copy, and lowering
+        // is not always one byte for one byte, so the match's length in it is
+        // not necessarily its length here. Where the two disagree the honest
+        // answer is the replacement as it was typed.
+        let was = text.get(start..start + needle.len());
+        match (preserve, was) {
+            (true, Some(was)) => out.push_str(&crate::state::needle::preserving(was, replacement)),
+            _ => out.push_str(replacement),
+        }
         at = start + needle.len();
         count += 1;
     }
@@ -2582,15 +2626,33 @@ mod tests {
     /// it did not match.
     #[test]
     fn replacement_keeps_the_surrounding_case() {
-        let (out, count) = replace_in("Foo BAR foo Baz", "foo", "qux", false).unwrap();
+        let (out, count) = replace_in("Foo BAR foo Baz", "foo", "qux", false, false).unwrap();
         assert_eq!(out, "qux BAR qux Baz");
         assert_eq!(count, 2);
 
-        let (out, count) = replace_in("Foo foo", "foo", "x", true).unwrap();
+        let (out, count) = replace_in("Foo foo", "foo", "x", true, false).unwrap();
         assert_eq!(out, "Foo x");
         assert_eq!(count, 1);
 
-        assert!(replace_in("nothing here", "zzz", "x", false).is_none());
+        assert!(replace_in("nothing here", "zzz", "x", false, false).is_none());
+    }
+
+    /// Preserving the case is the other answer to the same question: the
+    /// replacement goes in wearing the capitals of the match it lands on,
+    /// which is what makes a rename of `fooBar` to `bazQux` leave `FooBar` as
+    /// `BazQux` and `FOOBAR` as `BAZQUX` rather than as three spellings of one
+    /// name.
+    #[test]
+    fn preserving_the_case_dresses_each_replacement_like_what_it_replaced() {
+        let (out, count) = replace_in("foo Foo FOO fOo", "foo", "bar", false, true).unwrap();
+        assert_eq!(out, "bar Bar BAR bar", "the shape it cannot name goes in as typed");
+        assert_eq!(count, 4);
+
+        // Capitals counting is a question about the *match*; what a
+        // replacement then wears is a separate one, and both can be on.
+        let (out, count) = replace_in("Foo foo", "Foo", "bar", true, true).unwrap();
+        assert_eq!(out, "Bar foo");
+        assert_eq!(count, 1);
     }
 }
 

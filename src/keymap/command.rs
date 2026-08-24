@@ -265,6 +265,26 @@ pub enum Command {
     ToggleWordWrap,
     SidebarSide(Side),
     RefreshTree,
+    /// Put the find-and-replace row over the view in front: the search that is
+    /// about *this file*, where the answer is the text itself and not a list
+    /// of places. [`Command::Find`] is the same question asked of a folder.
+    FindInFile,
+    /// The next match after the caret, and the one before it. With the row up
+    /// they are its query; without it they are the word under the caret, which
+    /// is what makes them worth a chord of their own.
+    FindNext,
+    FindPrevious,
+    /// Replace the match the caret is on and go to the next. About the row on
+    /// screen, since the replacement is the box on it.
+    ReplaceNext,
+    /// Whether a match has to be a whole word.
+    ShelfWholeWord,
+    /// Whether a replacement wears the capitals of what it replaces.
+    ShelfPreserveCase,
+    /// Walk the query box back through the searches already made, and forward
+    /// again. About the row on screen, like everything else aimed at it.
+    ShelfHistoryOlder,
+    ShelfHistoryNewer,
     /// Open the tab that answers "what is in these files", scoped to the
     /// target folder. A tab and not a panel, for the reason find-files is one:
     /// the answer is a document, one hit a line, and the question is the row
@@ -824,7 +844,13 @@ impl Command {
                 "Go to Last Edit".into(),
                 Command::Navigate { back: true, across_files: false, edits: true },
             ),
-            ("Find and Replace…".into(), Command::Find),
+            ("Find and Replace…".into(), Command::FindInFile),
+            ("Find Next".into(), Command::FindNext),
+            ("Find Previous".into(), Command::FindPrevious),
+            ("Replace Next".into(), Command::ReplaceNext),
+            ("Match Whole Words".into(), Command::ShelfWholeWord),
+            ("Preserve Case on Replace".into(), Command::ShelfPreserveCase),
+            ("Find in Files…".into(), Command::Find),
             ("Find Files Named…".into(), Command::FindFilesNamed),
             ("Replace All".into(), Command::ReplaceAll),
             (
@@ -1233,7 +1259,15 @@ impl Command {
                 other => return Err(format!("unknown caret style `{other}`")),
             }),
             "toggle_word_wrap" | "word_wrap" => Command::ToggleWordWrap,
-            "find" | "find_and_replace" | "find_replace" => Command::Find,
+            "find" | "find_and_replace" | "find_replace" | "find_in_file" => Command::FindInFile,
+            "find_next" | "find_under" => Command::FindNext,
+            "find_previous" | "find_prev" | "find_under_prev" => Command::FindPrevious,
+            "replace_next" | "replace" => Command::ReplaceNext,
+            "shelf_whole_word" | "whole_word" => Command::ShelfWholeWord,
+            "shelf_preserve_case" | "preserve_case" => Command::ShelfPreserveCase,
+            "shelf_history_older" | "shelf_history_previous" => Command::ShelfHistoryOlder,
+            "shelf_history_newer" | "shelf_history_next" => Command::ShelfHistoryNewer,
+            "find_in_files" | "search_in_files" => Command::Find,
             "find_files_named" | "find_files" => Command::FindFilesNamed,
             "shelf_case" | "find_files_case" => Command::ShelfCase,
             "shelf_mode" | "find_files_mode" => Command::ShelfMode(match string("mode")?.as_str() {
@@ -1846,10 +1880,38 @@ impl Command {
                 mode: *mode,
             },
             Command::ShelfCase => Action::ToggleShelfCase { view: query_shelf(state)? },
+            Command::ShelfWholeWord => Action::ToggleWholeWord { view: buffer_shelf(state)? },
+            Command::ShelfPreserveCase => {
+                Action::TogglePreserveCase { view: replacing_shelf(state)? }
+            }
+            Command::ShelfHistoryOlder => Action::ShelfHistory {
+                view: query_shelf(state)?,
+                older: true,
+            },
+            Command::ShelfHistoryNewer => Action::ShelfHistory {
+                view: query_shelf(state)?,
+                older: false,
+            },
             // The row on screen, and only when it is one that searches files:
             // Replace All is about the query in that field and the text in the
             // box beside it, and there is nothing it could mean without them.
-            Command::ReplaceAll => Action::ReplaceAll { view: find_shelf(state)? },
+            Command::ReplaceAll => Action::ReplaceAll { view: replacing_shelf(state)? },
+            // The view the keyboard is in, and not the shelf on screen: this
+            // is the command that *opens* the row, so there is nothing on
+            // screen yet for it to be about.
+            Command::FindInFile => Action::FindInFile { view: view? },
+            // Neither of these needs a row, which is the point of them: with
+            // one up they mean its query, and without one they mean the word
+            // the caret is standing in.
+            Command::FindNext => Action::FindStep {
+                view: view?,
+                forward: true,
+            },
+            Command::FindPrevious => Action::FindStep {
+                view: view?,
+                forward: false,
+            },
+            Command::ReplaceNext => Action::ReplaceNext { view: buffer_shelf(state)? },
 
             Command::AdjustZoom(delta) => Action::AdjustZoom(*delta),
             Command::SetZoom(zoom) => Action::SetZoom(*zoom),
@@ -2350,11 +2412,25 @@ fn find_shelf(state: &AppState) -> Option<TabId> {
         .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.find().is_some()))
 }
 
-/// Either of the two shelves you can type a search into: the case box and Stop
-/// mean the same thing on both, and a command that means one of them means it
-/// about whichever row is up.
+/// The find-in-this-file shelf on screen, if that is what is on screen.
+fn buffer_shelf(state: &AppState) -> Option<TabId> {
+    state
+        .active_shelf()
+        .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.buffer().is_some()))
+}
+
+/// Any of the three shelves you can type a search into: the case box, Stop and
+/// the history keys mean the same thing on all of them, and a command that
+/// means one of them means it about whichever row is up.
 fn query_shelf(state: &AppState) -> Option<TabId> {
-    files_shelf(state).or_else(|| find_shelf(state))
+    files_shelf(state).or_else(|| find_shelf(state)).or_else(|| buffer_shelf(state))
+}
+
+/// The two that have a replacement box: what Replace All and the capitals box
+/// beside it are about. A find-files row has no second field and neither
+/// command means anything there.
+fn replacing_shelf(state: &AppState) -> Option<TabId> {
+    find_shelf(state).or_else(|| buffer_shelf(state))
 }
 
 fn join(parts: impl Iterator<Item = String>) -> String {

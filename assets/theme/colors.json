@@ -80,6 +80,9 @@
   // The line under the other places the name the caret is in is used.
   "occurrence": "#a6e22e",
 
+  // Behind every other place the search on the row under the tab bar matches — and the mark for it in the minimap and down the scrollbar. The one the caret is on is drawn as the selection, because it is one.
+  "find_match": "#5c4a1e",
+
   // The line under the tag name the caret is in and under the name of the tag that answers it.
   "tag_match": "#6fc3df"
 }

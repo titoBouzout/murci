@@ -4,6 +4,7 @@
 
 use crate::tabs::TabContent;
 
+use super::derived::Derived;
 use super::document::DocId;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -90,6 +91,53 @@ pub struct Occurrences {
     pub ranges: Vec<(usize, usize)>,
 }
 
+/// Every place in this document the search on the shelf above it matches.
+///
+/// The one thing here that is proportional to the *document* rather than to
+/// the screen, and it is asked for on purpose: "mark every match in the
+/// minimap and down the scrollbar" is a question about the whole file, and
+/// there is no answering it from the rows on screen. So it is paid for the way
+/// everything expensive here is — once per edit, on a worker, off the UI
+/// thread — and what draws it is still bounded by the pixels: the bands are
+/// the matches inside the visible span, found by binary search, and the marks
+/// down the rail are one lookup per pixel row rather than one per match.
+///
+/// It says what it was found with, because a `Derived`'s version only says
+/// *which text*: a reply about the query that was in the box two keystrokes
+/// ago is dropped by comparing these, not by the version, which has not moved.
+#[derive(Clone, Debug, Default)]
+pub struct Matches {
+    pub query: String,
+    pub case: bool,
+    pub whole_word: bool,
+    /// Character offsets where the query starts, in document order.
+    pub at: Vec<usize>,
+    /// Characters one match is wide — the query's length, kept so the paint
+    /// pass does not count it again per match.
+    pub width: usize,
+    /// Whether the worker stopped at [`crate::workers::find::MAX`] matches.
+    /// The bands and the marks are then true of the part of the file they are
+    /// in, and the count says "at least".
+    pub truncated: bool,
+}
+
+impl Matches {
+    /// Whether this answer is about the question being asked now. The version
+    /// guard is `Derived`'s; this is the other half of it.
+    pub fn asks(&self, query: &str, case: bool, whole_word: bool) -> bool {
+        self.query == query && self.case == case && self.whole_word == whole_word
+    }
+
+    /// The matches inside `from..to`, as a slice: they are sorted and disjoint,
+    /// so what a window touches is contiguous and found by two binary
+    /// searches — the same shape `carets_touching` has, for the same reason.
+    pub fn touching(&self, from: usize, to: usize) -> &[usize] {
+        let first = self.at.partition_point(|start| start + self.width <= from);
+        let last = self.at.partition_point(|start| *start < to);
+        &self.at[first..last.max(first)]
+    }
+}
+
 /// Per-tab editor view state. Authoritative: mutated only through `apply`.
 #[derive(Clone, Debug)]
 pub struct EditorView {
@@ -170,6 +218,11 @@ pub struct EditorView {
     /// Per view, like the carets that decide it: two views of one file have
     /// their carets in two different names.
     pub occurrences: Option<Occurrences>,
+    /// Every match of the search on the row above this view, when there is
+    /// one. Per view rather than per document, because the question is: two
+    /// views of one file may be looking for two different things, and one of
+    /// them may not be looking for anything at all.
+    pub matches: Derived<Matches>,
     /// The lines this view is hiding, and the map between what the document
     /// counts in and what the screen does. Per view for the same reason word
     /// wrap is: folding a function is a thing you do to the window you are
@@ -192,6 +245,7 @@ impl EditorView {
             center_cursor: false,
             prefs: Default::default(),
             occurrences: None,
+            matches: Derived::default(),
             folds: super::fold::Folds::default(),
         }
     }
@@ -505,6 +559,15 @@ pub enum EditOp {
     /// `"a"` becomes `'a'`, and pressing it again brings it back. Line-scoped,
     /// like commenting — the gesture is about the line you are looking at.
     SwapQuotes,
+    /// One string per caret, in caret order — what a replacement is when the
+    /// text going in is not the same at every caret.
+    ///
+    /// `Paste` splits a block across the carets it came from; this is the
+    /// other way round: the *caller* has already decided what each caret is to
+    /// get, which is what "keep the capitals of what you replaced" needs — the
+    /// same replacement worn three different ways at three different matches.
+    /// One edit and one undo step, however many matches there were.
+    Fill(Vec<String>),
     /// Write the closing tag of the innermost tag still open at each caret.
     /// The `>` writes one as a tag is finished; this is the same answer asked
     /// for later, from wherever the caret has got to.

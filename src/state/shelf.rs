@@ -69,6 +69,56 @@ pub enum Kind {
     /// panel could never be: a list eighteen characters wide beside the text,
     /// holding lines of code that had to be cropped to fit it.
     Find(Find),
+    /// Text found *in the document under the row*, and what it becomes. The
+    /// same two boxes as [`Find`] asked of one buffer instead of a tree, which
+    /// is why it is a kind and not a flag on that one: nothing here walks, so
+    /// there is nothing to stop, no generation to match a reply against and no
+    /// tab of hits — the answer is the text itself, banded where it is.
+    ///
+    /// It is the *view's* row, not the tab's answer: it goes up over the file
+    /// being read, and closing it puts the carets back where they were before
+    /// anybody typed in it.
+    Buffer(Buffer),
+}
+
+/// The question a find-in-this-file shelf is asking.
+///
+/// What is typed is `Shelf::field` and `Shelf::replace`, for the reason
+/// [`Files`] gives. This is everything else about it: how a match is decided,
+/// what a replacement does with the capitals it lands on, and where the reader
+/// was before the row went up.
+#[derive(Clone)]
+pub struct Buffer {
+    /// Whether the capitals in the query have to be the capitals in the text.
+    pub case: bool,
+    /// Whether a match has to be a whole word — what `\b` means, without a
+    /// pattern language to say it in.
+    pub whole_word: bool,
+    /// Whether a replacement wears the capitals of the match it replaces
+    /// rather than its own. See [`crate::state::needle::preserving`].
+    pub preserve: bool,
+    /// Where the reader was when the row went up: every caret, and the scroll.
+    /// Escape is *put it back* — a find that moved the view three thousand
+    /// lines away and then closed would have lost the place somebody was
+    /// reading, and Escape is the key pressed to mean "I did not mean this".
+    ///
+    /// `None` once the search has been *accepted* — Enter, Next, a
+    /// replacement. Typing in the field is a look, and a look is what Escape
+    /// takes back; taking something up on purpose is not, and closing the row
+    /// afterwards leaves the reader where the search took them.
+    pub origin: Option<Origin>,
+}
+
+/// A place in a view, whole: every caret and where the text was scrolled to.
+///
+/// Every caret, because the third rule: a search started with five carets in
+/// the text puts five carets back.
+#[derive(Clone, Default)]
+pub struct Origin {
+    pub carets: Vec<crate::state::tab::Caret>,
+    pub scroll_y: f32,
+    pub scroll_row: usize,
+    pub scroll_x: f32,
 }
 
 /// The question a find-in-files shelf is asking.
@@ -80,6 +130,8 @@ pub enum Kind {
 pub struct Find {
     /// Whether the capitals in the query have to be the capitals in the file.
     pub case: bool,
+    /// Whether a replacement wears the capitals of the match it lands on.
+    pub preserve: bool,
     /// The folders looked through, empty meaning the folders the window shows
     /// — resolved when the search runs rather than remembered here, exactly as
     /// [`Files::roots`] is.
@@ -300,6 +352,14 @@ pub struct Shelf {
     pub buttons: Vec<Button>,
     /// A job is running behind this shelf.
     pub busy: bool,
+    /// How far back through the searches already made the field has been
+    /// walked, and what was being typed when the walk started — kept so that
+    /// walking forward past the end of it gives that back rather than leaving
+    /// the box holding somebody else's question. `None` while the box is
+    /// showing what was typed. On the shelf and not in the history itself
+    /// because it is about *this row*: two search rows on two tabs are two
+    /// places in one list of questions.
+    pub history: Option<(usize, String)>,
 }
 
 impl Shelf {
@@ -334,6 +394,15 @@ impl Shelf {
     pub fn find(&self) -> Option<&Find> {
         match &self.kind {
             Kind::Find(find) => Some(find),
+            _ => None,
+        }
+    }
+
+    /// The find-in-this-file question this shelf is asking, when that is what
+    /// it is.
+    pub fn buffer(&self) -> Option<&Buffer> {
+        match &self.kind {
+            Kind::Buffer(buffer) => Some(buffer),
             _ => None,
         }
     }

@@ -26,6 +26,21 @@ impl<T> Default for Derived<T> {
     }
 }
 
+/// Cloned with the view that holds one: a second view of a file is a second
+/// place with the same answers in it until something asks again. What is
+/// cloned is the *value and its version*, so the copy is exactly as stale as
+/// the original and no more.
+impl<T: Clone> Clone for Derived<T> {
+    fn clone(&self) -> Self {
+        Derived {
+            value: self.value.clone(),
+            version: self.version,
+            inflight: self.inflight,
+            dirty: self.dirty,
+        }
+    }
+}
+
 impl<T> Derived<T> {
     pub fn get(&self) -> Option<&T> {
         self.value.as_ref()

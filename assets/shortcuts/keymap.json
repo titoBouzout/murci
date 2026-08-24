@@ -127,8 +127,22 @@
   { "keys": "alt+b", "command": "focus_sidebar" },
   { "keys": "ctrl+m", "command": "toggle_minimap" },
   { "keys": "alt+w", "command": "toggle_word_wrap" },
-  { "keys": "ctrl+f", "command": "find_and_replace" },
-  { "keys": "ctrl+shift+f", "command": "find_files_named" },
+  // Ctrl+F is the row over this file: what it finds is the text itself,
+  // banded where it is. Ctrl+Shift+F is the same question asked of the
+  // folders on show, which answers in a tab of places — and Ctrl+Alt+F asks
+  // what a file is *called* rather than what is in it.
+  { "keys": "ctrl+f", "command": "find" },
+  { "keys": "ctrl+shift+f", "command": "find_in_files" },
+  { "keys": "ctrl+alt+f", "command": "find_files_named" },
+  // Neither of these needs the row: with one up they mean what is in its
+  // field, and without one they mean the word the caret is standing in.
+  { "keys": "f3", "command": "find_next" },
+  { "keys": "shift+f3", "command": "find_previous" },
+  { "keys": "ctrl+h", "command": "replace_next" },
+  // The row goes away, and a find that has not been taken up puts the reader
+  // back where it went up over them. It resolves to nothing when there is no
+  // row, so the key stays with whatever else wants it.
+  { "keys": "escape", "command": "dismiss_shelf" },
 
   { "keys": "ctrl+=", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl++", "command": "adjust_zoom", "args": { "delta": 0.1 } },

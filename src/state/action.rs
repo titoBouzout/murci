@@ -798,12 +798,46 @@ pub enum Action {
     /// something like this", scoped to a folder or to every folder on show. The
     /// question is the shelf above it; the answer is the document under it.
     FindFilesNamed { scopes: Vec<PathBuf> },
+    /// Put the find-and-replace row over *this* view, or — when it is already
+    /// there — put the caret back in its field. What is selected becomes the
+    /// query, because the thing being looked for is nearly always the thing
+    /// just pointed at.
+    FindInFile { view: TabId },
+    /// The next match after the primary caret, or the one before it. With a
+    /// row up it is that row's query; without one it is what is selected, and
+    /// with nothing selected it is the word the caret is in — which is what
+    /// makes "find what is under the cursor" cost nothing but the chord.
+    FindStep { view: TabId, forward: bool },
+    /// Replace the match the carets are sitting on and go to the next one.
+    /// Nothing is rewritten when they are not on one: the first press of it is
+    /// then the same as pressing Next, which is what every editor does and the
+    /// only answer that cannot rewrite the wrong text.
+    ReplaceNext { view: TabId },
+    /// Whether a match has to be a whole word. About the row on screen, and
+    /// only the one that searches this file: the two that walk a tree match
+    /// what was typed wherever it appears.
+    ToggleWholeWord { view: TabId },
+    /// Whether a replacement wears the capitals of the match it lands on.
+    /// About the row on screen, whichever of the two searches it is asking.
+    TogglePreserveCase { view: TabId },
+    /// Walk the field back through the searches already made, or forward again
+    /// towards what was being typed. `older` is Up, which is the one that
+    /// starts the walk.
+    ShelfHistory { view: TabId, older: bool },
+    /// Find every match in this document, on the find worker — what the bands,
+    /// the minimap marks and the count are drawn from. Asked by the view that
+    /// wants it, which is the one place that knows the answer on hand is no
+    /// longer about the text on screen.
+    FindMatches { view: TabId },
     /// Rewrite every match this shelf's search would find, on the fs worker.
     /// Everything it uses is on the row: the query, the replacement, the
     /// folders — never a search that is no longer on screen.
     ReplaceAll { view: TabId },
 
     // ---- worker replies --------------------------------------------------
+    /// Every match in one document, for one version of it and one question.
+    /// Dropped when either has moved on.
+    Matched { view: TabId, version: u64, matches: crate::state::tab::Matches },
     DirListed { path: PathBuf, listing: DirListing },
     /// The text is a `Rope` and not a `String` on purpose: building one is
     /// O(n) — a tenth of a second for a fifty megabyte file — and the UI
