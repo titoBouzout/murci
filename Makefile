@@ -96,8 +96,15 @@ run: build ## [blocks] build, then open this folder in the editor
 # the thing this target exists to show (workflow rule 4).
 #> Checking
 
-check: ## clippy over every target, and the syntax tests if you touched them
+# The gate (workflow rule 4), and it has to be the whole of one. Clippy alone
+# type-checks the tests without running any of them, so the self-checks that
+# enforce this project's rules — every setting on the settings page, every
+# target on this list, every `MURCI_*` in the README, the three vendored
+# patches still patched — all sat outside the one command anybody is told to
+# run. They run here now: `make test` is twelve seconds.
+check: ## clippy, then the tests, and the syntax tests if you touched them
 	$(BUDGET) $(CHECK_BUDGET) "check" $(CARGO) clippy --all-targets
+	@$(MAKE) --no-print-directory test
 	@$(MAKE) --no-print-directory syntax-if-touched
 
 # The ordinary run: everything that does not load the compiled syntax set.

@@ -754,6 +754,28 @@ impl Command {
             ("Toggle Block Comment".into(), Command::ToggleBlockComment),
             ("Indent".into(), Command::Indent),
             ("Outdent".into(), Command::Outdent),
+            // What the indentation menu on the status line offers, by name.
+            // That menu was the only way to reach any of these, which makes
+            // them a feature reachable by clicking one particular pixel — and
+            // "Convert Indentation to Spaces" is a thing somebody goes looking
+            // for by name rather than by remembering where it lives. The tab
+            // widths are the same four the menu shows; a width nobody offers
+            // is still bindable in `keymap.json`, which is what the argument
+            // is for.
+            ("Indent Using Tabs".into(), Command::SetIndent { tabs: true }),
+            ("Indent Using Spaces".into(), Command::SetIndent { tabs: false }),
+            ("Tab Width: 2".into(), Command::SetTabWidth(2)),
+            ("Tab Width: 3".into(), Command::SetTabWidth(3)),
+            ("Tab Width: 4".into(), Command::SetTabWidth(4)),
+            ("Tab Width: 8".into(), Command::SetTabWidth(8)),
+            (
+                "Convert Indentation to Tabs".into(),
+                Command::ConvertIndent { tabs: true },
+            ),
+            (
+                "Convert Indentation to Spaces".into(),
+                Command::ConvertIndent { tabs: false },
+            ),
             ("Duplicate Line".into(), Command::DuplicateLine),
             ("Delete Line".into(), Command::DeleteLine),
             ("Sort Lines".into(), Command::SortLines),

@@ -179,3 +179,77 @@ fn every_environment_variable_is_in_the_readme() {
         "read by the code, absent from README.md's Environment table: {missing:?}"
     );
 }
+
+/// Every `Command` variant has a name `keymap.json` can call it by.
+///
+/// The other hard rule says a feature is a `Command` first: a variant, a
+/// `parse` name, a `to_action_for` arm. Two of those three the compiler
+/// enforces — an arm that does not exist is a non-exhaustive match. The name
+/// it cannot: `parse` matches on `&str`, so a variant added without an arm
+/// compiles perfectly and is simply not bindable, in `keymap.json` or in
+/// `mousemap.json`, and nobody finds out. It was the one hard rule with
+/// nothing behind it.
+///
+/// Read out of the source rather than matched over, because the alternative is
+/// a second table of 185 names beside the one in `parse`, which is a second
+/// place to be wrong about exactly this. `hygiene` is already where a check
+/// that reads the repository's own files lives.
+#[test]
+fn every_command_has_a_name_it_can_be_bound_by() {
+    let source = std::fs::read_to_string(root().join("src/keymap/command.rs"))
+        .expect("src/keymap/command.rs");
+
+    // The variants: the `pub enum Command` block, one identifier per line that
+    // starts a variant. Doc comments and attributes are indented the same, so
+    // it is the capital that picks them out.
+    let enum_body = {
+        let at = source.find("pub enum Command {").expect("no `pub enum Command`");
+        let rest = &source[at..];
+        let end = rest.find("\n}\n").expect("unterminated enum");
+        &rest[..end]
+    };
+    let variants: Vec<&str> = enum_body
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(|line| {
+            let end = line
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(line.len());
+            &line[..end]
+        })
+        .collect();
+    assert!(variants.len() > 100, "the enum did not parse: {}", variants.len());
+
+    // And the body of `parse`, which is where a name becomes one of them.
+    let parse_body = {
+        let at = source
+            .find("pub fn parse(name: &str, args: &Value)")
+            .expect("no `parse`");
+        let rest = &source[at..];
+        let end = rest.find("\n    }\n").expect("unterminated parse");
+        &rest[..end]
+    };
+
+    let unnamed: Vec<&str> = variants
+        .iter()
+        .filter(|variant| {
+            // `Command::Foo` or a bare `Foo` — `parse` writes both, depending
+            // on whether the arm is inside a `use` of the enum.
+            let qualified = format!("Command::{variant}");
+            !parse_body.contains(&qualified)
+                && !parse_body
+                    .match_indices(*variant)
+                    .any(|(at, _)| {
+                        let after = parse_body[at + variant.len()..].chars().next();
+                        !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    })
+        })
+        .copied()
+        .collect();
+    assert!(
+        unnamed.is_empty(),
+        "a command with no name to bind it by — add a `parse` arm in \
+         src/keymap/command.rs: {unnamed:?}"
+    );
+}
