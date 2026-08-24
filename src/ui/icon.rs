@@ -50,16 +50,25 @@ const NAME: &str = "material-symbols";
 /// rebuilds the glyph atlas, which is the most expensive thing the text layer
 /// does, so `App` only calls it when the name actually changed.
 ///
-/// `font` is a file in `<install>/user/fonts/`, or a path to one anywhere. A
-/// name nothing answers to leaves the built-in font in force rather than
-/// failing: the editor still has to be readable enough to fix the typo.
-pub fn install(ctx: &egui::Context, font: &str) {
+/// `face` is the name the settings gave and the bytes somebody read for it —
+/// `None` bytes for a name nothing answers to, which leaves the built-in font
+/// in force rather than failing: the editor still has to be readable enough to
+/// fix the typo. The read is the fs worker's (`FsRequest::ReadFont`), because
+/// this runs on the frame the setting changed and the first rule has no
+/// exception for a small read.
+pub fn install(ctx: &egui::Context, face: Option<(&str, &[u8])>) {
     let mut fonts = egui::FontDefinitions::default();
 
     // Ahead of the defaults, in both families: a font asked for by name is
     // the one to draw with, and anything it happens to be missing still falls
     // through to the fonts that ship with the editor.
-    if let Some((name, data)) = load(font) {
+    if let Some((name, bytes)) = face {
+        let name = name.to_string();
+        // A copy of the file, which egui requires: `FontData` owns its bytes
+        // and there is no borrowing constructor. It is paid when the face
+        // changes and never per frame — the same moment the glyph atlas is
+        // rebuilt, which costs far more than the memcpy.
+        let data = egui::FontData::from_owned(bytes.to_vec());
         fonts
             .font_data
             .insert(name.clone(), std::sync::Arc::new(data));
@@ -84,23 +93,6 @@ pub fn install(ctx: &egui::Context, font: &str) {
             .push(NAME.to_string());
     }
     ctx.set_fonts(fonts);
-}
-
-/// The named font's bytes: a file in the user's `fonts/` folder, else a path
-/// taken as written. `None` for an empty name — the ordinary case of nobody
-/// having asked for anything — and for a name that is not there, which is the
-/// same thing as far as the screen is concerned.
-fn load(font: &str) -> Option<(String, egui::FontData)> {
-    let font = font.trim();
-    if font.is_empty() {
-        return None;
-    }
-    let in_folder = crate::user::fonts_dir().map(|d| d.join(font));
-    let path = in_folder
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| std::path::PathBuf::from(font));
-    let bytes = std::fs::read(&path).ok()?;
-    Some((font.to_string(), egui::FontData::from_owned(bytes)))
 }
 
 // The codepoints, from the font's own `.codepoints` table, with the name each

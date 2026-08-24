@@ -98,7 +98,7 @@ impl App {
         state.theme().apply(&cc.egui_ctx);
         // Before anything is drawn: it rebuilds the font atlas, and every
         // glyph in the chrome comes out of it.
-        ui::icon::install(&cc.egui_ctx, "");
+        ui::icon::install(&cc.egui_ctx, None);
 
         let mut app = App {
             #[cfg(target_os = "linux")]
@@ -874,11 +874,20 @@ impl eframe::App for App {
         }
 
         // And the font, for exactly the same reason: naming one rebuilds the
-        // glyph atlas, so it happens on the frame the setting changed and not
+        // glyph atlas, so it happens on the frame the *face* changed and not
         // on any of the frames after it.
-        if state.settings().font != *applied_font {
-            applied_font.clone_from(&state.settings().font);
-            ui::icon::install(&ctx, &state.settings().font);
+        //
+        // The face, not the setting: the bytes are read by the fs worker, so
+        // what arrives here is an answer about a name rather than a name to go
+        // and look up. Until one has arrived there is nothing to install and
+        // the built-in font stands, which is also what a name nothing answers
+        // to leaves in place.
+        state.sync_font(workers);
+        if let Some((name, bytes)) = state.font_face()
+            && name != *applied_font
+        {
+            *applied_font = name.to_string();
+            ui::icon::install(&ctx, bytes.map(|bytes| (name, bytes)));
         }
 
         // Dragging blank tab bar moves the window: there is no title bar to

@@ -130,11 +130,16 @@ impl Needle {
     ///
     /// **Matches do not overlap**, which is what every find in every editor
     /// means by a match and what the rest of this program needs to be true:
-    /// each one becomes a caret, and carets that touch are merged (they have
-    /// to be — a caret typed through twice is never what was meant), so
-    /// overlapping hits would silently become *one* fat selection with a
-    /// replacement each and all but the first thrown away. `aa` occurs twice
-    /// in `aaaa` and not three times.
+    /// each one becomes a caret, and carets that *share text* are merged —
+    /// they have to be, since typing through the same character twice is
+    /// never what was meant. So overlapping hits become one fat selection
+    /// with a replacement each and all but the first thrown away, silently,
+    /// while the count reports the length of the list. `aa` occurs twice in
+    /// `aaaa` and not three times.
+    ///
+    /// (Carets that share only a *boundary* are a separate question and are
+    /// left alone (`overlapping`, in `state/tab.rs`), which is what lets the two
+    /// matches in `aaaa` stay two.)
     fn scan(&self, text: &Rope, start: usize, end: usize, mut take: impl FnMut(usize) -> bool) {
         let width = self.chars.len();
         let end = end.min(text.len_chars());

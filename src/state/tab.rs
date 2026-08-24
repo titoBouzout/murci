@@ -425,9 +425,6 @@ impl EditorView {
     }
 }
 
-/// Fuse two overlapping carets into the span they cover. The primary one — or
-/// the later one when neither is — decides which end the caret sits at, so a
-/// selection dragged into another keeps growing in the direction it was going.
 /// Whether two carets, `a` before `b` in document order, are one place.
 ///
 /// Sharing text is: typing through the same character twice is never what was
@@ -447,6 +444,9 @@ fn overlapping(a: Caret, b: Caret) -> bool {
     a_end > b_start || (a_end == b_start && (!a.has_selection() || !b.has_selection()))
 }
 
+/// Fuse two overlapping carets into the span they cover. The primary one — or
+/// the later one when neither is — decides which end the caret sits at, so a
+/// selection dragged into another keeps growing in the direction it was going.
 fn merge(a: Caret, b: Caret) -> Caret {
     let lead = if b.primary { b } else { a };
     let start = a.range().0.min(b.range().0);

@@ -870,10 +870,28 @@ impl Command {
             ("Find Next".into(), Command::FindNext),
             ("Find Previous".into(), Command::FindPrevious),
             ("Replace Next".into(), Command::ReplaceNext),
+            // The three boxes on the find row, all by name. `ShelfCase` is
+            // the one that had no row and no chord while its two neighbours
+            // had rows — the "Aa" button was the only way to reach it.
+            ("Match Case".into(), Command::ShelfCase),
             ("Match Whole Words".into(), Command::ShelfWholeWord),
             ("Preserve Case on Replace".into(), Command::ShelfPreserveCase),
             ("Find in Files…".into(), Command::Find),
             ("Find Files Named…".into(), Command::FindFilesNamed),
+            // How a find-files row reads what is typed in it. An answer, like
+            // the tab widths, so it is named rather than only clickable.
+            (
+                "Find Files: Plain".into(),
+                Command::ShelfMode(shelf::Match::Plain),
+            ),
+            (
+                "Find Files: Regex".into(),
+                Command::ShelfMode(shelf::Match::Regex),
+            ),
+            (
+                "Find Files: Fuzzy".into(),
+                Command::ShelfMode(shelf::Match::Fuzzy),
+            ),
             ("Replace All".into(), Command::ReplaceAll),
             (
                 "Line Endings: LF (Linux)".into(),

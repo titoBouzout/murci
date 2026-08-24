@@ -228,6 +228,15 @@ pub enum FsRequest {
     /// and one `stat` per entry, asked for by the first undo in a tab whose
     /// stack is empty — never at startup, and never twice.
     UndoHistory,
+    /// The face `settings.font` names: a file in the user's `fonts/` folder,
+    /// else a path taken as written.
+    ///
+    /// Here rather than where it is installed, because the install happens on
+    /// the frame the setting changed and the first rule has no exception for
+    /// a small read. The settings page edits that name as free text, so this
+    /// is a `stat` and a `read` attempt *per keystroke*, every intermediate
+    /// name a miss — and on a slow or dead mount each one is a stalled frame.
+    ReadFont(String),
 }
 
 /// Two threads, because they answer to different clocks. Listing a directory
@@ -246,6 +255,10 @@ impl FsHandle {
     }
     pub fn read_file(&self, path: PathBuf, binary: bool) {
         let _ = self.io.send(FsRequest::ReadFile { path, binary });
+    }
+    /// Read the font named by `settings.font`. See `FsRequest::ReadFont`.
+    pub fn read_font(&self, name: String) {
+        let _ = self.io.send(FsRequest::ReadFont(name));
     }
     /// `known` is the mark of the text the buffer and the disk last agreed on;
     /// `None` says answer whatever the file holds. See `FsRequest::ReloadFile`.
@@ -755,6 +768,9 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 continue;
             }
             match req {
+                FsRequest::ReadFont(name) => {
+                    let _ = actions.send(Action::FontRead { data: read_font(&name), name });
+                }
                 FsRequest::ReadFile { path, binary } => match read_file(&path, binary) {
                     Ok(Some(text)) => {
                         let disk = mark_rope(&text);
@@ -1211,6 +1227,23 @@ fn head_of(git_dir: &Path) -> Option<String> {
         None => (head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit()))
             .then(|| head[..7].to_string()),
     }
+}
+
+/// The named font's bytes: a file in the user's `fonts/` folder, else a path
+/// taken as written. `None` for an empty name — the ordinary case of nobody
+/// having asked for anything — and for a name that is not there, which is the
+/// same thing as far as the screen is concerned: the built-in font stays, so
+/// the editor is still readable enough to fix the typo.
+fn read_font(name: &str) -> Option<Vec<u8>> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let in_folder = crate::user::fonts_dir().map(|dir| dir.join(name));
+    let path = in_folder
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(name));
+    std::fs::read(&path).ok()
 }
 
 /// One directory, everything in it. A plain `read_dir`, deliberately: the

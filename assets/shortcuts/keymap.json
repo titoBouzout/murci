@@ -53,6 +53,7 @@
   { "keys": "ctrl+l", "command": "select_line" },
   { "keys": "ctrl+d", "command": "select_next_occurrence" },
   { "keys": "alt+f3", "command": "select_all_occurrences" },
+  { "keys": "alt+c", "command": "shelf_case" },
   { "keys": "ctrl+k", "command": "skip_occurrence" },
 
   { "keys": "ctrl+shift+[", "command": "fold" },

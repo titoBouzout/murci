@@ -518,6 +518,18 @@ pub struct AppState {
     /// plus one zoom step. The sixth rule, and the one read that can break it.
     pub settings_errors: Vec<String>,
     settings_unreadable: Vec<PathBuf>,
+    /// The face `settings().font` names, once somebody has read it, and the
+    /// name it is the answer for. `None` is *nothing read yet* and leaves the
+    /// built-in font alone; `Some((name, None))` is a name nothing answers to,
+    /// which is an answer and also leaves it alone.
+    ///
+    /// It is here rather than read where it is installed because reading it
+    /// there is a `stat` and a `read` on the UI thread on the frame the
+    /// setting moved — and that name is a text field on the settings page, so
+    /// it moves on every keystroke. One in flight at a time, and the frame
+    /// asks again when the answer stops being about what the setting says.
+    font_face: Option<(String, Option<std::sync::Arc<Vec<u8>>>)>,
+    font_inflight: bool,
     pub metrics_errors: Vec<String>,
     pub colors_errors: Vec<String>,
     pub scheme_errors: Vec<String>,
@@ -988,6 +1000,8 @@ impl Default for AppState {
             folders: Vec::new(),
             settings_errors: Vec::new(),
             settings_unreadable: Vec::new(),
+            font_face: None,
+            font_inflight: false,
             metrics_errors: Vec::new(),
             colors_errors: Vec::new(),
             scheme_errors: Vec::new(),
@@ -3877,6 +3891,18 @@ impl AppState {
             }
 
             // ---- worker replies ------------------------------------------
+            Action::FontRead { name, data } => {
+                // The flag first, before the guard that can drop this: it is
+                // the whole of the coalescing, and a way out of here that
+                // leaves it standing is a font that can never be asked for
+                // again. `Action::Matched` had exactly that bug.
+                self.font_inflight = false;
+                // A reply about a name the user has typed past is not an
+                // answer to what the settings now say; the frame asks again.
+                if self.settings().font.trim() == name {
+                    self.font_face = Some((name, data.map(std::sync::Arc::new)));
+                }
+            }
             Action::DirListed { path, listing } => {
                 self.tree_cache.listed(path.clone(), listing);
                 // The disk moved while this listing was out: ask once more,
@@ -5203,6 +5229,44 @@ impl AppState {
     /// them could not be read at all. The second is what stops
     /// `sync_settings` writing the defaults over a file the user is halfway
     /// through hand-editing — see [`crate::user::settings::Read`].
+    /// The face to draw with, or `None` while nobody has read one yet.
+    ///
+    /// The name is what it is the answer *for*, which is how the frame loop
+    /// knows whether the atlas it built is still the one the settings ask for.
+    pub fn font_face(&self) -> Option<(&str, Option<&[u8]>)> {
+        self.font_face
+            .as_ref()
+            .map(|(name, data)| (name.as_str(), data.as_deref().map(Vec::as_slice)))
+    }
+
+    /// Ask for the font when what is in hand is not about the name the
+    /// settings give. Once a frame, and one read in flight at a time — the
+    /// name is typed, so this is asked about every keystroke and must not
+    /// queue one read per letter.
+    pub fn sync_font(&mut self, w: &Workers) {
+        // Compared before anything is built: this runs every frame, and every
+        // frame the answer is "the face in hand is the one asked for". Only
+        // the two paths past this point allocate.
+        let want = self.settings().font.trim();
+        if self.font_face.as_ref().is_some_and(|(name, _)| name == want) {
+            return;
+        }
+        // Nothing named is answered here rather than by a worker: it is the
+        // ordinary case — nobody has asked for a font — and a round trip to
+        // learn that an empty string names no file is a round trip to learn
+        // nothing.
+        if want.is_empty() {
+            self.font_face = Some((String::new(), None));
+            return;
+        }
+        if self.font_inflight {
+            return;
+        }
+        let want = want.to_string();
+        self.font_inflight = true;
+        w.fs.read_font(want);
+    }
+
     /// The preference files the last read could not parse, which must be left
     /// exactly as the user has them. Handed to `Settings::save` by everything
     /// that writes them, the exit path included — that one especially, since
@@ -31837,6 +31901,70 @@ fn main(el: DOMElement)
         state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
         assert!(state.find_matches(tab).is_none(), "not about this text any more");
         assert!(state.wants_matches(tab), "and the frame asks again");
+    }
+
+    /// The font is read off the UI thread, once per name and not per frame.
+    ///
+    /// The name is a text field on the settings page, so this is asked about
+    /// on every keystroke: one read in flight, the frame asks again when the
+    /// answer stops being about what the setting says, and a reply about a
+    /// name typed past is dropped — with the flag cleared first, or the font
+    /// could never be asked for again.
+    #[test]
+    fn the_font_is_asked_for_once_and_only_about_the_name_that_stands() {
+        let (mut state, w, _tab) = with_text("x\n");
+
+        // Nobody has asked for a font: answered here, because a round trip to
+        // learn that an empty name names no file learns nothing.
+        state.sync_font(&w);
+        assert_eq!(state.font_face().map(|(name, _)| name), Some(""));
+        assert!(!state.font_inflight, "and no worker was troubled");
+
+        state.settings_mut().font = "Fancy.ttf".into();
+        state.sync_font(&w);
+        assert!(state.font_inflight, "one read went out");
+        // Typing on does not queue a second: one in flight is the coalescing.
+        state.settings_mut().font = "Fancy-Bold.ttf".into();
+        state.sync_font(&w);
+        assert!(state.font_inflight);
+
+        // The answer for the name that was typed past is dropped, and the job
+        // is over all the same.
+        state.apply(
+            Action::FontRead { name: "Fancy.ttf".into(), data: Some(vec![1, 2, 3]) },
+            &w,
+        );
+        assert!(!state.font_inflight, "the job is over either way");
+        assert_eq!(
+            state.font_face().map(|(name, _)| name),
+            Some(""),
+            "still the face in hand, which is what is on the screen"
+        );
+
+        // So the frame asks again, and that answer stands.
+        state.sync_font(&w);
+        assert!(state.font_inflight);
+        state.apply(
+            Action::FontRead { name: "Fancy-Bold.ttf".into(), data: Some(vec![4, 5]) },
+            &w,
+        );
+        assert_eq!(state.font_face(), Some(("Fancy-Bold.ttf", Some(&[4u8, 5][..]))));
+        // And nothing is asked again for an answer that is still about the
+        // name that stands.
+        state.sync_font(&w);
+        assert!(!state.font_inflight);
+
+        // A name nothing answers to is an answer: the built-in font stays, and
+        // it is not asked for over and over.
+        state.settings_mut().font = "nothing-is-called-this".into();
+        state.sync_font(&w);
+        state.apply(
+            Action::FontRead { name: "nothing-is-called-this".into(), data: None },
+            &w,
+        );
+        assert_eq!(state.font_face(), Some(("nothing-is-called-this", None)));
+        state.sync_font(&w);
+        assert!(!state.font_inflight);
     }
 
     /// A reply that is dropped still ends the job it was the answer to.

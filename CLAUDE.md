@@ -98,6 +98,13 @@ another view's work away.
   symlink, a relative path and an absolute one are one file — and looks the
   document up by path before reading anything. A new entry point that reads a
   file itself is the bug.
+  **Its `canonicalize` and `is_dir` are the one filesystem call the first rule
+  allows on the UI thread**, and they are there because this rule needs the
+  answer *before* deciding anything: handing the question to a worker means
+  the decision about whether this file is already open happens a frame later,
+  by which time a second open of it can have started. It is two `stat`s on a
+  path somebody just pointed at, it is not a walk, and it is not licence for
+  the next one — everything else that touches a disk goes to a worker.
 - **A window is a shell, not a place documents live.** `windows` holds tab
   bars, sidebars, status lines and the folders that window is working in;
   `docs` and `views` are one map each for the whole program. So a file open in
@@ -734,6 +741,10 @@ oracle cannot answer:
 1. **Read the build report.** `target/*/build/murci-*/out/sublimehq.report`
    names every skipped definition and every unresolved reference. The unlinked
    list once exposed an ordering bug the count alone hid.
+   **One unresolved reference is expected and always there** — `Dockerfile
+   (with bash) -> source.json/array`, which every build prints as a warning.
+   It is the baseline, not something to investigate: what matters is the count
+   going to two, which is why `build.rs` names them rather than only counting.
 2. **Dump scope stacks per operation**, in a temporary `#[cfg(test)] mod` — per
    *op*, not the final stack, which is back at the root and says nothing. To
    identify the frames rather than just count them, print each level's

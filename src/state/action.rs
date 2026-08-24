@@ -839,6 +839,12 @@ pub enum Action {
     /// Dropped when either has moved on.
     Matched { view: TabId, version: u64, matches: crate::state::tab::Matches },
     DirListed { path: PathBuf, listing: DirListing },
+    /// The face `settings.font` names, read off the UI thread. `data` is
+    /// `None` when the name answers to nothing, which leaves the built-in
+    /// font in force — the editor still has to be readable enough to fix the
+    /// typo. Carries the name it is the answer *for*, so a reply about a name
+    /// the user has since typed past is dropped rather than installed.
+    FontRead { name: String, data: Option<Vec<u8>> },
     /// The text is a `Rope` and not a `String` on purpose: building one is
     /// O(n) — a tenth of a second for a fifty megabyte file — and the UI
     /// thread is the one place that must never pay it. The worker reads the
