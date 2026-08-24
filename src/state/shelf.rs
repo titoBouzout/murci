@@ -265,13 +265,7 @@ pub enum Job {
     Syntaxes,
 }
 
-/// One thing that can be pressed.
-///
-/// A `Command`, never an `Action`: a button here is one more place a command is
-/// reached from, so it is bindable to a chord and findable in the palette by
-/// the same name. It also makes the button `Clone`, which is what lets the
-/// frame resolve one through `&self` without taking the shelf apart.
-/// How one of those is drawn. Two looks, because a row of things that can be
+/// How a [`Button`] is drawn. Two looks, because a row of things that can be
 /// pressed says two different things: *do this*, and *this is how it is*. A
 /// mode in force and a box that is ticked are the second kind, and drawing
 /// them as plain buttons would leave the state of the row to be guessed.
@@ -283,6 +277,12 @@ pub enum Look {
     Check,
 }
 
+/// One thing that can be pressed.
+///
+/// A `Command`, never an `Action`: a button here is one more place a command is
+/// reached from, so it is bindable to a chord and findable in the palette by
+/// the same name. It also makes the button `Clone`, which is what lets the
+/// frame resolve one through `&self` without taking the shelf apart.
 #[derive(Clone)]
 pub struct Button {
     pub caption: String,
@@ -415,5 +415,139 @@ impl Shelf {
     /// What is typed in its field, empty when it has none.
     pub fn query(&self) -> &str {
         self.field.as_ref().map(|f| f.text.as_str()).unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every match mode is named, the name parses back, and the names are
+    /// distinct.
+    ///
+    /// The name goes in `session.json` and in `shelf_mode` in a keymap, both
+    /// of which the user edits, so it is a word this build has to keep meaning
+    /// the same thing. `ALL` is what the row is drawn from, so a mode missing
+    /// from it is a mode with a name and no way to pick it.
+    #[test]
+    fn every_mode_is_named_and_parses_back() {
+        for mode in Match::ALL {
+            assert_eq!(Match::from_name(mode.name()), mode, "{}", mode.name());
+            assert!(!mode.caption().is_empty());
+            assert!(
+                mode.name().chars().all(|c| c.is_ascii_lowercase()),
+                "a name typed into a file by hand: {}",
+                mode.name()
+            );
+        }
+        let names: std::collections::HashSet<&str> = Match::ALL.iter().map(|m| m.name()).collect();
+        assert_eq!(names.len(), Match::ALL.len(), "two modes answering to one name");
+    }
+
+    /// A name this build does not know reads as the plain one.
+    ///
+    /// The answer that can never surprise: it looks for what was typed, as
+    /// typed. A hand-edited file is the one file with a right to be out of
+    /// step, and the wrong word in it must not turn a search into a regex.
+    #[test]
+    fn an_unknown_mode_is_the_one_that_cannot_surprise() {
+        assert_eq!(Match::from_name("glob"), Match::Plain);
+        assert_eq!(Match::from_name(""), Match::Plain);
+        assert_eq!(Match::from_name("Regex"), Match::Plain, "the name is lower case");
+    }
+
+    /// Each accessor answers for its own kind and `None` for every other.
+    ///
+    /// They are how a reply finds the shelf it belongs to, so one that
+    /// answered for the wrong kind would hand a find-files answer to the row
+    /// asking about a buffer.
+    #[test]
+    fn a_shelf_answers_only_for_the_kind_it_is() {
+        let shelf = |kind| Shelf {
+            kind,
+            field: None,
+            replace: None,
+            message: String::new(),
+            buttons: Vec::new(),
+            busy: false,
+            history: None,
+        };
+        let files = shelf(Kind::Files(Files {
+            mode: Match::Fuzzy,
+            case: false,
+            roots: Vec::new(),
+            generation: 7,
+            found: 0,
+            asked: Default::default(),
+        }));
+        assert_eq!(files.files().map(|f| f.generation), Some(7));
+        assert!(files.find().is_none());
+        assert!(files.buffer().is_none());
+        assert!(files.job().is_none());
+        assert!(files.plan().is_none());
+
+        let buffer = shelf(Kind::Buffer(Buffer {
+            case: true,
+            whole_word: false,
+            preserve: false,
+            origin: None,
+        }));
+        assert!(buffer.buffer().is_some_and(|b| b.case));
+        assert!(buffer.files().is_none());
+        assert!(buffer.find().is_none());
+
+        // A job with nothing safe to run has no plan, and therefore no run
+        // button: a shelf never offers something it cannot do.
+        let job = shelf(Kind::Job { job: Job::Syntaxes, plan: None });
+        assert_eq!(job.job(), Some(Job::Syntaxes));
+        assert!(job.plan().is_none());
+    }
+
+    /// A row with no field answers the empty string rather than nothing.
+    ///
+    /// Every caller asks what is typed and compares it; `None` would make each
+    /// of them decide separately what an absent field means, which is how two
+    /// of them come to disagree.
+    #[test]
+    fn a_row_with_no_field_has_an_empty_question() {
+        let mut shelf = Shelf {
+            kind: Kind::Job { job: Job::Syntaxes, plan: None },
+            field: None,
+            replace: None,
+            message: String::new(),
+            buttons: Vec::new(),
+            busy: false,
+            history: None,
+        };
+        assert_eq!(shelf.query(), "");
+        assert_eq!(shelf.replacement(), "");
+
+        shelf.field = Some(Field { text: "needle".into(), hint: String::new(), grab: false });
+        assert_eq!(shelf.query(), "needle");
+        assert_eq!(shelf.replacement(), "", "the second box is still not there");
+    }
+
+    /// The builders say one thing each and leave the rest alone.
+    #[test]
+    fn a_button_is_built_one_answer_at_a_time() {
+        let plain = Button::new("Replace All", Command::ReplaceAll);
+        assert_eq!(plain.look, Look::Press);
+        assert!(!plain.on);
+        assert!(plain.hint.is_none());
+
+        // A tick box says both that it is one and whether it is ticked.
+        let ticked = Button::new("Aa", Command::ShelfCase).check(true);
+        assert_eq!(ticked.look, Look::Check);
+        assert!(ticked.on);
+
+        // `on` alone is a button drawn as the one in force — a match mode —
+        // and does not turn it into a tick box.
+        let current = Button::new("Fuzzy", Command::ShelfMode(Match::Fuzzy)).on(true);
+        assert_eq!(current.look, Look::Press);
+        assert!(current.on);
+
+        let hinted = Button::new("Install", Command::ReplaceAll).hinted("into servers/");
+        assert_eq!(hinted.hint.as_deref(), Some("into servers/"));
+        assert_eq!(hinted.look, Look::Press, "a hint says nothing about the look");
     }
 }

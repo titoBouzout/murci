@@ -99,3 +99,61 @@ impl Dialog {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tenth rule, in the shape most dialogs are built with: the answer
+    /// the keyboard starts on is never the one that cannot be taken back.
+    ///
+    /// A dialog arrives on top of whatever the user was doing, and Enter is
+    /// the key most likely to be already on its way down. So Enter and Escape
+    /// agree here, and destroying something takes a click or a Tab first.
+    #[test]
+    fn enter_and_escape_both_cancel_a_confirmation() {
+        let dialog = Dialog::confirm(
+            "Delete",
+            "Move 3 files to the trash?",
+            Button::new("Delete", Action::Quit),
+        );
+        // The affirmative is drawn first — reading the row is reading the
+        // answers in the order they were asked about.
+        assert_eq!(dialog.buttons[0].caption, "Delete");
+        assert!(dialog.buttons[0].action.is_some());
+
+        assert_eq!(dialog.default, 1, "the keyboard starts on Cancel");
+        assert_eq!(dialog.cancel, dialog.default, "and Escape does the same");
+        assert_eq!(dialog.buttons[dialog.default].caption, "Cancel");
+        assert!(
+            dialog.buttons[dialog.default].action.is_none(),
+            "the safe answer does nothing at all"
+        );
+    }
+
+    /// Both indices point at a button that exists.
+    ///
+    /// One past the end is a dialog where Enter presses nothing and the ring
+    /// is drawn around nothing — the user is told to guess, which is the bug
+    /// the rule is about.
+    #[test]
+    fn the_two_indices_name_buttons_that_are_there() {
+        let dialog = Dialog::confirm("t", "m", Button::new("Yes", Action::Quit));
+        assert!(dialog.default < dialog.buttons.len());
+        assert!(dialog.cancel < dialog.buttons.len());
+    }
+
+    /// The paths are a list of their own, not a paragraph.
+    ///
+    /// Joined into the message they laid out as one block of prose, and a path
+    /// longer than the dialog is wide wrapped into the next one — so what was
+    /// on screen when it mattered most, a dozen files about to go to the
+    /// trash, was text to parse rather than a list to read down.
+    #[test]
+    fn the_paths_stay_a_list() {
+        let dialog = Dialog::confirm("t", "Move these to the trash?", Button::cancel("Yes"))
+            .about(["/p/a.rs", "/p/b.rs"]);
+        assert_eq!(dialog.paths, ["/p/a.rs", "/p/b.rs"]);
+        assert_eq!(dialog.message, "Move these to the trash?", "not written into the prose");
+    }
+}

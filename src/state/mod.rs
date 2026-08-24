@@ -8723,6 +8723,21 @@ impl AppState {
     /// is raised, so "modal, and in the window that asked" is one fact rather
     /// than a habit every call site has to keep.
     fn ask(&mut self, dialog: dialog::Dialog) {
+        // Being the one funnel, this is also where the tenth rule's mechanical
+        // half is checked, once, for every question the editor can ask: an
+        // index past the end is a dialog where Enter presses nothing and the
+        // ring is drawn around nothing, so the user has to guess what the
+        // keyboard will do — which is the failure the rule is about. Which
+        // *answer* is the safe one is a judgement and stays with each call
+        // site; this is only that the two indices name a button that is there.
+        debug_assert!(
+            dialog.default < dialog.buttons.len() && dialog.cancel < dialog.buttons.len(),
+            "dialog `{}`: default {} / cancel {} against {} button(s)",
+            dialog.title,
+            dialog.default,
+            dialog.cancel,
+            dialog.buttons.len()
+        );
         self.win_mut().dialog = Some(dialog);
     }
 
@@ -25031,6 +25046,65 @@ mod tests {
         let was = state.win().active_tab;
         state.open_blank();
         state.win_mut().active_tab = was;
+    }
+
+    /// The tenth rule, on the two questions the editor asks that are not a
+    /// plain confirmation: what Enter does is never what loses the work.
+    ///
+    /// `Dialog::confirm` decides this for itself and `state/dialog.rs` pins
+    /// that shape. These two build the buttons by hand and choose a `default`
+    /// of their own, so the choice is theirs and nothing was checking it.
+    /// Both are answers at index 0 — which is fine, and is exactly why the
+    /// rule cannot be enforced by position alone: `Save` first is safe and
+    /// `Delete` first would not be.
+    #[test]
+    fn enter_never_answers_a_question_by_losing_the_work() {
+        let (mut state, w, tab) = with_a_file();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("unsaved".into()) }, &w);
+        somewhere_else_to_look(&mut state);
+        state.apply(Action::CloseTab(0), &w);
+
+        let dialog = state.win().dialog.as_ref().expect("closing dirty work asks");
+        assert_eq!(dialog.buttons[dialog.default].caption, "Save");
+        assert_eq!(
+            dialog.buttons[dialog.cancel].caption, "Cancel",
+            "and Escape puts the question away without answering it"
+        );
+        assert_ne!(dialog.default, dialog.cancel, "Save is a real answer, not a dismissal");
+        // The one that loses it is there, and is not what the keyboard starts
+        // on: it takes a click or a Tab to reach.
+        assert!(dialog.buttons.iter().any(|b| b.caption == "Don't Save"));
+        assert_ne!(dialog.buttons[dialog.default].caption, "Don't Save");
+
+        // Escape — which is the cancel button pressed — leaves the tab exactly
+        // where it was, work and all.
+        let cancel = state.win().dialog.as_ref().unwrap().cancel;
+        state.apply(Action::AnswerDialog(cancel), &w);
+        assert!(state.win().dialog.is_none());
+        assert!(state.view(tab).is_some(), "Escape closed the tab it was asked about");
+        assert!(state.docs[state.views[&tab].doc].is_dirty(), "and kept the work");
+
+        // And the settings window's question, which is the same shape: the
+        // preview is already in force everywhere, so Keep is the answer that
+        // changes nothing and Discard is the one that puts it back.
+        let (mut state, w, _tab) = with_a_file();
+        state.open_settings();
+        let id = state.win().id;
+        state
+            .win_by_mut(id)
+            .and_then(|win| win.settings.as_mut())
+            .expect("the settings window")
+            .touched
+            .insert((crate::state::settings_page::Group::Settings, "zoom".into()));
+        state.close_window(id, &w);
+        let dialog = state.win().dialog.as_ref().expect("closing it with changes asks");
+        assert_eq!(dialog.buttons[dialog.default].caption, "Keep");
+        assert!(dialog.buttons.iter().any(|b| b.caption == "Discard"));
+        assert_ne!(dialog.buttons[dialog.default].caption, "Discard");
+        assert_eq!(
+            dialog.buttons[dialog.cancel].caption, "Cancel",
+            "Escape leaves the window where it is"
+        );
     }
 
     fn with_a_file() -> (AppState, Workers, TabId) {
