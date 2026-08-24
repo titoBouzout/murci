@@ -508,6 +508,16 @@ pub struct AppState {
     /// different moments: a typo in `theme.json` must not disappear because a
     /// scheme was picked afterwards, and fixing the scheme must not clear it
     /// either.
+    /// What was wrong with `settings.json` or `editor.json` when they were
+    /// last read, and which of the two could not be read at all.
+    ///
+    /// The second list is not for reporting: it is what `save_settings`
+    /// leaves alone. A file that would not parse contributed nothing, so the
+    /// struct in memory holds the defaults where its answers should be, and
+    /// writing that back would take the user's file away — a missing comma
+    /// plus one zoom step. The sixth rule, and the one read that can break it.
+    pub settings_errors: Vec<String>,
+    settings_unreadable: Vec<PathBuf>,
     pub metrics_errors: Vec<String>,
     pub colors_errors: Vec<String>,
     pub scheme_errors: Vec<String>,
@@ -976,6 +986,8 @@ impl Default for AppState {
             tree_cache: Default::default(),
             lsp: HashMap::new(),
             folders: Vec::new(),
+            settings_errors: Vec::new(),
+            settings_unreadable: Vec::new(),
             metrics_errors: Vec::new(),
             colors_errors: Vec::new(),
             scheme_errors: Vec::new(),
@@ -4959,7 +4971,7 @@ impl AppState {
         self.find_settings = std::sync::Arc::new(crate::user::find::Find::load());
         self.format_settings = std::sync::Arc::new(crate::user::format::Format::load());
         self.folders = crate::user::folders::load();
-        self.apply_settings(Settings::load());
+        self.read_settings();
         let message = match self.first_settings_error() {
             Some(first) => format!("settings: {first}"),
             None => format!("settings: {} bindings", self.keymap.bindings().len()),
@@ -4978,7 +4990,7 @@ impl AppState {
     fn reload_user_file(&mut self, kind: crate::user::UserFile, w: &Workers) {
         use crate::user::UserFile;
         match kind {
-            UserFile::Settings => self.apply_settings(Settings::load()),
+            UserFile::Settings => self.read_settings(),
             UserFile::Theme => self.reload_theme(),
             // Not the geometry, and not the scheme: what the interface is
             // drawn in is its own file and its own answer. Re-reading either
@@ -5031,6 +5043,7 @@ impl AppState {
             .first()
             .or_else(|| self.tree_keymap.errors.first())
             .or_else(|| self.menus.errors.first())
+            .or_else(|| self.settings_errors.first())
             .or_else(|| self.metrics_errors.first())
             .or_else(|| self.colors_errors.first())
             .or_else(|| self.scheme_errors.first())
@@ -5183,6 +5196,28 @@ impl AppState {
     /// is not in this file at all: a tab you wrapped by hand stays wrapped
     /// when the default changes underneath it, and a tab that never disagreed
     /// follows the new answer without being told.
+    /// Read the two preference files and take what they say.
+    ///
+    /// The one place `Settings::load` is called, because a read has two
+    /// results and both have to be kept: what the files said, and which of
+    /// them could not be read at all. The second is what stops
+    /// `sync_settings` writing the defaults over a file the user is halfway
+    /// through hand-editing — see [`crate::user::settings::Read`].
+    /// The preference files the last read could not parse, which must be left
+    /// exactly as the user has them. Handed to `Settings::save` by everything
+    /// that writes them, the exit path included — that one especially, since
+    /// it happens without the user asking for anything at all.
+    pub fn settings_unreadable(&self) -> &[PathBuf] {
+        &self.settings_unreadable
+    }
+
+    fn read_settings(&mut self) {
+        let read = Settings::load();
+        self.settings_errors = read.errors;
+        self.settings_unreadable = read.unreadable;
+        self.apply_settings(read.settings);
+    }
+
     fn apply_settings(&mut self, settings: Settings) {
         // Nothing has been read yet, so this read is where the files that go
         // with it are first read too.
@@ -5392,8 +5427,9 @@ impl AppState {
     /// dropped rather than read back over the answers that caused them.
     fn save_settings(&mut self, w: &Workers) {
         let settings = self.settings.clone();
+        let keep = self.settings_unreadable.clone();
         let tx = w.actions.clone();
-        std::thread::spawn(move || match settings.save() {
+        std::thread::spawn(move || match settings.save(&keep) {
             Ok(written) => {
                 for (path, text) in written {
                     wrote_user_file(&tx, Some(path), &text);

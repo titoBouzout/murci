@@ -511,6 +511,26 @@ pub const DEFAULT_COLOR_SCOPES: &str = "constant.other.color, support.constant.c
 /// Whitespace is not listed: it always separates.
 pub const DEFAULT_WORD_SEPARATORS: &str = "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?";
 
+/// What a read of the two files came back with.
+///
+/// The settings, and then the two things a caller has to know about *how* they
+/// were arrived at. `errors` is said on the status line the way `theme.json`'s
+/// are. `unreadable` is the load-bearing one: it names the files that would not
+/// parse, and those must not be written back.
+///
+/// The reason is the sixth rule. A file that will not parse contributes
+/// nothing, so the struct holding the defaults in its place is not what the
+/// user asked for — and `sync_settings` writes both files whole from that
+/// struct the moment any preference moves. A missing comma in a hand-edited
+/// `settings.json` plus one Ctrl+= would rewrite the whole file in our own
+/// format with every preference in it gone. So a file the editor could not
+/// read is a file the editor does not touch, and it says why on the way past.
+pub struct Read {
+    pub settings: Settings,
+    pub errors: Vec<String>,
+    pub unreadable: Vec<std::path::PathBuf>,
+}
+
 impl Settings {
     /// The defaults, then the user's two files on top of them.
     ///
@@ -522,19 +542,78 @@ impl Settings {
     /// of this file, which is also what writes them back.
     ///
     /// A file that will not parse loses only itself: the defaults still stand,
-    /// and so does the other file. A *value* that will not parse loses only
-    /// itself — see `salvage`.
-    pub fn load() -> Settings {
+    /// and so does the other file — and see [`Read::unreadable`] for the half
+    /// of that sentence which is about not losing the file as well. A *value*
+    /// that will not parse loses only itself — see `salvage`.
+    pub fn load() -> Read {
+        // The IO, and nothing else: what each of the two files holds, or the
+        // reason it could not be said. Everything that decides anything is in
+        // `from_files`, which takes text and no paths — so what happens to a
+        // file with a missing comma in it is a question a test can ask without
+        // a user folder to put one in.
+        let read = |path: Option<std::path::PathBuf>| {
+            let path = path?;
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => Ok(text),
+                // No file is not a failure: the templates are written on
+                // demand, and a folder without one has never been asked for
+                // anything. A file that is there and will not open is — a
+                // permission the editor has not got is not a file it may
+                // rewrite either.
+                Err(_) if !path.exists() => return None,
+                Err(err) => Err(err.to_string()),
+            };
+            Some((path, text))
+        };
+        Settings::from_files(
+            [read(super::settings_path()), read(super::editor_path())]
+                .into_iter()
+                .flatten(),
+        )
+    }
+
+    /// The defaults, then each file's answers on top of them, in order.
+    ///
+    /// Takes what each file *said* — its text, or why it could not be read —
+    /// so that the whole of the decision is here and none of it is in a
+    /// filesystem. `load` is the only caller outside the tests, and it is the
+    /// IO.
+    pub fn from_files(
+        files: impl IntoIterator<Item = (std::path::PathBuf, Result<String, String>)>,
+    ) -> Read {
+        // The file's own name, which is what the user has open in front of
+        // them — never the whole path, which says where the install is and
+        // nothing about what is wrong.
+        let name_of = |path: &std::path::Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        };
+        let mut errors = Vec::new();
+        let mut unreadable = Vec::new();
         let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(Settings::default())
         else {
-            return Settings::default();
+            return Read { settings: Settings::default(), errors, unreadable };
         };
-        for path in [super::settings_path(), super::editor_path()] {
-            let Some(text) = path.and_then(|path| std::fs::read_to_string(path).ok()) else {
-                continue;
-            };
-            let Ok(serde_json::Value::Object(user)) = super::jsonc::from_str(&text) else {
-                continue;
+        for (path, text) in files {
+            let name = name_of(&path);
+            let user = match text.map(|text| super::jsonc::from_str(&text)) {
+                Ok(Ok(serde_json::Value::Object(user))) => user,
+                Ok(Ok(_)) => {
+                    errors.push(format!("{name}: not a set of settings"));
+                    unreadable.push(path);
+                    continue;
+                }
+                Ok(Err(err)) => {
+                    errors.push(format!("{name}: {err}"));
+                    unreadable.push(path);
+                    continue;
+                }
+                Err(err) => {
+                    errors.push(format!("{name}: {err}"));
+                    unreadable.push(path);
+                    continue;
+                }
             };
             for (key, value) in user {
                 // A name this build does not know is dropped rather than kept:
@@ -545,27 +624,48 @@ impl Settings {
                 }
             }
         }
-        match serde_json::from_value::<Settings>(serde_json::Value::Object(base.clone())) {
+        let settings = match serde_json::from_value::<Settings>(serde_json::Value::Object(base.clone())) {
             Ok(settings) => settings.clamped(),
             // Something in there is not what it is supposed to be — a word
             // where a number goes, a number where a name goes. Rather than
             // hand back the defaults and quietly undo every preference the
             // user has, work out which entries are at fault and keep the rest.
-            Err(_) => salvage(base),
-        }
+            //
+            // Not `unreadable`: the file parsed, so every entry in it is known
+            // and the ones that survive are written back the way they came in.
+            // Only the bad value is dropped, and saying so is what tells the
+            // user which one it was.
+            Err(err) => {
+                errors.push(format!("settings: {err}"));
+                salvage(base)
+            }
+        };
+        Read { settings, errors, unreadable }
     }
 
     /// Write both files back. Hands back what it wrote, path by path, so the
     /// caller can record what each file now holds: the watcher is about to
     /// report these writes, and recognising them by their contents is what
     /// keeps the editor from reading its own answer back.
-    pub fn save(&self) -> Result<Vec<(std::path::PathBuf, String)>, String> {
+    ///
+    /// `keep` names files that must be left exactly as they are — the ones the
+    /// last read could not parse ([`Read::unreadable`]). Nothing in this struct
+    /// came from such a file, so writing it would be writing the defaults over
+    /// whatever the user has in there, and the sixth rule says a read of one of
+    /// our files may never undo something the user did. A file that is skipped
+    /// is not an error and is not reported: the complaint about why it could
+    /// not be read has already been said once, and repeating it every time a
+    /// preference moves is the noise the status line is not for.
+    pub fn save(&self, keep: &[std::path::PathBuf]) -> Result<Vec<(std::path::PathBuf, String)>, String> {
         let mut wrote = Vec::new();
         for (path, docs) in [
             (super::settings_path(), APP_DOCS),
             (super::editor_path(), EDITOR_DOCS),
         ] {
             let path = path.ok_or("no config directory")?;
+            if keep.contains(&path) {
+                continue;
+            }
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -862,6 +962,69 @@ mod tests {
         assert_eq!(settings.sidebar_side, Side::Left);
         assert_eq!(settings.zoom, Settings::default().zoom, "the bad one");
         assert_eq!(settings.caret_style, Settings::default().caret_style);
+    }
+
+    /// A file that will not parse is left alone, not written over.
+    ///
+    /// This is the sixth rule at its sharpest. The file contributed nothing,
+    /// so what is in memory is the *defaults* where its answers should be —
+    /// and `sync_settings` writes both files whole from memory the moment any
+    /// preference moves. A missing comma plus one Ctrl+= used to be enough to
+    /// rewrite a hand-edited `settings.json` in our own format with every
+    /// preference in it gone, silently, because nothing was ever said about
+    /// the file not having parsed.
+    #[test]
+    fn a_file_that_will_not_parse_is_not_written_over() {
+        let bad = std::path::PathBuf::from("/u/settings.json");
+        let good = std::path::PathBuf::from("/u/editor.json");
+        let read = Settings::from_files([
+            (bad.clone(), Ok("{ \"zoom\": 1.5   \"font_size\": 20 }".to_string())),
+            (good.clone(), Ok("{ \"font_size\": 20 }".to_string())),
+        ]);
+
+        assert_eq!(read.unreadable, std::slice::from_ref(&bad), "and only that one");
+        assert!(
+            read.errors.iter().any(|e| e.starts_with("settings.json:")),
+            "said by name, not by path: {:?}",
+            read.errors
+        );
+        // The other file still lands. A file that will not parse loses only
+        // itself, which was always the promise — it is the *file* that was
+        // also being lost.
+        assert_eq!(read.settings.font_size, 20.0);
+
+        // A file that could not be opened at all is the same answer: not ours
+        // to rewrite either.
+        let read = Settings::from_files([(bad.clone(), Err("permission denied".into()))]);
+        assert_eq!(read.unreadable, std::slice::from_ref(&bad));
+
+        // And nothing wrong is nothing to keep back: both files are written
+        // as usual, which is the ordinary case and must stay free.
+        let read = Settings::from_files([
+            (std::path::PathBuf::from("/u/settings.json"), Ok("{ \"zoom\": 1.5 }".to_string())),
+            (std::path::PathBuf::from("/u/editor.json"), Ok("// a comment\n{ }".to_string())),
+        ]);
+        assert!(read.unreadable.is_empty());
+        assert!(read.errors.is_empty(), "{:?}", read.errors);
+        assert_eq!(read.settings.zoom, 1.5);
+    }
+
+    /// A value of the wrong type is not a file to keep back.
+    ///
+    /// The file parsed, so every entry in it is known and the good ones are
+    /// written back the way they came in — only the bad value is dropped.
+    /// Holding the whole file back for one typo'd value would freeze a file
+    /// the user can still change from the settings page.
+    #[test]
+    fn a_bad_value_is_said_but_does_not_hold_the_file_back() {
+        let read = Settings::from_files([(
+            std::path::PathBuf::from("/u/settings.json"),
+            Ok("{ \"zoom\": \"big\", \"font_size\": 20 }".to_string()),
+        )]);
+        assert!(read.unreadable.is_empty(), "the file is ours to write again");
+        assert!(!read.errors.is_empty(), "but the user is told which value");
+        assert_eq!(read.settings.font_size, 20.0);
+        assert_eq!(read.settings.zoom, Settings::default().zoom);
     }
 
     #[test]

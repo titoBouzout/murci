@@ -1093,7 +1093,7 @@ impl eframe::App for App {
         // still preferences, so they go back to the file they came from — the
         // first window's, which is the window the file follows. A second
         // window's are its own and went into the session with it.
-        if let Err(err) = self.state.settings().save() {
+        if let Err(err) = self.state.settings().save(self.state.settings_unreadable()) {
             eprintln!("settings: {err}");
         }
         // And the two files with a clock of their own, when the clock had not

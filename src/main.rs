@@ -40,7 +40,10 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    let settings = user::settings::Settings::load();
+    // Only the settings here: the complaints and the unreadable list belong to
+    // the running editor, which reads both files again through
+    // `AppState::read_settings` once there is a status line to say them on.
+    let settings = user::settings::Settings::load().settings;
 
     // And the session, here rather than in `App::new`, for one field of it:
     // how big the window was and where. A window is *built* with its size, so
