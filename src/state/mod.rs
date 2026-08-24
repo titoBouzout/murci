@@ -11821,6 +11821,25 @@ impl AppState {
         for window in self.windows.iter_mut() {
             let tree = &mut window.tree;
             tree.moved(&moved_path);
+            // The reopen stack, every window's and not just this one's: a file
+            // that moved is still that file wherever it was closed, and
+            // Ctrl+Shift+T on the name it left is a read of a file that is not
+            // there any more.
+            //
+            // Here rather than with the open documents below, which is where
+            // this used to be and where it could never fire: that loop is over
+            // `moved`, which is built from `docs`, and a path on the reopen
+            // stack is by definition one with no tab on it. It was comparing
+            // closed files against the old paths of *open* ones. This is the
+            // same reason `places` and `undo_store` are retargeted above the
+            // early return — what was closed is exactly what is not open.
+            for closed in window.closed.iter_mut() {
+                if let Some(path) = closed.path.as_deref()
+                    && let Some(new) = moved_path(path)
+                {
+                    closed.path = Some(new);
+                }
+            }
             // The places you were working in a file that has been closed are
             // filed under its name, so they move with it too — otherwise going
             // back after a rename reads the file back into existence at the
@@ -11925,16 +11944,6 @@ impl AppState {
             rename(&mut self.close_after_save, old, new);
             if self.conflicts.remove(old) {
                 self.conflicts.insert(new.clone());
-            }
-            // Every window's, not this one's: a file that moved is still that
-            // file wherever it was closed, and reopening it by the old name
-            // would write it back into existence at the name it left.
-            for window in self.windows.iter_mut() {
-                for closed in window.closed.iter_mut() {
-                    if closed.path.as_deref() == Some(old.as_path()) {
-                        closed.path = Some(new.clone());
-                    }
-                }
             }
         }
 
@@ -20321,6 +20330,62 @@ mod tests {
         // The file that did not move is not touched.
         let stayed = state.doc_by_path(Path::new("/p/src/b.rs")).unwrap();
         assert_eq!(state.docs[stayed].git_branch.as_deref(), Some("master"));
+    }
+
+    /// A file that was closed still follows its rename.
+    ///
+    /// The reopen stack is filed under a path and holds no buffer, so it is
+    /// the one thing here that is about files precisely *because* they are not
+    /// open — which is why it cannot be retargeted alongside the open
+    /// documents, and for a long time was: the loop that did it ran over
+    /// `moved`, built from `docs`, so it compared closed files against the old
+    /// paths of open ones and matched nothing. Ctrl+Shift+T then read a file
+    /// at the name it had left.
+    #[test]
+    fn what_was_closed_follows_the_rename_too() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let closed = |path: &str| crate::user::session::ClosedSession {
+            path: Some(PathBuf::from(path)),
+            git: None,
+            view: Default::default(),
+        };
+        state.win_mut().closed.push(closed("/p/a.rs"));
+        state.win_mut().closed.push(closed("/p/deep/b.rs"));
+        state.win_mut().closed.push(closed("/elsewhere/c.rs"));
+
+        // Nothing under it is open, which is the case the whole entry is about
+        // and the one that used to be skipped by an early return.
+        assert!(state.docs.is_empty());
+        state.apply(
+            Action::PathMoved { from: PathBuf::from("/p"), to: PathBuf::from("/q") },
+            &w,
+        );
+        let paths: Vec<_> = state.win().closed.iter().map(|c| c.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                Some(PathBuf::from("/q/a.rs")),
+                Some(PathBuf::from("/q/deep/b.rs")),
+                Some(PathBuf::from("/elsewhere/c.rs")),
+            ],
+            "everything under it, and nothing that was not"
+        );
+
+        // A file renamed on its own, in a second window: every window's stack,
+        // because a file that moved is still that file wherever it was shut.
+        let second = state.open_window();
+        state.windows.iter_mut().find(|win| win.id == second).unwrap().closed.push(closed("/q/a.rs"));
+        state.apply(
+            Action::PathMoved { from: PathBuf::from("/q/a.rs"), to: PathBuf::from("/q/z.rs") },
+            &w,
+        );
+        for win in state.windows.iter() {
+            assert!(
+                win.closed.iter().all(|c| c.path.as_deref() != Some(Path::new("/q/a.rs"))),
+                "a stale name left on a stack somebody can press Ctrl+Shift+T on"
+            );
+        }
     }
 
     /// Renaming a folder retargets everything under it — buffers, the roots the
