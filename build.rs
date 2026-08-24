@@ -306,7 +306,7 @@ fn main() {
     )
     .expect("writing the syntax boundary");
     schemes(&cache.join("extra-themes"), &out, &mut report);
-    licences(&cache.join("extra-licences"), &out, &mut report);
+    licences(&cache, &out, &mut report);
 
     std::fs::write(out.join("sublimehq.report"), report.join("\n") + "\n")
         .expect("writing the syntax report");
@@ -340,17 +340,39 @@ fn schemes(from: &Path, out: &Path, report: &mut Vec<String>) {
 /// Read once, by somebody who asked to read it, so it is compressed and left
 /// that way: half a megabyte of licence text in the binary that is never
 /// decompressed on any path but that one.
-fn licences(from: &Path, out: &Path, report: &mut Vec<String>) {
+///
+/// **Sublime's own is the first section and is not optional.** It covers the
+/// definitions that answer for most files the editor opens, and for a long
+/// time it was the one licence here that did not travel: `fetch` stages only
+/// `.sublime-syntax` and `.tmPreferences` out of the archive and empties
+/// `Packages/` before it writes them, so `Packages/LICENSE` was deleted by
+/// every refresh and never put back. It survived in the repository only
+/// because nobody had refreshed since it was committed.
+fn licences(cache: &Path, out: &Path, report: &mut Vec<String>) {
     use std::io::Write;
+    let extra = cache.join("extra-licences");
     let mut text = String::new();
     let mut count = 0;
-    for (what, under) in [("Syntax definitions", "syntaxes"), ("Colour schemes", "themes")] {
+    // Sublime's is read straight out of the staged package tree rather than
+    // harvested into a folder of its own: it is one file beside the
+    // definitions it covers, already committed with them, and a copy of it
+    // somewhere else is a second place for it to go missing from. Hence the
+    // predicate per section — everything under the two `extra-licences`
+    // folders is a licence already, and `Packages/` is a thousand definitions
+    // with one.
+    let anything: &dyn Fn(&Path) -> bool = &|_| true;
+    let licence: &dyn Fn(&Path) -> bool = &is_licence;
+    for (what, from, wanted) in [
+        ("Syntax definitions (Sublime Text)", cache.join("Packages"), licence),
+        ("Syntax definitions", extra.join("syntaxes"), anything),
+        ("Colour schemes", extra.join("themes"), anything),
+    ] {
         text.push_str(&format!("## {what}\n\n"));
         let mut files = Vec::new();
-        collect(&from.join(under), &mut files, &|_| true);
+        collect(&from, &mut files, wanted);
         files.sort();
         for file in &files {
-            let Ok(rel) = file.strip_prefix(from) else {
+            let Ok(rel) = file.strip_prefix(&from) else {
                 continue;
             };
             let Ok(licence) = std::fs::read_to_string(file) else {
@@ -579,7 +601,7 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     // the archive is snippets, themes and completions.
     let mut files = Vec::new();
     collect(&unpacked, &mut files, &|path| {
-        is_definition(path) || is_metadata(path)
+        is_definition(path) || is_metadata(path) || is_licence(path)
     });
     let _ = std::fs::remove_dir_all(packages);
     for file in &files {
@@ -868,6 +890,15 @@ fn is_definition(path: &Path) -> bool {
 /// keys matter.
 fn is_metadata(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "tmPreferences")
+}
+
+/// A licence, however it is spelled. Other people's work travels with the file
+/// that says what may be done with it — the licence rule — and that is as true
+/// of Sublime's own definitions as of the third-party set, which had been
+/// harvesting these all along while the primary set threw its one away.
+fn is_licence(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_uppercase();
+    name.starts_with("LICENSE") || name.starts_with("LICENCE") || name.starts_with("COPYING")
 }
 
 /// Is there at least one of them under `dir`? What says a cache was filled by

@@ -594,7 +594,7 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        murci.{desktop,svg}: Linux desktop integration
-.syntaxes/        the build's input, **committed**: 19 MB and 1,100 files, so a
+.syntaxes/        the build's input, **committed**: 19 MB and 1,104 files, so a
                   clone builds the set with no network at all. `make syntaxes`
                   drops the stamps to ask upstream for a fresh look, and what
                   comes back is a diff like any other — which is the point, a
@@ -859,8 +859,8 @@ the gate that does, which is what workflow rule 4 already asks for.
   interface has to draw something in the colour of a kind of code — an icon
   beside a completion — it names a *scope*, and the scope goes in
   `user::syntax_colors::NAMED`.
-- **A language:** usually nothing — 334 `.sublime-syntax` definitions ship in
-  one set (198 of Sublime's and 136 third-party — the build report beside
+- **A language:** usually nothing — 338 `.sublime-syntax` definitions ship in
+  one set (202 of Sublime's and 136 third-party — the build report beside
   the set counts them) built at compile time (Sublime's own over `two-face`'s), and a file
   finds its own by extension or first line. Add a row to `Language` in
   `src/syntax/mod.rs` only when it also needs an LSP id or a menu entry, with a

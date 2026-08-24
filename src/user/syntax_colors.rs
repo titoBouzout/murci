@@ -382,8 +382,9 @@ pub fn acknowledgements() -> String {
          are other people's work. The third-party ones are curated by the `bat` \n\
          project and fetched from the repositories it pins; these are the \n\
          licences that ask to travel with them.\n\n\
-         Sublime's own definitions are fetched from `sublimehq/Packages`, and \n\
-         the parser is `syntect`, both under their own licences.\n\n",
+         Sublime's own definitions are fetched from `sublimehq/Packages` and \n\
+         its licence is the first section below. The parser is `syntect`, \n\
+         under its own licence.\n\n",
     );
     let mut text = String::new();
     if flate2::read::GzDecoder::new(LICENCES)
@@ -407,6 +408,38 @@ mod tests {
         let (colors, errors) = SyntaxColors::load(DEFAULT, 0);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(colors.name, DEFAULT);
+    }
+
+    /// Sublime's own licence is compiled in, and it is the primary set's.
+    ///
+    /// It was the one licence here that did not travel. `fetch` stages only
+    /// `.sublime-syntax` and `.tmPreferences` out of the archive and empties
+    /// `Packages/` before writing them, so `Packages/LICENSE` was deleted by
+    /// every refresh and never put back — while `fetch_extra` had been
+    /// harvesting the third-party ones all along. It survived in the
+    /// repository only because nobody had refreshed since it was committed,
+    /// and the next refresh would have taken it silently.
+    ///
+    /// The licence rule says other people's work travels with the file that
+    /// says what may be done with it, and these definitions answer for most
+    /// files this editor opens.
+    #[test]
+    fn sublimes_own_licence_travels_with_its_definitions() {
+        let text = acknowledgements();
+        assert!(
+            text.contains("Syntax definitions (Sublime Text)"),
+            "no section for the set that answers for most files"
+        );
+        // A phrase out of the licence itself, so an empty section fails:
+        // a heading with nothing under it is what losing the file looks like.
+        assert!(
+            text.contains("Permission to copy, use, modify, sell and distribute"),
+            "the section is there and the licence text is not"
+        );
+        // And the third-party ones are still there beside it — the bucket
+        // Sublime's went into must not have displaced them.
+        assert!(text.contains("## Colour schemes"));
+        assert!(text.contains("## Syntax definitions\n"));
     }
 
     /// The switcher offers real schemes only: the terminal palettes are
