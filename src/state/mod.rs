@@ -31643,6 +31643,35 @@ fn main(el: DOMElement)
         assert_eq!(state.docs[doc].text.to_string(), "pin x pin y PIN\n");
     }
 
+    /// A needle that overlaps itself is replaced as many times as it occurs.
+    ///
+    /// Every match becomes a caret and carets that touch are merged, so hits
+    /// that overlapped arrived at `set_carets` as one selection with a
+    /// replacement each — `Fill` takes `parts[index]`, so all but the first
+    /// went on the floor and the status line reported the count of the list
+    /// rather than of the edit.
+    #[test]
+    fn replacing_something_that_overlaps_itself_replaces_all_of_it() {
+        let (mut state, w, tab) = with_text("aaaa\n");
+        let doc = state.views[&tab].doc;
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "aa".into() }, &w);
+        state.apply(Action::SetShelfReplacement { view: tab, text: "b".into() }, &w);
+        state.apply(Action::ReplaceAll { view: tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "bb\n", "two pairs, two replacements");
+        assert_eq!(state.win().status, "replaced 2 matches");
+
+        // The same thing spelled the way somebody actually meets it: a run of
+        // spaces halved by hand.
+        let (mut state, w, tab) = with_text("a    b\n");
+        let doc = state.views[&tab].doc;
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "  ".into() }, &w);
+        state.apply(Action::SetShelfReplacement { view: tab, text: " ".into() }, &w);
+        state.apply(Action::ReplaceAll { view: tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a  b\n");
+    }
+
     /// Up walks back through what has been searched for and Down walks
     /// forward, and walking past the end of the walk gives back what was being
     /// typed — not somebody else's question.
