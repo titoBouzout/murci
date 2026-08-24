@@ -30,13 +30,20 @@ impl<T> Default for Derived<T> {
 /// place with the same answers in it until something asks again. What is
 /// cloned is the *value and its version*, so the copy is exactly as stale as
 /// the original and no more.
+///
+/// The two flags are deliberately *not* copied, because they are not about the
+/// value: they are about a job, and a job belongs to the view that asked for
+/// it. A worker's reply names one view, so a copy that inherited `inflight`
+/// would be waiting for an answer addressed to somebody else — and since
+/// `inflight` is what stops a second dispatch, it would wait forever and never
+/// ask again. A fresh copy has no job outstanding, which is what `false` says.
 impl<T: Clone> Clone for Derived<T> {
     fn clone(&self) -> Self {
         Derived {
             value: self.value.clone(),
             version: self.version,
-            inflight: self.inflight,
-            dirty: self.dirty,
+            inflight: false,
+            dirty: false,
         }
     }
 }
@@ -119,5 +126,26 @@ mod tests {
 
         derived.clear();
         assert_eq!(derived.get(), None);
+    }
+
+    /// A copy takes the answer and not the job.
+    ///
+    /// The reply a worker sends names the view that asked, so a clone that
+    /// inherited `inflight` would be waiting on an answer addressed to
+    /// somebody else — and since `inflight` is what stops a second dispatch,
+    /// it would wait forever. `Action::CloneTab` clones a whole `EditorView`,
+    /// which is how a tab cloned mid-search would get one.
+    #[test]
+    fn a_copy_takes_the_value_and_not_the_job() {
+        let mut derived: Derived<&str> = Derived::default();
+        assert!(derived.accept(7, "matches"));
+        derived.inflight = true;
+        derived.dirty = true;
+
+        let copy = derived.clone();
+        assert_eq!(copy.get(), Some(&"matches"), "exactly as stale, and no more");
+        assert!(!copy.is_stale(7));
+        assert!(!copy.inflight, "no job of its own to wait for");
+        assert!(!copy.dirty, "and nothing outstanding to redispatch");
     }
 }

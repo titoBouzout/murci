@@ -3751,6 +3751,17 @@ impl AppState {
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
             Action::Matched { view, version, matches } => {
+                // The job is over however this turns out, so the flag comes off
+                // first and before anything that can return. `inflight` is the
+                // whole of the coalescing — `wants_matches` will not dispatch
+                // while it is set, and there is no `dirty` here to redispatch
+                // on — so a way out of this arm that leaves it standing is a
+                // view that can never ask again: the marks and the count stop
+                // for the rest of the session on a tab where find otherwise
+                // still works, which looks like nothing at all being wrong.
+                if let Some(editor) = self.views.get_mut(&view) {
+                    editor.matches.inflight = false;
+                }
                 // Two guards, and they answer different questions: the version
                 // says whether this is about the text on screen, and the query
                 // says whether it is about the question in the box. A reply for
@@ -3767,7 +3778,6 @@ impl AppState {
                     return;
                 }
                 if let Some(editor) = self.views.get_mut(&view) {
-                    editor.matches.inflight = false;
                     editor.matches.accept(version, matches);
                 }
                 self.report_matches(view);
@@ -13879,12 +13889,20 @@ impl AppState {
     /// Only from the list the worker found, so it is silent until that has
     /// arrived — a number counted here would be a second walk of the document
     /// on the UI thread to say something the worker is already saying.
+    ///
+    /// Through [`AppState::find_matches`], which is the guarded way to read
+    /// that list and the same one the marks are painted from: `seek` and the
+    /// occurrence step both report *before* any fresh reply, so reading the
+    /// `Derived` directly would count against text that has moved on. The
+    /// painter has already stopped drawing the marks by then, and a status
+    /// line disagreeing with the rail beside it is the screen disagreeing with
+    /// the state. Silence is the honest answer until the worker speaks.
     fn report_matches(&mut self, view: TabId) {
         let Some(editor) = self.views.get(&view) else {
             return;
         };
         let at = editor.primary().range().0;
-        let Some(found) = editor.matches.get() else {
+        let Some(found) = self.find_matches(view) else {
             return;
         };
         if found.at.is_empty() {
@@ -31689,5 +31707,85 @@ fn main(el: DOMElement)
         state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
         assert!(state.find_matches(tab).is_none(), "not about this text any more");
         assert!(state.wants_matches(tab), "and the frame asks again");
+    }
+
+    /// A reply that is dropped still ends the job it was the answer to.
+    ///
+    /// `inflight` is the whole of the coalescing here — there is no `dirty` to
+    /// redispatch on — so a way out of the reply arm that leaves it standing is
+    /// a view that can never ask again. Typing faster than the worker answers
+    /// is the ordinary way to produce one, and the failure is silent: find goes
+    /// on working, and the marks and the count simply never come back.
+    #[test]
+    fn a_reply_that_is_dropped_still_lets_the_next_one_be_asked_for() {
+        let (mut state, w, tab) = with_text("alpha\nneedle\ngamma\nneedle\n");
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "nee".into() }, &w);
+
+        // The frame dispatches, and the user types on while it runs.
+        state.request_matches(tab, &w);
+        assert!(state.views[&tab].matches.inflight, "a job went out");
+        assert!(!state.wants_matches(tab), "and one in flight is enough");
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+
+        // Right about the text, wrong about the question: dropped, and the job
+        // it belonged to is over all the same.
+        state.apply(
+            Action::Matched {
+                view: tab,
+                version,
+                matches: tab::Matches {
+                    query: "nee".into(),
+                    case: false,
+                    whole_word: false,
+                    width: 3,
+                    at: vec![6, 20],
+                    truncated: false,
+                },
+            },
+            &w,
+        );
+        assert!(!state.views[&tab].matches.inflight, "the job is over either way");
+        assert!(state.wants_matches(tab), "so the question in the box gets asked");
+    }
+
+    /// The count is read the way the marks are, or the two disagree.
+    ///
+    /// `seek` reports before any fresh reply, so the list on hand can be about
+    /// text that has moved on — and the painter has already stopped drawing it
+    /// by then. Silence until the worker speaks is the honest answer.
+    #[test]
+    fn the_count_says_nothing_while_the_marks_are_not_being_drawn() {
+        let (mut state, w, tab) = with_text("needle needle needle\n");
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        state.apply(
+            Action::Matched {
+                view: tab,
+                version,
+                matches: tab::Matches {
+                    query: "needle".into(),
+                    case: false,
+                    whole_word: false,
+                    width: 6,
+                    at: vec![0, 7, 14],
+                    truncated: false,
+                },
+            },
+            &w,
+        );
+        assert_eq!(state.win().status, "1 of 3");
+
+        // An edit, then a step: the marks are gone and the count goes with
+        // them rather than counting against text that is no longer there.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("xx".into()) }, &w);
+        assert!(state.find_matches(tab).is_none());
+        state.set_status("");
+        state.seek(tab);
+        assert_eq!(state.win().status, "", "no count while there are no marks");
     }
 }
