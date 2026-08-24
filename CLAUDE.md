@@ -8,7 +8,14 @@ There is no design document: the rationale lives in the comments at the code it
 explains, where it cannot drift out of step with it. Read the file you are
 changing, and leave the reasoning there.
 
-## The hard rule: fast, lazy, never stale
+**About the numbers on the rules below:** they are the order the rules were
+written in and nothing else — not importance, not precedence. There is no
+second, the count has gaps, and two of them have no number at all. So **cite a
+rule by its subject, not by its number** ("the fourth rule: one file, one
+buffer"), which is what every heading already carries and the only half of the
+name that means anything. Nothing new gets a number.
+
+## The first hard rule: fast, lazy, never stale
 
 Everything is written with performance in mind. Do the least work that can
 produce the answer, do it as late as possible — and never let "as late as
@@ -122,7 +129,7 @@ spots — all of them are a *retarget*: the buffer stays, the path changes.
   `Action::PathMoved`; it does not do the bookkeeping itself.
 - **Everything filed under a path moves with it:** the documents at it and under
   it, the language server's idea of what is open, the ipc claim, `saving`,
-  `self_writes`, `conflicts`, `close_after_save`, the reopen list, the sidebar's
+  `user_marks`, `conflicts`, `close_after_save`, the reopen list, the sidebar's
   roots, expanded folders and selection, and the doc watches.
 - **A retarget onto a path that is already open merges them** (`absorb`): two
   documents that turn out to be one file become one rope, and every view keeps
@@ -154,7 +161,7 @@ user wrote by hand may be rewritten because the editor read it.
   lose what the user did — and the read will happen, from a watcher, a save,
   or another window.
 - **Our own write is not news.** Anything the editor writes is marked in
-  `self_writes`, and the notification it causes is dropped: re-reading it
+  `user_marks`, and the notification it causes is dropped: re-reading it
   throws away everything derived from it — colours, prose corrections — to
   arrive back where we already were, and the user sees the screen flash.
 - **A read is not a write.** After reading a file, the baseline moves to what
@@ -201,7 +208,7 @@ reading through, and is never written to those files.
   second window is a second place you are working, not a second opinion about
   the program, so changing a preference in one changes it everywhere and the
   file says so (`sync_settings`, once a frame, coalesced).
-- **A view's answers are `EditorView::prefs`** — `ViewPrefs`, eight `Option`s —
+- **A view's answers are `EditorView::prefs`** — `ViewPrefs`, nine `Option`s —
   and `None` is the load-bearing case: it means *this view has not said
   anything*, so it draws what the settings say and keeps following them when
   they change. Read one with `view.prefs.word_wrap(state.settings())`, never by
@@ -340,6 +347,27 @@ and two ways of saying the same thing are one more thing that can disagree.
   default. That is for a *hand-edited* file, which is the only file with a right
   to be out of step, and it is not a licence to keep a field for an old build.
 
+## The thirteenth hard rule: the tree is committed as it stands
+
+**One commit, whatever is in the tree.** Never move code around to shape a
+history — not reverting a change so another can go in first, not re-applying it
+afterwards, not staging half a file, not extracting a prerequisite into a
+commit of its own. Every one of those edits the user's working tree for the
+sake of the log, and the log is not worth an edit the work did not ask for.
+
+- **Unrelated things go in the same commit.** Two fixes, a fix and a document,
+  a parser change and the tool that measured it — if they are in the tree when
+  the work is done, they are in the commit. Say what is in it: a message can
+  carry three paragraphs, and that costs nothing.
+- **Never juggle the tree to split or order commits.** No `git add -p`, no
+  writing a file back to an earlier state to commit around it, no committing a
+  subset of the paths a change touched so the rest can follow. This is the
+  seventh rule's other half: a revert-then-reapply is the likeliest way to lose
+  part of the user's tree.
+- **Correcting yourself is a commit like any other.** Say what was wrong and
+  why the new one is right; do not amend it away or rewrite what is already in.
+- **The work is done when it is done**, not when the commit looks tidy.
+
 ## The fourteenth hard rule: every answer is on the settings page
 
 **A setting nobody can find is a setting that does not exist.** Everything the
@@ -369,29 +397,8 @@ row.
   file of ours fail to compile until somebody says which of the two it is.
 - **The page edits, so the editor writes that file** — through `set_setting`,
   applied at once because a preview that is not in force is a lie, marked in
-  `self_writes`, and written back once the hand stops (the sixth rule, which
+  `user_marks`, and written back once the hand stops (the sixth rule, which
   says why a read must never undo it).
-
-## The thirteenth hard rule: the tree is committed as it stands
-
-**One commit, whatever is in the tree.** Never move code around to shape a
-history — not reverting a change so another can go in first, not re-applying it
-afterwards, not staging half a file, not extracting a prerequisite into a
-commit of its own. Every one of those edits the user's working tree for the
-sake of the log, and the log is not worth an edit the work did not ask for.
-
-- **Unrelated things go in the same commit.** Two fixes, a fix and a document,
-  a parser change and the tool that measured it — if they are in the tree when
-  the work is done, they are in the commit. Say what is in it: a message can
-  carry three paragraphs, and that costs nothing.
-- **Never juggle the tree to split or order commits.** No `git add -p`, no
-  writing a file back to an earlier state to commit around it, no committing a
-  subset of the paths a change touched so the rest can follow. This is the
-  seventh rule's other half: a revert-then-reapply is the likeliest way to lose
-  part of the user's tree.
-- **Correcting yourself is a commit like any other.** Say what was wrong and
-  why the new one is right; do not amend it away or rewrite what is already in.
-- **The work is done when it is done**, not when the commit looks tidy.
 
 ## The other hard rule: everything is a command
 
@@ -461,10 +468,17 @@ harder, end it — and the tests cannot catch that one.
    to split them out. Don't leave work uncommitted at the end of a task.
 3. **Change the template, say what changed, and stop** — see the eleventh rule.
    `<install>/user/` is not ours to write.
-4. Build must be clean — no warnings introduced. `make check` runs clippy over
-   every target, which type-checks the binary, the tests and the build script;
-   it does not link a debug binary, because nobody runs one — what the user
-   runs is the release build `make install` puts in place.
+4. **`make check` is the gate, and it is the whole of one.** Clippy over every
+   target — which type-checks the binary, the tests and the build script, and
+   must be clean, no warnings introduced — then `make test`, then the syntax
+   tests if you touched them. It does not link a debug binary, because nobody
+   runs one; what the user runs is the release build `make install` puts in
+   place. Clippy alone type-checks the tests without running any of them, so
+   for a while every self-check that enforces the rules on this page — every
+   setting on the settings page, every target on `make help`, every `MURCI_*`
+   in the README, the vendored patches still patched — sat outside the one
+   command anybody is told to run. Twelve seconds is not a reason to have two
+   gates.
    **Neither `make check` nor `cargo test` may touch the clipboard.** The
    clipboard is the user's, they are using it, and a test run is not a reason
    to throw away what they copied. Every test that takes it is `#[ignore]`d and
@@ -573,7 +587,7 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        murci.{desktop,svg}: Linux desktop integration
-.syntaxes/        the build's input, **committed**: 19 MB and 1,099 files, so a
+.syntaxes/        the build's input, **committed**: 19 MB and 1,100 files, so a
                   clone builds the set with no network at all. `make syntaxes`
                   drops the stamps to ask upstream for a fresh look, and what
                   comes back is a diff like any other — which is the point, a
@@ -834,8 +848,9 @@ the gate that does, which is what workflow rule 4 already asks for.
   interface has to draw something in the colour of a kind of code — an icon
   beside a completion — it names a *scope*, and the scope goes in
   `user::syntax_colors::NAMED`.
-- **A language:** usually nothing — 335 `.sublime-syntax` definitions ship in
-  one set built at compile time (Sublime's own over `two-face`'s), and a file
+- **A language:** usually nothing — 334 `.sublime-syntax` definitions ship in
+  one set (198 of Sublime's and 136 third-party — the build report beside
+  the set counts them) built at compile time (Sublime's own over `two-face`'s), and a file
   finds its own by extension or first line. Add a row to `Language` in
   `src/syntax/mod.rs` only when it also needs an LSP id or a menu entry, with a
   `syntax_name` the test in `src/syntax/sublime.rs` can find. A language nobody
