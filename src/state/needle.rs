@@ -88,19 +88,59 @@ impl Needle {
     }
 
     /// Where this occurs inside `start..end`, in document order, at most
-    /// `limit` of them.
-    ///
-    /// One pass over those characters, holding a window the needle's width —
-    /// the rope is walked once and nothing the size of the span is built.
-    /// `limit` is the whole difference between the cost of a chord and the cost
-    /// of a file: `1` stops at the first hit, which is the distance to it.
+    /// `limit` of them. See [`Needle::scan`] for the walk and for what counts
+    /// as a match; `limit` is the whole difference between the cost of a chord
+    /// and the cost of a file.
     pub fn find_in(&self, text: &Rope, start: usize, end: usize, limit: usize) -> Vec<usize> {
+        let mut found = Vec::new();
+        if limit == 0 {
+            return found;
+        }
+        self.scan(text, start, end, |at| {
+            found.push(at);
+            found.len() < limit
+        });
+        found
+    }
+
+    /// The last occurrence wholly inside `start..end`, without building the
+    /// list of the ones before it.
+    ///
+    /// Backwards is forwards keeping the last answer, and *only* the last:
+    /// a `Vec` of every match above the caret is one `usize` per match,
+    /// bounded by the file rather than by anything on screen — which is the
+    /// cost `find::MAX` exists to cap on the worker, and there is no reason
+    /// for the UI thread to pay a version of it uncapped to answer a question
+    /// with one number in it.
+    pub fn last_in(&self, text: &Rope, start: usize, end: usize) -> Option<usize> {
+        let mut last = None;
+        self.scan(text, start, end, |at| {
+            last = Some(at);
+            true
+        });
+        last
+    }
+
+    /// The one walk, with every match handed to `take` in document order.
+    /// `take` says whether to keep going, which is what gives a chord the
+    /// right to stop at the first hit and cost the distance to it.
+    ///
+    /// One pass over `start..end`, holding a window the needle's width — the
+    /// rope is walked once and nothing the size of the span is built.
+    ///
+    /// **Matches do not overlap**, which is what every find in every editor
+    /// means by a match and what the rest of this program needs to be true:
+    /// each one becomes a caret, and carets that touch are merged (they have
+    /// to be — a caret typed through twice is never what was meant), so
+    /// overlapping hits would silently become *one* fat selection with a
+    /// replacement each and all but the first thrown away. `aa` occurs twice
+    /// in `aaaa` and not three times.
+    fn scan(&self, text: &Rope, start: usize, end: usize, mut take: impl FnMut(usize) -> bool) {
         let width = self.chars.len();
         let end = end.min(text.len_chars());
-        if width == 0 || limit == 0 || end.saturating_sub(start) < width {
-            return Vec::new();
+        if width == 0 || end.saturating_sub(start) < width {
+            return;
         }
-        let mut found = Vec::new();
         let mut window: std::collections::VecDeque<char> = std::collections::VecDeque::with_capacity(width);
         let mut chars = text.chars_at(start);
         let mut at = start;
@@ -122,18 +162,33 @@ impl Needle {
             if window.len() == width && window.iter().copied().eq(self.chars.iter().copied()) {
                 let from = at - width;
                 if !self.whole_word || self.bounded(text, from, at) {
-                    found.push(from);
-                    if found.len() >= limit {
-                        break;
+                    if !take(from) {
+                        return;
                     }
+                    // Past it, not one character into it: emptying the window
+                    // means the next `width` characters have to be read before
+                    // anything can match again, which is "advance by the match"
+                    // said in the one pass this walk gets. Only on a hit that
+                    // was *taken* — a window that matched but failed the
+                    // whole-word test is not a match, and a real one may still
+                    // start inside it.
+                    window.clear();
                 }
             }
         }
-        found
     }
 
     /// The first occurrence at or after `from`, wrapping past the end of the
     /// file back to the beginning — the search a "next occurrence" chord does.
+    ///
+    /// Aligned to `from`, not to the start of the file, because that is what
+    /// makes a chord cost the distance to the hit rather than the length of
+    /// everything above it. For every needle that cannot overlap itself — which
+    /// is every word anybody searches for — the two are the same set. For one
+    /// that can, a caret parked *inside* a match can step to a place the mark
+    /// list does not have (`aa` in `aaaa` from offset 1 goes to 1, while the
+    /// list says 0 and 2). It corrects itself on that one step: from a match's
+    /// own start or end the walk lines up with the walk from zero again.
     pub fn next(&self, text: &Rope, from: usize) -> Option<usize> {
         let len = text.len_chars();
         self.find_in(text, from, len, 1).first().copied().or_else(|| {
@@ -149,13 +204,12 @@ impl Needle {
     /// match would be a thing to keep up to date on every keystroke for a
     /// question that is asked once. So a step back costs the text above the
     /// caret, which is the same walk the colourer does to know what line you
-    /// are on.
+    /// are on — but only the walk: `last_in` holds one offset, not one per
+    /// match it went past.
     pub fn previous(&self, text: &Rope, from: usize) -> Option<usize> {
         let len = text.len_chars();
-        self.find_in(text, 0, from.min(len), usize::MAX)
-            .last()
-            .copied()
-            .or_else(|| self.find_in(text, 0, len, usize::MAX).last().copied())
+        self.last_in(text, 0, from.min(len))
+            .or_else(|| self.last_in(text, 0, len))
     }
 }
 
@@ -233,6 +287,52 @@ mod tests {
         // `limit` is what makes a chord cost the distance to the next hit
         // rather than the length of the file.
         assert_eq!(any.find_in(&text, 0, text.len_chars(), 1), [0]);
+    }
+
+    /// A match is not looked for inside the one before it.
+    ///
+    /// The rest of the program depends on this: every match becomes a caret,
+    /// and carets that touch are merged, so overlapping hits arrive at
+    /// `set_carets` as one fat selection with a replacement each and all but
+    /// the first dropped on the floor — `aaaa` replaced `aa` -> `b` came out
+    /// `b` and said "replaced 3 matches".
+    #[test]
+    fn matches_do_not_overlap() {
+        let sep = " \n";
+        let text = Rope::from_str("aaaa");
+        let needle = Needle::new("aa", false, false, sep);
+        assert_eq!(needle.find_in(&text, 0, 4, usize::MAX), [0, 2]);
+
+        // An odd number over: the tail that cannot hold another one is not one.
+        let text = Rope::from_str("aaaaa");
+        assert_eq!(needle.find_in(&text, 0, 5, usize::MAX), [0, 2]);
+
+        // Four spaces are two pairs, which is what collapsing runs of them by
+        // hand actually asks for.
+        let text = Rope::from_str("a    b");
+        assert_eq!(Needle::new("  ", false, false, sep).find_in(&text, 0, 6, usize::MAX), [1, 3]);
+
+        // Stepping from a place that is itself a match agrees with the list,
+        // which is every step after the first one: a step lands on a match's
+        // start or end, and from there the next walk lines up with the walk
+        // from zero.
+        let text = Rope::from_str("aaaa");
+        assert_eq!(needle.next(&text, 0), Some(0));
+        assert_eq!(needle.next(&text, 2), Some(2));
+        assert_eq!(needle.previous(&text, 4), Some(2));
+        assert_eq!(needle.previous(&text, 2), Some(0));
+
+        // And from inside one it does not, which is the edge `next` documents:
+        // a forward step is aligned to where the caret is, and the list is
+        // aligned to the start of the file. Only a needle that overlaps itself
+        // can tell the difference, and only until the first step.
+        assert_eq!(needle.next(&text, 1), Some(1));
+
+        // A window that matches but is not a whole word is not a match, so
+        // the one that really is may still start inside it.
+        let text = Rope::from_str("aaa aa");
+        let word = Needle::new("aa", false, true, sep);
+        assert_eq!(word.find_in(&text, 0, 6, usize::MAX), [4]);
     }
 
     /// Next and previous both wrap, and one undoes the other — which is what

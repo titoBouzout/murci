@@ -355,10 +355,7 @@ impl EditorView {
         let mut merged: Vec<Caret> = Vec::with_capacity(carets.len());
         for caret in carets {
             match merged.last_mut() {
-                // Touching counts as overlapping: two carets left at the same
-                // position are one caret, and typing through them twice is
-                // never what was meant.
-                Some(prev) if prev.range().1 >= caret.range().0 => *prev = merge(*prev, caret),
+                Some(prev) if overlapping(*prev, caret) => *prev = merge(*prev, caret),
                 _ => merged.push(caret),
             }
         }
@@ -431,6 +428,25 @@ impl EditorView {
 /// Fuse two overlapping carets into the span they cover. The primary one — or
 /// the later one when neither is — decides which end the caret sits at, so a
 /// selection dragged into another keeps growing in the direction it was going.
+/// Whether two carets, `a` before `b` in document order, are one place.
+///
+/// Sharing text is: typing through the same character twice is never what was
+/// meant, and neither is deleting it twice. Sharing only a *boundary* is not,
+/// unless one of them has nothing selected — a bare caret at 2 and a selection
+/// starting at 2 are the same place to type, but the selections `0..2` and
+/// `2..4` are two places, and they are exactly what Replace All and Select All
+/// Occurrences hand over when the matches run up against each other.
+///
+/// Getting this wrong is silent and expensive: the two abutting selections
+/// arrive as one spanning `0..4` with a replacement each, `Fill` takes
+/// `parts[0]` and drops the rest, and `aaaa` replaced `aa` -> `b` comes out
+/// `b` while the status line says two.
+fn overlapping(a: Caret, b: Caret) -> bool {
+    let (_, a_end) = a.range();
+    let (b_start, _) = b.range();
+    a_end > b_start || (a_end == b_start && (!a.has_selection() || !b.has_selection()))
+}
+
 fn merge(a: Caret, b: Caret) -> Caret {
     let lead = if b.primary { b } else { a };
     let start = a.range().0.min(b.range().0);
@@ -628,11 +644,20 @@ mod tests {
         assert_eq!(ranges(&sorted), [(0, 5), (20, 25), (40, 50)]);
         assert_eq!(sorted.carets().iter().filter(|c| c.primary).count(), 1);
 
-        // Overlapping and merely touching both fuse into the span they cover.
+        // Sharing text fuses them into the span they cover.
         assert_eq!(ranges(&view(&[(0, 10), (5, 20)])), [(0, 20)]);
-        assert_eq!(ranges(&view(&[(0, 10), (10, 20)])), [(0, 20)]);
+        // Sharing only a boundary does not: `0..10` and `10..20` are two
+        // selections of two different runs of text, which is what abutting
+        // matches are. Fusing them made Replace All drop every replacement but
+        // the first — see `overlapping`.
+        assert_eq!(ranges(&view(&[(0, 10), (10, 20)])), [(0, 10), (10, 20)]);
         // Two bare carets left on the same character are one caret.
         assert_eq!(ranges(&view(&[(7, 7), (7, 7)])), [(7, 7)]);
+        // And a bare caret on the edge of a selection is that one place: both
+        // type into the same gap, so typing through it twice is the thing this
+        // is here to stop.
+        assert_eq!(ranges(&view(&[(0, 10), (10, 10)])), [(0, 10)]);
+        assert_eq!(ranges(&view(&[(10, 10), (10, 20)])), [(10, 20)]);
         // Nothing at all leaves the view with the caret it had.
         let mut empty = view(&[(3, 3)]);
         empty.set_carets(Vec::new());
