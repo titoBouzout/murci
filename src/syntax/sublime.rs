@@ -5466,8 +5466,8 @@ contexts:
         ("ActionScript",       0),       // of 1,054
         ("AppleScript",        0),       // of 3,139
         ("Batch File",         0),       // of 18,521
-        ("C#",                 0),       // of 47,653
-        ("C++",                0),       // of 8,577
+        ("C#",                 0),       // of 47,814
+        ("C++",                0),       // of 8,723
         ("CSS",                0),       // of 18,306
         ("Clojure",            0),       // of 8,568
         ("D",                  0),       // of 10,002
@@ -5480,13 +5480,13 @@ contexts:
         ("HTML",               0),       // of 5,510
         ("Haskell",            0),       // of 17,280
         ("JSON",               0),       // of 523
-        ("Java",               0),       // of 49,625
-        ("JavaScript",         0),       // of 31,632
+        ("Java",               0),       // of 49,704
+        ("JavaScript",         0),       // of 33,009
         ("LaTeX",              0),       // of 15,742
         ("Lisp",               0),       // of 8,222
         ("Lua",                0),       // of 4,192
         ("Makefile",           0),       // of 1,615
-        ("Markdown",           0),       // of 25,936
+        ("Markdown",           0),       // of 25,982
         ("Matlab",             0),       // of 3,028
         ("OCaml",              0),       // of 1,123
         ("Objective-C",        0),       // of 7,063

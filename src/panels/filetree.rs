@@ -69,7 +69,7 @@ impl Viewport {
     fn offset_for(&self, ask: Ask, was: f32, index: usize, depth: usize) -> f32 {
         let top = index as f32 * self.pitch;
         match ask {
-            Ask::Locate => (top - (self.seen - self.row_h) * 0.5).max(0.0),
+            Ask::Locate => self.on_a_row((top - (self.seen - self.row_h) * 0.5).max(0.0)),
             Ask::Show => {
                 // The top of the list is not the top of what can be seen: the
                 // pinned folders stand there, one per level above this row, and
@@ -85,11 +85,30 @@ impl Viewport {
                 };
                 // Above that edge: scroll up to it. Below the bottom: scroll
                 // down to it. Between them: leave the list where it is.
-                was.min(top - under)
-                    .max(top + self.row_h - self.seen)
-                    .max(0.0)
+                //
+                // Each bound rounded the way it can afford — the one the
+                // list may not pass downwards, the one it has to clear
+                // upwards — so a follow answers in whole rows like every other
+                // way the list moves, and lands where it would have settled
+                // anyway rather than being pulled off it a moment later.
+                let at_most = ((top - under) / self.pitch).floor() * self.pitch;
+                let at_least = ((top + self.row_h - self.seen) / self.pitch).ceil() * self.pitch;
+                was.min(at_most).max(at_least).max(0.0)
             }
         }
+    }
+
+    /// `offset` moved to the nearest place a row begins.
+    ///
+    /// Where the list is allowed to come to rest: every row on screen is then
+    /// a whole one, and — the reason it matters here rather than in a list
+    /// without pinned folders — the seam under the stack falls exactly where a
+    /// row starts. Left anywhere else, the top edge cuts a row, and when what
+    /// it cuts is the gap between two of them the stack ends in a band of
+    /// empty sidebar that grows and shrinks by `pitch - row_h` as the list
+    /// moves.
+    fn on_a_row(&self, offset: f32) -> f32 {
+        (offset / self.pitch).round() * self.pitch
     }
 }
 
@@ -180,6 +199,15 @@ impl Panel for FileTreePanel {
         // or it drifts one gap further down the list with every row.
         let pitch = row_h + ui.spacing().item_spacing.y;
 
+        // The list as something to scroll, once, for everything that has to
+        // move it: the follow below and the settle at the end of the frame.
+        let view = Viewport {
+            pitch,
+            row_h,
+            seen: ui.available_height(),
+            sticky: state.settings().tree_sticky_parents,
+        };
+
         // Vertical only. Every row is allocated exactly the width that is
         // there and the name is *painted* into it, so there is never anything
         // to the right to scroll to; a horizontal bar could only ever appear
@@ -211,19 +239,24 @@ impl Panel for FileTreePanel {
         // One block for both kinds, because they are one question asked twice
         // over: which row, and how much moving the list is worth.
         let offset_id = ui.id().with("tree-offset");
+        let settle_id = ui.id().with("tree-settle");
         let since_id = ui.id().with("tree-tint-since");
+        // Where the list ended last frame, and what it still owes to come to
+        // rest on a row — both worked out at the end of the frame below, where
+        // the scroll area has said where it actually went.
+        let was: f32 = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
+        let owed: f32 = ui.ctx().data(|d| d.get_temp(settle_id)).unwrap_or(0.0);
         let mut lit = 0.0f32;
         let mut tinted: Option<std::path::PathBuf> = None;
+        // Whether the tree moved the list itself this frame, which is the one
+        // thing the settle below gives way to. Not "is there a request" — a
+        // locate stands for as long as its tint is on the row, and the list is
+        // free to be scrolled away from meanwhile.
+        let mut followed = false;
         if let Some((ask, wanted)) = state.tree().asked() {
             let found = rows.iter().position(|row| row.entry.path == wanted);
-            let scroll_to = |area: egui::ScrollArea, index: usize| {
-                let view = Viewport {
-                    pitch,
-                    row_h,
-                    seen: ui.available_height(),
-                    sticky: state.settings().tree_sticky_parents,
-                };
-                let was = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
+            let mut scroll_to = |area: egui::ScrollArea, index: usize| {
+                followed = true;
                 area.vertical_scroll_offset(view.offset_for(ask, was, index, rows[index].depth))
             };
             match (ask, found) {
@@ -418,7 +451,28 @@ impl Panel for FileTreePanel {
         // up to a pixel to the side of the row it is standing in for, and the
         // folder slides sideways at the moment it sticks.
         let mut lane: Option<egui::Rangef> = None;
+        // A list of rows scrolls by rows: what the list owes is paid once it
+        // has come to a stop, which is what `owed` already means. Not while
+        // something has hold of the pointer — a scrollbar being dragged, a row
+        // being carried — because a list that snapped under the hand would be
+        // fighting the hand; not while a drag is scrolling the list at the
+        // edge; and not on a frame the tree has moved the list itself, which
+        // answers in whole rows already and has the say over where it goes.
+        // Left unpaid it stands: the offset has not moved, so the same debt is
+        // worked out again at the end of this frame.
+        //
+        // Through egui's own scroll animation rather than by writing the
+        // offset, so the list eases the last few points instead of jumping
+        // under the eye — and so a wheel notch arriving mid-ease cancels it,
+        // which is what scrolling again means.
+        let settle = match !ui.ctx().egui_is_using_pointer() && drag.is_none() && !followed {
+            true => owed,
+            false => 0.0,
+        };
         let out = area.show_rows(ui, row_h, rows.len(), |ui, range| {
+            if settle != 0.0 {
+                ui.scroll_with_delta(Vec2::new(0.0, -settle));
+            }
             for index in range {
                 let row = &rows[index];
 
@@ -501,17 +555,37 @@ impl Panel for FileTreePanel {
         });
 
         // Where the list ended up, for the next frame's follow to measure
-        // against. One float per sidebar, written where every other gesture in
+        // against, and how far it can go — egui's own two numbers for that, so
+        // the end of the list here is the end it will enforce.
+        let ended = out.state.offset.y;
+        let room = (out.content_size.y - out.inner_rect.height()).max(0.0);
+        // And what it owes from there. Only once it has stopped moving: the
+        // distance to the nearest row is measured against where the list came
+        // to rest, not against somewhere it is passing through. Nothing owed
+        // at the end of the list — the last row is flush with the bottom there
+        // and a boundary is behind it, so settling onto one would put the end
+        // of the list out of reach for good.
+        // Nothing owed on the frame the debt was handed over either: the
+        // offset does not move until the animation carrying it does, and
+        // asking twice for the same few points would ask for them from where
+        // the first ask had already got to.
+        let owe = match settle == 0.0 && (ended - was).abs() < 0.5 && ended < room - 0.5 {
+            true => view.on_a_row(ended).clamp(0.0, room) - ended,
+            false => 0.0,
+        };
+        // One float per sidebar each, written where every other gesture in
         // progress is kept.
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(offset_id, out.state.offset.y));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(offset_id, ended);
+            d.insert_temp(settle_id, if owe.abs() < 0.5 { 0.0 } else { owe });
+        });
 
         // The first y past the last row. Below it is the tree's blank: sidebar
         // that is not a row, which is the one place in it that is not already
         // about some file. Asked once — the drop below reads the same number,
         // and two answers to "is the pointer off the rows" would be two things
         // that can disagree.
-        let end = out.inner_rect.top() - out.state.offset.y + rows.len() as f32 * pitch;
+        let end = out.inner_rect.top() - ended + rows.len() as f32 * pitch;
 
         // Double-clicking that blank adds a folder to the sidebar: the gesture
         // a file manager has for the empty part of a list, and the one thing
@@ -570,12 +644,12 @@ impl Panel for FileTreePanel {
             // Where a row sits in the list, and where a folder of that depth
             // is pinned. A folder is at home when the first has reached the
             // second.
-            let top_of = |index: usize| visible.top() - out.state.offset.y + index as f32 * pitch;
+            let top_of = |index: usize| visible.top() - ended + index as f32 * pitch;
             let slot = |depth: usize| visible.top() + depth as f32 * pitch;
 
             // The row the top edge cuts through. Everything above it is off
             // screen, so its ancestors are the folders that have gone.
-            let first = ((out.state.offset.y / pitch).floor().max(0.0) as usize)
+            let first = ((ended / pitch).floor().max(0.0) as usize)
                 .min(rows.len().saturating_sub(1));
             // Which folder holds each place, one per level: `chain[d]` is the
             // row pinned at depth `d`.
@@ -770,7 +844,7 @@ impl Panel for FileTreePanel {
         // strongest while there is a fade's worth of list still below, and
         // gone as the last row arrives. Two triangles, whatever the list is
         // long.
-        let below = out.content_size.y - out.state.offset.y - out.inner_rect.height();
+        let below = room - ended;
         if fade.strength > 0.0 && fade.size > 0.0 && below > 0.0 {
             let t = (below / fade.size).clamp(0.0, 1.0) * fade.strength;
             let rect = egui::Rect::from_min_max(
@@ -945,7 +1019,7 @@ impl Panel for FileTreePanel {
             }
 
             let visible = out.inner_rect;
-            let top_of = |index: f32| visible.top() - out.state.offset.y + index * pitch;
+            let top_of = |index: f32| visible.top() - ended + index * pitch;
             // Where the row is being carried — held where it was grabbed — and
             // the middle of it, which is what decides where it goes: a row
             // reads as being between the two rows its middle is between. The
@@ -1003,7 +1077,7 @@ impl Panel for FileTreePanel {
             if past != 0.0 {
                 let dt = ui.input(|i| i.stable_dt).min(0.1);
                 let limit = (rows.len() as f32 * pitch - visible.height()).max(0.0);
-                let offset = (out.state.offset.y + past * 8.0 * dt).clamp(0.0, limit);
+                let offset = (ended + past * 8.0 * dt).clamp(0.0, limit);
                 ui.ctx().data_mut(|d| d.insert_temp(scroll_id, offset));
                 ui.ctx().request_repaint();
             }
@@ -1416,6 +1490,40 @@ mod tests {
     /// Ten rows of 20 in a list 100 tall: five rows fit at a time.
     fn list(sticky: bool) -> Viewport {
         Viewport { pitch: 20.0, row_h: 20.0, seen: 100.0, sticky }
+    }
+
+    /// Ten rows of 20 with 4 points of gap between them: the case a list of
+    /// rows 20 apart cannot show, where a boundary is not a multiple of the
+    /// row and half the arithmetic below has something to round.
+    fn spaced() -> Viewport {
+        Viewport { pitch: 24.0, row_h: 20.0, seen: 100.0, sticky: true }
+    }
+
+    /// The list rests on a row: the nearest place one begins.
+    #[test]
+    fn the_list_comes_to_rest_where_a_row_begins() {
+        let view = spaced();
+        assert_eq!(view.on_a_row(0.0), 0.0);
+        assert_eq!(view.on_a_row(10.0), 0.0);
+        assert_eq!(view.on_a_row(13.0), 24.0);
+        assert_eq!(view.on_a_row(216.0), 216.0);
+    }
+
+    /// And a follow answers there too, whichever edge it came to the row from:
+    /// an answer between two rows would be pulled onto one a moment later, so
+    /// the row would arrive and then move again.
+    #[test]
+    fn a_follow_answers_where_a_row_begins() {
+        let view = spaced();
+        // From above: row 9 sits at 216 and has to clear a list 100 tall, so
+        // the list has to be past 136 — and 144 is the boundary that clears
+        // it. Never rounded the other way: 120 would leave the row cut off.
+        assert_eq!(view.offset_for(Ask::Show, 0.0, 9, 0), 144.0);
+        // From below, with two pinned folders to come out from under: the
+        // list may not pass 168, which is where it stops.
+        assert_eq!(view.offset_for(Ask::Show, 500.0, 9, 2), 168.0);
+        // And the middle a locate wants is the nearest row to it.
+        assert_eq!(view.offset_for(Ask::Locate, 0.0, 9, 0), 168.0);
     }
 
     /// A locate puts the row in the middle, because the user has lost it and
