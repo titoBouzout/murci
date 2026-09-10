@@ -193,6 +193,11 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // the three switches themselves are rows here, and this is the
         // exception each of them is allowed in one language.
         "auto_edits_off" => Kind::Skip,
+        // What each language indents with: a map of syntax name to two
+        // answers, set from the same menu and for the same reason — the rows
+        // there are radio buttons about the file in front of the user, which
+        // is not a shape this page has.
+        "indent_by_syntax" => Kind::Skip,
         "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
         "caret_style" => Kind::Choice(&[
             ("thin", "Thin"),
@@ -1668,7 +1673,13 @@ mod tests {
         }
         assert_eq!(
             skipped,
-            vec!["auto_edits_off", "syntax_by_extension", "servers", "formatters"]
+            vec![
+                "auto_edits_off",
+                "indent_by_syntax",
+                "syntax_by_extension",
+                "servers",
+                "formatters"
+            ]
         );
     }
 

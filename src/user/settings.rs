@@ -417,6 +417,19 @@ pub struct Settings {
     /// and deliberately: the spaces already in the file are the ones this was
     /// turned on to remove.
     pub trim_trailing_whitespace_on_save: bool,
+    /// What a language indents with, for the files that have not said:
+    /// `{"Go": {"tabs": true}, "Python": {"width": 4}}`.
+    ///
+    /// The key is a syntax's name exactly as the status bar spells it. `tabs`
+    /// answers a file with nothing indented in it yet — a file that *has* is
+    /// never argued with, and neither is a choice made from the status bar —
+    /// and `width` is how wide a tab is drawn in files of this syntax, which
+    /// is about looking at them rather than about what is in them, so it
+    /// answers whatever the file holds.
+    ///
+    /// Set from the status bar's whitespace menu, under the language's own
+    /// name. An entry that says neither is dropped rather than written.
+    pub indent_by_syntax: std::collections::BTreeMap<String, SyntaxIndent>,
     /// Which syntax to colour a file extension with, whatever the definitions
     /// would otherwise have picked. `{"json": "JSON (with comments)"}` says
     /// every `.json` is JSONC; the key is a bare extension, or a whole file
@@ -506,6 +519,7 @@ impl Default for Settings {
             place_dwell_ms: 900,
             match_tags: true,
             trim_trailing_whitespace_on_save: true,
+            indent_by_syntax: std::collections::BTreeMap::new(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             window_decorations: false,
@@ -606,6 +620,29 @@ pub struct Read {
     pub unreadable: Vec<std::path::PathBuf>,
 }
 
+/// What one language indents with, where it has anything to say.
+///
+/// Two questions that live together because they are one row in the file and
+/// one menu: what a file of this syntax indents *with* when it has not said
+/// itself, and how wide a tab is *drawn* in it. `None` in either is the
+/// language saying nothing, which is what almost every language says.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyntaxIndent {
+    /// Tabs, spaces, or no opinion. Read only for a file that has none of its
+    /// own — see [`crate::state::document::detect_indent_tabs`].
+    pub tabs: Option<bool>,
+    /// How wide a tab is drawn in these files, overriding `tab_width`.
+    pub width: Option<usize>,
+}
+
+impl SyntaxIndent {
+    /// Nothing said, which is an entry not worth keeping in the file.
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_none() && self.width.is_none()
+    }
+}
+
 /// What a keystroke in one document is allowed to do by itself: follow the
 /// language's indentation rules on Return, move a line that closes a block as
 /// it is typed, carry a list marker down.
@@ -666,6 +703,25 @@ impl AutoEdits {
 }
 
 impl Settings {
+    /// What this language says about indentation, and nothing about the file:
+    /// the entry in `indent_by_syntax`, or the empty answer.
+    pub fn indent_of(&self, syntax: Option<&str>) -> SyntaxIndent {
+        syntax
+            .and_then(|syntax| self.indent_by_syntax.get(syntax))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// How wide a tab is drawn in a file of this syntax: the language's answer
+    /// where it has one, and the editor's otherwise.
+    ///
+    /// Clamped the way `tab_width` itself is, because a hand-edited entry is
+    /// the one place a zero can come from and a tab stop of zero is a divide
+    /// by it.
+    pub fn tab_width_for(&self, syntax: Option<&str>) -> usize {
+        self.indent_of(syntax).width.unwrap_or(self.tab_width).clamp(1, 16)
+    }
+
     /// Which automatic edits a keystroke in this document may make.
     ///
     /// Two answers in one place, so nothing downstream has to remember there
@@ -975,6 +1031,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("place_lines", "How big a place is, in lines: what back and forward treat as one thing you were working on. Moving the caret inside one is that place moving, not a new one, so an hour in one function is one step back and it returns to where you left off. Larger is a coarser trail, smaller a finer one."),
     ("place_dwell_ms", "How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly."),
     ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference."),
+    ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
 ];
@@ -1067,6 +1124,31 @@ mod tests {
 
         settings.continue_lists = false;
         assert!(!settings.auto_edits(Some("Rust")).lists, "the switch is everywhere");
+    }
+
+    /// A file that has said what it indents with is never argued with; a file
+    /// that has not takes the language's answer, and spaces where nobody has
+    /// one. The width is the other way round: it is about looking at the file,
+    /// so the language answers whatever the file holds.
+    #[test]
+    fn a_language_answers_for_the_files_that_have_not() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.indent_of(Some("Go")), SyntaxIndent::default());
+        assert_eq!(settings.tab_width_for(Some("Go")), settings.tab_width);
+
+        settings.indent_by_syntax.insert(
+            "Go".into(),
+            SyntaxIndent { tabs: Some(true), width: Some(8) },
+        );
+        assert_eq!(settings.indent_of(Some("Go")).tabs, Some(true));
+        assert_eq!(settings.tab_width_for(Some("Go")), 8);
+        assert_eq!(settings.tab_width_for(Some("Rust")), settings.tab_width, "another language");
+        assert_eq!(settings.tab_width_for(None), settings.tab_width, "and no language at all");
+
+        // A hand-edited zero is the one place a tab stop of nothing can come
+        // from, and a tab stop of nothing is a division by it.
+        settings.indent_by_syntax.insert("Odd".into(), SyntaxIndent { tabs: None, width: Some(0) });
+        assert_eq!(settings.tab_width_for(Some("Odd")), 1);
     }
 
     /// The names in that map are the names of the settings themselves, so a

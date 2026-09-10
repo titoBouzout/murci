@@ -119,6 +119,9 @@
   // Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference.
   "trim_trailing_whitespace_on_save": true,
 
+  // What a language indents with, for the files that have not said: {"Go": {"tabs": true}, "Python": {"width": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name.
+  "indent_by_syntax": {},
+
   // Which syntax to colour an extension with, whatever the definitions would pick: {"json": "JSON (with comments)"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu.
   "syntax_by_extension": {},
 

@@ -235,6 +235,15 @@ pub enum Command {
     /// you are: `{"command": "toggle_auto_edit", "syntax": "Markdown",
     /// "setting": "auto_indent"}`.
     ToggleAutoEdit { syntax: Option<String>, setting: String },
+    /// What files of one language indent with, when the file itself has said
+    /// nothing: tabs, spaces, or no answer at all (`None`, which is the usual
+    /// one — a language has an opinion about this only where the language has
+    /// one). `syntax` is `None` for the file in front of you.
+    SetSyntaxIndent { syntax: Option<String>, tabs: Option<bool> },
+    /// How wide a tab is drawn in files of one language, `None` being the
+    /// editor's own width. Unlike the above this answers whatever the file
+    /// holds: it is about looking at the file, not about what goes into it.
+    SetSyntaxTabWidth { syntax: Option<String>, width: Option<usize> },
     /// Rewrite this file's line terminators. What the status bar's line-ending
     /// menu resolves to, and one undoable change to the buffer like any other.
     SetLineEnding(crate::state::document::LineEnding),
@@ -1029,6 +1038,38 @@ impl Command {
                     setting: crate::user::settings::AutoEdits::DEDENT.into(),
                 },
             ),
+            ("Indent This Syntax Automatically".into(), Command::SetSyntaxIndent {
+                syntax: None,
+                tabs: None,
+            }),
+            ("Indent This Syntax Using Tabs".into(), Command::SetSyntaxIndent {
+                syntax: None,
+                tabs: Some(true),
+            }),
+            ("Indent This Syntax Using Spaces".into(), Command::SetSyntaxIndent {
+                syntax: None,
+                tabs: Some(false),
+            }),
+            ("Tab Width for This Syntax: Automatic".into(), Command::SetSyntaxTabWidth {
+                syntax: None,
+                width: None,
+            }),
+            ("Tab Width for This Syntax: 2".into(), Command::SetSyntaxTabWidth {
+                syntax: None,
+                width: Some(2),
+            }),
+            ("Tab Width for This Syntax: 3".into(), Command::SetSyntaxTabWidth {
+                syntax: None,
+                width: Some(3),
+            }),
+            ("Tab Width for This Syntax: 4".into(), Command::SetSyntaxTabWidth {
+                syntax: None,
+                width: Some(4),
+            }),
+            ("Tab Width for This Syntax: 8".into(), Command::SetSyntaxTabWidth {
+                syntax: None,
+                width: Some(8),
+            }),
             (
                 "Close Blocks on Return Here".into(),
                 Command::ToggleAutoEdit {
@@ -1564,24 +1605,36 @@ impl Command {
             "syntax_colors" | "syntax_colours" => Command::SyntaxColors,
             "syntax" | "syntax_palette" | "set_syntax_palette" => Command::SyntaxPalette,
             "pin_syntax_palette" | "open_extension_as" => Command::PinSyntaxPalette,
-            "toggle_auto_edit" => {
-                // Not `string`, which lower-cases: a syntax is named the way
-                // the status bar spells it, and `markdown` is not a language
-                // the map would ever be asked about. No `syntax` at all is the
-                // file in front of you.
-                let exact = |key: &str| -> Result<Option<String>, String> {
-                    match args.get(key) {
-                        Some(Value::String(s)) => Ok(Some(s.clone())),
-                        None | Some(Value::Null) => Ok(None),
-                        Some(other) => Err(format!("`{key}` must be a string, got {other}")),
-                    }
-                };
-                Command::ToggleAutoEdit {
-                    syntax: exact("syntax")?,
-                    setting: exact("setting")?
-                        .ok_or_else(|| format!("`{name}` needs a `setting` argument"))?,
-                }
-            }
+            "set_syntax_indent" => Command::SetSyntaxIndent {
+                syntax: syntax_argument(args)?,
+                // No `tabs` at all is the language saying nothing, which is
+                // what puts a file back on its own answer.
+                tabs: match args.get("tabs") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(tabs)) => Some(*tabs),
+                    Some(other) => return Err(format!("`tabs` must be true or false, got {other}")),
+                },
+            },
+            "set_syntax_tab_width" => Command::SetSyntaxTabWidth {
+                syntax: syntax_argument(args)?,
+                width: match args.get("width") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Number(n)) => Some(
+                        n.as_u64()
+                            .ok_or_else(|| format!("`width` must be a whole number, got {n}"))?
+                            .clamp(1, 16) as usize,
+                    ),
+                    Some(other) => return Err(format!("`width` must be a number, got {other}")),
+                },
+            },
+            "toggle_auto_edit" => Command::ToggleAutoEdit {
+                syntax: syntax_argument(args)?,
+                setting: match args.get("setting") {
+                    Some(Value::String(setting)) => setting.clone(),
+                    Some(other) => return Err(format!("`setting` must be a string, got {other}")),
+                    None => return Err(format!("`{name}` needs a `setting` argument")),
+                },
+            },
             "acknowledgements" => Command::Acknowledgements,
             "open_settings" => Command::OpenSettings,
             "open_editor_settings" => Command::OpenEditorSettings,
@@ -2465,11 +2518,16 @@ impl Command {
             // It is about a language, so there is nothing to do until the
             // colourer has said which one this file is.
             Command::ToggleAutoEdit { syntax, setting } => Action::ToggleAutoEdit {
-                syntax: match syntax {
-                    Some(syntax) => syntax.clone(),
-                    None => state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
-                },
+                syntax: about(state, syntax)?,
                 setting: setting.clone(),
+            },
+            Command::SetSyntaxIndent { syntax, tabs } => Action::SetSyntaxIndent {
+                syntax: about(state, syntax)?,
+                tabs: *tabs,
+            },
+            Command::SetSyntaxTabWidth { syntax, width } => Action::SetSyntaxTabWidth {
+                syntax: about(state, syntax)?,
+                width: *width,
             },
             Command::ClosePalette => {
                 state.win().palette.as_ref()?;
@@ -2604,6 +2662,31 @@ fn encode_path(path: &Path) -> String {
     }
     out
 }
+
+/// The `syntax` argument of a command that is about a language: the name
+/// exactly as written, or `None` for "the file in front of you".
+///
+/// Not through `string`, which lower-cases: a syntax is named the way the
+/// status bar spells it, and `markdown` is not a language anything is filed
+/// under.
+fn syntax_argument(args: &Value) -> Result<Option<String>, String> {
+    match args.get("syntax") {
+        Some(Value::String(syntax)) => Ok(Some(syntax.clone())),
+        None | Some(Value::Null) => Ok(None),
+        Some(other) => Err(format!("`syntax` must be a string, got {other}")),
+    }
+}
+
+/// Which language one of those is about: the one it names, or the one the
+/// active document is coloured with. `None` before the colourer has answered,
+/// which is a command with nothing to act on rather than one to guess at.
+fn about(state: &AppState, syntax: &Option<String>) -> Option<String> {
+    match syntax {
+        Some(syntax) => Some(syntax.clone()),
+        None => Some(state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string()),
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

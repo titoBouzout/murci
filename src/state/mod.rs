@@ -1132,6 +1132,33 @@ impl AppState {
         &self.settings
     }
 
+    /// Whether this file indents with tabs, both answers put together: what
+    /// the file itself said or the user chose, and — for a file with nothing
+    /// indented in it yet — what the language says (`indent_by_syntax`).
+    ///
+    /// The one place the two meet, so nothing else has to know there are two.
+    /// Spaces where neither has an opinion, which is what the editor has always
+    /// done.
+    pub fn indent_tabs(&self, doc: &Document) -> bool {
+        doc.indent_tabs
+            .or_else(|| self.settings().indent_of(doc.syntax.as_deref()).tabs)
+            .unwrap_or(false)
+    }
+
+    /// How wide a tab is drawn in this document: the language's answer where
+    /// it has one, and the editor's otherwise.
+    pub fn tab_width(&self, doc: &Document) -> usize {
+        self.settings().tab_width_for(doc.syntax.as_deref())
+    }
+
+    /// Drop a language's entry once it says nothing: an empty one in the file
+    /// is a line saying a language has an opinion, and it does not.
+    fn forget_empty_indent(&mut self, syntax: &str) {
+        if self.settings().indent_of(Some(syntax)).is_empty() {
+            self.settings_mut().indent_by_syntax.remove(syntax);
+        }
+    }
+
     /// The colours the editor draws with.
     pub fn theme(&self) -> &Theme {
         &self.theme
@@ -2921,6 +2948,24 @@ impl AppState {
                     false => "on",
                 };
                 self.set_status(format!("{setting} is {now} in {syntax}"));
+            }
+            Action::SetSyntaxIndent { syntax, tabs } => {
+                self.settings_mut().indent_by_syntax.entry(syntax.clone()).or_default().tabs = tabs;
+                self.forget_empty_indent(&syntax);
+                self.set_status(match tabs {
+                    Some(true) => format!("{syntax} files indent with tabs"),
+                    Some(false) => format!("{syntax} files indent with spaces"),
+                    None => format!("{syntax} files indent however they are written"),
+                });
+            }
+            Action::SetSyntaxTabWidth { syntax, width } => {
+                self.settings_mut().indent_by_syntax.entry(syntax.clone()).or_default().width =
+                    width.map(|width| width.clamp(1, 16));
+                self.forget_empty_indent(&syntax);
+                self.set_status(match width {
+                    Some(width) => format!("a tab is {width} columns in {syntax} files"),
+                    None => format!("a tab in {syntax} files is as wide as anywhere else"),
+                });
             }
             Action::SyntaxesListed(names) => self.syntax_names = names,
 
@@ -4734,7 +4779,7 @@ impl AppState {
                 // one file, and a file indents one way.
                 if let Some(doc) = self.views.get(&view).map(|v| v.doc)
                     && let Some(doc) = self.docs.get_mut(doc) {
-                        doc.indent_tabs = tabs;
+                        doc.indent_tabs = Some(tabs);
                     }
             }
             Action::SetTabWidth(width) => self.settings_mut().tab_width = width.clamp(1, 16),
@@ -6246,10 +6291,12 @@ impl AppState {
                 // right here — the tab that was just opened is the active one.
                 if let Some(pending) = pending {
                     let id = self.win().active_tab_id();
-                    let tab_width = self.settings().tab_width;
                     let doc = id
                         .and_then(|id| self.views.get(&id))
                         .map(|view| view.doc);
+                    let tab_width = doc
+                        .and_then(|doc| self.docs.get(doc))
+                        .map_or_else(|| self.settings().tab_width, |doc| self.tab_width(doc));
                     if let (Some(doc), Some(view)) = (
                         doc.and_then(|doc| self.docs.get(doc)),
                         id.and_then(|id| self.views.get_mut(&id)),
@@ -6290,8 +6337,10 @@ impl AppState {
         let Some(id) = self.win().active_tab_id() else {
             return;
         };
-        let tab_width = self.settings().tab_width;
         let doc = self.views.get(&id).map(|v| v.doc);
+        let tab_width = doc
+            .and_then(|doc| self.docs.get(doc))
+            .map_or_else(|| self.settings().tab_width, |doc| self.tab_width(doc));
         if let (Some(doc), Some(view_mut)) = (
             doc.and_then(|doc| self.docs.get(doc)),
             self.views.get_mut(&id),
@@ -6327,8 +6376,10 @@ impl AppState {
         let Some(id) = self.open_find_tab(files, find.query.clone(), false, w) else {
             return;
         };
-        let tab_width = self.settings().tab_width;
         let doc = self.views.get(&id).map(|v| v.doc);
+        let tab_width = doc
+            .and_then(|doc| self.docs.get(doc))
+            .map_or_else(|| self.settings().tab_width, |doc| self.tab_width(doc));
         if let (Some(doc), Some(view_mut)) = (
             doc.and_then(|doc| self.docs.get(doc)),
             self.views.get_mut(&id),
@@ -7168,11 +7219,11 @@ impl AppState {
             let remembered = (!self.views.values().any(|v| v.doc == doc))
                 .then(|| self.places.get(&path).cloned())
                 .flatten();
-            if let Some(session) = self.reopening.remove(&path).or(remembered) {
-                let tab_width = self.settings().tab_width;
-                if let Some(document) = self.docs.get(doc) {
-                    view.restore(&session, document, tab_width);
-                }
+            if let Some(session) = self.reopening.remove(&path).or(remembered)
+                && let Some(document) = self.docs.get(doc)
+            {
+                let tab_width = self.tab_width(document);
+                view.restore(&session, document, tab_width);
             }
         }
         self.views.insert(id, view);
@@ -9066,8 +9117,8 @@ impl AppState {
                 path,
                 text: doc.text.clone(),
                 ending: doc.line_ending.as_str(),
-                tabs: doc.indent_tabs,
-                tab_width: self.settings().tab_width,
+                tabs: self.indent_tabs(doc),
+                tab_width: self.tab_width(doc),
                 timeout_ms: self.format_settings.timeout_ms,
                 formatters,
             })
@@ -10780,8 +10831,8 @@ impl AppState {
         match kind {
             Ask::Actions => Detail::Run(run()),
             _ => Detail::Layout {
-                width: self.settings().tab_width,
-                spaces: !doc.indent_tabs,
+                width: self.tab_width(doc),
+                spaces: !self.indent_tabs(doc),
                 // A selection is "lay these lines out"; no selection is the
                 // whole file. A save never has one — see `save_tab`.
                 run: (start != end).then(run),
@@ -14321,7 +14372,7 @@ impl AppState {
         crate::tabs::editor::step_rows(
             doc,
             &view.folds,
-            self.settings().tab_width,
+            self.tab_width(doc),
             // The width the widget last laid this view out at, and only while
             // it wraps: with wrap off a line is a row and this is addition.
             (view.prefs.word_wrap(self.settings()) && view.cols > 0).then_some(view.cols),
@@ -14355,7 +14406,7 @@ impl AppState {
         if !view.prefs.word_wrap(self.settings()) || view.cols == 0 {
             return 0;
         }
-        let tab_width = self.settings().tab_width;
+        let tab_width = self.tab_width(doc);
         let rows_of = |visible: usize| {
             crate::tabs::editor::wrap_ranges(
                 doc,
@@ -14575,7 +14626,10 @@ impl AppState {
         else {
             return;
         };
-        let tab_width = self.settings().tab_width;
+        let tab_width = self
+            .docs
+            .get(doc_id)
+            .map_or_else(|| self.settings().tab_width, |doc| self.tab_width(doc));
         let Some(view) = self.views.get_mut(&tab) else {
             return;
         };
@@ -15169,7 +15223,10 @@ impl AppState {
         // *rows* the user is looking at: a folded block is one row, and taking
         // its head line alone would move a signature away from its body.
         let folds = view.folds.clone();
-        let tab_width = self.settings().tab_width;
+        let tab_width = self
+            .docs
+            .get(doc_id)
+            .map_or_else(|| self.settings().tab_width, |doc| self.tab_width(doc));
         let tags = TagEdits {
             close: self.settings().auto_close_tags,
             scan: self.settings().match_scan_limit,
@@ -15183,7 +15240,8 @@ impl AppState {
         let syntax = self.docs.get(doc_id).and_then(|doc| doc.syntax.clone());
         let auto = self.settings().auto_edits(syntax.as_deref());
         let rules = edit_rules(self.docs.get(doc_id).and_then(|doc| doc.syntax_rules.clone()), auto);
-        let prefs = EditPrefs { tab_width, separators, tags, auto, rules };
+        let indent_tabs = self.docs.get(doc_id).is_some_and(|doc| self.indent_tabs(doc));
+        let prefs = EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules };
         let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -15213,7 +15271,7 @@ impl AppState {
         // the caret.
         if let EditOp::ConvertIndent { tabs } = op
             && let Some(doc) = self.docs.get_mut(doc_id) {
-                doc.indent_tabs = tabs;
+                doc.indent_tabs = Some(tabs);
             }
         self.follow_edits(Some(tab), doc_id, &edits);
         self.record(
@@ -15454,7 +15512,7 @@ impl AppState {
             .word_wrap(self.settings())
             .then_some(view.cols)
             .filter(|cols| *cols > 0);
-        let tab_width = self.settings().tab_width;
+        let tab_width = self.tab_width(doc);
 
         let carets = view
             .carets()
@@ -17251,6 +17309,7 @@ fn dedent_on_type(
     at: usize,
     typed: &str,
     tab_width: usize,
+    indent_tabs: bool,
 ) -> Option<(Edit, isize)> {
     let line = doc.text.char_to_line(at);
     let (line_start, _) = doc.line_range(line);
@@ -17283,7 +17342,7 @@ fn dedent_on_type(
         .chars()
         .collect();
 
-    let step = match doc.indent_tabs {
+    let step = match indent_tabs {
         true => "\t".to_string(),
         false => " ".repeat(tab_width),
     };
@@ -17502,8 +17561,12 @@ fn edit_rules(
 #[derive(Clone)]
 struct EditPrefs<'a> {
     /// How many columns a tab is, which is what one step of indentation comes
-    /// to in a file that indents with spaces.
+    /// to in a file that indents with spaces. The language's answer where it
+    /// has one — see [`crate::user::settings::Settings::tab_width_for`].
     tab_width: usize,
+    /// Whether this file indents with tabs, the file's own answer and the
+    /// language's already put together ([`AppState::indent_tabs`]).
+    indent_tabs: bool,
     /// What ends a word, for the operations that move or delete by one.
     separators: &'a str,
     tags: TagEdits,
@@ -17757,8 +17820,9 @@ fn build_edits(
     op: &EditOp,
     prefs: &EditPrefs<'_>,
 ) -> Option<(Vec<Edit>, usize)> {
-    let EditPrefs { tab_width, separators, tags, auto, rules } = prefs;
-    let (tab_width, separators, tags, auto) = (*tab_width, *separators, *tags, *auto);
+    let EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules } = prefs;
+    let (tab_width, indent_tabs, separators, tags, auto) =
+        (*tab_width, *indent_tabs, *separators, *tags, *auto);
     let text = &doc.text;
     let len = text.len_chars();
     let (sel_start, sel_end) = caret.range();
@@ -17828,7 +17892,7 @@ fn build_edits(
                 && matches!(op, EditOp::Insert(_))
                 && !has_sel
                 && !s.contains('\n'))
-                .then(|| dedent_on_type(doc, rules.as_deref()?, sel_start, s, tab_width))
+                .then(|| dedent_on_type(doc, rules.as_deref()?, sel_start, s, tab_width, indent_tabs))
                 .flatten();
             match reindent {
                 // The character first and the indent second: edits are applied
@@ -17850,7 +17914,7 @@ fn build_edits(
             // is what the caret is sitting in front of, and one step of the
             // file's — the same two the Return key works from.
             let line = line_indent(doc, doc.text.char_to_line(sel_start));
-            let step = match doc.indent_tabs {
+            let step = match indent_tabs {
                 true => "\t".to_string(),
                 false => " ".repeat(tab_width),
             };
@@ -17993,7 +18057,7 @@ fn build_edits(
             let line = text.char_to_line(sel_start);
             let (line_start, line_end) = doc.line_range(line);
             let indent = line_indent(doc, line);
-            let step = match doc.indent_tabs {
+            let step = match indent_tabs {
                 true => "\t".to_string(),
                 false => " ".repeat(tab_width),
             };
@@ -18107,7 +18171,7 @@ fn build_edits(
                 // indents with tabs.
                 let line_start = text.line_to_char(first);
                 let col = sel_start - line_start;
-                let inserted = if doc.indent_tabs {
+                let inserted = if indent_tabs {
                     "\t".to_string()
                 } else {
                     " ".repeat(tab_width - (col % tab_width))
@@ -18122,7 +18186,7 @@ fn build_edits(
                     sel_start + n,
                 )
             } else {
-                let pad = if doc.indent_tabs {
+                let pad = if indent_tabs {
                     "\t".to_string()
                 } else {
                     " ".repeat(tab_width)
@@ -18811,11 +18875,16 @@ mod tests {
     /// language rules the test is about. Through `edit_rules`, so a switch
     /// resolves here exactly as it does in `AppState::edit`.
     fn test_prefs(
+        doc: &Document,
         auto: crate::user::settings::AutoEdits,
         rules: Option<crate::syntax::SyntaxRules>,
     ) -> EditPrefs<'static> {
         EditPrefs {
             tab_width: 4,
+            // Resolved the way `AppState::edit` resolves it, minus the settings
+            // these tests have none of: what the file itself says, spaces where
+            // it says nothing.
+            indent_tabs: doc.indent_tabs.unwrap_or(false),
             separators: crate::user::settings::DEFAULT_WORD_SEPARATORS,
             tags: NO_TAGS,
             auto,
@@ -18833,7 +18902,7 @@ mod tests {
             goal_col: None,
             primary: true,
         };
-        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, None);
+        let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, None);
         let (edits, _) = build_edits(&doc, &caret, &op, &prefs)?;
         for edit in &edits {
             doc.apply_edit(edit);
@@ -18882,7 +18951,9 @@ mod tests {
                 primary: false,
             })
             .collect();
-        let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, &test_prefs(auto, rules)).unwrap();
+        let prefs = test_prefs(&doc, auto, rules);
+        let (edits, after) =
+            apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, &prefs).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
         doc.history.record_as(
@@ -19175,7 +19246,7 @@ mod tests {
             ..Default::default()
         }));
         let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
-        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
+        let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         apply_at_carets(
             &mut doc,
             &fold::Folds::default(),
@@ -19419,6 +19490,37 @@ mod tests {
         assert_eq!(text, "if (x) {\n    foo();\n    }", "left where it was typed");
     }
 
+    /// The file's own answer beats the language's, and the language's answers
+    /// a file that has none. Both together are `AppState::indent_tabs`, which
+    /// is the only place they meet.
+    #[test]
+    fn a_file_that_says_nothing_indents_the_way_its_language_does() {
+        let mut state = AppState::default();
+        state.settings_mut().indent_by_syntax.insert(
+            "Go".into(),
+            crate::user::settings::SyntaxIndent { tabs: Some(true), width: Some(8) },
+        );
+        let mut doc = Document::new(None, Rope::from_str("package main\n"));
+        doc.syntax = Some(std::sync::Arc::from("Go"));
+        assert_eq!(doc.indent_tabs, None, "nothing in it is indented");
+        assert!(state.indent_tabs(&doc), "so Go answers");
+        assert_eq!(state.tab_width(&doc), 8);
+
+        // The same file with something indented in it says so itself, and that
+        // is the end of the question.
+        let mut spaced = Document::new(None, Rope::from_str("func f() {\n    return\n}\n"));
+        spaced.syntax = Some(std::sync::Arc::from("Go"));
+        assert_eq!(spaced.indent_tabs, Some(false), "read off the file");
+        assert!(!state.indent_tabs(&spaced), "and the language does not argue");
+        assert_eq!(state.tab_width(&spaced), 8, "the width is about reading it, so Go still says");
+
+        // A language nobody has said anything about, and spaces where nobody
+        // has an opinion at all.
+        doc.syntax = Some(std::sync::Arc::from("Rust"));
+        assert!(!state.indent_tabs(&doc));
+        assert_eq!(state.tab_width(&doc), state.settings().tab_width);
+    }
+
     /// The indent above is not always a whole number of this file's steps — a
     /// file indented two columns wide against a four-column tab stop, or one
     /// indented with tabs that was read as spaces. One character comes off, not
@@ -19430,11 +19532,11 @@ mod tests {
         let mut doc = Document::new(None, Rope::from_str("if (x) {\n\t\tfoo();\n\t\t"));
         // Tabs in the file, four spaces as the step: nothing about `\t\t` ends
         // in one, and the answer is one tab out rather than column one.
-        doc.indent_tabs = false;
+        doc.indent_tabs = Some(false);
         doc.syntax_rules = Some(std::sync::Arc::new(c_rules()));
         let at = doc.text.len_chars();
         let caret = Caret { anchor: at, cursor: at, goal_col: None, primary: true };
-        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
+        let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         apply_at_carets(
             &mut doc,
             &fold::Folds::default(),
@@ -19718,7 +19820,7 @@ mod tests {
         let mut doc = Document::new(None, Rope::from_str("x = 1\n"));
         doc.syntax_rules = Some(std::sync::Arc::new(rules));
         let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
-        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
+        let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         assert!(
             apply_at_carets(
                 &mut doc,
@@ -19925,7 +20027,7 @@ mod tests {
         let mut doc = Document::new(None, Rope::from_str("not base64!"));
         let carets = [Caret { anchor: 0, cursor: 11, goal_col: None, primary: true }];
         let op = EditOp::Transform(Transform::Base64Decode);
-        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
+        let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         assert!(
             apply_at_carets(
                 &mut doc,

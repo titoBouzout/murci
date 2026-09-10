@@ -526,7 +526,7 @@ fn draw(
     // are a screenful apart. Bounded by the height of the window, like the
     // scroll bound it also is when scrolling past the end is off.
     let content_max =
-        tail_line(doc, folds, state.settings().tab_width, probe_wrap, rows_fit) as f32;
+        tail_line(doc, folds, state.tab_width(doc), probe_wrap, rows_fit) as f32;
     let max_scroll = if past_end { coarse } else { content_max };
     let (map, bar) = strips(max_scroll, content_max);
     let text_right = map
@@ -622,7 +622,7 @@ fn draw(
     let layout = Layout::visible(
         doc,
         folds,
-        state.settings().tab_width,
+        state.tab_width(doc),
         first_line,
         skip_rows,
         visible_rows,
@@ -765,7 +765,7 @@ fn draw(
     // where its hairlines stop. Empty when the guides are off, which is also
     // the whole of the cost of having them off.
     let guides = view.prefs.indent_guides(state.settings()).then(|| indents(&layout));
-    let tab_stop = state.settings().tab_width.max(1) as u32;
+    let tab_stop = state.tab_width(doc).max(1) as u32;
 
     for (index, row) in layout.rows.iter().enumerate() {
         let y = top + index as f32 * row_h - frac * row_h;
@@ -1464,7 +1464,7 @@ fn draw(
                 let arrow = folded
                     || crate::state::fold::foldable(
                         &doc.text,
-                        state.settings().tab_width,
+                        state.tab_width(doc),
                         entry.line,
                     );
                 if arrow {
@@ -1638,7 +1638,7 @@ fn draw(
             rail,
             doc,
             folds,
-            state.settings().tab_width,
+            state.tab_width(doc),
             visible_count,
             carets,
             banding,
@@ -1711,7 +1711,7 @@ fn draw(
                 view,
                 doc,
                 folds,
-                state.settings().tab_width,
+                state.tab_width(doc),
                 wrap,
                 (dx, dy),
                 (max_x, max_scroll),
@@ -1837,7 +1837,7 @@ fn draw(
                 let has = entry.folded.is_some()
                     || crate::state::fold::foldable(
                         &doc.text,
-                        state.settings().tab_width,
+                        state.tab_width(doc),
                         entry.line,
                     );
                 has.then_some(entry.start)
@@ -2187,7 +2187,7 @@ fn draw(
     // column says it can be pressed before it is.
     if fold_hover.is_some_and(|line| {
         folds.fold_at(line).is_some()
-            || crate::state::fold::foldable(&doc.text, state.settings().tab_width, line)
+            || crate::state::fold::foldable(&doc.text, state.tab_width(doc), line)
     }) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -2413,7 +2413,7 @@ fn draw(
             let low = first_line_showing(
                 doc,
                 folds,
-                state.settings().tab_width,
+                state.tab_width(doc),
                 wrap,
                 rows.saturating_sub(margin),
                 cursor_line,

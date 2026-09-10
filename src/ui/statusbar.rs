@@ -421,8 +421,11 @@ fn size(bytes: usize) -> String {
 /// its own.
 fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
-    let tabs = doc.indent_tabs;
-    let width = state.settings().tab_width;
+    // What this file indents with, the file's own answer and the language's
+    // resolved together: the caption says what a Tab typed here will do, not
+    // which of the two said so.
+    let tabs = state.indent_tabs(doc);
+    let width = state.tab_width(doc);
     let ending = doc.line_ending;
     let caption = match tabs {
         true => format!("Tab Width: {width} · {}", ending.label()),
@@ -494,6 +497,44 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                 if let Some(syntax) = doc.syntax.clone() {
                     ui.separator();
                     super::menu::submenu(state, ui, &format!("{syntax} Files"), |ui| {
+                        // What a file of this language indents with when it has
+                        // not said itself — a new file, a flat one. A file with
+                        // indentation in it answers for itself and none of these
+                        // touch it, which is why the rows above are about *this*
+                        // file and these are about the language.
+                        let says = state.settings().indent_of(Some(&syntax));
+                        for (tabs, caption) in [
+                            (None, "Indent Automatically"),
+                            (Some(true), "Indent Using Tabs"),
+                            (Some(false), "Indent Using Spaces"),
+                        ] {
+                            run(
+                                ui,
+                                Mark::Radio(says.tabs == tabs),
+                                caption,
+                                Command::SetSyntaxIndent { syntax: Some(syntax.to_string()), tabs },
+                            );
+                        }
+                        ui.separator();
+                        // And how wide a tab is *drawn* in them, which is about
+                        // reading the file rather than about what goes into it:
+                        // this one answers whatever the file already holds.
+                        for width in [None, Some(2usize), Some(3), Some(4), Some(8)] {
+                            let caption = match width {
+                                Some(width) => format!("Tab Width: {width}"),
+                                None => "Tab Width: Automatic".to_string(),
+                            };
+                            run(
+                                ui,
+                                Mark::Radio(says.width == width),
+                                &caption,
+                                Command::SetSyntaxTabWidth {
+                                    syntax: Some(syntax.to_string()),
+                                    width,
+                                },
+                            );
+                        }
+                        ui.separator();
                         for setting in crate::user::settings::AutoEdits::NAMES {
                             let command = Command::ToggleAutoEdit {
                                 syntax: Some(syntax.to_string()),

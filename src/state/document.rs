@@ -259,20 +259,25 @@ impl LineEnding {
     }
 }
 
-/// Does this file indent with tabs?
+/// Does this file indent with tabs? `None` if it has no indentation to read.
 ///
 /// The first indented line answers it, and the search is capped: a file is
 /// consistent about this or it is a file nobody can read anyway, and scanning
 /// a whole document to find out is exactly the cost this editor does not pay.
-pub fn detect_indent_tabs(text: &Rope) -> bool {
+///
+/// `None` is the load-bearing case and is why this is not a `bool`: a file with
+/// nothing indented in it — a new one, a flat one — has said nothing, and what
+/// answers instead is the language (`indent_by_syntax`). A file that *has* said
+/// is never argued with, whatever the settings prefer.
+pub fn detect_indent_tabs(text: &Rope) -> Option<bool> {
     for line in text.lines().take(200) {
         match line.chars().next() {
-            Some('\t') => return true,
-            Some(' ') => return false,
+            Some('\t') => return Some(true),
+            Some(' ') => return Some(false),
             _ => {}
         }
     }
-    false
+    None
 }
 
 /// The lines that could have picked up trailing whitespace since the buffer
@@ -601,10 +606,16 @@ pub struct Document {
     /// What this file ends its lines with — detected when it is read, changed
     /// from the status bar, and what a newline typed into it inserts.
     pub line_ending: LineEnding,
-    /// Whether this file indents with tabs. A property of the file, like its
-    /// terminators: detected when it is read, so a file written with tabs goes
-    /// on being written with tabs whatever the editor's own preference is.
-    pub indent_tabs: bool,
+    /// Whether this file indents with tabs, as *this file* answers it:
+    /// detected when it is read, or chosen from the status bar. A property of
+    /// the file, like its terminators, so a file written with tabs goes on
+    /// being written with tabs whatever the editor prefers.
+    ///
+    /// `None` is a file that has said nothing — nothing in it is indented yet —
+    /// and then the language answers, out of `indent_by_syntax`. Resolved by
+    /// [`crate::state::AppState::indent_tabs`], which is the only place the two
+    /// are put together; never read this expecting an answer.
+    pub indent_tabs: Option<bool>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,

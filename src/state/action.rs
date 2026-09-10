@@ -506,6 +506,13 @@ pub enum Action {
     /// the setting has and the name the status bar spells the syntax with.
     /// It flips: what is on here goes off, what is off comes back on.
     ToggleAutoEdit { syntax: String, setting: String },
+    /// What files of one language indent with when the file has said nothing:
+    /// tabs, spaces, or `None` for no answer at all, which puts those files
+    /// back on their own.
+    SetSyntaxIndent { syntax: String, tabs: Option<bool> },
+    /// How wide a tab is drawn in files of one language, `None` being the
+    /// editor's own width.
+    SetSyntaxTabWidth { syntax: String, width: Option<usize> },
     /// What the highlight worker can colour with, by name and by where the
     /// definition came from. Sent once when the set is built and again whenever
     /// it is rebuilt.
