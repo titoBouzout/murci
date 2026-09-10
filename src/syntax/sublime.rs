@@ -494,6 +494,12 @@ impl Syntaxes {
         // three hundred languages rather than to the two keys this is about.
         let under_source = syntect::parsing::Scope::new("source")
             .is_ok_and(|source| source.is_prefix_of(syntax.scope));
+        // And the other half of Sublime's own division: `text.` is prose.
+        // Asked rather than taken as "not source", so a definition whose scope
+        // is neither — an embedding, something hand-written — is not read as
+        // prose because of what it is not.
+        let under_text = syntect::parsing::Scope::new("text")
+            .is_ok_and(|text| text.is_prefix_of(syntax.scope));
 
         crate::syntax::SyntaxRules {
             line_comment: first(&|items| items.line_comment.as_ref().and_then(usable)),
@@ -536,6 +542,7 @@ impl Syntaxes {
                     .as_ref()
                     .and_then(|r| usable(&r.regex_str().to_string()))
             }),
+            text_scope: under_text,
             indent_parens: flag(&|items| items.indent_parens).unwrap_or(under_source),
             indent_square_brackets: flag(&|items| items.indent_square_brackets).unwrap_or(false),
             preserve_indent: flag(&|items| items.preserve_indent).unwrap_or(false),
@@ -1230,6 +1237,29 @@ mod tests {
         assert!(proser.prose(&comment));
         let code = stack("let x = 1;\n", Language::Rust, 5);
         assert!(!proser.prose(&code));
+    }
+
+    /// Which files are prose and which are code, out of the scope the
+    /// definition gives itself. What Return does about a list turns on it, and
+    /// YAML is the one that has to come out `false`: it reads as a list and is
+    /// not one.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_files_scope_says_whether_it_is_prose() {
+        let syntaxes = syntaxes();
+        let prose_of = |name: &str| {
+            let syntax = syntaxes
+                .set()
+                .find_syntax_by_name(name)
+                .unwrap_or_else(|| panic!("no syntax {name}"));
+            syntaxes.rules_for(syntax).text_scope
+        };
+        for name in ["Markdown", "Plain Text"] {
+            assert!(prose_of(name), "{name} is prose");
+        }
+        for name in ["YAML", "Rust", "Python", "JSON"] {
+            assert!(!prose_of(name), "{name} is code");
+        }
     }
 
     fn syntaxes() -> Syntaxes {

@@ -3,9 +3,12 @@
 //! **Textual, and deliberately.** Nothing in a `.sublime-syntax` says what a
 //! list is — Sublime's metadata answers about indentation and comments and
 //! nothing else — so a list has to be read out of the line itself. Which is
-//! also what makes it work in the places a grammar would not reach: a bullet
-//! in a Markdown file, a sequence in YAML, a `*` down the side of a C block
-//! comment, a `-` list in a file nobody has written a definition for.
+//! also what makes it work in a file nobody has written a definition for.
+//!
+//! **Asked in prose only**, and that is the caller's to decide
+//! ([`crate::syntax::SyntaxRules::text_scope`]): a `-` at the front of a line
+//! is an item in Markdown and is a minus sign, a flag or a YAML sequence entry
+//! in code. Nothing here knows which kind of file it is looking at.
 //!
 //! One line, read once per Return, and no regex: the whole grammar is a run of
 //! `>` quotes, one bullet or one number, and an optional task box.

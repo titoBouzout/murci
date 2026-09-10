@@ -286,10 +286,18 @@ pub struct Settings {
     /// Whether Return continues a list: a `-`, `*` or `+` bullet, a numbered
     /// item, a `>` quote, a `- [ ]` task box.
     ///
-    /// Textual, like `auto_close_tags`, and for the same reason: a list is a
-    /// list in Markdown, in a YAML sequence, in a comment in C, and in a file
-    /// nobody has a definition for. Nothing in a `.sublime-syntax` says what a
-    /// list is, so this is the editor's own answer rather than the language's.
+    /// Read out of the line rather than out of the syntax, because nothing in a
+    /// `.sublime-syntax` says what a list is — but **in prose only**: Markdown,
+    /// plain text, a commit message, a file nobody has a definition for. A `-`
+    /// at the front of a line is an item there and is a minus sign, a flag or a
+    /// sequence entry in code, and YAML is the one that looks most like a list
+    /// and is least like one — the line after `- name: foo` is `  image: bar`,
+    /// never another `- `. Which of the two a file is is its syntax's scope,
+    /// [`crate::syntax::SyntaxRules::text_scope`].
+    ///
+    /// In prose it also beats what the language would have said about the
+    /// indent, which is what a `.md` file needs: Markdown answers through
+    /// HTML's patterns, and `- foo {` is an item rather than a block opening.
     ///
     /// Return on an item with nothing in it ends the list rather than writing
     /// another empty one.
@@ -1019,7 +1027,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("auto_close_blocks", "Whether Return pressed between a pair gives the closing one a line of its own, the body opening between them. The other half of what the language's decrease pattern is for, on a different key from the dedent: this is Return between { and }, that is a } typed at the front of a line."),
     ("indent_brackets", "Whether an unclosed bracket at the end of a line indents the line after it. The half of the indentation that is counted rather than matched — no pattern can count brackets — and which brackets count is the language's to say."),
     ("reindent_paste", "Whether text that arrives laid out for where it lands is laid out by the language's rules. Off, such a paste puts back exactly what was copied. What the language says about preserving what it came with is read either way; this decides whether it is asked at all."),
-    ("continue_lists", "Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. Textual like auto_close_tags, so it works in every language; Return on an item with nothing in it ends the list."),
+    ("continue_lists", "Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. In prose only — Markdown, plain text, a file nobody has a definition for — because a - at the front of a line is an item there and is a minus sign or a sequence entry in code. Where it applies it also beats what the language would have said about the indent. Return on an item with nothing in it ends the list."),
     ("auto_edits_off", "Which of the automatic edits above are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),

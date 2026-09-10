@@ -653,6 +653,23 @@ pub struct SyntaxRules {
     /// entry a language writes for its heredocs cannot answer for the caret
     /// being in one. The whole-language answer is the one we can have.
     pub preserve_indent: bool,
+    /// Whether this file is prose rather than code: its syntax's scope is
+    /// under `text.` — Markdown, plain text, reStructuredText, a commit
+    /// message — rather than under `source.`.
+    ///
+    /// Not a `.tmPreferences` key and not about indentation. It is here because
+    /// it is the one thing a *file's* scope says that an edit needs
+    /// synchronously, and it is what decides whether Return continues a list:
+    /// a `-` at the front of a line is an item in prose and is a minus sign,
+    /// a sequence entry or a flag in code. YAML in particular reads as a list
+    /// and is not one — the line after `- name: foo` is `  image: bar`, not
+    /// another `- `.
+    ///
+    /// **The file's scope, not the caret's.** A `-` list inside a comment in a
+    /// C file is not reached by this, and cannot be: what the caret is inside
+    /// is the parser's answer and arrives a frame after the keystroke that
+    /// needs it (see [`sublime::Syntaxes::rules_for`]).
+    pub text_scope: bool,
     /// What a paste into this language does about indentation, when the
     /// language says at all — `indentOnPaste`, whose only value in Sublime's
     /// packages is `simple`, and whose only user is Slim, alongside

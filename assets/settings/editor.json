@@ -83,7 +83,7 @@
   // Whether text that arrives laid out for where it lands is laid out by the language's rules. Off, such a paste puts back exactly what was copied. What the language says about preserving what it came with is read either way; this decides whether it is asked at all.
   "reindent_paste": true,
 
-  // Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. Textual like auto_close_tags, so it works in every language; Return on an item with nothing in it ends the list.
+  // Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. In prose only — Markdown, plain text, a file nobody has a definition for — because a - at the front of a line is an item there and is a minus sign or a sequence entry in code. Where it applies it also beats what the language would have said about the indent. Return on an item with nothing in it ends the list.
   "continue_lists": true,
 
   // Which of the automatic edits above are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name.

@@ -18072,7 +18072,12 @@ fn build_edits(
             // starts where this one starts, which is what a file with no rules
             // gets anyway — so turning it off in one language is that language
             // reading like plain text, not like a special case.
-            let rules = rules.as_deref().filter(|_| auto.indent);
+            // Two questions of the same rules, and they are not gated the
+            // same way: what this language indents like is the switch's to
+            // take away, and what *kind of file* this is is not an opinion
+            // anybody can turn off.
+            let language = rules.as_deref();
+            let rules = language.filter(|_| auto.indent);
             // Asked about the part of the line the caret leaves behind, not the
             // whole line: pressing Return in the middle of `{ x }` opens a block
             // if the `{` is above the caret and does not if it is below it.
@@ -18096,16 +18101,26 @@ fn build_edits(
             });
 
             // A list item carries its marker down — a bullet, the next number,
-            // a quote, an unticked box. The language's rules are asked first
-            // and win when they said anything: a YAML `- key:` opens a block,
-            // and a sequence item that opens nothing is still a list.
+            // a quote, an unticked box — and in prose it beats what the
+            // language would have said about the indent. A `.md` file answers
+            // through HTML's patterns, which know about tags and braces and
+            // nothing about lists: `- foo {` is an item, not a block opening.
+            //
+            // **In prose only**, which is the whole of the judgement here. A
+            // `-` at the front of a line is an item in Markdown and is a minus
+            // sign, a flag or a sequence entry in code — and YAML is the one
+            // that looks most like a list and is least like one, since the line
+            // after `- name: foo` is `  image: bar` and never another `- `.
+            // See [`crate::syntax::SyntaxRules::text_scope`], and note that it
+            // is the *file's* answer: a list in a comment in a C file is not
+            // reached by this, because what the caret is inside is a question
+            // only the parser can answer and it answers a frame late.
             //
             // Read out of the line rather than out of the syntax, because
             // nothing in a `.sublime-syntax` says what a list is — see
             // [`list::marker`].
-            let item = (auto.lists && deeper.is_none())
-                .then(|| list::marker(&before))
-                .flatten();
+            let prose = language.is_none_or(|language| language.text_scope);
+            let item = (auto.lists && prose).then(|| list::marker(&before)).flatten();
             // An item with nothing in it ends the list: the marker comes off
             // and the caret stays on the line it was already on. Only when
             // there is nothing after the caret either — a marker with text
@@ -18128,7 +18143,7 @@ fn build_edits(
             // otherwise grows lines that end differently from the ones above
             // them, and comes out of a save as a whole-file diff.
             let mut inserted = String::from(doc.line_ending.as_str());
-            match item {
+            match &item {
                 Some(item) => {
                     inserted.push_str(&item.indent);
                     inserted.push_str(&item.next);
@@ -18145,7 +18160,10 @@ fn build_edits(
             // with a shallower indent, for the line after a braceless `if`, and
             // there is no body being opened there to give a closing brace a line
             // of its own.
+            // Never when a marker took the line: nothing went deeper, so there
+            // is no body being opened for a closing token to sit under.
             let opened = auto.close_blocks
+                && item.is_none()
                 && deeper
                     .as_deref()
                     .is_some_and(|new| new.chars().count() > indent.chars().count());
@@ -18971,6 +18989,7 @@ mod tests {
         crate::syntax::SyntaxRules {
             line_comment: Some("// ".into()),
             line_comment_at_margin: false,
+            text_scope: false,
             block_comment: Some(("/*".into(), "*/".into())),
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^(.*\*/)?\s*\}".into()),
@@ -19399,21 +19418,46 @@ mod tests {
         assert_eq!(carets, vec![(6, 6)], "back at the start of the line it was on");
     }
 
-    /// The language's own rules are asked first: a YAML sequence item that
-    /// opens a block indents, rather than growing another `- `.
+    /// A list is a list in prose and is not one in code, which is what decides
+    /// between the marker and the language's own answer about the indent.
+    ///
+    /// YAML is the case that made the rule: it looks more like a list than
+    /// anything else and is least like one — the line after `- name: foo` is
+    /// `  image: bar`, never another `- `.
     #[test]
-    fn what_the_language_says_beats_the_marker() {
+    fn a_list_is_a_list_in_prose_and_not_in_code() {
         let yaml = crate::syntax::SyntaxRules {
             line_comment: Some("# ".into()),
             increase_indent: Some(r"^.*[:\[{]\s*$".into()),
             indent_parens: true,
+            text_scope: false,
             ..Default::default()
         };
-        let (text, _) = at_carets_of("- key:\n", &[(6, 6)], EditOp::Newline, Some(yaml.clone()));
-        assert_eq!(text, "- key:\n    \n");
-        // And an item that opens nothing is still an item.
-        let (text, _) = at_carets_of("- one\n", &[(5, 5)], EditOp::Newline, Some(yaml));
-        assert_eq!(text, "- one\n- \n");
+        let (text, _) = at_carets_of("- name: foo\n", &[(11, 11)], EditOp::Newline, Some(yaml.clone()));
+        assert_eq!(text, "- name: foo\n\n", "no marker: this is a sequence, not a list");
+        let (text, _) = at_carets_of("- key:\n", &[(6, 6)], EditOp::Newline, Some(yaml));
+        assert_eq!(text, "- key:\n    \n", "and the language's own answer stands");
+
+        // Markdown answers through HTML's patterns, which know about braces and
+        // tags and nothing about lists. The marker is what this line is.
+        let markdown = crate::syntax::SyntaxRules {
+            block_comment: Some(("<!-- ".into(), " -->".into())),
+            increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
+            decrease_indent: Some(r"^\s*\}".into()),
+            text_scope: true,
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of(
+            "- foo {\n",
+            &[(7, 7)],
+            EditOp::Newline,
+            Some(markdown.clone()),
+        );
+        assert_eq!(text, "- foo {\n- \n", "an item, not a block opening");
+        // And a line of that file which is not an item still indents.
+        let (text, _) =
+            at_carets_of("foo {\n", &[(5, 5)], EditOp::Newline, Some(markdown));
+        assert_eq!(text, "foo {\n    \n");
     }
 
     /// Every one of them is a switch, and off means the keystroke does what it
