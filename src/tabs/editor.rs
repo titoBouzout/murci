@@ -4,8 +4,6 @@
 //! A 200k-line file costs the same per frame as a 20-line one. All input is
 //! turned into `Action`s; nothing is mutated in place.
 
-use std::time::Duration;
-
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::state::action::Action;
@@ -13,8 +11,8 @@ use crate::state::AppState;
 use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
 use crate::state::tab::{Caret, EditOp, EditorView, Matches, Motion, TabId};
+use crate::ui::caret;
 use crate::ui::theme::Theme;
-use crate::user::settings::CaretStyle;
 use crate::ui::Ctx;
 
 use super::TabContent;
@@ -1576,7 +1574,6 @@ fn draw(
         // Coming back to the window is in there too: a caret that resumes
         // half-faded is one the eye has to find again, which is the same
         // reason a moved caret restarts.
-        let beat_id = ui.id().with(("caret_beat", tab));
         let beat = (
             carets.first().map(|c| c.cursor).unwrap_or(0),
             carets.last().map(|c| c.cursor).unwrap_or(0),
@@ -1584,21 +1581,14 @@ fn draw(
             doc.version,
             has_keyboard,
         );
-        type Beat = (usize, usize, usize, u64, bool);
-        let started = match ui.data(|d| d.get_temp::<(Beat, f64)>(beat_id)) {
-            Some((was, since)) if was == beat => since,
-            _ => {
-                ui.data_mut(|d| d.insert_temp(beat_id, (beat, t)));
-                t
-            }
-        };
+        let elapsed = caret::phase(ui, ui.id().with(("caret_beat", tab)), beat, t);
         let blink_ms = if has_keyboard {
             state.settings().caret_blink_ms
         } else {
             0
         };
         let smooth = state.settings().caret_blink_smooth;
-        let alpha = caret_alpha(t - started, blink_ms, smooth);
+        let alpha = caret::alpha(elapsed, blink_ms, smooth);
         let span = layout.span();
         let mut any = false;
         for caret in carets_touching(carets, span.0, span.1) {
@@ -1607,79 +1597,30 @@ fn draw(
                 continue;
             };
             let y = top + index as f32 * row_h - frac * row_h;
-            if x >= rect.left() + gutter_w - 1.0 && alpha > 0.0 {
-                let colour = theme.cursor.gamma_multiply(alpha);
-                match state.settings().caret_style {
-                    // Two bars of the same kind, differing only in how much of
-                    // the glyphs either side they cover: a hairline, which is
-                    // the default because a caret is a position rather than a
-                    // mark, and the width most editors draw.
-                    CaretStyle::Thin | CaretStyle::Line => {
-                        let w = if state.settings().caret_style == CaretStyle::Thin {
-                            1.0
-                        } else {
-                            2.0
-                        };
-                        painter.rect_filled(
-                            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, row_h)),
-                            0.0,
-                            colour,
-                        );
-                    }
-                    // A block covers the character it is on, so that character
-                    // is drawn again on top of it in the background colour —
-                    // otherwise the caret is a hole in the text. One character,
-                    // read straight out of the rope at a caret that is already
-                    // on screen: it costs what the carets on screen cost.
-                    CaretStyle::Block => {
-                        painter.rect_filled(
-                            Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)),
-                            0.0,
-                            colour,
-                        );
-                        let at = caret.cursor.min(doc.len_chars());
-                        let under = (at < doc.len_chars()).then(|| doc.text.char(at));
-                        if let Some(ch) = under.filter(|c| !c.is_whitespace()) {
-                            painter.text(
-                                Pos2::new(x, y + lead),
-                                Align2::LEFT_TOP,
-                                ch,
-                                font.clone(),
-                                theme.bg.gamma_multiply(alpha),
-                            );
-                        }
-                    }
-                    // Thick enough to read as a caret rather than as the
-                    // underline a link wears, and inside the row: a bar drawn
-                    // on the boundary belongs to the line below as much as to
-                    // this one.
-                    CaretStyle::Underline => {
-                        painter.rect_filled(
-                            Rect::from_min_size(
-                                Pos2::new(x, y + row_h - lead * 0.5 - 2.0),
-                                Vec2::new(char_w, 2.0),
-                            ),
-                            0.0,
-                            colour,
-                        );
-                    }
-                }
+            if x >= rect.left() + gutter_w - 1.0 {
+                // One character, read straight out of the rope at a caret that
+                // is already on screen: it costs what the carets on screen
+                // cost, and only a block ever draws it.
+                let at = caret.cursor.min(doc.len_chars());
+                let shape = caret::Shape {
+                    style: state.settings().caret_style,
+                    colour: theme.cursor,
+                    over: Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)),
+                    lead,
+                    under: (at < doc.len_chars()).then(|| caret::Under {
+                        ch: doc.text.char(at),
+                        font: font.clone(),
+                        colour: theme.bg,
+                    }),
+                };
+                caret::paint(&painter, &shape, alpha);
             }
         }
-        if any && let Some(next) = caret_wake(t - started, blink_ms, smooth) {
-            // The one frame the caret is worth: when it will next look
-            // different. On a plateau that is the far end of the plateau and
-            // the editor sleeps until then; mid-fade it is the next step of
-            // the fade. Nothing here polls, so an editor with nothing
-            // happening in it wakes a handful of times a second at most, and
-            // an unfocused one — `blink_ms` of zero above — not at all.
-            //
-            // Asked for with the frame time added back: egui subtracts its
-            // predicted frame time from every deadline so as not to overshoot,
-            // which turns a request for the next fade step into a request for
-            // *now* and the whole idle editor into a spin at refresh rate.
-            let slack = Duration::from_secs_f32(ui.input(|i| i.predicted_dt));
-            ui.ctx().request_repaint_after(next + slack);
+        // Nothing here polls, so an editor with nothing happening in it wakes a
+        // handful of times a second at most, and an unfocused one — `blink_ms`
+        // of zero above — not at all.
+        if any {
+            caret::keep_blinking(ui, elapsed, blink_ms, smooth);
         }
     }
 
@@ -3100,92 +3041,6 @@ struct Layout {
     rows: Vec<VisualRow>,
 }
 
-/// The carets whose selection (or bare position) reaches into `start..=end`.
-///
-/// Carets are sorted and never overlap, so the answer is one contiguous slice:
-/// a binary search for the first one that reaches `start`, then forward until
-/// one starts past `end`. That keeps per-row caret work proportional to the
-/// carets actually on that row, not to how many exist.
-/// How solid the caret is drawn this frame: `1.0` on, `0.0` off, and a smooth
-/// ramp between the two. `period` of zero is a caret that does not blink.
-///
-/// The raised cosine gives the ramp; stretching it and clipping gives the
-/// plateaus, so most of a cycle is spent fully drawn or fully gone and only the
-/// short passage between them costs frames.
-fn caret_alpha(time: f64, period_ms: u64, smooth: bool) -> f32 {
-    if period_ms == 0 {
-        return 1.0;
-    }
-    let phase = (time * 1000.0 / period_ms as f64).rem_euclid(1.0);
-    // Snapping is the same cycle without the ramp: on for the first half of
-    // it, gone for the second. What a terminal does, for people who read a
-    // fading caret as one that is out of focus.
-    if !smooth {
-        return if phase < 0.5 { 1.0 } else { 0.0 };
-    }
-    let wave = (std::f64::consts::TAU * phase).cos() * 0.5 + 0.5;
-    ((wave as f32) * FADE_SLOPE - FADE_LIFT).clamp(0.0, 1.0)
-}
-
-/// How steep the ramp is, and how far it is pushed down before clipping. Above
-/// one, so the cosine reaches full and empty before its own turning points and
-/// spends the rest of the cycle on the plateaus.
-const FADE_SLOPE: f32 = 1.8;
-const FADE_LIFT: f32 = 0.4;
-
-/// How often the fade is redrawn, at most. A fade is a soft edge and nobody
-/// reads its steps, so it does not deserve a frame per refresh: at 25 a second
-/// a 1600 ms blink costs about a dozen frames in a whole cycle, and the two
-/// plateaus either side of it cost nothing at all.
-const FADE_STEP: Duration = Duration::from_millis(40);
-
-/// When the caret will next *look* different, `time` into its cycle — the only
-/// moment a blink is a reason to paint again.
-///
-/// This is the whole of what the editor does while nothing is happening, so it
-/// has to be exact rather than a poll: on the plateaus the answer is the far
-/// end of the plateau, seconds away, and the frame loop sleeps until then.
-/// `None` is a caret that is not going to change at all, and a frame that is
-/// never asked for.
-fn caret_wake(time: f64, period_ms: u64, smooth: bool) -> Option<Duration> {
-    if period_ms == 0 {
-        return None;
-    }
-    let period = period_ms as f64 / 1000.0;
-    let phase = (time / period).rem_euclid(1.0);
-    // The phases where the caret's appearance changes. A blink that snaps has
-    // two, on and off; one that fades has four, the two ends of each ramp —
-    // found by asking the cosine where it passes the levels the ramp clips at,
-    // so the curve above stays the one definition of the shape.
-    let edge = |alpha: f32| {
-        let wave = (alpha + FADE_LIFT) as f64 / FADE_SLOPE as f64;
-        (wave * 2.0 - 1.0).clamp(-1.0, 1.0).acos() / std::f64::consts::TAU
-    };
-    let (full, gone) = (edge(1.0), edge(0.0));
-    let edges: &[f64] = if smooth {
-        &[full, gone, 1.0 - gone, 1.0 - full]
-    } else {
-        &[0.0, 0.5]
-    };
-    // The next one round the cycle, wrapping past the end of it. An edge this
-    // frame is *at* is behind us: waking a millisecond before it is a whole
-    // frame spent drawing the caret this frame already drew.
-    let touching = 0.001 / period;
-    let next = edges
-        .iter()
-        .find(|&&e| e > phase + touching)
-        .copied()
-        .unwrap_or(edges[0] + 1.0);
-    let until = Duration::from_secs_f64((next - phase) * period);
-    // Mid-fade there is a frame to draw before that edge arrives; on a plateau
-    // the edge itself is the next thing that happens.
-    let alpha = caret_alpha(time, period_ms, smooth);
-    Some(if alpha > 0.0 && alpha < 1.0 {
-        until.min(FADE_STEP)
-    } else {
-        until
-    })
-}
 
 /// The two halves of the pair a caret at `at` is touching, if it is touching
 /// one and its partner is close enough to find.
@@ -3314,6 +3169,12 @@ fn carets_range(carets: &[Caret], start: usize, end: usize) -> std::ops::Range<u
     first..last.max(first)
 }
 
+/// The carets whose selection (or bare position) reaches into `start..=end`.
+///
+/// Carets are sorted and never overlap, so the answer is one contiguous slice:
+/// a binary search for the first one that reaches `start`, then forward until
+/// one starts past `end`. That keeps per-row caret work proportional to the
+/// carets actually on that row, not to how many exist.
 fn carets_touching(
     carets: &[Caret],
     start: usize,
@@ -4852,86 +4713,6 @@ mod tests {
         // The blank between 4 and 8 takes the narrower of the two; the one
         // between 8 and 0 takes nothing, because the block ended there.
         assert_eq!(indents(&layout), vec![0, 4, 4, 8, 0, 0]);
-    }
-
-    /// A blink that is mostly plateau: solid at the start of the cycle, gone at
-    /// the middle, and never stuck at some permanent half-drawn grey.
-    #[test]
-    fn the_caret_holds_at_both_ends_of_a_blink() {
-        assert_eq!(caret_alpha(0.0, 1000, true), 1.0);
-        assert_eq!(caret_alpha(0.5, 1000, true), 0.0);
-        // A whole cycle later is the same caret.
-        assert_eq!(caret_alpha(3.0, 1000, true), 1.0);
-        // The ramp between them is a ramp.
-        let mid = caret_alpha(0.25, 1000, true);
-        assert!(mid > 0.0 && mid < 1.0, "{mid}");
-        // Most of a cycle is spent at one end or the other.
-        let held = (0..100)
-            .filter(|i| {
-                let a = caret_alpha(*i as f64 / 100.0, 1000, true);
-                a == 0.0 || a == 1.0
-            })
-            .count();
-        assert!(held > 55, "only {held} of 100 samples were fully on or off");
-    }
-
-    /// And a blink that snaps has no ramp at all: on for half the cycle, gone
-    /// for the other half, and never anything in between.
-    #[test]
-    fn a_blink_that_snaps_is_only_ever_on_or_off() {
-        for i in 0..100 {
-            let t = i as f64 / 100.0;
-            let a = caret_alpha(t, 1000, false);
-            assert!(a == 0.0 || a == 1.0, "{t}: {a}");
-            assert_eq!(a, if t % 1.0 < 0.5 { 1.0 } else { 0.0 }, "{t}");
-        }
-        // Solid is still solid, however it was asked to blink.
-        assert_eq!(caret_alpha(0.7, 0, false), 1.0);
-    }
-
-    /// Zero is a caret that stays put.
-    #[test]
-    fn a_blink_of_zero_never_blinks() {
-        for i in 0..20 {
-            assert_eq!(caret_alpha(i as f64 * 0.13, 0, true), 1.0);
-        }
-    }
-
-    /// What an idle editor costs: the caret is the only thing moving in it, so
-    /// the frames it asks for are the whole bill. A cycle's worth of wakes,
-    /// walked the way the frame loop walks them — each one asked for by the
-    /// frame before it — is a couple of dozen frames a second at worst, and
-    /// nothing at all on the plateaus.
-    #[test]
-    fn an_idle_caret_asks_for_few_frames() {
-        for smooth in [true, false] {
-            let mut t = 0.0;
-            let mut wakes = 0;
-            while t < 1.6 {
-                let next = caret_wake(t, 1600, smooth).expect("a blinking caret sleeps forever");
-                assert!(next > Duration::ZERO, "a wake now is a spin: {t} {smooth}");
-                t += next.as_secs_f64();
-                wakes += 1;
-            }
-            // A fade costs its steps; a snap costs its two edges.
-            let ceiling = if smooth { 40 } else { 4 };
-            assert!(wakes <= ceiling, "{wakes} frames in one blink ({smooth})");
-        }
-        // The wake lands on the change: a step through the fade never skips
-        // past the plateau it ends at.
-        let mut t = 0.0;
-        while t < 1.6 {
-            let next = caret_wake(t, 1600, true).unwrap();
-            let (before, after) = (caret_alpha(t, 1600, true), caret_alpha(t + next.as_secs_f64(), 1600, true));
-            assert!(
-                before != after || next >= FADE_STEP,
-                "a frame at {t} that drew the same caret"
-            );
-            t += next.as_secs_f64();
-        }
-        // A caret that does not blink is a caret that never needs a frame.
-        assert_eq!(caret_wake(0.3, 0, true), None);
-        assert_eq!(caret_wake(0.3, 0, false), None);
     }
 
     // ---- folding, through the layout ------------------------------------

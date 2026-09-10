@@ -151,7 +151,9 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                             visuals.widgets.inactive.bg_stroke = Stroke::NONE;
                             visuals.widgets.hovered.bg_stroke = Stroke::NONE;
                             visuals.widgets.active.bg_stroke = Stroke::NONE;
-                            ui.add(
+                            crate::ui::caret::text_edit(
+                                state,
+                                ui,
                                 egui::TextEdit::singleline(&mut query)
                                     .desired_width(f32::INFINITY)
                                     .margin(metrics.palette_padding)

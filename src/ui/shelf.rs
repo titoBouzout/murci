@@ -195,7 +195,9 @@ fn field(
             visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
             visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
             visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
-            ui.add(
+            crate::ui::caret::text_edit(
+                state,
+                ui,
                 egui::TextEdit::singleline(&mut text)
                     .desired_width(width)
                     .font(egui::FontId::proportional(size))

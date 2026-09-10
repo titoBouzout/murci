@@ -76,10 +76,14 @@
 
   { "keys": "ctrl+i", "command": "hover" },
 
-  // Rename is F2 wherever there is a name to rename, in this editor's sidebar
-  // and in most others' code. Alt+Enter is "what can be done here" rather than
-  // Ctrl+period, which is the prose checker's report and was here first.
-  { "keys": "f2", "command": "rename_symbol" },
+  // Rename is F2 wherever there is a name to rename: the row in the sidebar,
+  // and the file being edited when the keyboard is in the editor — the tab has
+  // a name too, and it is the one the user is looking at. Renaming what the
+  // caret is *on* is the same key with Ctrl, since it needs a language server
+  // and there is not always one. Alt+Enter is "what can be done here" rather
+  // than Ctrl+period, which is the prose checker's report and was here first.
+  { "keys": "f2", "command": "rename" },
+  { "keys": "ctrl+f2", "command": "rename_symbol" },
   { "keys": "alt+enter", "command": "code_actions" },
   { "keys": "ctrl+shift+i", "command": "format" },
   { "keys": "ctrl+shift+space", "command": "signature_help" },

@@ -710,7 +710,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
                     visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
                     visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
-                    ui.add(
+                    crate::ui::caret::text_edit(
+                        state,
+                        ui,
                         egui::TextEdit::singleline(&mut typed)
                             .desired_width(f32::INFINITY)
                             .font(egui::FontId::proportional(state.ui_font_size() * 1.15))
@@ -1324,7 +1326,11 @@ fn widget(
         }
         Kind::Text => {
             let mut text = value.as_str().unwrap_or_default().to_string();
-            ui.add(egui::TextEdit::singleline(&mut text).desired_width(240.0))
+            crate::ui::caret::text_edit(
+                state,
+                ui,
+                egui::TextEdit::singleline(&mut text).desired_width(240.0),
+            )
                 .changed()
                 .then_some(Value::String(text))
         }
@@ -1338,7 +1344,11 @@ fn widget(
                 .ctx()
                 .data(|d| d.get_temp::<String>(id))
                 .unwrap_or_else(|| live.clone());
-            let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(240.0));
+            let response = crate::ui::caret::text_edit(
+                state,
+                ui,
+                egui::TextEdit::singleline(&mut text).id(id).desired_width(240.0),
+            );
             if !response.has_focus() && !response.gained_focus() {
                 // Not being typed in: what the file says is what it shows, so
                 // a change from anywhere else is not sitting behind a stale
@@ -1424,7 +1434,7 @@ fn widget(
             changed.then(|| Value::from(number))
         }
         Kind::Color => color(state, ui, value),
-        Kind::Lines => lines(ui, value),
+        Kind::Lines => lines(state, ui, value),
         Kind::Skip => None,
     }
 }
@@ -1436,7 +1446,7 @@ fn widget(
 /// an empty entry, and applying that would put an empty argument in front of
 /// git. So it is held in egui's memory while it is being typed in, and what
 /// comes out of it drops the blank lines.
-fn lines(ui: &mut egui::Ui, value: &Value) -> Option<Value> {
+fn lines(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
     let id = ui.id().with("lines");
     let live: Vec<String> = value
         .as_array()
@@ -1451,7 +1461,9 @@ fn lines(ui: &mut egui::Ui, value: &Value) -> Option<Value> {
         .ctx()
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| live.join("\n"));
-    let response = ui.add(
+    let response = crate::ui::caret::text_edit(
+        state,
+        ui,
         egui::TextEdit::multiline(&mut text)
             .id(id)
             .desired_width(240.0)

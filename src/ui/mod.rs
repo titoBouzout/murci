@@ -1,4 +1,5 @@
 pub mod button;
+pub mod caret;
 pub mod color;
 pub mod completion;
 pub mod context_menu;
