@@ -412,6 +412,13 @@ fn size(bytes: usize) -> String {
 /// ruled — so they are here rather than in a menu of their own. They are
 /// switches, not choices: each is independently on or off, which is why they
 /// wear boxes where the rows above them wear radio buttons.
+///
+/// And one submenu, which is the same subject one step out: everything filed
+/// under the *language* rather than under this file. Two of what it holds are
+/// about indentation as well — Return's step in, and the line a closing token
+/// moves — and the third is whether prose in files of this syntax is read.
+/// A per-syntax answer added later goes there rather than growing a button of
+/// its own.
 fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
     let tabs = doc.indent_tabs;
@@ -468,20 +475,25 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );
-                // What a keystroke does by itself in this language, which is
-                // about indentation twice over: Return's step in, and the line
-                // a closing token moves. It is under a caption of its own
-                // because it is about the *language* rather than about this
-                // file — turning one off here turns it off in every file of
-                // this syntax — and the caption names the language so that is
-                // on the screen rather than in the user's memory.
+                // Everything that is filed under the *language* rather than
+                // under this file: what a keystroke does by itself here, and
+                // whether prose in files of this syntax is read at all.
+                // Turning one off is turning it off in every file coloured
+                // this way, which is why the caption says "Files" and says the
+                // language — a `.md` with the indent off says so on the screen
+                // rather than in the user's memory.
                 //
-                // Only once the colourer has said what this file is: the answer
-                // is filed under that name, and there is no question without
-                // it.
+                // It is under the whitespace button because two of the three
+                // are about indentation, and it is a submenu because it is a
+                // different subject from this file's own tabs and terminator.
+                // Anything new that is keyed by a syntax name belongs in here.
+                //
+                // Only once the colourer has said what this file is: the
+                // answers are filed under that name, and there is no question
+                // without it.
                 if let Some(syntax) = doc.syntax.clone() {
                     ui.separator();
-                    super::menu::submenu(state, ui, &format!("Automatic Edits in {syntax}"), |ui| {
+                    super::menu::submenu(state, ui, &format!("{syntax} Files"), |ui| {
                         for setting in crate::user::settings::AutoEdits::NAMES {
                             let command = Command::ToggleAutoEdit {
                                 syntax: Some(syntax.to_string()),
@@ -490,6 +502,16 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                             let mark = Mark::Check(command.checked(state).unwrap_or(false));
                             run(ui, mark, &caption_of(setting), command);
                         }
+                        ui.separator();
+                        // The same question one subject over: the prose checker
+                        // keeps its own list of the syntaxes it reads, and this
+                        // is that list asked about the language named above.
+                        // Also in the editor's own menu, next to the checker's
+                        // other rows — a command is reached from wherever it
+                        // makes sense, and this is the language's shelf.
+                        let checked = Command::ToggleSyntaxChecked;
+                        let mark = Mark::Check(checked.checked(state).unwrap_or(false));
+                        run(ui, mark, "Check Prose", checked);
                     });
                 }
                 ui.separator();
