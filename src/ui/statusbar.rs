@@ -468,6 +468,30 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );
+                // What a keystroke does by itself in this language, which is
+                // about indentation twice over: Return's step in, and the line
+                // a closing token moves. It is under a caption of its own
+                // because it is about the *language* rather than about this
+                // file — turning one off here turns it off in every file of
+                // this syntax — and the caption names the language so that is
+                // on the screen rather than in the user's memory.
+                //
+                // Only once the colourer has said what this file is: the answer
+                // is filed under that name, and there is no question without
+                // it.
+                if let Some(syntax) = doc.syntax.clone() {
+                    ui.separator();
+                    super::menu::submenu(state, ui, &format!("Automatic Edits in {syntax}"), |ui| {
+                        for setting in crate::user::settings::AutoEdits::NAMES {
+                            let command = Command::ToggleAutoEdit {
+                                syntax: Some(syntax.to_string()),
+                                setting: (*setting).to_string(),
+                            };
+                            let mark = Mark::Check(command.checked(state).unwrap_or(false));
+                            run(ui, mark, &caption_of(setting), command);
+                        }
+                    });
+                }
                 ui.separator();
                 // The other invisible characters this file is made of. One of
                 // a set, like the widths above: picking one puts the others
@@ -483,6 +507,23 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
             });
         });
     actions
+}
+
+/// One automatic edit's name as a row reads: `auto_indent` is "Auto Indent".
+///
+/// Written out rather than title-cased, because a menu row is not a settings
+/// page and the three of them are the whole list: "Continue Lists" is what the
+/// row says, and `continue_lists` is what the file says.
+fn caption_of(setting: &str) -> String {
+    use crate::user::settings::AutoEdits;
+
+    match setting {
+        AutoEdits::INDENT => "Auto Indent",
+        AutoEdits::DEDENT => "Auto Dedent",
+        AutoEdits::LISTS => "Continue Lists",
+        other => other,
+    }
+    .to_string()
 }
 
 /// What is colouring this file, and the way to change it.

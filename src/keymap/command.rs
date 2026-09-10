@@ -226,16 +226,15 @@ pub enum Command {
     /// when you notice that *every* `.json` is being read wrong. Nothing to do
     /// when what is focused has no extension to pin a syntax to.
     PinSyntaxPalette,
-    /// What Return and typing do by themselves in the language in front of
-    /// you: the palette, listing the three automatic edits and whether each is
-    /// on here. The way into `auto_edits_off`, which is a map the settings page
-    /// has nowhere to put — the switches themselves are rows there, and this is
-    /// the same three asked about one language.
-    AutoEditsPalette,
-    /// Turn one of them on or off in one language. Bindable like anything
-    /// else: `{"command": "toggle_auto_edit", "syntax": "Markdown",
+    /// Turn one of the automatic edits — Return's indent, the dedent under the
+    /// hand, the list marker carried down — on or off in one language.
+    ///
+    /// `syntax` is the language it is about, and `None` is the file in front of
+    /// you, which is what the status bar's whitespace menu and the palette rows
+    /// both mean. Naming one is for a binding that is about a language wherever
+    /// you are: `{"command": "toggle_auto_edit", "syntax": "Markdown",
     /// "setting": "auto_indent"}`.
-    ToggleAutoEdit { syntax: String, setting: String },
+    ToggleAutoEdit { syntax: Option<String>, setting: String },
     /// Rewrite this file's line terminators. What the status bar's line-ending
     /// menu resolves to, and one undoable change to the buffer like any other.
     SetLineEnding(crate::state::document::LineEnding),
@@ -1014,7 +1013,29 @@ impl Command {
                 "Open This Extension As…".into(),
                 Command::PinSyntaxPalette,
             ),
-            ("Automatic Edits Here…".into(), Command::AutoEditsPalette),
+            // The three automatic edits, about the file in front of you — the
+            // same rows the status bar's whitespace menu carries, by name.
+            (
+                "Auto Indent Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::INDENT.into(),
+                },
+            ),
+            (
+                "Auto Dedent Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::DEDENT.into(),
+                },
+            ),
+            (
+                "Continue Lists Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::LISTS.into(),
+                },
+            ),
             ("Settings…".into(), Command::Settings),
             ("Edit Settings…".into(), Command::OpenSettings),
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
@@ -1134,6 +1155,21 @@ impl Command {
                     .and_then(|v| state.docs.get(v.doc))
                     .and_then(|d| d.syntax.clone())?;
                 state.language_tool.checks_syntax(Some(&syntax))
+            }
+            // Ticked means this language still does it, which is the default
+            // and the way the caption reads.
+            Command::ToggleAutoEdit { syntax, setting } => {
+                let syntax = match syntax {
+                    Some(syntax) => syntax.clone(),
+                    None => state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
+                };
+                let here = state.settings().auto_edits(Some(&syntax));
+                match setting.as_str() {
+                    crate::user::settings::AutoEdits::INDENT => here.indent,
+                    crate::user::settings::AutoEdits::DEDENT => here.dedent,
+                    crate::user::settings::AutoEdits::LISTS => here.lists,
+                    _ => return None,
+                }
             }
             Command::ToggleSidebar => state.settings().sidebar_visible,
             Command::ToggleFolding => Self::view_prefs(state, view)?.folding(state.settings()),
@@ -1504,21 +1540,22 @@ impl Command {
             "syntax_colors" | "syntax_colours" => Command::SyntaxColors,
             "syntax" | "syntax_palette" | "set_syntax_palette" => Command::SyntaxPalette,
             "pin_syntax_palette" | "open_extension_as" => Command::PinSyntaxPalette,
-            "auto_edits_palette" | "automatic_edits" => Command::AutoEditsPalette,
             "toggle_auto_edit" => {
                 // Not `string`, which lower-cases: a syntax is named the way
                 // the status bar spells it, and `markdown` is not a language
-                // the map would ever be asked about.
-                let exact = |key: &str| -> Result<String, String> {
+                // the map would ever be asked about. No `syntax` at all is the
+                // file in front of you.
+                let exact = |key: &str| -> Result<Option<String>, String> {
                     match args.get(key) {
-                        Some(Value::String(s)) => Ok(s.clone()),
+                        Some(Value::String(s)) => Ok(Some(s.clone())),
+                        None | Some(Value::Null) => Ok(None),
                         Some(other) => Err(format!("`{key}` must be a string, got {other}")),
-                        None => Err(format!("`{name}` needs a `{key}` argument")),
                     }
                 };
                 Command::ToggleAutoEdit {
                     syntax: exact("syntax")?,
-                    setting: exact("setting")?,
+                    setting: exact("setting")?
+                        .ok_or_else(|| format!("`{name}` needs a `setting` argument"))?,
                 }
             }
             "acknowledgements" => Command::Acknowledgements,
@@ -2401,15 +2438,13 @@ impl Command {
                     state.active_doc().and_then(|doc| doc.path.as_deref()),
                 )?),
             ),
-            // The question is about a language, so there is no question until
-            // the colourer has said which one this file is.
-            Command::AutoEditsPalette => Action::OpenPalette(
-                crate::state::palette::Kind::AutoEdits(
-                    state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
-                ),
-            ),
+            // It is about a language, so there is nothing to do until the
+            // colourer has said which one this file is.
             Command::ToggleAutoEdit { syntax, setting } => Action::ToggleAutoEdit {
-                syntax: syntax.clone(),
+                syntax: match syntax {
+                    Some(syntax) => syntax.clone(),
+                    None => state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
+                },
                 setting: setting.clone(),
             },
             Command::ClosePalette => {

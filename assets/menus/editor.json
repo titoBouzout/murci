@@ -22,7 +22,6 @@
   { "caption": "-" },
   { "caption": "Pick Colour…", "command": "pick_color" },
   { "caption": "-" },
-  { "caption": "Automatic Edits Here…", "command": "auto_edits_palette" },
   { "caption": "Language Tool", "command": "toggle_language_tool" },
   { "caption": "Check This Syntax", "command": "toggle_syntax_checked" },
   { "caption": "-" },

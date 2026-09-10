@@ -1992,9 +1992,6 @@ impl AppState {
                         key,
                         self.settings().syntax_by_extension.get(key).map(String::as_str),
                     ),
-                    palette::Kind::AutoEdits(ref syntax) => {
-                        palette::Palette::auto_edits(syntax, self.settings())
-                    }
                     palette::Kind::Folder => palette::Palette::folders(&self.folders),
                     palette::Kind::Line => palette::Palette::line(),
                     // The symbols are a server's answer, so this palette is

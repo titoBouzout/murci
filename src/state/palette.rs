@@ -41,12 +41,6 @@ pub enum Kind {
     /// "open every .rs as…" is the whole question.
     Syntax,
     SyntaxPin(String),
-    /// Which of the automatic edits are on in the language in front of you:
-    /// the same three switches the settings page has rows for, asked about one
-    /// language. The name rides along because the question is about it —
-    /// "in Markdown, Return does…" is the whole of it — and because the answer
-    /// is written under that name in `auto_edits_off`.
-    AutoEdits(String),
     Folder,
     /// Go to a line. The one kind with nothing to list: the answer is the
     /// number the user types, so there is no row to pick and the query *is*
@@ -98,7 +92,6 @@ impl Kind {
             Kind::SyntaxColors => "pick the colours of the code".to_string(),
             Kind::Syntax => "colour this file with…".to_string(),
             Kind::SyntaxPin(key) => format!("open every {key} as…"),
-            Kind::AutoEdits(syntax) => format!("what Return and typing do in {syntax}"),
             Kind::Folder => "open a folder you have worked in".to_string(),
             Kind::Line => "go to line".to_string(),
             Kind::Symbol => "go to a symbol in this file".to_string(),
@@ -527,43 +520,6 @@ impl Palette {
             automatic,
             Command::PinSyntax,
         )
-    }
-
-    /// What a keystroke does by itself in one language, and the row that turns
-    /// each of them off there.
-    ///
-    /// The state is in the caption rather than in a mark of its own: three rows
-    /// that read "on" or "off in Markdown" are the answer and the list of
-    /// answers at once, and picking one is what changes it. What is offered is
-    /// [`crate::user::settings::AutoEdits::NAMES`], which is the settings the
-    /// page already has rows for — this is those settings asked about one
-    /// language, never a second vocabulary.
-    pub fn auto_edits(syntax: &str, settings: &crate::user::settings::Settings) -> Palette {
-        use crate::user::settings::AutoEdits;
-
-        let here = settings.auto_edits(Some(syntax));
-        let rows = AutoEdits::NAMES
-            .iter()
-            .map(|name| {
-                let on = match *name {
-                    AutoEdits::INDENT => here.indent,
-                    AutoEdits::DEDENT => here.dedent,
-                    _ => here.lists,
-                };
-                let state = match on {
-                    true => format!("on in {syntax}"),
-                    false => format!("off in {syntax}"),
-                };
-                Row::plain(
-                    format!("{} — {state}", crate::user::title_case(name)),
-                    Value::Command(Command::ToggleAutoEdit {
-                        syntax: syntax.to_string(),
-                        setting: name.to_string(),
-                    }),
-                )
-            })
-            .collect();
-        Palette::new(Kind::AutoEdits(syntax.to_string()), rows, String::new(), 0, None)
     }
 
     /// What a file declares, as the server listed it.

@@ -276,8 +276,8 @@ pub struct Settings {
     /// here loses those and keeps the rest; a switch turned off above is off
     /// whatever this says.
     ///
-    /// Set from "Automatic Edits Here", which asks about the file in front of
-    /// you and writes the answer here.
+    /// Set from the status bar's whitespace menu, under the language's own
+    /// name, and by the three "…Here" commands in the palette.
     pub auto_edits_off: std::collections::BTreeMap<String, Vec<String>>,
     /// Whether a value that says a colour is drawn with that colour under it —
     /// a bar the width of the text, at the bottom of the row.
@@ -905,7 +905,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("auto_indent", "Whether Return follows the language's own indentation rules: the patterns out of its .tmPreferences, the unclosed bracket, and the closing brace that takes a line of its own when Return is pressed between a pair. Off, the new line starts where the one above it starts."),
     ("auto_dedent", "Whether typing a token that closes a block moves the line to the column it belongs in — a }, a case, an else, whatever this language calls one. The half of the indentation that happens under the hand rather than on Return."),
     ("continue_lists", "Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. Textual like auto_close_tags, so it works in every language; Return on an item with nothing in it ends the list."),
-    ("auto_edits_off", "Which of those three are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from \"Automatic Edits Here\"."),
+    ("auto_edits_off", "Which of those three are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
