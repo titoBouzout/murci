@@ -500,8 +500,8 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                 // language — a `.md` with the indent off says so on the screen
                 // rather than in the user's memory.
                 //
-                // It is under the whitespace button because two of the three
-                // are about indentation, and it is a submenu because it is a
+                // It is under the whitespace button because most of what it
+                // holds is about indentation, and it is a submenu because it is a
                 // different subject from this file's own tabs and terminator.
                 // Anything new that is keyed by a syntax name belongs in here.
                 //
@@ -548,14 +548,19 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                                 },
                             );
                         }
-                        ui.separator();
-                        for setting in crate::user::settings::AutoEdits::NAMES {
-                            let command = Command::ToggleAutoEdit {
-                                syntax: Some(syntax.to_string()),
-                                setting: (*setting).to_string(),
-                            };
-                            let mark = Mark::Check(command.checked(state).unwrap_or(false));
-                            run(ui, mark, &caption_of(setting), command);
+                        // What a keystroke does by itself, a rule between one
+                        // trigger and the next: `AutoEdits::GROUPS` is what
+                        // says which rows read together.
+                        for group in crate::user::settings::AutoEdits::GROUPS {
+                            ui.separator();
+                            for setting in *group {
+                                let command = Command::ToggleAutoEdit {
+                                    syntax: Some(syntax.to_string()),
+                                    setting: (*setting).to_string(),
+                                };
+                                let mark = Mark::Check(command.checked(state).unwrap_or(false));
+                                run(ui, mark, &caption_of(setting), command);
+                            }
                         }
                         ui.separator();
                         // The same question one subject over: the prose checker
@@ -577,8 +582,8 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
 /// One automatic edit's name as a row reads: `auto_indent` is "Auto Indent".
 ///
 /// Written out rather than title-cased, because a menu row is not a settings
-/// page and the three of them are the whole list: "Continue Lists" is what the
-/// row says, and `continue_lists` is what the file says.
+/// page: "Continue Lists" is what the row says, and `continue_lists` is what
+/// the file says.
 fn caption_of(setting: &str) -> String {
     use crate::user::settings::AutoEdits;
 

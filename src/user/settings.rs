@@ -686,14 +686,15 @@ impl AutoEdits {
     pub const BRACKETS: &'static str = "indent_brackets";
     pub const REINDENT_PASTE: &'static str = "reindent_paste";
     pub const LISTS: &'static str = "continue_lists";
-    /// All of them, in the order they are offered.
-    pub const NAMES: &'static [&'static str] = &[
-        Self::INDENT,
-        Self::DEDENT,
-        Self::CLOSE_BLOCKS,
-        Self::BRACKETS,
-        Self::REINDENT_PASTE,
-        Self::LISTS,
+    /// All of them, in the order they are offered, grouped by the keystroke
+    /// that sets them off: what Return does by itself, what typing a closing
+    /// token does, what a paste does. A menu draws a rule between the groups
+    /// and a list ignores them, so the order and the grouping are said once
+    /// here rather than once per place that offers them.
+    pub const GROUPS: &'static [&'static [&'static str]] = &[
+        &[Self::INDENT, Self::BRACKETS, Self::CLOSE_BLOCKS, Self::LISTS],
+        &[Self::DEDENT],
+        &[Self::REINDENT_PASTE],
     ];
 
     /// Everything on: what the editor does until something says otherwise, and
@@ -1164,7 +1165,7 @@ mod tests {
     /// told them about. One vocabulary, and this is what says so.
     #[test]
     fn the_names_it_lists_are_the_names_of_the_settings() {
-        for name in AutoEdits::NAMES {
+        for name in AutoEdits::GROUPS.iter().flat_map(|group| group.iter()) {
             assert!(
                 EDITOR_DOCS.iter().any(|(entry, _)| entry == name),
                 "`{name}` is not a setting in editor.json"
