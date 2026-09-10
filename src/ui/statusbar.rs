@@ -407,18 +407,20 @@ fn size(bytes: usize) -> String {
 /// Every row resolves a command, so all of it is bindable and none of it is a
 /// code path only this button can reach.
 ///
-/// The two switches at the bottom are about indentation as well — whether the
-/// whitespace it is made of is drawn, and whether the levels it comes to are
-/// ruled — so they are here rather than in a menu of their own. They are
+/// The two switches below the widths are about indentation as well — whether
+/// the whitespace it is made of is drawn, and whether the levels it comes to
+/// are ruled — so they are here rather than in a menu of their own. They are
 /// switches, not choices: each is independently on or off, which is why they
 /// wear boxes where the rows above them wear radio buttons.
 ///
-/// And one submenu, which is the same subject one step out: everything filed
-/// under the *language* rather than under this file. Two of what it holds are
-/// about indentation as well — Return's step in, and the line a closing token
-/// moves — and the third is whether prose in files of this syntax is read.
-/// A per-syntax answer added later goes there rather than growing a button of
-/// its own.
+/// Last is one submenu, which is the same subject one step out: everything
+/// filed under the *language* rather than under this file. Two of what it
+/// holds are about indentation as well — Return's step in, and the line a
+/// closing token moves — and the third is whether prose in files of this
+/// syntax is read. It goes at the bottom because everything above it is about
+/// the file in front of you and it is about every file like it, so the menu
+/// reads outwards; a per-syntax answer added later goes in there rather than
+/// growing a button of its own.
 fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
     // What this file indents with, the file's own answer and the language's
@@ -478,6 +480,18 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );
+                ui.separator();
+                // The other invisible characters this file is made of. One of
+                // a set, like the widths above: picking one puts the others
+                // out, so they wear radio buttons.
+                for choice in LineEnding::ALL {
+                    run(
+                        ui,
+                        Mark::Radio(choice == ending),
+                        &choice.caption(),
+                        Command::SetLineEnding(choice),
+                    );
+                }
                 // Everything that is filed under the *language* rather than
                 // under this file: what a keystroke does by itself here, and
                 // whether prose in files of this syntax is read at all.
@@ -554,18 +568,6 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         let mark = Mark::Check(checked.checked(state).unwrap_or(false));
                         run(ui, mark, "Check Prose", checked);
                     });
-                }
-                ui.separator();
-                // The other invisible characters this file is made of. One of
-                // a set, like the widths above: picking one puts the others
-                // out, so they wear radio buttons.
-                for choice in LineEnding::ALL {
-                    run(
-                        ui,
-                        Mark::Radio(choice == ending),
-                        &choice.caption(),
-                        Command::SetLineEnding(choice),
-                    );
                 }
             });
         });
