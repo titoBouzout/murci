@@ -2897,6 +2897,9 @@ impl AppState {
                 let currently = match setting.as_str() {
                     crate::user::settings::AutoEdits::INDENT => on.indent,
                     crate::user::settings::AutoEdits::DEDENT => on.dedent,
+                    crate::user::settings::AutoEdits::CLOSE_BLOCKS => on.close_blocks,
+                    crate::user::settings::AutoEdits::BRACKETS => on.brackets,
+                    crate::user::settings::AutoEdits::REINDENT_PASTE => on.reindent_paste,
                     crate::user::settings::AutoEdits::LISTS => on.lists,
                     _ => {
                         self.set_status(format!("no such setting: {setting}"));
@@ -15178,12 +15181,9 @@ impl AppState {
         // syntax the colourer reported for this document. A document with no
         // colours yet has no name to look up and gets the switches alone.
         let syntax = self.docs.get(doc_id).and_then(|doc| doc.syntax.clone());
-        let prefs = EditPrefs {
-            tab_width,
-            separators,
-            tags,
-            auto: self.settings().auto_edits(syntax.as_deref()),
-        };
+        let auto = self.settings().auto_edits(syntax.as_deref());
+        let rules = edit_rules(self.docs.get(doc_id).and_then(|doc| doc.syntax_rules.clone()), auto);
+        let prefs = EditPrefs { tab_width, separators, tags, auto, rules };
         let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -15194,7 +15194,7 @@ impl AppState {
             return;
         }
         let Some((edits, after)) =
-            apply_at_carets(doc, &folds, &before, &op, prefs)
+            apply_at_carets(doc, &folds, &before, &op, &prefs)
         else {
             return;
         };
@@ -17247,11 +17247,11 @@ fn caret_shift(cursor: usize, at: usize, removed: usize, inserted: usize) -> isi
 /// `case\b` already matches `case` before the `:` arrives.
 fn dedent_on_type(
     doc: &Document,
+    rules: &crate::syntax::SyntaxRules,
     at: usize,
     typed: &str,
     tab_width: usize,
 ) -> Option<(Edit, isize)> {
-    let rules = doc.syntax_rules.as_deref()?;
     let line = doc.text.char_to_line(at);
     let (line_start, _) = doc.line_range(line);
 
@@ -17467,6 +17467,30 @@ struct TagEdits {
     scan: usize,
 }
 
+/// The language's rules as this edit is to read them: what the colourer
+/// reported, with the brackets taken out of it when the counting is switched
+/// off here.
+///
+/// Adjusted once, at the top, rather than at each of the three places that ask
+/// — "does an unclosed `(` open a block" is answered inside
+/// [`crate::syntax::SyntaxRules::opens_block`], and a switch that reached only
+/// one of its callers would mean something different on Return than on a
+/// paste. One allocation, and only for a language somebody has turned the
+/// counting off in; everywhere else the document's own `Arc` is shared.
+fn edit_rules(
+    rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
+    auto: crate::user::settings::AutoEdits,
+) -> Option<std::sync::Arc<crate::syntax::SyntaxRules>> {
+    match (rules, auto.brackets) {
+        (Some(rules), false) => Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
+            indent_parens: false,
+            indent_square_brackets: false,
+            ..(*rules).clone()
+        })),
+        (rules, _) => rules,
+    }
+}
+
 /// What the preferences say about one edit: everything an operation needs to
 /// know that is not the document, the carets or the operation itself.
 ///
@@ -17475,7 +17499,7 @@ struct TagEdits {
 /// lot of them, including which automatic edits this document's language is
 /// allowed (`Settings::auto_edits`), and nothing below asks the settings
 /// anything.
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 struct EditPrefs<'a> {
     /// How many columns a tab is, which is what one step of indentation comes
     /// to in a file that indents with spaces.
@@ -17484,6 +17508,19 @@ struct EditPrefs<'a> {
     separators: &'a str,
     tags: TagEdits,
     auto: crate::user::settings::AutoEdits,
+    /// What the language says about indenting, as the colourer reported it —
+    /// with the brackets taken out of it when `auto.brackets` is off.
+    ///
+    /// Adjusted here rather than at each of the three places that ask, because
+    /// "does an unclosed `(` open a block" is a question `SyntaxRules` answers
+    /// inside `opens_block`, and a switch that only reached one of its callers
+    /// would be a switch that means something different on Return than it does
+    /// on a paste. `None` is a language with no rules, or the frames before the
+    /// first colours arrive.
+    ///
+    /// The comment tokens are read off the document itself, not through here:
+    /// what Ctrl+/ writes has nothing to do with any of these switches.
+    rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
 }
 
 fn apply_at_carets(
@@ -17491,7 +17528,7 @@ fn apply_at_carets(
     folds: &fold::Folds,
     carets: &[Caret],
     op: &EditOp,
-    prefs: EditPrefs<'_>,
+    prefs: &EditPrefs<'_>,
 ) -> Option<(Vec<Edit>, Vec<Caret>)> {
     let tags = prefs.tags;
     // A whole-line operation acts on the block of lines a caret touches, so two
@@ -17718,9 +17755,10 @@ fn build_edits(
     doc: &Document,
     caret: &Caret,
     op: &EditOp,
-    prefs: EditPrefs<'_>,
+    prefs: &EditPrefs<'_>,
 ) -> Option<(Vec<Edit>, usize)> {
-    let EditPrefs { tab_width, separators, tags, auto } = prefs;
+    let EditPrefs { tab_width, separators, tags, auto, rules } = prefs;
+    let (tab_width, separators, tags, auto) = (*tab_width, *separators, *tags, *auto);
     let text = &doc.text;
     let len = text.len_chars();
     let (sel_start, sel_end) = caret.range();
@@ -17790,7 +17828,7 @@ fn build_edits(
                 && matches!(op, EditOp::Insert(_))
                 && !has_sel
                 && !s.contains('\n'))
-                .then(|| dedent_on_type(doc, sel_start, s, tab_width))
+                .then(|| dedent_on_type(doc, rules.as_deref()?, sel_start, s, tab_width))
                 .flatten();
             match reindent {
                 // The character first and the indent second: edits are applied
@@ -17819,7 +17857,7 @@ fn build_edits(
             // No rules, no opinion: the text goes in exactly as it was copied,
             // which is what a plain paste does and what a language with no
             // `.tmPreferences` gets in Sublime too.
-            let inserted = match doc.syntax_rules.as_deref() {
+            let inserted = match rules.as_deref().filter(|_| auto.reindent_paste) {
                 Some(rules) => rules.reindent(block, &line, &step),
                 None => block.clone(),
             };
@@ -17970,7 +18008,7 @@ fn build_edits(
             // starts where this one starts, which is what a file with no rules
             // gets anyway — so turning it off in one language is that language
             // reading like plain text, not like a special case.
-            let rules = doc.syntax_rules.as_deref().filter(|_| auto.indent);
+            let rules = rules.as_deref().filter(|_| auto.indent);
             // Asked about the part of the line the caret leaves behind, not the
             // whole line: pressing Return in the middle of `{ x }` opens a block
             // if the `{` is above the caret and does not if it is below it.
@@ -18043,9 +18081,10 @@ fn build_edits(
             // with a shallower indent, for the line after a braceless `if`, and
             // there is no body being opened there to give a closing brace a line
             // of its own.
-            let opened = deeper
-                .as_deref()
-                .is_some_and(|new| new.chars().count() > indent.chars().count());
+            let opened = auto.close_blocks
+                && deeper
+                    .as_deref()
+                    .is_some_and(|new| new.chars().count() > indent.chars().count());
             if opened && rules.is_some_and(|rules| rules.closes_block(trailing.trim_start())) {
                 inserted.push_str(doc.line_ending.as_str());
                 inserted.push_str(&indent);
@@ -18768,14 +18807,19 @@ mod tests {
     };
 
     /// What these tests hand an operation: a four-column tab stop, the default
-    /// word separators, no tag closing, and whichever automatic edits the test
-    /// is about.
-    fn test_prefs(auto: crate::user::settings::AutoEdits) -> EditPrefs<'static> {
+    /// word separators, no tag closing, and whichever automatic edits and
+    /// language rules the test is about. Through `edit_rules`, so a switch
+    /// resolves here exactly as it does in `AppState::edit`.
+    fn test_prefs(
+        auto: crate::user::settings::AutoEdits,
+        rules: Option<crate::syntax::SyntaxRules>,
+    ) -> EditPrefs<'static> {
         EditPrefs {
             tab_width: 4,
             separators: crate::user::settings::DEFAULT_WORD_SEPARATORS,
             tags: NO_TAGS,
             auto,
+            rules: edit_rules(rules.map(std::sync::Arc::new), auto),
         }
     }
 
@@ -18789,12 +18833,8 @@ mod tests {
             goal_col: None,
             primary: true,
         };
-        let (edits, _) = build_edits(
-            &doc,
-            &caret,
-            &op,
-            test_prefs(crate::user::settings::AutoEdits::ALL),
-        )?;
+        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, None);
+        let (edits, _) = build_edits(&doc, &caret, &op, &prefs)?;
         for edit in &edits {
             doc.apply_edit(edit);
         }
@@ -18832,7 +18872,7 @@ mod tests {
         auto: crate::user::settings::AutoEdits,
     ) -> (String, Vec<(usize, usize)>) {
         let mut doc = Document::new(None, Rope::from_str(text));
-        doc.syntax_rules = rules.map(std::sync::Arc::new);
+        doc.syntax_rules = rules.clone().map(std::sync::Arc::new);
         let carets: Vec<Caret> = carets
             .iter()
             .map(|&(anchor, cursor)| Caret {
@@ -18842,7 +18882,7 @@ mod tests {
                 primary: false,
             })
             .collect();
-        let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, test_prefs(auto)).unwrap();
+        let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, &test_prefs(auto, rules)).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
         doc.history.record_as(
@@ -19135,12 +19175,13 @@ mod tests {
             ..Default::default()
         }));
         let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
+        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         apply_at_carets(
             &mut doc,
             &fold::Folds::default(),
             &[caret],
             &EditOp::ToggleComment,
-            test_prefs(crate::user::settings::AutoEdits::ALL),
+            &prefs,
         )
         .unwrap();
         assert_eq!(doc.text.to_string(), "/* a { } */\n");
@@ -19325,6 +19366,48 @@ mod tests {
         );
         assert_eq!(text, "    if (x) {\n    \n", "no step in, and no closing brace written");
 
+        let no_blocks = AutoEdits { close_blocks: false, ..AutoEdits::ALL };
+        let (text, _) = at_carets_auto(
+            "if (x) {}\n",
+            &[(8, 8)],
+            EditOp::Newline,
+            Some(c_rules()),
+            no_blocks,
+        );
+        assert_eq!(text, "if (x) {\n    }\n", "indented, and the brace stays put");
+
+        // The counting half, which is not a pattern: Rust indents after an
+        // unclosed `(` because `indentParens` says so, and this is that flag
+        // taken back.
+        let rust = crate::syntax::SyntaxRules {
+            increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
+            indent_parens: true,
+            ..Default::default()
+        };
+        let no_brackets = AutoEdits { brackets: false, ..AutoEdits::ALL };
+        let (text, _) = at_carets_auto(
+            "foo(a,\n",
+            &[(6, 6)],
+            EditOp::Newline,
+            Some(rust.clone()),
+            no_brackets,
+        );
+        assert_eq!(text, "foo(a,\n\n", "no step in for the open bracket");
+        let (text, _) =
+            at_carets_auto("foo(a,\n", &[(6, 6)], EditOp::Newline, Some(rust), AutoEdits::ALL);
+        assert_eq!(text, "foo(a,\n    \n", "and with it on, one step");
+
+        let flat = "a\n  b\n";
+        let no_paste = AutoEdits { reindent_paste: false, ..AutoEdits::ALL };
+        let (text, _) = at_carets_auto(
+            "if (x) {\n    ",
+            &[(13, 13)],
+            EditOp::PasteIndented(flat.to_string()),
+            Some(c_rules()),
+            no_paste,
+        );
+        assert_eq!(text, "if (x) {\n    a\n  b\n", "exactly what was copied");
+
         let no_dedent = AutoEdits { dedent: false, ..AutoEdits::ALL };
         let (text, _) = at_carets_auto(
             "if (x) {\n    foo();\n    ",
@@ -19351,12 +19434,13 @@ mod tests {
         doc.syntax_rules = Some(std::sync::Arc::new(c_rules()));
         let at = doc.text.len_chars();
         let caret = Caret { anchor: at, cursor: at, goal_col: None, primary: true };
+        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         apply_at_carets(
             &mut doc,
             &fold::Folds::default(),
             &[caret],
             &EditOp::Insert("}".into()),
-            test_prefs(crate::user::settings::AutoEdits::ALL),
+            &prefs,
         )
         .unwrap();
         assert_eq!(doc.text.to_string(), "if (x) {\n\t\tfoo();\n\t}");
@@ -19634,13 +19718,14 @@ mod tests {
         let mut doc = Document::new(None, Rope::from_str("x = 1\n"));
         doc.syntax_rules = Some(std::sync::Arc::new(rules));
         let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
+        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         assert!(
             apply_at_carets(
                 &mut doc,
                 &fold::Folds::default(),
                 &[caret],
                 &EditOp::ToggleBlockComment,
-                test_prefs(crate::user::settings::AutoEdits::ALL),
+                &prefs,
             )
             .is_none()
         );
@@ -19840,13 +19925,14 @@ mod tests {
         let mut doc = Document::new(None, Rope::from_str("not base64!"));
         let carets = [Caret { anchor: 0, cursor: 11, goal_col: None, primary: true }];
         let op = EditOp::Transform(Transform::Base64Decode);
+        let prefs = test_prefs(crate::user::settings::AutoEdits::ALL, doc.syntax_rules.as_deref().cloned());
         assert!(
             apply_at_carets(
                 &mut doc,
                 &fold::Folds::default(),
                 &carets,
                 &op,
-                test_prefs(crate::user::settings::AutoEdits::ALL)
+                &prefs
             )
             .is_none()
         );

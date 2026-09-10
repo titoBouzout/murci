@@ -74,10 +74,19 @@
   // Whether typing a token that closes a block moves the line to the column it belongs in — a }, a case, an else, whatever this language calls one. The half of the indentation that happens under the hand rather than on Return.
   "auto_dedent": true,
 
+  // Whether Return pressed between a pair gives the closing one a line of its own, the body opening between them. The other half of what the language's decrease pattern is for, on a different key from the dedent: this is Return between { and }, that is a } typed at the front of a line.
+  "auto_close_blocks": true,
+
+  // Whether an unclosed bracket at the end of a line indents the line after it. The half of the indentation that is counted rather than matched — no pattern can count brackets — and which brackets count is the language's to say.
+  "indent_brackets": true,
+
+  // Whether text that arrives laid out for where it lands is laid out by the language's rules. Off, such a paste puts back exactly what was copied. What the language says about preserving what it came with is read either way; this decides whether it is asked at all.
+  "reindent_paste": true,
+
   // Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. Textual like auto_close_tags, so it works in every language; Return on an item with nothing in it ends the list.
   "continue_lists": true,
 
-  // Which of those three are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name.
+  // Which of the automatic edits above are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name.
   "auto_edits_off": {},
 
   // Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off.

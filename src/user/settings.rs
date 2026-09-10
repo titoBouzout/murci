@@ -256,6 +256,33 @@ pub struct Settings {
     /// Return, and the half most likely to be a burden: it moves a line that is
     /// already being typed. Off leaves the line where it was put.
     pub auto_dedent: bool,
+    /// Whether Return pressed between a pair gives the closing one a line of
+    /// its own, the body opening between them.
+    ///
+    /// The other half of what `decreaseIndentPattern` is for, and separable
+    /// from the dedent because they happen to different keys: this is Return
+    /// between `{` and `}`, the dedent is a `}` typed at the front of a line.
+    /// Off, Return there is an ordinary Return — indented, with the closing
+    /// token still on the line below.
+    pub auto_close_blocks: bool,
+    /// Whether an unclosed bracket at the end of a line indents the line after
+    /// it — `indentParens` and `indentSquareBrackets`, the half of the
+    /// indentation that is counted rather than matched.
+    ///
+    /// Its own switch because it is its own kind of answer: a pattern says a
+    /// line that *looks* like this opens a block, and no pattern can count
+    /// brackets. Which brackets count is the language's, and turning this off
+    /// leaves the patterns doing what they always did.
+    pub indent_brackets: bool,
+    /// Whether text that arrives laid out for where it lands is laid out by
+    /// the language's rules — Paste And Indent, and Ctrl+V when
+    /// `paste_indents` says that is what it is.
+    ///
+    /// Off, such a paste puts back exactly what was copied, which is what a
+    /// language with no rules gets anyway. `preserveIndent` and `indentOnPaste`
+    /// are the language's own say in this and are read whatever the switch is:
+    /// it decides whether they are asked at all.
+    pub reindent_paste: bool,
     /// Whether Return continues a list: a `-`, `*` or `+` bullet, a numbered
     /// item, a `>` quote, a `- [ ]` task box.
     ///
@@ -459,6 +486,9 @@ impl Default for Settings {
             paste_indents: false,
             auto_indent: true,
             auto_dedent: true,
+            auto_close_blocks: true,
+            indent_brackets: true,
+            reindent_paste: true,
             continue_lists: true,
             auto_edits_off: std::collections::BTreeMap::new(),
             color_preview: true,
@@ -590,6 +620,12 @@ pub struct AutoEdits {
     pub indent: bool,
     /// A closing token typed moves its line to the column it belongs in.
     pub dedent: bool,
+    /// Return between a pair gives the closing one a line of its own.
+    pub close_blocks: bool,
+    /// An unclosed bracket at the end of a line indents the line after it.
+    pub brackets: bool,
+    /// Text laid out for where it lands is laid out by the language's rules.
+    pub reindent_paste: bool,
     /// Return carries a list marker down.
     pub lists: bool,
 }
@@ -601,15 +637,32 @@ impl AutoEdits {
     /// writing something they have already read on the settings page.
     pub const INDENT: &'static str = "auto_indent";
     pub const DEDENT: &'static str = "auto_dedent";
+    pub const CLOSE_BLOCKS: &'static str = "auto_close_blocks";
+    pub const BRACKETS: &'static str = "indent_brackets";
+    pub const REINDENT_PASTE: &'static str = "reindent_paste";
     pub const LISTS: &'static str = "continue_lists";
-    /// All three, in the order they are offered.
-    pub const NAMES: &'static [&'static str] = &[Self::INDENT, Self::DEDENT, Self::LISTS];
+    /// All of them, in the order they are offered.
+    pub const NAMES: &'static [&'static str] = &[
+        Self::INDENT,
+        Self::DEDENT,
+        Self::CLOSE_BLOCKS,
+        Self::BRACKETS,
+        Self::REINDENT_PASTE,
+        Self::LISTS,
+    ];
 
     /// Everything on: what the editor does until something says otherwise, and
     /// what every test that is not about this wants. Only the tests name it —
     /// the running editor resolves the answer out of the settings instead.
     #[cfg(test)]
-    pub const ALL: AutoEdits = AutoEdits { indent: true, dedent: true, lists: true };
+    pub const ALL: AutoEdits = AutoEdits {
+        indent: true,
+        dedent: true,
+        close_blocks: true,
+        brackets: true,
+        reindent_paste: true,
+        lists: true,
+    };
 }
 
 impl Settings {
@@ -627,6 +680,9 @@ impl Settings {
         AutoEdits {
             indent: on(AutoEdits::INDENT, self.auto_indent),
             dedent: on(AutoEdits::DEDENT, self.auto_dedent),
+            close_blocks: on(AutoEdits::CLOSE_BLOCKS, self.auto_close_blocks),
+            brackets: on(AutoEdits::BRACKETS, self.indent_brackets),
+            reindent_paste: on(AutoEdits::REINDENT_PASTE, self.reindent_paste),
             lists: on(AutoEdits::LISTS, self.continue_lists),
         }
     }
@@ -904,8 +960,11 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("paste_indents", "Which of the two pastes Ctrl+V is. On, it lays the text out for where it lands: the block keeps its own shape and its first line takes the indentation of the line it arrives on. Off, it puts back exactly what was copied. Paste And Indent and Paste Plain are commands either way, so whichever this is not is still a name away."),
     ("auto_indent", "Whether Return follows the language's own indentation rules: the patterns out of its .tmPreferences, the unclosed bracket, and the closing brace that takes a line of its own when Return is pressed between a pair. Off, the new line starts where the one above it starts."),
     ("auto_dedent", "Whether typing a token that closes a block moves the line to the column it belongs in — a }, a case, an else, whatever this language calls one. The half of the indentation that happens under the hand rather than on Return."),
+    ("auto_close_blocks", "Whether Return pressed between a pair gives the closing one a line of its own, the body opening between them. The other half of what the language's decrease pattern is for, on a different key from the dedent: this is Return between { and }, that is a } typed at the front of a line."),
+    ("indent_brackets", "Whether an unclosed bracket at the end of a line indents the line after it. The half of the indentation that is counted rather than matched — no pattern can count brackets — and which brackets count is the language's to say."),
+    ("reindent_paste", "Whether text that arrives laid out for where it lands is laid out by the language's rules. Off, such a paste puts back exactly what was copied. What the language says about preserving what it came with is read either way; this decides whether it is asked at all."),
     ("continue_lists", "Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. Textual like auto_close_tags, so it works in every language; Return on an item with nothing in it ends the list."),
-    ("auto_edits_off", "Which of those three are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name."),
+    ("auto_edits_off", "Which of the automatic edits above are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),

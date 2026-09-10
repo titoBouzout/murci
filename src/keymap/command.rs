@@ -1030,6 +1030,27 @@ impl Command {
                 },
             ),
             (
+                "Close Blocks on Return Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::CLOSE_BLOCKS.into(),
+                },
+            ),
+            (
+                "Indent After a Bracket Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::BRACKETS.into(),
+                },
+            ),
+            (
+                "Reindent Pasted Text Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::REINDENT_PASTE.into(),
+                },
+            ),
+            (
                 "Continue Lists Here".into(),
                 Command::ToggleAutoEdit {
                     syntax: None,
@@ -1167,6 +1188,9 @@ impl Command {
                 match setting.as_str() {
                     crate::user::settings::AutoEdits::INDENT => here.indent,
                     crate::user::settings::AutoEdits::DEDENT => here.dedent,
+                    crate::user::settings::AutoEdits::CLOSE_BLOCKS => here.close_blocks,
+                    crate::user::settings::AutoEdits::BRACKETS => here.brackets,
+                    crate::user::settings::AutoEdits::REINDENT_PASTE => here.reindent_paste,
                     crate::user::settings::AutoEdits::LISTS => here.lists,
                     _ => return None,
                 }

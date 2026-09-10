@@ -542,6 +542,9 @@ fn caption_of(setting: &str) -> String {
     match setting {
         AutoEdits::INDENT => "Auto Indent",
         AutoEdits::DEDENT => "Auto Dedent",
+        AutoEdits::CLOSE_BLOCKS => "Close Blocks on Return",
+        AutoEdits::BRACKETS => "Indent After a Bracket",
+        AutoEdits::REINDENT_PASTE => "Reindent Pasted Text",
         AutoEdits::LISTS => "Continue Lists",
         other => other,
     }
