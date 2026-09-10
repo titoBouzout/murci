@@ -1013,7 +1013,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise."),
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
     ("syntax_colors", "Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise."),
-    ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom. Never in a popup, which is exactly as tall as its answer."),
+    ("scroll_past_end", "Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),

@@ -482,11 +482,8 @@ fn draw(
     // when it clamps a scroll; this is the same answer where the bound is
     // *worked out*, so the wheel, the rail and the clamp agree.
     let past_end = state.settings().scroll_past_end && !state.is_popup(tab);
-    let coarse = if past_end {
-        (visible_count as f32).max(1.0) - 1.0
-    } else {
-        (visible_count.saturating_sub(rows_fit) as f32).max(0.0)
-    };
+    let bound_rows = scroll_bound_rows(rows_fit, past_end);
+    let coarse = (visible_count.saturating_sub(bound_rows) as f32).max(0.0);
     // The minimap and the bar are two strips, not two spellings of one: with
     // `minimap_scrollbar` on, the bar keeps the edge and the map sits inside it,
     // so the one mark that says where you are is where every other window on
@@ -523,11 +520,15 @@ fn draw(
     // Where the text ends, whatever the scroll is allowed to be: the minimap
     // slides by this, so that the end of the file is at the bottom of the strip
     // when it is at the bottom of the screen — with `scroll_past_end` on those
-    // are a screenful apart. Bounded by the height of the window, like the
+    // are half a screen apart. Bounded by the height of the window, like the
     // scroll bound it also is when scrolling past the end is off.
     let content_max =
         tail_line(doc, folds, state.tab_width(doc), probe_wrap, rows_fit) as f32;
-    let max_scroll = if past_end { coarse } else { content_max };
+    let max_scroll = if past_end {
+        tail_line(doc, folds, state.tab_width(doc), probe_wrap, bound_rows) as f32
+    } else {
+        content_max
+    };
     let (map, bar) = strips(max_scroll, content_max);
     let text_right = map
         .as_ref()
@@ -3478,6 +3479,18 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
     }
     rows.push((start, n));
     rows
+}
+
+/// The window a scroll bound is measured against: the whole of it, or — with
+/// `scroll_past_end` — the top half.
+///
+/// Room after the last line is for the line you are working on to be up where
+/// you can see it, and half a window is that; a whole one is a screenful of
+/// nothing with the end of the file balanced on the top edge. Never less than
+/// a row, so the bound stays a bound in a window one row tall.
+pub fn scroll_bound_rows(rows: usize, past_end: bool) -> usize {
+    let rows = rows.max(1);
+    if past_end { rows - rows / 2 } else { rows }
 }
 
 /// The furthest first-line a view may scroll to with `scroll_past_end` off:

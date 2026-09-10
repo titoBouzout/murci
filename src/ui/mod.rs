@@ -338,7 +338,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // it has.
     if let Some(view) = shelf::of_active(state) {
         egui::Panel::top(egui::Id::new(("shelf", win)))
-            .exact_size(metrics.shelf_height)
+            .exact_size(shelf::height(state, view))
             // No hairline. The band is its own colour against the page, which
             // is what says where the text stops; egui's separator is drawn
             // with the *parent's* painter, past the panel's edge, so it lands

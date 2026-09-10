@@ -5,7 +5,9 @@
 // The gestures every file manager has — click picks, ctrl+click adds or
 // removes one, shift+click takes the run from the last one — and a double
 // click opens: walking the tree with the pointer does not litter the tab bar
-// with files you were only looking at.
+// with files you were only looking at. The wheel button opens the row
+// somewhere else, which is what it does everywhere else on a desktop: a new
+// window, with the file in a tab there or the folder in its sidebar.
 //
 // Two gestures are not chords and so are not here: a click on a folder's icon
 // opens it, because the icon *is* the disclosure control, and dragging a row
@@ -16,5 +18,5 @@
   { "keys": "ctrl+click", "command": "toggle_path_selection" },
   { "keys": "shift+click", "command": "extend_path_selection" },
   { "keys": "doubleclick", "command": "open" },
-  { "keys": "middleclick", "command": "open" }
+  { "keys": "middleclick", "command": "open_in_new_window" }
 ]

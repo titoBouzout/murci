@@ -277,6 +277,18 @@ pub enum Look {
     Check,
 }
 
+/// Which of a shelf's rows a control belongs on.
+///
+/// A row that asks two things is drawn as two: what is looked for over what it
+/// becomes, each with the buttons that act on it. A shelf with one field has
+/// one row, and everything on it is `Question` — the enum is what a button
+/// belongs *beside*, not a coordinate.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Row {
+    Question,
+    Replacement,
+}
+
 /// One thing that can be pressed.
 ///
 /// A `Command`, never an `Action`: a button here is one more place a command is
@@ -295,6 +307,10 @@ pub struct Button {
     /// answers is the current one — the match modes — rather than one that
     /// does something.
     pub on: bool,
+    /// Which row it is drawn on: beside the question, or beside what a match
+    /// becomes. Said where the button is built, because that is where it is
+    /// known — a row cannot be worked out from a command afterwards.
+    pub row: Row,
 }
 
 impl Button {
@@ -305,7 +321,15 @@ impl Button {
             look: Look::Press,
             hint: None,
             on: false,
+            row: Row::Question,
         }
+    }
+
+    /// Drawn beside the replacement rather than beside the question: what it
+    /// does is about what a match *becomes*.
+    pub fn replacing(mut self) -> Button {
+        self.row = Row::Replacement;
+        self
     }
 
     /// The same thing drawn as a tick box: a question with two answers, where
@@ -363,6 +387,13 @@ pub struct Shelf {
 }
 
 impl Shelf {
+    /// How many rows tall the band is: two when there is a replacement to
+    /// type, one otherwise. The window asks it to size the panel and the
+    /// widget to split it, so there is one answer to how tall this row is.
+    pub fn rows(&self) -> usize {
+        1 + usize::from(self.replace.is_some())
+    }
+
     /// The job this shelf is reporting on, when it is reporting on one. One
     /// place that knows the mapping, so a reply finds its shelf without every
     /// caller re-deriving it.

@@ -80,7 +80,7 @@
   // Corner radius of a row's highlight.
   "row_rounding": 3.0,
 
-  // Height of the shelf: the row of controls under the tab bar, over the tab it is about. It is there only when that tab has something to offer — an install to run, a fetch to watch.
+  // Height of one row of the shelf: the controls under the tab bar, over the tab they are about. It is there only when that tab has something to offer — an install to run, a fetch to watch — and a shelf that asks two things, find and replace, is two rows of this.
   "shelf_height": 28.0,
 
   // Air between the shelf's edge and what is on it.

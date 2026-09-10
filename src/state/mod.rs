@@ -13277,17 +13277,18 @@ impl AppState {
             true => format!("looking through {}…", self.scope_words(&find.roots)),
             false => format!("in {}", self.scope_words(&find.roots)),
         };
-        // Case, then the search, then the thing that rewrites files — last, and
-        // never the answer the keyboard starts on: the row goes up over what
-        // somebody was reading, and Replace All is the one button here that
-        // cannot be taken back.
+        // Case, then the search, then the thing that rewrites files — on the
+        // replacement's own row, and never the answer the keyboard starts on:
+        // the row goes up over what somebody was reading, and Replace All is
+        // the one button here that cannot be taken back.
         let mut buttons = vec![
             shelf::Button::new("Aa", Command::ShelfCase)
                 .check(find.case)
                 .hinted("match capitals"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(find.preserve)
-                .hinted("a replacement wears the capitals of what it replaces"),
+                .hinted("a replacement wears the capitals of what it replaces")
+                .replacing(),
         ];
         buttons.push(match running {
             true => shelf::Button::new("Stop", Command::StopShelf).hinted("call the walk off"),
@@ -13295,7 +13296,8 @@ impl AppState {
         });
         buttons.push(
             shelf::Button::new("Replace All", Command::ReplaceAll)
-                .hinted("rewrite every match on disk"),
+                .hinted("rewrite every match on disk")
+                .replacing(),
         );
         shelf::Shelf {
             kind: shelf::Kind::Find(find.clone()),
@@ -13570,8 +13572,9 @@ impl AppState {
         history: Option<(usize, String)>,
     ) -> shelf::Shelf {
         // How a match is decided, then how to walk them, then the two that
-        // rewrite the file — last, and never the answer the keyboard starts
-        // on: the row goes up over what somebody was reading (the tenth rule).
+        // rewrite the file — on the replacement's own row, and never the
+        // answer the keyboard starts on: the row goes up over what somebody
+        // was reading (the tenth rule).
         let buttons = vec![
             shelf::Button::new("Aa", Command::ShelfCase)
                 .check(buffer.case)
@@ -13581,11 +13584,16 @@ impl AppState {
                 .hinted("only where the query is a whole word"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(buffer.preserve)
-                .hinted("a replacement wears the capitals of what it replaces"),
+                .hinted("a replacement wears the capitals of what it replaces")
+                .replacing(),
             shelf::Button::new("Previous", Command::FindPrevious).hinted("the match before the caret"),
             shelf::Button::new("Next", Command::FindNext).hinted("or press Enter"),
-            shelf::Button::new("Replace", Command::ReplaceNext).hinted("rewrite this one and go on"),
-            shelf::Button::new("Replace All", Command::ReplaceAll).hinted("rewrite every match in this file"),
+            shelf::Button::new("Replace", Command::ReplaceNext)
+                .hinted("rewrite this one and go on")
+                .replacing(),
+            shelf::Button::new("Replace All", Command::ReplaceAll)
+                .hinted("rewrite every match in this file")
+                .replacing(),
         ];
         shelf::Shelf {
             kind: shelf::Kind::Buffer(buffer.clone()),
@@ -14419,13 +14427,11 @@ impl AppState {
         };
         let last = view.folds.visible_lines(doc.len_lines()).saturating_sub(1);
         let here = (max_line.max(0.0) as usize).min(last);
-        // Scrolling past the end is the last *row* at the top, exactly as it
-        // is the last line at the top without wrapping.
+        // How far into the line at the top the scroll may go: a line worth a
+        // screenful of rows is scrolled through rather than jumped over.
         let ceiling = rows_of(here).saturating_sub(1);
-        if self.settings().scroll_past_end && !self.is_popup(tab) {
-            return ceiling;
-        }
-        let fits = view.rows.max(1);
+        let past_end = self.settings().scroll_past_end && !self.is_popup(tab);
+        let fits = crate::tabs::editor::scroll_bound_rows(view.rows, past_end);
         let mut rows = 0usize;
         let mut line = here;
         loop {
@@ -14443,9 +14449,11 @@ impl AppState {
 
     /// The furthest first-line a view may scroll to.
     ///
-    /// With `scroll_past_end` off that is the last line at the *bottom* of the
-    /// window rather than at the top, which is why it needs the height of the
-    /// window — kept in the view, reported by the editor whenever it changes.
+    /// The last line at the *bottom* of the window, which is why it needs the
+    /// height of the window — kept in the view, reported by the editor
+    /// whenever it changes. With `scroll_past_end` the window it is measured
+    /// against is the top half of the real one, so the end of the file stops
+    /// in the middle of the screen and the blank after it is half a page.
     pub fn max_scroll_line(&self, tab: TabId) -> f32 {
         let Some(view) = self.views.get(&tab) else {
             return 0.0;
@@ -14460,16 +14468,16 @@ impl AppState {
         // room to scroll past it is room to scroll the answer off the top and
         // be left looking at an empty box. The preference is about a document
         // you are typing in, and a popup is something you are reading.
-        if self.settings().scroll_past_end && !self.is_popup(tab) {
-            return lines.saturating_sub(1) as f32;
-        }
+        let past_end = self.settings().scroll_past_end && !self.is_popup(tab);
         // What the widget measured, when it has: only it knows where the text
         // wraps, and a wrapped line is several rows, so stopping a window's
         // worth of *lines* from the end would leave the last one below the
         // bottom edge. Never past the document, so an edit that shortened the
         // file cannot leave a stale measurement pointing into nothing, and
         // never before the line-count bound, which is the floor either way.
-        let lines_bound = lines.saturating_sub(view.rows.max(1)) as f32;
+        let lines_bound =
+            lines.saturating_sub(crate::tabs::editor::scroll_bound_rows(view.rows, past_end))
+                as f32;
         lines_bound.max(view.tail.min(lines.saturating_sub(1) as f32))
     }
 
@@ -25917,13 +25925,14 @@ mod tests {
             (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
             (5.0, 0)
         );
-        // Scrolling past the end is the last row at the *top*, exactly as it
-        // is the last line at the top without wrapping. The trailing newline
-        // makes an eleventh line, one row long, and that row is where it ends.
+        // Scrolling past the end stops with the end of the file halfway down
+        // the window: two of the four rows are text — the last row of the
+        // tenth line and the eleventh the trailing newline makes — and two
+        // are the blank the preference is for.
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 500.0 }, &w);
         assert_eq!(
             (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
-            (10.0, 0)
+            (9.0, 3)
         );
         // With it off, the end of the file is the last row at the *bottom* —
         // which is a row inside the last long line rather than the top of it,
@@ -26686,11 +26695,12 @@ mod tests {
         state.apply(Action::ViewportRows { tab, rows: 90, tail: -1.0, cols: 80 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 11.0);
 
-        // And with scrolling past the end allowed, the last line may sit at
-        // the top like any other.
+        // And with scrolling past the end allowed, the last line comes up to
+        // the middle of the window — half a page of blank under it, not a
+        // whole one.
         state.settings_mut().scroll_past_end = true;
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
-        assert_eq!(state.views[&tab].scroll_y, 100.0);
+        assert_eq!(state.views[&tab].scroll_y, 56.0);
     }
 
     /// A completion is typed at every caret, replaces what was typed towards

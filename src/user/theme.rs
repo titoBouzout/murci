@@ -750,7 +750,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("row_indent", "How far one level of nesting moves a row to the right — half a row's icon by default."),
     ("row_icon_gap", "Gap between a row's icon and its caption."),
     ("row_rounding", "Corner radius of a row's highlight."),
-    ("shelf_height", "Height of the shelf: the row of controls under the tab bar, over the tab it is about. It is there only when that tab has something to offer — an install to run, a fetch to watch."),
+    ("shelf_height", "Height of one row of the shelf: the controls under the tab bar, over the tab they are about. It is there only when that tab has something to offer — an install to run, a fetch to watch — and a shelf that asks two things, find and replace, is two rows of this."),
     ("shelf_padding", "Air between the shelf's edge and what is on it."),
     ("shelf_gap", "Gap between two things on the shelf, measured between their texts."),
     ("shelf_item_padding", "Air inside one of the shelf's buttons, around its caption."),

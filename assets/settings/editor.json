@@ -41,7 +41,7 @@
   // Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise.
   "syntax_colors": "Monokai Extended",
 
-  // Let a view scroll past the last line, leaving the end of the file above the bottom. Never in a popup, which is exactly as tall as its answer.
+  // Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer.
   "scroll_past_end": true,
 
   // How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is.

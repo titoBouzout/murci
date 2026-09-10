@@ -16,6 +16,7 @@
 use crate::keymap::command::{Command, Target};
 use crate::state::action::Action;
 use crate::state::AppState;
+use crate::state::shelf::Row;
 use crate::state::tab::TabId;
 
 /// The shelf of the tab in front, if it has one. `AppState`'s answer, because
@@ -23,6 +24,14 @@ use crate::state::tab::TabId;
 /// one idea of which row is on screen.
 pub fn of_active(state: &AppState) -> Option<TabId> {
     state.active_shelf()
+}
+
+/// How tall the band is: one row of the theme's height per row the shelf says
+/// it has. The panel is sized with this and the row is laid out inside it, so
+/// a shelf that asks two things cannot end up drawn in the space for one.
+pub fn height(state: &AppState, view: TabId) -> f32 {
+    let rows = state.shelves.get(&view).map(|shelf| shelf.rows()).unwrap_or(1);
+    state.theme().metrics.shelf_height * rows as f32
 }
 
 pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
@@ -45,13 +54,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     ui.spacing_mut().button_padding.x = pad;
     ui.spacing_mut().item_spacing.x = metrics.shelf_gap;
 
+    // Two rows when there is a replacement to type, one otherwise: what is
+    // looked for over what it becomes, each with the buttons that act on it.
+    // Side by side they were a form the width of the window with the document
+    // pushed off to the right of it, and the field somebody types in first
+    // ended up wherever the buttons left room.
+    //
     // Dismissing goes down first and at the very end of the row, where the
     // close button of everything else in this editor already is — and it is the
     // one control drawn as an icon rather than a caption, because it is about
     // the row and not about the tab. First, because everything to its left is
     // measured against what it leaves: a caption laid out into the whole band
     // and then cropped would be painted straight over it.
-    let room = ui.available_rect_before_wrap();
+    let band = ui.available_rect_before_wrap();
+    let row_h = band.height() / shelf.rows() as f32;
+    let room = egui::Rect::from_min_max(band.min, egui::pos2(band.max.x, band.min.y + row_h));
     let side = metrics.icon_button.min(room.height());
     let close = egui::Rect::from_min_size(
         egui::pos2(room.right() - side, room.center().y - side * 0.5),
@@ -84,30 +101,43 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     // up: the sentence at the left edge, the buttons at the right, and a band
     // too narrow for both keeps the buttons.
     match shelf.field.is_some() {
-        true => ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(room)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                actions.extend(field(state, ui, view, shelf, Which::Query));
-                // The second box, on the one row that asks two things, and only
-                // when there is one: what each match becomes. Beside the
-                // question rather than under it, because the shelf is one row
-                // and a row that grew a second one would shove the document
-                // down the window every time a search was opened.
-                if shelf.replace.is_some() {
-                    actions.extend(field(state, ui, view, shelf, Which::Replacement));
-                }
-                actions.extend(buttons(state, ui, shelf, true));
-                message(state, ui, shelf);
-            },
-        ),
+        true => {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(room)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    actions.extend(field(state, ui, view, shelf, Which::Query));
+                    actions.extend(buttons(state, ui, shelf, Row::Question, true));
+                    message(state, ui, shelf);
+                },
+            );
+            // The second row, on the shelf that asks two things: what each
+            // match becomes, under the question it is an answer to, with the
+            // buttons that rewrite the file beside it rather than at the end
+            // of a queue of things about matching.
+            if shelf.replace.is_some() {
+                let under = egui::Rect::from_min_max(
+                    egui::pos2(band.min.x, room.max.y),
+                    band.max,
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(under)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        actions.extend(field(state, ui, view, shelf, Which::Replacement));
+                        actions.extend(buttons(state, ui, shelf, Row::Replacement, true));
+                    },
+                );
+            }
+        }
         false => {
             let right = ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(room)
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                |ui| buttons(state, ui, shelf, false),
+                |ui| buttons(state, ui, shelf, Row::Question, false),
             );
             actions.extend(right.inner);
             let left = egui::Rect::from_min_max(
@@ -122,9 +152,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                     .max_rect(left)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| message(state, ui, shelf),
-            )
+            );
         }
-    };
+    }
 
     actions
 }
@@ -269,15 +299,17 @@ fn buttons(
     state: &AppState,
     ui: &mut egui::Ui,
     shelf: &crate::state::shelf::Shelf,
+    row: Row,
     forwards: bool,
 ) -> Vec<Action> {
     use crate::state::shelf::Look;
     let mut actions = Vec::new();
     let theme = state.theme();
     let size = state.ui_font_size();
+    let here = shelf.buttons.iter().filter(|button| button.row == row);
     let order: Vec<&crate::state::shelf::Button> = match forwards {
-        true => shelf.buttons.iter().collect(),
-        false => shelf.buttons.iter().rev().collect(),
+        true => here.collect(),
+        false => here.rev().collect(),
     };
     for button in order {
         let caption = egui::RichText::new(&button.caption).size(size).color(theme.text);
@@ -303,8 +335,8 @@ fn buttons(
 
 /// The sentence: what this row is about, in what is left.
 ///
-/// Cropped rather than wrapped: the shelf is one row high, and a message that
-/// decided otherwise would shove the document down the window. When there is no
+/// Cropped rather than wrapped: a row of the shelf is one line high, and a
+/// message that decided otherwise would shove the document down the window. When there is no
 /// room for it at all it is left out rather than drawn over the things it is
 /// telling you about.
 fn message(state: &AppState, ui: &mut egui::Ui, shelf: &crate::state::shelf::Shelf) {
