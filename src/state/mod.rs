@@ -8,6 +8,7 @@ pub mod filetree;
 pub mod fold;
 pub mod history;
 pub mod jumps;
+pub mod list;
 pub mod needle;
 pub mod palette;
 pub mod paths;
@@ -1991,6 +1992,9 @@ impl AppState {
                         key,
                         self.settings().syntax_by_extension.get(key).map(String::as_str),
                     ),
+                    palette::Kind::AutoEdits(ref syntax) => {
+                        palette::Palette::auto_edits(syntax, self.settings())
+                    }
                     palette::Kind::Folder => palette::Palette::folders(&self.folders),
                     palette::Kind::Line => palette::Palette::line(),
                     // The symbols are a server's answer, so this palette is
@@ -2884,6 +2888,39 @@ impl AppState {
                 // another tab. Bounded by the documents open, and only when
                 // somebody sets a pin.
                 self.recolour_all(w);
+            }
+            Action::ToggleAutoEdit { syntax, setting } => {
+                // A flip of the *resolved* answer, like every other toggle: the
+                // language is listed when it should stop doing this and taken
+                // out again when it should. Nothing is written down to say a
+                // language agrees with the switch — that is the switch's job,
+                // and a language that agreed in writing would stop following it
+                // the day it moved.
+                let on = self.settings().auto_edits(Some(&syntax));
+                let currently = match setting.as_str() {
+                    crate::user::settings::AutoEdits::INDENT => on.indent,
+                    crate::user::settings::AutoEdits::DEDENT => on.dedent,
+                    crate::user::settings::AutoEdits::LISTS => on.lists,
+                    _ => {
+                        self.set_status(format!("no such setting: {setting}"));
+                        return;
+                    }
+                };
+                let off = self.settings_mut().auto_edits_off.entry(syntax.clone()).or_default();
+                match currently {
+                    true => off.push(setting.clone()),
+                    false => off.retain(|entry| entry != &setting),
+                }
+                // A language with nothing to say about any of them is not an
+                // entry: an empty list in the file is a line that says nothing.
+                if off.is_empty() {
+                    self.settings_mut().auto_edits_off.remove(&syntax);
+                }
+                let now = match currently {
+                    true => "off",
+                    false => "on",
+                };
+                self.set_status(format!("{setting} is {now} in {syntax}"));
             }
             Action::SyntaxesListed(names) => self.syntax_names = names,
 
@@ -15139,6 +15176,17 @@ impl AppState {
         };
         let separators = self.settings().word_separators.clone();
         let separators = separators.as_str();
+        // What a keystroke here may do by itself, asked once: the switches and
+        // the languages they have been turned off in, resolved against the
+        // syntax the colourer reported for this document. A document with no
+        // colours yet has no name to look up and gets the switches alone.
+        let syntax = self.docs.get(doc_id).and_then(|doc| doc.syntax.clone());
+        let prefs = EditPrefs {
+            tab_width,
+            separators,
+            tags,
+            auto: self.settings().auto_edits(syntax.as_deref()),
+        };
         let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -15149,7 +15197,7 @@ impl AppState {
             return;
         }
         let Some((edits, after)) =
-            apply_at_carets(doc, &folds, &before, &op, tab_width, separators, tags)
+            apply_at_carets(doc, &folds, &before, &op, prefs)
         else {
             return;
         };
@@ -17422,15 +17470,33 @@ struct TagEdits {
     scan: usize,
 }
 
+/// What the preferences say about one edit: everything an operation needs to
+/// know that is not the document, the carets or the operation itself.
+///
+/// One struct rather than four arguments, because they travel together the
+/// whole way down and are read once at the top — `AppState::edit` resolves the
+/// lot of them, including which automatic edits this document's language is
+/// allowed (`Settings::auto_edits`), and nothing below asks the settings
+/// anything.
+#[derive(Copy, Clone)]
+struct EditPrefs<'a> {
+    /// How many columns a tab is, which is what one step of indentation comes
+    /// to in a file that indents with spaces.
+    tab_width: usize,
+    /// What ends a word, for the operations that move or delete by one.
+    separators: &'a str,
+    tags: TagEdits,
+    auto: crate::user::settings::AutoEdits,
+}
+
 fn apply_at_carets(
     doc: &mut Document,
     folds: &fold::Folds,
     carets: &[Caret],
     op: &EditOp,
-    tab_width: usize,
-    separators: &str,
-    tags: TagEdits,
+    prefs: EditPrefs<'_>,
 ) -> Option<(Vec<Edit>, Vec<Caret>)> {
+    let tags = prefs.tags;
     // A whole-line operation acts on the block of lines a caret touches, so two
     // carets in one block would run it twice — comment a line out and comment
     // it straight back in. They are fused into one first.
@@ -17485,7 +17551,7 @@ fn apply_at_carets(
             && matches!(op, EditOp::Indent | EditOp::Outdent)
             && line_scoped(op, doc, &caret);
         let Some((built, cursor)) =
-            build_edits(doc, &caret, op, tab_width, separators, tags)
+            build_edits(doc, &caret, op, prefs)
         else {
             // Nothing to do at this caret — the others still act.
             after.push(caret);
@@ -17655,10 +17721,9 @@ fn build_edits(
     doc: &Document,
     caret: &Caret,
     op: &EditOp,
-    tab_width: usize,
-    separators: &str,
-    tags: TagEdits,
+    prefs: EditPrefs<'_>,
 ) -> Option<(Vec<Edit>, usize)> {
+    let EditPrefs { tab_width, separators, tags, auto } = prefs;
     let text = &doc.text;
     let len = text.len_chars();
     let (sel_start, sel_end) = caret.range();
@@ -17724,7 +17789,10 @@ fn build_edits(
             // is the language saying which. Typed, not pasted, and not over a
             // selection: a paste carries its own indentation and replacing a
             // selection is not somebody starting a line.
-            let reindent = (matches!(op, EditOp::Insert(_)) && !has_sel && !s.contains('\n'))
+            let reindent = (auto.dedent
+                && matches!(op, EditOp::Insert(_))
+                && !has_sel
+                && !s.contains('\n'))
                 .then(|| dedent_on_type(doc, sel_start, s, tab_width))
                 .flatten();
             match reindent {
@@ -17901,7 +17969,11 @@ fn build_edits(
             // indentation rules, and for the frames before the first colours
             // arrive: then the new line starts where this one starts, which is
             // what the editor has always done and what a plain text file wants.
-            let rules = doc.syntax_rules.as_deref();
+            // `auto.indent` is the switch over the lot of it: off, the new line
+            // starts where this one starts, which is what a file with no rules
+            // gets anyway — so turning it off in one language is that language
+            // reading like plain text, not like a special case.
+            let rules = doc.syntax_rules.as_deref().filter(|_| auto.indent);
             // Asked about the part of the line the caret leaves behind, not the
             // whole line: pressing Return in the middle of `{ x }` opens a block
             // if the `{` is above the caret and does not if it is below it.
@@ -17924,11 +17996,46 @@ fn build_edits(
                 })
             });
 
+            // A list item carries its marker down — a bullet, the next number,
+            // a quote, an unticked box. The language's rules are asked first
+            // and win when they said anything: a YAML `- key:` opens a block,
+            // and a sequence item that opens nothing is still a list.
+            //
+            // Read out of the line rather than out of the syntax, because
+            // nothing in a `.sublime-syntax` says what a list is — see
+            // [`list::marker`].
+            let item = (auto.lists && deeper.is_none())
+                .then(|| list::marker(&before))
+                .flatten();
+            // An item with nothing in it ends the list: the marker comes off
+            // and the caret stays on the line it was already on. Only when
+            // there is nothing after the caret either — a marker with text
+            // below the caret is a line being split, not a list being finished.
+            if item.as_ref().is_some_and(|item| item.empty && trailing.is_empty()) {
+                // `before` is the whole of the line up to the caret, and an
+                // empty item is nothing but its indent and its marker: taking
+                // it back to `line_start` takes exactly those.
+                return Some((
+                    vec![Edit {
+                        start: line_start,
+                        removed: before,
+                        inserted: String::new(),
+                    }],
+                    line_start,
+                ));
+            }
+
             // The file's own terminator, not `\n`: a CRLF file typed into
             // otherwise grows lines that end differently from the ones above
             // them, and comes out of a save as a whole-file diff.
             let mut inserted = String::from(doc.line_ending.as_str());
-            inserted.push_str(deeper.as_deref().unwrap_or(&indent));
+            match item {
+                Some(item) => {
+                    inserted.push_str(&item.indent);
+                    inserted.push_str(&item.next);
+                }
+                None => inserted.push_str(deeper.as_deref().unwrap_or(&indent)),
+            }
             let cursor = sel_start + inserted.chars().count();
             // A block opened above the caret and closed below it — Return
             // pressed between `{` and `}` — gets the closing brace a line of its
@@ -18663,6 +18770,18 @@ mod tests {
         scan: 20_000,
     };
 
+    /// What these tests hand an operation: a four-column tab stop, the default
+    /// word separators, no tag closing, and whichever automatic edits the test
+    /// is about.
+    fn test_prefs(auto: crate::user::settings::AutoEdits) -> EditPrefs<'static> {
+        EditPrefs {
+            tab_width: 4,
+            separators: crate::user::settings::DEFAULT_WORD_SEPARATORS,
+            tags: NO_TAGS,
+            auto,
+        }
+    }
+
     /// Run one whole-line operation over `text` with the caret (or selection)
     /// at the given character range, and return the resulting text.
     fn apply(text: &str, sel: std::ops::Range<usize>, op: EditOp) -> Option<String> {
@@ -18677,9 +18796,7 @@ mod tests {
             &doc,
             &caret,
             &op,
-            4,
-            crate::user::settings::DEFAULT_WORD_SEPARATORS,
-            NO_TAGS,
+            test_prefs(crate::user::settings::AutoEdits::ALL),
         )?;
         for edit in &edits {
             doc.apply_edit(edit);
@@ -18705,6 +18822,18 @@ mod tests {
         op: EditOp,
         rules: Option<crate::syntax::SyntaxRules>,
     ) -> (String, Vec<(usize, usize)>) {
+        at_carets_auto(text, carets, op, rules, crate::user::settings::AutoEdits::ALL)
+    }
+
+    /// And the same with the switches over what a keystroke may do by itself,
+    /// which is what the settings and the per-language list resolve to.
+    fn at_carets_auto(
+        text: &str,
+        carets: &[(usize, usize)],
+        op: EditOp,
+        rules: Option<crate::syntax::SyntaxRules>,
+        auto: crate::user::settings::AutoEdits,
+    ) -> (String, Vec<(usize, usize)>) {
         let mut doc = Document::new(None, Rope::from_str(text));
         doc.syntax_rules = rules.map(std::sync::Arc::new);
         let carets: Vec<Caret> = carets
@@ -18716,7 +18845,7 @@ mod tests {
                 primary: false,
             })
             .collect();
-        let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, NO_TAGS).unwrap();
+        let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, test_prefs(auto)).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
         doc.history.record_as(
@@ -19014,9 +19143,7 @@ mod tests {
             &fold::Folds::default(),
             &[caret],
             &EditOp::ToggleComment,
-            4,
-            crate::user::settings::DEFAULT_WORD_SEPARATORS,
-            NO_TAGS,
+            test_prefs(crate::user::settings::AutoEdits::ALL),
         )
         .unwrap();
         assert_eq!(doc.text.to_string(), "/* a { } */\n");
@@ -19134,6 +19261,84 @@ mod tests {
         }
     }
 
+    /// Return in a list carries the marker down — in Markdown, where nothing
+    /// in the language's own rules says a list is a list, and at every caret.
+    #[test]
+    fn return_in_a_list_writes_the_next_item() {
+        let (text, carets) = at_carets("- one\n", &[(5, 5)], EditOp::Newline);
+        assert_eq!(text, "- one\n- \n");
+        assert_eq!(carets, vec![(8, 8)], "the caret is after the new marker");
+
+        let (text, _) = at_carets("  1. first\n", &[(10, 10)], EditOp::Newline);
+        assert_eq!(text, "  1. first\n  2. \n", "and a number counts on");
+
+        let (text, _) = at_carets("- [x] done\n", &[(10, 10)], EditOp::Newline);
+        assert_eq!(text, "- [x] done\n- [ ] \n", "a box comes back unticked");
+
+        // Two items, two carets, one Return: the third rule, and the thing a
+        // feature written for `view.cursor()` would get wrong.
+        let (text, _) = at_carets("- a\n- b\n", &[(3, 3), (7, 7)], EditOp::Newline);
+        assert_eq!(text, "- a\n- \n- b\n- \n");
+    }
+
+    /// An item with nothing in it ends the list rather than opening another
+    /// empty one under it: the marker comes off and the caret stays.
+    #[test]
+    fn return_on_an_empty_item_ends_the_list() {
+        let (text, carets) = at_carets("- one\n  - \n", &[(10, 10)], EditOp::Newline);
+        assert_eq!(text, "- one\n\n");
+        assert_eq!(carets, vec![(6, 6)], "back at the start of the line it was on");
+    }
+
+    /// The language's own rules are asked first: a YAML sequence item that
+    /// opens a block indents, rather than growing another `- `.
+    #[test]
+    fn what_the_language_says_beats_the_marker() {
+        let yaml = crate::syntax::SyntaxRules {
+            line_comment: Some("# ".into()),
+            increase_indent: Some(r"^.*[:\[{]\s*$".into()),
+            indent_parens: true,
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of("- key:\n", &[(6, 6)], EditOp::Newline, Some(yaml.clone()));
+        assert_eq!(text, "- key:\n    \n");
+        // And an item that opens nothing is still an item.
+        let (text, _) = at_carets_of("- one\n", &[(5, 5)], EditOp::Newline, Some(yaml));
+        assert_eq!(text, "- one\n- \n");
+    }
+
+    /// Every one of them is a switch, and off means the keystroke does what it
+    /// did before any of this was read: Return carries the indent down, a `}`
+    /// lands where it was typed, a list is a line like any other.
+    #[test]
+    fn the_automatic_edits_can_each_be_turned_off() {
+        use crate::user::settings::AutoEdits;
+
+        let no_lists = AutoEdits { lists: false, ..AutoEdits::ALL };
+        let (text, _) = at_carets_auto("  - one\n", &[(7, 7)], EditOp::Newline, None, no_lists);
+        assert_eq!(text, "  - one\n  \n", "the indent, and nothing else");
+
+        let no_indent = AutoEdits { indent: false, ..AutoEdits::ALL };
+        let (text, _) = at_carets_auto(
+            "    if (x) {\n",
+            &[(12, 12)],
+            EditOp::Newline,
+            Some(c_rules()),
+            no_indent,
+        );
+        assert_eq!(text, "    if (x) {\n    \n", "no step in, and no closing brace written");
+
+        let no_dedent = AutoEdits { dedent: false, ..AutoEdits::ALL };
+        let (text, _) = at_carets_auto(
+            "if (x) {\n    foo();\n    ",
+            &[(24, 24)],
+            EditOp::Insert("}".into()),
+            Some(c_rules()),
+            no_dedent,
+        );
+        assert_eq!(text, "if (x) {\n    foo();\n    }", "left where it was typed");
+    }
+
     /// The indent above is not always a whole number of this file's steps — a
     /// file indented two columns wide against a four-column tab stop, or one
     /// indented with tabs that was read as spaces. One character comes off, not
@@ -19154,9 +19359,7 @@ mod tests {
             &fold::Folds::default(),
             &[caret],
             &EditOp::Insert("}".into()),
-            4,
-            crate::user::settings::DEFAULT_WORD_SEPARATORS,
-            NO_TAGS,
+            test_prefs(crate::user::settings::AutoEdits::ALL),
         )
         .unwrap();
         assert_eq!(doc.text.to_string(), "if (x) {\n\t\tfoo();\n\t}");
@@ -19440,9 +19643,7 @@ mod tests {
                 &fold::Folds::default(),
                 &[caret],
                 &EditOp::ToggleBlockComment,
-                4,
-                crate::user::settings::DEFAULT_WORD_SEPARATORS,
-                NO_TAGS,
+                test_prefs(crate::user::settings::AutoEdits::ALL),
             )
             .is_none()
         );
@@ -19648,9 +19849,7 @@ mod tests {
                 &fold::Folds::default(),
                 &carets,
                 &op,
-                4,
-                crate::user::settings::DEFAULT_WORD_SEPARATORS,
-                NO_TAGS
+                test_prefs(crate::user::settings::AutoEdits::ALL)
             )
             .is_none()
         );

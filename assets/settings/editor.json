@@ -68,6 +68,18 @@
   // Which of the two pastes Ctrl+V is. On, it lays the text out for where it lands: the block keeps its own shape and its first line takes the indentation of the line it arrives on. Off, it puts back exactly what was copied. Paste And Indent and Paste Plain are commands either way, so whichever this is not is still a name away.
   "paste_indents": false,
 
+  // Whether Return follows the language's own indentation rules: the patterns out of its .tmPreferences, the unclosed bracket, and the closing brace that takes a line of its own when Return is pressed between a pair. Off, the new line starts where the one above it starts.
+  "auto_indent": true,
+
+  // Whether typing a token that closes a block moves the line to the column it belongs in — a }, a case, an else, whatever this language calls one. The half of the indentation that happens under the hand rather than on Return.
+  "auto_dedent": true,
+
+  // Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. Textual like auto_close_tags, so it works in every language; Return on an item with nothing in it ends the list.
+  "continue_lists": true,
+
+  // Which of those three are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from "Automatic Edits Here".
+  "auto_edits_off": {},
+
   // Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off.
   "color_preview": true,
 

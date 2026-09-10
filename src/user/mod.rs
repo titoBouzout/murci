@@ -169,6 +169,47 @@ const DATA_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// A field name as a caption: `trim_trailing_whitespace_on_save` reads
+/// "Trim Trailing Whitespace on Save".
+///
+/// Worked out rather than written down, because a table of a hundred and sixty
+/// captions is a hundred and sixty more things to keep in step with the files
+/// — and the rule is short: words split on the underscore, each one capitalised
+/// except the little ones that are never capitalised in the middle of a title,
+/// with the handful of names that are not words spelled the way they are said.
+pub fn title_case(name: &str) -> String {
+    // Never capitalised unless they start the title: articles, conjunctions
+    // and the short prepositions.
+    const SMALL: &[&str] = &["a", "an", "and", "at", "by", "for", "in", "of", "on", "the", "to"];
+    // And the ones that are not words at all.
+    const SPELLED: &[(&str, &str)] = &[
+        ("ui", "UI"),
+        ("lsp", "LSP"),
+        ("ms", "ms"),
+        ("bg", "Background"),
+    ];
+    let mut out = String::with_capacity(name.len() + 4);
+    for (index, word) in name.split('_').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        if let Some((_, spelled)) = SPELLED.iter().find(|(from, _)| *from == word) {
+            out.push_str(spelled);
+            continue;
+        }
+        if index > 0 && SMALL.contains(&word) {
+            out.push_str(word);
+            continue;
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
 /// Write a settings-shaped struct as the user reads it: every entry under the
 /// one line that says what it does.
 ///

@@ -238,6 +238,47 @@ pub struct Settings {
     /// the other one is always a name away, and this only says which of them
     /// the user reaches for without thinking.
     pub paste_indents: bool,
+    /// Whether Return follows the language's own indentation rules — the
+    /// `increaseIndentPattern` and friends out of its `.tmPreferences`, the
+    /// unclosed bracket, and the closing brace that takes a line of its own
+    /// when Return is pressed between a pair.
+    ///
+    /// Off, the new line starts exactly where the one above it starts, which is
+    /// what a plain text file gets and what the editor did before it read any
+    /// of that metadata. The rules themselves are the language's and are never
+    /// edited here; this says whether they are listened to.
+    pub auto_indent: bool,
+    /// Whether typing a token that closes a block moves the line to the column
+    /// it belongs in — a `}`, a `case`, an `else`, whatever this language's
+    /// `decreaseIndentPattern` names.
+    ///
+    /// The half of the indentation that happens under the hand rather than on
+    /// Return, and the half most likely to be a burden: it moves a line that is
+    /// already being typed. Off leaves the line where it was put.
+    pub auto_dedent: bool,
+    /// Whether Return continues a list: a `-`, `*` or `+` bullet, a numbered
+    /// item, a `>` quote, a `- [ ]` task box.
+    ///
+    /// Textual, like `auto_close_tags`, and for the same reason: a list is a
+    /// list in Markdown, in a YAML sequence, in a comment in C, and in a file
+    /// nobody has a definition for. Nothing in a `.sublime-syntax` says what a
+    /// list is, so this is the editor's own answer rather than the language's.
+    ///
+    /// Return on an item with nothing in it ends the list rather than writing
+    /// another empty one.
+    pub continue_lists: bool,
+    /// Which of the automatic edits above are off in one language:
+    /// `{"Markdown": ["auto_indent"]}`.
+    ///
+    /// Everything is on, everywhere, and this is the list of what has turned
+    /// out to be a burden — the key a syntax's name exactly as the status bar
+    /// spells it, the values the names of the switches above. A language named
+    /// here loses those and keeps the rest; a switch turned off above is off
+    /// whatever this says.
+    ///
+    /// Set from "Automatic Edits Here", which asks about the file in front of
+    /// you and writes the answer here.
+    pub auto_edits_off: std::collections::BTreeMap<String, Vec<String>>,
     /// Whether a value that says a colour is drawn with that colour under it —
     /// a bar the width of the text, at the bottom of the row.
     ///
@@ -416,6 +457,10 @@ impl Default for Settings {
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: true,
             paste_indents: false,
+            auto_indent: true,
+            auto_dedent: true,
+            continue_lists: true,
+            auto_edits_off: std::collections::BTreeMap::new(),
             color_preview: true,
             color_scopes: DEFAULT_COLOR_SCOPES.to_string(),
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
@@ -531,7 +576,61 @@ pub struct Read {
     pub unreadable: Vec<std::path::PathBuf>,
 }
 
+/// What a keystroke in one document is allowed to do by itself: follow the
+/// language's indentation rules on Return, move a line that closes a block as
+/// it is typed, carry a list marker down.
+///
+/// Resolved by [`Settings::auto_edits`] from the switch and the per-language
+/// list together, and passed into the edit path the way the tab width and the
+/// word separators are — so the question "is this on here" is asked once, at
+/// the top, rather than by every place that acts on it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AutoEdits {
+    /// Return follows the language's `.tmPreferences`.
+    pub indent: bool,
+    /// A closing token typed moves its line to the column it belongs in.
+    pub dedent: bool,
+    /// Return carries a list marker down.
+    pub lists: bool,
+}
+
+impl AutoEdits {
+    /// The names `auto_edits_off` lists, which are the names of the switches
+    /// themselves: a language named there loses the thing that setting is
+    /// about. One vocabulary rather than two, so a person editing the map is
+    /// writing something they have already read on the settings page.
+    pub const INDENT: &'static str = "auto_indent";
+    pub const DEDENT: &'static str = "auto_dedent";
+    pub const LISTS: &'static str = "continue_lists";
+    /// All three, in the order they are offered.
+    pub const NAMES: &'static [&'static str] = &[Self::INDENT, Self::DEDENT, Self::LISTS];
+
+    /// Everything on: what the editor does until something says otherwise, and
+    /// what every test that is not about this wants. Only the tests name it —
+    /// the running editor resolves the answer out of the settings instead.
+    #[cfg(test)]
+    pub const ALL: AutoEdits = AutoEdits { indent: true, dedent: true, lists: true };
+}
+
 impl Settings {
+    /// Which automatic edits a keystroke in this document may make.
+    ///
+    /// Two answers in one place, so nothing downstream has to remember there
+    /// are two: the switch itself, and the languages it has been turned off in
+    /// (`auto_edits_off`). Resolved once per edit from the name the colourer
+    /// reported, which is the same name the status bar and the map's keys use.
+    pub fn auto_edits(&self, syntax: Option<&str>) -> AutoEdits {
+        let off = syntax.and_then(|syntax| self.auto_edits_off.get(syntax));
+        let on = |name: &str, global: bool| {
+            global && !off.is_some_and(|off| off.iter().any(|entry| entry == name))
+        };
+        AutoEdits {
+            indent: on(AutoEdits::INDENT, self.auto_indent),
+            dedent: on(AutoEdits::DEDENT, self.auto_dedent),
+            lists: on(AutoEdits::LISTS, self.continue_lists),
+        }
+    }
+
     /// The defaults, then the user's two files on top of them.
     ///
     /// Two files, one struct: `settings.json` is the application — the window,
@@ -803,6 +902,10 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("completion_icons", "Whether each row of the completion list carries the mark of what kind of thing it is — a function, a field, a module — left of the name, in the colour that kind is drawn in the code. Off, the names start at the edge of the list. How many rows that list shows at once is theme/theme.json's completion_rows."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
     ("paste_indents", "Which of the two pastes Ctrl+V is. On, it lays the text out for where it lands: the block keeps its own shape and its first line takes the indentation of the line it arrives on. Off, it puts back exactly what was copied. Paste And Indent and Paste Plain are commands either way, so whichever this is not is still a name away."),
+    ("auto_indent", "Whether Return follows the language's own indentation rules: the patterns out of its .tmPreferences, the unclosed bracket, and the closing brace that takes a line of its own when Return is pressed between a pair. Off, the new line starts where the one above it starts."),
+    ("auto_dedent", "Whether typing a token that closes a block moves the line to the column it belongs in — a }, a case, an else, whatever this language calls one. The half of the indentation that happens under the hand rather than on Return."),
+    ("continue_lists", "Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. Textual like auto_close_tags, so it works in every language; Return on an item with nothing in it ends the list."),
+    ("auto_edits_off", "Which of those three are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from \"Automatic Edits Here\"."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
@@ -885,6 +988,40 @@ mod doc_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything is on, and a language is named only to lose something. The
+    /// switch is the wider answer: off there is off everywhere, whatever the
+    /// map says about a language.
+    #[test]
+    fn an_automatic_edit_is_on_until_something_says_otherwise() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.auto_edits(Some("Markdown")), AutoEdits::ALL);
+        assert_eq!(settings.auto_edits(None), AutoEdits::ALL, "and with no language");
+
+        settings
+            .auto_edits_off
+            .insert("Markdown".into(), vec![AutoEdits::INDENT.into()]);
+        let markdown = settings.auto_edits(Some("Markdown"));
+        assert!(!markdown.indent, "named, so it is off here");
+        assert!(markdown.dedent && markdown.lists, "and the rest are untouched");
+        assert_eq!(settings.auto_edits(Some("Rust")), AutoEdits::ALL, "another language");
+
+        settings.continue_lists = false;
+        assert!(!settings.auto_edits(Some("Rust")).lists, "the switch is everywhere");
+    }
+
+    /// The names in that map are the names of the settings themselves, so a
+    /// person editing it is writing something the settings page has already
+    /// told them about. One vocabulary, and this is what says so.
+    #[test]
+    fn the_names_it_lists_are_the_names_of_the_settings() {
+        for name in AutoEdits::NAMES {
+            assert!(
+                EDITOR_DOCS.iter().any(|(entry, _)| entry == name),
+                "`{name}` is not a setting in editor.json"
+            );
+        }
+    }
 
     /// The template is the documentation, so it has to parse into exactly the
     /// defaults the code would use anyway.

@@ -501,6 +501,11 @@ pub enum Action {
     /// extension worth the name — `Makefile`, `.bashrc` — and the extension
     /// otherwise.
     PinSyntax(Option<std::sync::Arc<str>>),
+    /// Turn one automatic edit — Return's indent, the dedent under the hand,
+    /// the list marker carried down — on or off in one language, by the name
+    /// the setting has and the name the status bar spells the syntax with.
+    /// It flips: what is on here goes off, what is off comes back on.
+    ToggleAutoEdit { syntax: String, setting: String },
     /// What the highlight worker can colour with, by name and by where the
     /// definition came from. Sent once when the set is built and again whenever
     /// it is rebuilt.

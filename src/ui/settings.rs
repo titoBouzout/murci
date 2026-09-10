@@ -186,6 +186,12 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // about — a map of extension to syntax name is a list this page has
         // nowhere to put and no list of syntaxes to offer.
         "syntax_by_extension" => Kind::Skip,
+        // Which automatic edits are off in which language: a map of syntax name
+        // to a list of switch names, which is a list this page has nowhere to
+        // put. Set from "Automatic Edits Here", which asks about the file in
+        // front of the user — the three switches themselves are rows here, and
+        // this is the exception each of them is allowed in one language.
+        "auto_edits_off" => Kind::Skip,
         "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
         "caret_style" => Kind::Choice(&[
             ("thin", "Thin"),
@@ -384,7 +390,7 @@ fn section_docs(file: &File, index: usize) -> &'static [(&'static str, &'static 
 /// not a search. So the description answers to the word, and the name answers
 /// to the shape of it.
 fn hits(word: &str, name: &str, doc: &str) -> bool {
-    crate::state::palette::score(word, &format!("{} {name}", title_case(name))).is_some()
+    crate::state::palette::score(word, &format!("{} {name}", crate::user::title_case(name))).is_some()
         || doc.to_lowercase().contains(word)
 }
 
@@ -1170,7 +1176,7 @@ fn row(
             // the setting is, and `word_wrap` is what to search the file for
             // when you go to edit it by hand — and this page and that file are
             // the same four files.
-            ui.label(RichText::new(title_case(name)).size(size).color(theme.text).strong());
+            ui.label(RichText::new(crate::user::title_case(name)).size(size).color(theme.text).strong());
             ui.label(RichText::new(name).size(size * 0.9).color(theme.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Back to what the editor ships with. On every row, whatever
@@ -1238,47 +1244,6 @@ fn row(
         ui.add_space(size * 0.9);
     });
     actions
-}
-
-/// A field name as a caption: `trim_trailing_whitespace_on_save` reads
-/// "Trim Trailing Whitespace on Save".
-///
-/// Worked out rather than written down, because a table of a hundred and sixty
-/// captions is a hundred and sixty more things to keep in step with the files
-/// — and the rule is short: words split on the underscore, each one capitalised
-/// except the little ones that are never capitalised in the middle of a title,
-/// with the handful of names that are not words spelled the way they are said.
-fn title_case(name: &str) -> String {
-    // Never capitalised unless they start the title: articles, conjunctions
-    // and the short prepositions.
-    const SMALL: &[&str] = &["a", "an", "and", "at", "by", "for", "in", "of", "on", "the", "to"];
-    // And the ones that are not words at all.
-    const SPELLED: &[(&str, &str)] = &[
-        ("ui", "UI"),
-        ("lsp", "LSP"),
-        ("ms", "ms"),
-        ("bg", "Background"),
-    ];
-    let mut out = String::with_capacity(name.len() + 4);
-    for (index, word) in name.split('_').enumerate() {
-        if index > 0 {
-            out.push(' ');
-        }
-        if let Some((_, spelled)) = SPELLED.iter().find(|(from, _)| *from == word) {
-            out.push_str(spelled);
-            continue;
-        }
-        if index > 0 && SMALL.contains(&word) {
-            out.push_str(word);
-            continue;
-        }
-        let mut chars = word.chars();
-        if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            out.push_str(chars.as_str());
-        }
-    }
-    out
 }
 
 /// The widget for one value, and what it now says when it was moved.
@@ -1659,25 +1624,28 @@ mod tests {
                 }
             }
         }
-        assert_eq!(skipped, vec!["syntax_by_extension", "servers", "formatters"]);
+        assert_eq!(
+            skipped,
+            vec!["auto_edits_off", "syntax_by_extension", "servers", "formatters"]
+        );
     }
 
     /// A field name reads as a caption, and is still the name in the file.
     #[test]
     fn a_field_name_reads_as_a_caption() {
-        assert_eq!(title_case("word_wrap"), "Word Wrap");
+        assert_eq!(crate::user::title_case("word_wrap"), "Word Wrap");
         assert_eq!(
-            title_case("trim_trailing_whitespace_on_save"),
+            crate::user::title_case("trim_trailing_whitespace_on_save"),
             "Trim Trailing Whitespace on Save"
         );
-        assert_eq!(title_case("ui_font_size"), "UI Font Size");
-        assert_eq!(title_case("caret_blink_ms"), "Caret Blink ms");
-        assert_eq!(title_case("bg"), "Background");
+        assert_eq!(crate::user::title_case("ui_font_size"), "UI Font Size");
+        assert_eq!(crate::user::title_case("caret_blink_ms"), "Caret Blink ms");
+        assert_eq!(crate::user::title_case("bg"), "Background");
         // Nothing is dropped and nothing is empty: every name in the four
         // files comes out as something to read.
         for file in FILES {
             for (name, _) in file.docs {
-                let caption = title_case(name);
+                let caption = crate::user::title_case(name);
                 assert!(!caption.is_empty(), "`{name}` reads as nothing");
                 assert!(
                     caption.starts_with(|c: char| c.is_uppercase()),
