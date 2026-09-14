@@ -363,11 +363,16 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 let cx = Ctx {
                     state,
                     tab: Some(tab.id),
-                    // A popup on top has the keyboard: it is a view like any
-                    // other, and only one view can be typed into at a time.
-                    // — and neither does it while the palette is up, which is
-                    // a view of a different kind over the same window.
-                    is_active_tab: state.win().popups.is_empty()
+                    // A popup that was asked for has the keyboard: it is a
+                    // view like any other, and only one view can be typed into
+                    // at a time. Which popup that is — and that a transient one
+                    // is never it, so typing carries on into the document a
+                    // hover or a signature box appeared over — is
+                    // `Window::focus`'s answer and not a second one here.
+                    // — and neither does the tab have it while the palette is
+                    // up, which is a view of a different kind over the same
+                    // window.
+                    is_active_tab: state.focus() == Some(tab.id)
                         && state.win().palette.is_none()
                         && !blocked,
                 };
