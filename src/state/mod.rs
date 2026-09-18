@@ -16633,10 +16633,18 @@ fn resolve_motion(
         // Going up with nowhere left to go lands at column zero rather than
         // staying put: the row above the first row is the start of the
         // document, which is where the eye goes and what every other editor
-        // does. The goal column is dropped with it — the caret was moved
-        // deliberately, so the next Down starts from where it now is.
-        if rows < 0 && target == line {
-            return (doc.line_range(target).0, None);
+        // does. Down off the last row is the same gesture the other way and
+        // lands at the end of it. The goal column is dropped with it — the
+        // caret was moved deliberately, so the next press starts from where it
+        // now is.
+        if target == line {
+            let (start, end) = doc.line_range(target);
+            if rows < 0 {
+                return (start, None);
+            }
+            if rows > 0 {
+                return (end, None);
+            }
         }
         let col = goal.unwrap_or_else(|| pos - text.line_to_char(line));
         let (start, end) = doc.line_range(target);
@@ -16692,9 +16700,14 @@ fn resolve_motion(
             left -= 1;
             moved += 1;
         }
-        // The top of the document, as `by_line` has it.
-        if rows < 0 && moved == 0 {
-            return (doc.line_range(at).0, None);
+        // The ends of the document, as `by_line` has them.
+        if moved == 0 {
+            if rows < 0 {
+                return (doc.line_range(at).0, None);
+            }
+            if rows > 0 {
+                return (doc.line_range(at).1, None);
+            }
         }
         let (row_start, row_end) = ranges[row];
         // The furthest along this row the caret may land: the end of the line
@@ -26072,6 +26085,39 @@ mod tests {
             &w,
         );
         assert_eq!(state.views[&tab].cursor(), 0, "nowhere up but the start");
+    }
+
+    /// And the same the other way: Down on the last line has no row below it,
+    /// so the caret goes to the end of the document rather than sitting there.
+    /// Wrapped or not — the last visual row of the last line is the same row.
+    #[test]
+    fn down_on_the_last_line_lands_at_the_end() {
+        let (workers, _rx) = Workers::new();
+        for cols in [0usize, 10] {
+            let mut state = AppState::default();
+            let text = "first
+aaaa bbbb cccc dddd";
+            let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+            state.open_doc_tab(doc);
+            let tab = state.active_tab_id().unwrap();
+            let len = state.docs[doc].len_chars();
+            {
+                let view = state.views.get_mut(&tab).unwrap();
+                view.prefs.word_wrap = Some(cols > 0);
+                view.cols = cols;
+                // On the last row, a column short of the end.
+                view.set_cursor(len - 2, false);
+            }
+            state.apply(
+                Action::MoveCursor { tab, motion: Motion::Down, extend: false },
+                &workers,
+            );
+            assert_eq!(
+                state.views[&tab].cursor(),
+                len,
+                "cols {cols}: nowhere down but the end"
+            );
+        }
     }
 
     /// Ignoring one word takes one mark off the screen and leaves the rest of
