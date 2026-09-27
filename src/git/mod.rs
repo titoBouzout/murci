@@ -774,8 +774,17 @@ impl Op {
             Op::CommitAmend => vec![set_paths(&cfg.commit_amend)],
             Op::CommitUndo => vec![set(&cfg.commit_undo)],
             // Two halves of one idea: put back what is tracked, delete what is
-            // not. Together they are "make this look like HEAD".
-            Op::Revert => vec![set_paths(&cfg.revert), set_paths(&cfg.revert_clean)],
+            // not. Together they are "make this look like HEAD". A bare
+            // `checkout HEAD` is a switch to HEAD and restores nothing, so the
+            // whole repository is spelled `.` — git runs at its root.
+            Op::Revert => {
+                let mut restore = cfg.revert.clone();
+                match rel.is_empty() {
+                    true => restore.extend(["--".into(), ".".into()]),
+                    false => paths(&mut restore),
+                }
+                vec![Step::Git(restore), set_paths(&cfg.revert_clean)]
+            }
             Op::Checkout { to, repo: false } => vec![with_paths(&["checkout", to])],
             Op::Checkout { to, repo: true } => {
                 vec![Step::Git(git(&["checkout", to]))]
@@ -1201,6 +1210,16 @@ mod tests {
         assert_eq!(
             Op::Add.plan(&whole, &cfg()).steps,
             vec![Step::Git(vec!["add".into(), "--all".into()])]
+        );
+        // Revert of the whole tree names it: `git checkout HEAD` alone would
+        // switch to HEAD and leave every modified file as it was.
+        assert_eq!(
+            Op::Revert.plan(&whole, &cfg()).steps[0],
+            Step::Git(vec!["checkout".into(), "HEAD".into(), "--".into(), ".".into()])
+        );
+        assert_eq!(
+            Op::Revert.plan(&repo, &cfg()).steps[0],
+            Step::Git(vec!["checkout".into(), "HEAD".into(), "--".into(), "src/a.rs".into()])
         );
         // Add & Commit is Add with a step in front, not a second idea of what
         // adding means.
