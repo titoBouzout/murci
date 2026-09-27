@@ -184,6 +184,8 @@ pub fn spawn(actions: Sender<Action>) -> HighlightHandle {
 /// The parse state as it stood *before* a line, and the scope stack with it.
 #[derive(Clone)]
 struct Checkpoint {
+    /// The line this is the state *before*.
+    line: usize,
     state: ParseState,
     stack: ScopeStack,
 }
@@ -197,8 +199,9 @@ struct DocCache {
     /// when it was resolved. An `Arc` so that sending it with every window of
     /// colours is a refcount rather than six strings.
     rules: std::sync::Arc<crate::syntax::SyntaxRules>,
-    /// Checkpoint `i` is the state before line `i * STRIDE`. Contiguous from
-    /// zero, always — a gap would be a state nobody can reconstruct.
+    /// Ascending by line, and the first is always line zero. Laid a
+    /// [`STRIDE`] or more apart, at the first line past that where no branch
+    /// is open, since a `fail` can re-read any line after an open one.
     checkpoints: Vec<Checkpoint>,
     /// Which definitions in the set this document is read through: its own,
     /// and every language embedded in it that a pass has had to unpack.
@@ -216,6 +219,45 @@ struct DocCache {
 }
 
 impl DocCache {
+    /// Forget every checkpoint past `line`, which is the first line whose
+    /// state may have changed; the top of the file is always kept.
+    fn keep_through(&mut self, line: usize, syntax: &syntect::parsing::SyntaxReference) {
+        let kept = self.checkpoints.partition_point(|at| at.line <= line);
+        self.checkpoints.truncate(kept);
+        if self.checkpoints.is_empty() {
+            self.checkpoints.push(Checkpoint {
+                line: 0,
+                state: ParseState::new(syntax),
+                stack: ScopeStack::new(),
+            });
+        }
+    }
+
+    /// The nearest checkpoint at or before `line`.
+    fn resume(&self, line: usize) -> &Checkpoint {
+        let at = self.checkpoints.partition_point(|at| at.line <= line);
+        &self.checkpoints[at.saturating_sub(1)]
+    }
+
+    /// Whether the walk has gone a stride past the last checkpoint and
+    /// `state` is one no `fail` can take back.
+    fn due(&self, line: usize, state: &ParseState) -> bool {
+        !state.is_speculative()
+            && self.checkpoints.last().is_some_and(|last| last.line + STRIDE <= line)
+    }
+
+    /// Remember the state before `line`, unless a checkpoint there or later
+    /// already does.
+    fn lay(&mut self, line: usize, state: &ParseState, stack: &ScopeStack) {
+        if self.checkpoints.last().is_some_and(|last| last.line < line) {
+            self.checkpoints.push(Checkpoint {
+                line,
+                state: state.clone(),
+                stack: stack.clone(),
+            });
+        }
+    }
+
     /// File under this document whatever the pass just run had to unpack.
     ///
     /// `before` is [`Syntaxes::materialized`] as it stood when the pass
@@ -523,31 +565,25 @@ fn highlight(
         cache.uses.clear();
     }
     let rules = cache.rules.clone();
-    // Everything the edit could not reach survives. Checkpoint `i` describes
-    // the state before line `i * STRIDE`, so it is still true whenever that
-    // line is at or before the first line that changed.
-    cache.checkpoints.truncate(req.dirty_from / STRIDE + 1);
-    if cache.checkpoints.is_empty() {
-        cache.checkpoints.push(Checkpoint {
-            state: ParseState::new(syntax),
-            stack: ScopeStack::new(),
-        });
-    }
+    // Everything the edit could not reach survives: a checkpoint is the state
+    // before its line, so it is still true when that line is at or before the
+    // first line that changed.
+    cache.keep_through(req.dirty_from, syntax);
 
     // Resume from the nearest checkpoint at or below the window.
-    let index = (first / STRIDE).min(cache.checkpoints.len() - 1);
+    let resume = cache.resume(first);
+    let from = resume.line;
     // How far this pass will get. Reaching the window is the whole job when it
     // is a stride or two away, which is every edit and every scroll; when it is
     // a hundred thousand lines away — the first look into the far end of a long
     // file — the walk stops at the budget and the loop comes back to it. The
     // window itself is never cut in half: once the catch-up is done the rest is
     // a viewport, and a viewport is what a pass is for.
-    let unfinished = first > index * STRIDE + CATCH_UP;
+    let unfinished = first > from + CATCH_UP;
     let end = match unfinished {
-        true => index * STRIDE + CATCH_UP,
+        true => from + CATCH_UP,
         false => last,
     };
-    let resume = &cache.checkpoints[index];
     let mut state = resume.state.clone();
     let mut stack = resume.stack.clone();
     let mut lines: Vec<Box<[Span]>> = Vec::with_capacity(last.saturating_sub(first));
@@ -558,13 +594,10 @@ fn highlight(
     // no branch point is open, which is nearly always.
     let mut buffered: Vec<Buffered> = Vec::new();
 
-    for line in index * STRIDE..end {
+    for line in from..end {
         // Laid down on the way past, so the next request resumes here.
-        if line.is_multiple_of(STRIDE) && line / STRIDE == cache.checkpoints.len() {
-            cache.checkpoints.push(Checkpoint {
-                state: state.clone(),
-                stack: stack.clone(),
-            });
+        if cache.due(line, &state) {
+            cache.lay(line, &state, &stack);
         }
         let slice = line_str(text.line(line), &mut owned);
         // Prose, colours and interned stacks are for the lines that end up in
@@ -605,13 +638,12 @@ fn highlight(
                 &mut colorer,
                 first,
             );
-            // A checkpoint above a line that has just been re-read describes a
+            // A checkpoint past a line that has just been re-read describes a
             // stack the parser no longer agrees with, and the next pass would
-            // resume from it. Checkpoint `i` is the state before line
-            // `i * STRIDE`, so the ones at or below the earliest rebuilt line
+            // resume from it. The ones at or before the earliest rebuilt line
             // are still true and the rest go.
             if let Some(at) = rebuilt {
-                cache.checkpoints.truncate(at / STRIDE + 1);
+                cache.keep_through(at, syntax);
             }
         }
         let mut extras = Extras {
@@ -652,9 +684,7 @@ fn highlight(
     if unfinished {
         // The state before the line the walk stopped at, so the next pass
         // starts exactly here rather than a stride back.
-        if end / STRIDE == cache.checkpoints.len() {
-            cache.checkpoints.push(Checkpoint { state, stack });
-        }
+        cache.lay(end, &state, &stack);
         // The progress is in the checkpoints now, and throwing them away on
         // the next pass is the one thing that would make this loop forever.
         req.dirty_from = usize::MAX;
@@ -730,26 +760,17 @@ fn scope_at(
         // run files what it actually needs.
         cache.uses.clear();
     }
-    cache.checkpoints.truncate(dirty_from / STRIDE + 1);
-    if cache.checkpoints.is_empty() {
-        cache.checkpoints.push(Checkpoint {
-            state: ParseState::new(syntax),
-            stack: ScopeStack::new(),
-        });
-    }
+    cache.keep_through(dirty_from, syntax);
 
-    let index = (line / STRIDE).min(cache.checkpoints.len() - 1);
-    let resume = &cache.checkpoints[index];
+    let resume = cache.resume(line);
+    let from = resume.line;
     let mut state = resume.state.clone();
     let mut stack = resume.stack.clone();
     let mut owned = String::new();
 
-    for n in index * STRIDE..line {
-        if n.is_multiple_of(STRIDE) && n / STRIDE == cache.checkpoints.len() {
-            cache.checkpoints.push(Checkpoint {
-                state: state.clone(),
-                stack: stack.clone(),
-            });
+    for n in from..line {
+        if cache.due(n, &state) {
+            cache.lay(n, &state, &stack);
         }
         let slice = line_str(text.line(n), &mut owned);
         if state.parse_line(slice, set).is_ok_and(|out| {
@@ -1383,13 +1404,14 @@ mod tests {
                 skip_scopes: skip_scopes.to_string(),
                 color_scopes: self.color_scopes.clone(),
             });
-            for pass in 1.. {
+            // Capped, so a walk that never arrives fails the test instead of hanging it.
+            for pass in 1..=64 {
                 match highlight(&self.syntaxes, &mut self.docs, req) {
                     Pass::Done(map, ..) => return (map, pass),
                     Pass::More(more) => req = more,
                 }
             }
-            unreachable!()
+            panic!("the walk never reached {window:?}")
         }
 
         fn scope(&mut self, source: &str, language: Language, at: usize) -> Vec<String> {
@@ -1789,6 +1811,28 @@ mod tests {
         let (near, passes) = worker.passes(&source, Language::Python, (line - 200, line - 198), usize::MAX, "", "");
         assert_eq!(passes, 1);
         assert!(all_are(&near, line - 200, "string"));
+    }
+
+    /// A `fail` that re-reads lines across a checkpoint drops it, and the walk
+    /// goes on laying new ones past the gap. It used to stop laying them, so
+    /// every pass restarted below the gap and a far window was never reached.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_rewind_across_a_checkpoint_does_not_stop_the_walk() {
+        if crate::syntax::sublime::without_sublimes_definitions(
+            "a_rewind_across_a_checkpoint_does_not_stop_the_walk",
+        ) {
+            return;
+        }
+        // Five lines a block, so some block straddles every stride boundary.
+        let source = "const f = (\n  a,\n  b,\n  c\n) => a;\n".repeat(CATCH_UP);
+        let line = CATCH_UP * 4;
+        let mut worker = Worker::new();
+        let (map, passes) = worker.passes(&source, Language::TypeScript, (line, line + 5), 0, "", "");
+        assert!(passes <= 5, "{passes} passes");
+        assert!(worker.checkpoints() >= line / STRIDE * 3 / 4, "{} checkpoints", worker.checkpoints());
+        let at = (line..line + 5).find(|at| at % 5 == 1).unwrap();
+        assert!(has(&map, at, "meta.function.parameters"), "{:?}", runs(&map, at));
     }
 
     /// An edit invalidates what is below it and keeps what is above: the cost
