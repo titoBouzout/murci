@@ -494,13 +494,13 @@ fn draw(
     // Both strips at a given scroll bound. The bar's own existence — is there
     // anything to scroll — is `Rail::layout`'s answer, and the map is inset by
     // whatever the bar took.
-    let strips = |max_scroll: f32, content_max: f32| {
+    let strips = |shown: (f32, f32), max_scroll: f32, content_max: f32| {
         let bar = with_bar
-            .then(|| Rail::layout(&m, view, visible_count, max_scroll, content_max, None, 0.0))
+            .then(|| Rail::layout(&m, shown, visible_count, max_scroll, content_max, None, 0.0))
             .flatten();
         let taken = bar.as_ref().map(|b| b.rect.width()).unwrap_or(0.0);
         let map = minimap.and_then(|w| {
-            Rail::layout(&m, view, visible_count, max_scroll, content_max, Some(w), taken)
+            Rail::layout(&m, shown, visible_count, max_scroll, content_max, Some(w), taken)
         });
         (map, bar)
     };
@@ -515,7 +515,8 @@ fn draw(
             .unwrap_or(rect.right());
         ((right - inset.right - rect.left() - gutter_w) / char_w).floor().max(4.0)
     };
-    let (probe_map, probe_bar) = strips(coarse, coarse);
+    let screen_rows = (rect.height() / row_h).max(1.0);
+    let (probe_map, probe_bar) = strips((view.scroll_y, screen_rows), coarse, coarse);
     let probe_wrap = wraps.then(|| cols_of(&probe_map, &probe_bar) as usize);
     // Where the text ends, whatever the scroll is allowed to be: the minimap
     // slides by this, so that the end of the file is at the bottom of the strip
@@ -529,7 +530,30 @@ fn draw(
     } else {
         content_max
     };
-    let (map, bar) = strips(max_scroll, content_max);
+    // The rails measure in positions, so a wrapped line is somewhere to be
+    // rather than one step: the bounds go on into the rows of their line.
+    let tab_width = state.tab_width(doc);
+    let position = |line: f32, rows: usize| match probe_wrap {
+        Some(width) => line_position(
+            doc,
+            folds,
+            tab_width,
+            probe_wrap,
+            (line, tail_row(doc, folds, tab_width, width.max(1), rows, line)),
+        ),
+        None => line,
+    };
+    let rail_content = position(content_max, rows_fit);
+    let rail_max = match past_end {
+        true => position(max_scroll, bound_rows),
+        false => rail_content,
+    };
+    let here = (view.scroll_y, if wraps { view.scroll_row } else { 0 });
+    let shown = (
+        line_position(doc, folds, tab_width, probe_wrap, here),
+        lines_shown(doc, folds, tab_width, probe_wrap, here, screen_rows),
+    );
+    let (map, bar) = strips(shown, rail_max, rail_content);
     let text_right = map
         .as_ref()
         .or(bar.as_ref())
@@ -3632,6 +3656,104 @@ pub fn step_rows(
     (line as f32 + at.fract(), at.floor().max(0.0) as usize)
 }
 
+/// A scroll as a position in lines: the line at the top, plus how far through
+/// its rows the view is. What the rail measures, because a wrapped line can be
+/// a screenful of rows and a rail counting whole lines cannot move through it.
+/// Unwrapped, a line is a row and this is `scroll_y`.
+pub fn line_position(
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
+    (scroll_y, scroll_row): (f32, usize),
+) -> f32 {
+    let Some(width) = wrap else {
+        return scroll_y;
+    };
+    let line = scroll_y.max(0.0).floor();
+    let rows = line_rows(doc, tab_width, width.max(1), folds.to_doc(line as usize), None).max(1) as f32;
+    line + ((scroll_row as f32 + scroll_y.max(0.0).fract()) / rows).min(1.0)
+}
+
+/// The inverse of `line_position`: the scroll and the row inside its line that
+/// a position in lines stands for.
+pub fn at_line_position(
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
+    position: f32,
+) -> (f32, usize) {
+    let Some(width) = wrap else {
+        return (position, 0);
+    };
+    let last = folds.visible_lines(doc.len_lines()).saturating_sub(1);
+    let line = (position.max(0.0).floor() as usize).min(last);
+    let rows = line_rows(doc, tab_width, width.max(1), folds.to_doc(line), None).max(1) as f32;
+    let at = ((position - line as f32).clamp(0.0, 1.0) * rows).min(rows - 1.0);
+    (line as f32 + at.fract(), at as usize)
+}
+
+/// How many lines a window `rows` tall shows from this scroll, as positions:
+/// the thumb's height. Past the last line each blank row counts as a line, the
+/// way the minimap draws them. Walks the rows on screen and no further.
+pub fn lines_shown(
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
+    (scroll_y, scroll_row): (f32, usize),
+    rows: f32,
+) -> f32 {
+    let Some(width) = wrap else {
+        return rows;
+    };
+    let lines = folds.visible_lines(doc.len_lines());
+    let mut line = scroll_y.max(0.0).floor() as usize;
+    let mut into = scroll_row as f32 + scroll_y.max(0.0).fract();
+    let (mut left, mut shown) = (rows, 0.0);
+    while left > 0.0 && line < lines {
+        let total = line_rows(doc, tab_width, width.max(1), folds.to_doc(line), None).max(1) as f32;
+        let take = (total - into).min(left);
+        shown += take / total;
+        left -= take;
+        into = 0.0;
+        line += 1;
+    }
+    shown + left
+}
+
+/// How far into the line `max_line` the scroll may go, in rows: a line worth a
+/// screenful is scrolled through rather than jumped over, until the end of the
+/// file is on the bottom of a window `fits` rows tall. Walks that window's rows
+/// and the line at its top, never the file.
+pub fn tail_row(
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    width: usize,
+    fits: usize,
+    max_line: f32,
+) -> usize {
+    let rows_of = |visible: usize| wrap_ranges(doc, tab_width, width, folds.to_doc(visible)).len().max(1);
+    let last = folds.visible_lines(doc.len_lines()).saturating_sub(1);
+    let here = (max_line.max(0.0) as usize).min(last);
+    let ceiling = rows_of(here).saturating_sub(1);
+    let mut rows = 0usize;
+    let mut line = here;
+    loop {
+        rows += rows_of(line);
+        // Everything past this point is rows the clamp below throws away
+        // anyway, so the walk stops rather than counting the rest of a very
+        // long line it already knows the answer for.
+        if line >= last || rows >= fits + ceiling {
+            break;
+        }
+        line += 1;
+    }
+    rows.saturating_sub(fits).min(ceiling)
+}
+
 /// The character ranges of the visual rows one line wraps to at `width`,
 /// relative to the start of the line — what `Layout::visible` computes for the
 /// lines on screen, for one line that may not be.
@@ -3690,7 +3812,8 @@ struct Rail {
     /// Travel available to the thumb's top edge.
     span: f32,
     /// The scroll that travel is worth: `max_scroll` for the bar, and for the
-    /// map the scroll the *text* ends at.
+    /// map the scroll the *text* ends at. Every scroll here is a position in
+    /// lines (`line_position`), so a wrapped line is travelled through.
     travel: f32,
     /// Strip left below the thumb once the text has run out — how much further
     /// it may go, at one map row per line, over the blank space past the last
@@ -3709,9 +3832,9 @@ struct Rail {
     /// read again because every one of the sums below is in map rows and the
     /// rail is passed around without the metrics beside it.
     row: f32,
-    /// Rows of text the viewport shows — what the thumb is worth. Kept apart
-    /// from `thumb.height()`, which is clipped to the strip.
-    view_rows: f32,
+    /// Lines the viewport shows — what the thumb is worth. Kept apart from
+    /// `thumb.height()`, which is clipped to the strip.
+    view_lines: f32,
     minimap: bool,
     /// Whether this strip runs to the right edge of the view. A press to the
     /// right of a strip belongs to it only when there is nothing beyond it: with
@@ -3724,7 +3847,9 @@ impl Rail {
     /// `None` when there is nothing to scroll and no minimap to show.
     fn layout(
         m: &Metrics,
-        view: &EditorView,
+        // Where the view is and how many lines it shows, both as positions in
+        // lines (`line_position`, `lines_shown`).
+        (position, view_lines): (f32, f32),
         line_count: usize,
         max_scroll: f32,
         // Where the text ends: the scroll that puts the last line on the bottom
@@ -3740,8 +3865,7 @@ impl Rail {
         // owns the edge.
         right_inset: f32,
     ) -> Option<Rail> {
-        let rows = (m.rect.height() / m.row_h).max(1.0);
-        if minimap.is_none() && (line_count as f32 <= rows || max_scroll <= 0.0) {
+        if minimap.is_none() && (line_count as f32 <= view_lines || max_scroll <= 0.0) {
             return None;
         }
         let width = minimap.unwrap_or(m.scrollbar);
@@ -3751,10 +3875,11 @@ impl Rail {
         );
         let thumb_h = if minimap.is_some() {
             // The thumb covers the lines the viewport shows, drawn at the map's
-            // own scale — so it sits over exactly the code it is showing.
-            rows * m.map_row
+            // own scale — so it sits over exactly the code it is showing. At
+            // least the one row of the line on screen, however long it wraps.
+            (view_lines * m.map_row).max(m.map_row)
         } else {
-            (rect.height() * (rows / line_count as f32).clamp(0.02, 1.0)).max(24.0)
+            (rect.height() * (view_lines / line_count as f32).clamp(0.02, 1.0)).max(24.0)
         };
         // Both thumbs travel the strip and stop with their bottom edge at the
         // bottom of it — a thumb whose bottom leaves the strip is a thumb the
@@ -3802,20 +3927,20 @@ impl Rail {
             travel,
             overrun,
             max_scroll,
-            scroll: view.scroll_y,
+            scroll: position,
             map_top: 0.0,
-            view_rows: rows,
+            view_lines,
             minimap: minimap.is_some(),
             edge: right_inset <= 0.0,
         };
-        let top = rail.thumb_top(view.scroll_y);
+        let top = rail.thumb_top(position);
         // The map is hung off the thumb: the line at the top of the screen is
         // the line at the top of the thumb, whatever the thumb's own travel
         // says. So the code under the thumb is the code on screen at every
         // scroll position — and past the end of the text, where the thumb has
         // stopped, the map keeps sliding under it, ending on the blank rows
         // after the last line the way the screen does.
-        rail.map_top = (view.scroll_y - (top - rect.top()) / m.map_row).max(0.0);
+        rail.map_top = (position - (top - rect.top()) / m.map_row).max(0.0);
         rail.thumb = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), thumb_h));
         Some(rail)
     }
@@ -3861,7 +3986,7 @@ impl Rail {
             return self.scroll_at(y - self.thumb.height() * 0.5);
         }
         let line = self.map_top + (y - self.rect.top()) / self.row;
-        (line - self.view_rows * 0.5).clamp(0.0, self.max_scroll)
+        (line - self.view_lines * 0.5).clamp(0.0, self.max_scroll)
     }
 }
 
@@ -4894,6 +5019,28 @@ mod tests {
         assert_eq!(tail_line(&long, &none, 4, Some(10), 3), 0);
     }
 
+    /// The rail measures a wrapped view in lines and the fraction of one, so a
+    /// line twenty rows long is twenty places to be rather than one: a file
+    /// that is one long line is still somewhere the minimap can scroll.
+    #[test]
+    fn the_rail_moves_through_a_wrapped_line() {
+        let none = Folds::default();
+        let long = crate::state::document::Document::new(None, ropey::Rope::from_str("x".repeat(200).as_str()));
+        // Two hundred columns at ten is twenty rows.
+        assert_eq!(line_position(&long, &none, 4, Some(10), (0.0, 5)), 0.25);
+        assert_eq!(at_line_position(&long, &none, 4, Some(10), 0.25), (0.0, 5));
+        // Three rows of window show three twentieths of it.
+        assert!((lines_shown(&long, &none, 4, Some(10), (0.0, 5), 3.0) - 0.15).abs() < 1e-6);
+        // And the furthest the rail goes is the row that puts its end at the
+        // bottom of the window, not the top of the line.
+        let row = tail_row(&long, &none, 4, 10, 3, 0.0);
+        assert_eq!(row, 17);
+        assert_eq!(line_position(&long, &none, 4, Some(10), (0.0, row)), 0.85);
+        // Unwrapped, a position is the scroll it always was.
+        assert_eq!(line_position(&long, &none, 4, None, (3.5, 0)), 3.5);
+        assert_eq!(at_line_position(&long, &none, 4, None, 3.5), (3.5, 0));
+    }
+
     /// A wrapped view scrolls by the row, not by the line: three rows into a
     /// document of two-row lines is the second row of the second line, and the
     /// walk back arrives where it started.
@@ -5127,7 +5274,7 @@ cccc"),
                         let mut view = EditorView::new(DocId::default());
                         view.scroll_y = scroll;
                         let rail =
-                            Rail::layout(&m, &view, line_count, max_scroll, content, minimap, 0.0)
+                            Rail::layout(&m, (view.scroll_y, m.rect.height() / m.row_h), line_count, max_scroll, content, minimap, 0.0)
                                 .unwrap();
                         let back = rail.scroll_at(rail.thumb.top());
                         assert!(
@@ -5194,9 +5341,9 @@ cccc"),
         let view = EditorView::new(DocId::default());
         let lines = 5_000;
         let tail = (lines - 1) as f32;
-        let bar = Rail::layout(&m, &view, lines, tail, tail, None, 0.0).unwrap();
+        let bar = Rail::layout(&m, (view.scroll_y, m.rect.height() / m.row_h), lines, tail, tail, None, 0.0).unwrap();
         let map =
-            Rail::layout(&m, &view, lines, tail, tail, Some(120.0), bar.rect.width()).unwrap();
+            Rail::layout(&m, (view.scroll_y, m.rect.height() / m.row_h), lines, tail, tail, Some(120.0), bar.rect.width()).unwrap();
         assert_eq!(bar.rect.right(), m.rect.right());
         assert_eq!(map.rect.right(), bar.rect.left());
         assert!(bar.edge && !map.edge);
@@ -5234,7 +5381,7 @@ cccc"),
                 let mut view = EditorView::new(DocId::default());
                 view.scroll_y = tail;
                 let rail =
-                    Rail::layout(&m, &view, line_count, max_scroll, tail, Some(120.0), 0.0).unwrap();
+                    Rail::layout(&m, (view.scroll_y, m.rect.height() / m.row_h), line_count, max_scroll, tail, Some(120.0), 0.0).unwrap();
                 let map_rows = (rail.rect.height() / rail.row).floor();
                 // The last row the map draws is the last line of the file.
                 let last_drawn = rail.map_top + map_rows;
@@ -5270,9 +5417,7 @@ cccc"),
             let max_scroll = (line_count - 1) as f32;
             let mut view = EditorView::new(DocId::default());
             view.scroll_y = max_scroll;
-            let rail = Rail::layout(
-                &m,
-                &view,
+            let rail = Rail::layout(&m, (view.scroll_y, m.rect.height() / m.row_h),
                 line_count,
                 max_scroll,
                 (line_count as f32 - rows).max(0.0),
@@ -5306,9 +5451,7 @@ cccc"),
             for scroll in [0.0f32, 17.0, (line_count - 1) as f32] {
                 let mut view = EditorView::new(DocId::default());
                 view.scroll_y = scroll;
-                let rail = Rail::layout(
-                    &m,
-                    &view,
+                let rail = Rail::layout(&m, (view.scroll_y, m.rect.height() / m.row_h),
                     line_count,
                     (line_count - 1) as f32,
                     (line_count as f32 - rows).max(0.0),

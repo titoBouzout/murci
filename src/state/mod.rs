@@ -3381,17 +3381,31 @@ impl AppState {
             }
             Action::ScrollTo { tab, y, x, follow } => {
                 let max = self.max_scroll_line(tab);
+                let max_row = self.max_scroll_row(tab, max);
                 let whole = self.whole_rows();
+                let at = self.at_line_position(tab, y);
+                let smooth = self.settings().smooth_scrolling;
                 let mut moved = false;
                 if let Some(view) = self.views.get_mut(&tab) {
-                    let y = whole(y).clamp(0.0, max);
+                    // Wrapped, `y` can be part way through a line — the rail
+                    // moving through one worth a screenful — and where that
+                    // lands is a row of it, clamped as a pair the way `Scroll`
+                    // clamps.
+                    let (mut y, mut row) = match at {
+                        // Whole rows drop the part of one, rather than round
+                        // it up into a row the line may not have.
+                        Some((y, row)) => (if smooth { y } else { y.floor() }, row),
+                        None => (whole(y), 0),
+                    };
+                    if y.floor() > max || (y.floor() == max && row as f32 + y.fract() > max_row as f32) {
+                        y = max;
+                        row = max_row;
+                    }
+                    let y = y.max(0.0);
                     let x = whole(x).max(0.0);
-                    moved = y != view.scroll_y || x != view.scroll_x || view.scroll_row != 0;
+                    moved = y != view.scroll_y || x != view.scroll_x || row != view.scroll_row;
                     view.scroll_y = y;
-                    // A scroll aimed at a *line* — the rail, a jump, the caret
-                    // being followed — starts at the top of it. Only a scroll
-                    // counted in rows can land inside one.
-                    view.scroll_row = 0;
+                    view.scroll_row = row;
                     view.scroll_x = x;
                     // A scroll the user asked for is the one thing allowed to
                     // leave the caret behind; the editor's own follow keeps
@@ -14381,9 +14395,7 @@ impl AppState {
             doc,
             &view.folds,
             self.tab_width(doc),
-            // The width the widget last laid this view out at, and only while
-            // it wraps: with wrap off a line is a row and this is addition.
-            (view.prefs.word_wrap(self.settings()) && view.cols > 0).then_some(view.cols),
+            self.wrap_width(view),
             (view.scroll_y, view.scroll_row),
             dy,
         )
@@ -14409,42 +14421,35 @@ impl AppState {
         let Some(doc) = self.docs.get(view.doc) else {
             return 0;
         };
-        // The width the widget last wrapped at. A view that has never been
-        // drawn has no width and therefore no rows to be inside of.
-        if !view.prefs.word_wrap(self.settings()) || view.cols == 0 {
+        // A view that has never been drawn has no width and therefore no rows
+        // to be inside of.
+        let Some(width) = self.wrap_width(view) else {
             return 0;
-        }
-        let tab_width = self.tab_width(doc);
-        let rows_of = |visible: usize| {
-            crate::tabs::editor::wrap_ranges(
-                doc,
-                tab_width,
-                view.cols,
-                view.folds.to_doc(visible),
-            )
-            .len()
-            .max(1)
         };
-        let last = view.folds.visible_lines(doc.len_lines()).saturating_sub(1);
-        let here = (max_line.max(0.0) as usize).min(last);
-        // How far into the line at the top the scroll may go: a line worth a
-        // screenful of rows is scrolled through rather than jumped over.
-        let ceiling = rows_of(here).saturating_sub(1);
         let past_end = self.settings().scroll_past_end && !self.is_popup(tab);
         let fits = crate::tabs::editor::scroll_bound_rows(view.rows, past_end);
-        let mut rows = 0usize;
-        let mut line = here;
-        loop {
-            rows += rows_of(line);
-            // Everything past this point is rows the clamp below throws away
-            // anyway, so the walk stops rather than counting the rest of a
-            // very long line it already knows the answer for.
-            if line >= last || rows >= fits + ceiling {
-                break;
-            }
-            line += 1;
-        }
-        rows.saturating_sub(fits).min(ceiling)
+        crate::tabs::editor::tail_row(doc, &view.folds, self.tab_width(doc), width, fits, max_line)
+    }
+
+    /// Where a position in lines lands in a wrapped view: the scroll and the
+    /// row inside its line. `None` when the view does not wrap.
+    fn at_line_position(&self, tab: TabId, position: f32) -> Option<(f32, usize)> {
+        let view = self.views.get(&tab)?;
+        let doc = self.docs.get(view.doc)?;
+        let width = self.wrap_width(view)?;
+        Some(crate::tabs::editor::at_line_position(
+            doc,
+            &view.folds,
+            self.tab_width(doc),
+            Some(width),
+            position,
+        ))
+    }
+
+    /// The width the widget last wrapped this view at, while it wraps: with
+    /// wrap off a line is a row, and nothing about rows needs a width.
+    fn wrap_width(&self, view: &EditorView) -> Option<usize> {
+        (view.prefs.word_wrap(self.settings()) && view.cols > 0).then_some(view.cols)
     }
 
     /// The furthest first-line a view may scroll to.
@@ -25937,6 +25942,19 @@ mod tests {
         assert_eq!(
             (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
             (5.0, 0)
+        );
+        // Part way through a line is a row of it: the rail moving through a
+        // line rather than jumping from the top of one to the next.
+        state.apply(Action::ScrollTo { tab, y: 5.5, x: 0.0, follow: false }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (5.0, 2)
+        );
+        // And past the end is clamped as a pair, the way the wheel is.
+        state.apply(Action::ScrollTo { tab, y: 10.0, x: 0.0, follow: false }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (9.0, 3)
         );
         // Scrolling past the end stops with the end of the file halfway down
         // the window: two of the four rows are text — the last row of the
