@@ -286,6 +286,8 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "minimap_width" => (30.0, 600.0),
         "picker_width" => (160.0, 900.0),
         "dialog_paths_height" => (40.0, 2000.0),
+        "menu_rounding" | "menu_row_gap" => (0.0, 20.0),
+        "menu_font_scale" => (0.6, 1.0),
         // `lsp.json`, at the limits `Lsp::clamped` enforces. `0` is a real
         // answer in three of them — never, and wait for ever — which is why
         // the floor is 0 and the clamp lifts anything between.

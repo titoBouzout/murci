@@ -148,6 +148,23 @@ pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
     // Inherited by everything drawn inside, submenus included, so a caption is
     // safe wherever it is put rather than only in the rows built by `item`.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    // A row's highlight, its text and the gap under it are the menu's own,
+    // set here so a submenu's rows inherit them as well.
+    let m = &state.theme().metrics;
+    let style = ui.style_mut();
+    let radius = m.rounding(m.menu_rounding);
+    for widget in [
+        &mut style.visuals.widgets.inactive,
+        &mut style.visuals.widgets.hovered,
+        &mut style.visuals.widgets.active,
+        &mut style.visuals.widgets.open,
+    ] {
+        widget.corner_radius = radius;
+    }
+    style.spacing.item_spacing.y = m.menu_row_gap;
+    if let Some(font) = style.text_styles.get_mut(&egui::TextStyle::Button) {
+        font.size = state.ui_font_size() * m.menu_font_scale;
+    }
     // The window, less what the menu's own frame is about to add around the
     // rows: margin at both ends and the hairline round it. Measure the rows
     // against the window itself and the frame pushes the last of them past the

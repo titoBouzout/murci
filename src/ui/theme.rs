@@ -61,6 +61,8 @@ impl Theme {
         // decide what goes *inside* one.
         visuals.window_stroke = egui::Stroke::new(m.border, self.border);
         visuals.window_corner_radius = m.rounding(m.popup_rounding);
+        // Every menu and every popup egui raises itself is framed with this.
+        visuals.menu_corner_radius = m.rounding(m.menu_rounding);
         // Both of egui's, because it has two and they are used by different
         // things: `window_shadow` under a window and a modal, `popup_shadow`
         // under every menu, every submenu and every popup it raises itself.

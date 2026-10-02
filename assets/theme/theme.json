@@ -197,6 +197,15 @@
   // Air inside one context-menu entry.
   "menu_item_padding": [3.0,6.0,3.0,6.0],
 
+  // Corner radius of a menu's frame and of the highlight under the entry the pointer is on.
+  "menu_rounding": 0.0,
+
+  // How big a menu's text is, as a fraction of ui_font_size.
+  "menu_font_scale": 0.9200000166893005,
+
+  // Gap between one menu entry and the next.
+  "menu_row_gap": 2.0,
+
   // How tall a context menu may grow before it scrolls. 0 means no ceiling but the window's.
   "menu_max_height": 0.0,
 

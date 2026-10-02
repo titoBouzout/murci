@@ -334,6 +334,13 @@ pub struct Metrics {
     /// every row, so the names line up whatever they are marked with.
     pub completion_icon_width: f32,
     pub menu_item_padding: Edges,
+    /// Its own, not `popup_rounding`: a menu is a list to run the eye down,
+    /// and a curve on every hovered row is noise in it.
+    pub menu_rounding: f32,
+    /// A fraction of `ui_font_size`, so a menu stays a shade quieter than the
+    /// chrome it opens from however big that is.
+    pub menu_font_scale: f32,
+    pub menu_row_gap: f32,
     pub menu_max_height: f32,
     /// Air inside a tooltip, around what it says.
     pub tooltip_padding: Edges,
@@ -480,6 +487,9 @@ impl Default for Metrics {
             completion_padding: Edges::all(4.0),
             completion_icon_width: 16.0,
             menu_item_padding: Edges::symmetric(3.0, 6.0),
+            menu_rounding: 0.0,
+            menu_font_scale: 0.92,
+            menu_row_gap: 2.0,
             // No ceiling of its own: a menu is as tall as the entries in it,
             // and the only thing that may cut it short is the window it has to
             // fit inside.
@@ -692,6 +702,9 @@ impl Metrics {
         self.palette_padding = edges(self.palette_padding);
         self.palette_row_rounding = self.palette_row_rounding.clamp(0.0, 20.0);
         self.menu_item_padding = edges(self.menu_item_padding);
+        self.menu_rounding = self.menu_rounding.clamp(0.0, 20.0);
+        self.menu_font_scale = self.menu_font_scale.clamp(0.6, 1.0);
+        self.menu_row_gap = self.menu_row_gap.clamp(0.0, 20.0);
         // Zero is a real answer here — "no ceiling but the window" — so it is
         // the one value the floor does not lift.
         if self.menu_max_height > 0.0 {
@@ -789,6 +802,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("completion_padding", "Air inside the list, around the rows."),
     ("completion_icon_width", "The column each row's icon occupies, left of the name, so the names line up whatever kind of thing they are."),
     ("menu_item_padding", "Air inside one context-menu entry."),
+    ("menu_rounding", "Corner radius of a menu's frame and of the highlight under the entry the pointer is on."),
+    ("menu_font_scale", "How big a menu's text is, as a fraction of ui_font_size."),
+    ("menu_row_gap", "Gap between one menu entry and the next."),
     ("menu_max_height", "How tall a context menu may grow before it scrolls. 0 means no ceiling but the window's."),
     ("tooltip_padding", "Air inside a tooltip, around what it says."),
     ("tooltip_gap", "Distance between the box a tooltip belongs to and the tooltip centred under it."),
