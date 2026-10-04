@@ -3076,6 +3076,9 @@ struct VisualRow {
 struct Layout {
     lines: Vec<LineLayout>,
     rows: Vec<VisualRow>,
+    /// The last row is the end of the document, so the blank below it is past
+    /// the end of the text rather than rows the rect had no room for.
+    ends: bool,
 }
 
 
@@ -3320,6 +3323,7 @@ impl Layout {
         let mut layout = Layout {
             lines: Vec::new(),
             rows: Vec::new(),
+            ends: false,
         };
         let line_count = doc.len_lines();
         let mut line = first_line;
@@ -3357,6 +3361,13 @@ impl Layout {
             }
             line = folds.next_line(line);
         }
+        // Running out of lines is not enough: the rect can fill partway
+        // through the last one.
+        layout.ends = line >= line_count
+            && layout.rows.last().is_none_or(|row| {
+                let last = &layout.lines[row.line];
+                row.range.1 == last.end - last.start
+            });
         layout
     }
 
@@ -3384,11 +3395,18 @@ impl Layout {
     }
 
     /// Character index under a point — the inverse of where painting put it.
+    /// Below the end of the document is the end of it, whatever the column, so
+    /// a press out there and a drag upwards selects everything.
     fn char_at(&self, m: &Metrics, pos: Pos2) -> usize {
-        let Some(row) = self.rows.get(self.row_at(m, pos)) else {
+        let index = self.row_at(m, pos);
+        let Some(row) = self.rows.get(index) else {
             return 0;
         };
         let line = &self.lines[row.line];
+        let below = (pos.y - m.top) / m.row_h + m.frac >= self.rows.len() as f32;
+        if self.ends && below {
+            return line.start + row.range.1;
+        }
         let (row_start, row_end) = row.range;
         let n = line.end - line.start;
         let cols = &line.cols;
@@ -5022,7 +5040,7 @@ mod tests {
     /// lines on screen, never by walking the document.
     #[test]
     fn a_blank_line_borrows_the_indentation_around_it() {
-        let mut layout = Layout { lines: Vec::new(), rows: Vec::new() };
+        let mut layout = Layout { lines: Vec::new(), rows: Vec::new(), ends: false };
         for (line, text) in ["a", "    b", "", "        c", "", "d"].iter().enumerate() {
             let (chars, cols, marks) = expand(text, 4, false);
             layout.lines.push(LineLayout {
@@ -5335,6 +5353,7 @@ cccc"),
         let mut layout = Layout {
             lines: Vec::new(),
             rows: Vec::new(),
+            ends: false,
         };
         for i in 0..count {
             layout.lines.push(LineLayout {
@@ -5429,6 +5448,7 @@ cccc"),
                 .into_iter()
                 .map(|range| VisualRow { line: 0, range })
                 .collect(),
+            ends: false,
         };
         assert_eq!(layout.rows.len(), 2);
 
@@ -5464,6 +5484,7 @@ cccc"),
                 folded: None,
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
+            ends: false,
         };
         let y = m.rect.top() + m.row_h * 0.5;
         // Over the first character, and over the last one.
@@ -5696,6 +5717,33 @@ cccc"),
                 }
             }
         }
+    }
+
+    /// A press below the last line of the document is its end, not the column
+    /// under the pointer — the start of a drag that selects everything. Below
+    /// the rect with more document to come, the column still counts.
+    #[test]
+    fn clicks_below_the_end_of_the_document_land_at_its_end() {
+        let m = metrics(0, 0.0);
+        let mut layout = flat_layout(0, 3);
+        let below = Pos2::new(m.text_x0 + m.char_w + 0.1, m.rect.top() + m.row_h * 5.0);
+        let on_last = Pos2::new(below.x, m.rect.top() + m.row_h * 2.5);
+        assert_eq!(layout.char_at(&m, below), 21);
+        layout.ends = true;
+        assert_eq!(layout.char_at(&m, below), 24);
+        assert_eq!(layout.char_at(&m, on_last), 21);
+    }
+
+    /// The end is known only when the last line was laid out whole.
+    #[test]
+    fn a_layout_ends_only_where_the_document_does() {
+        let doc = crate::state::document::Document::new(None, ropey::Rope::from_str("ab\ncd\nef"));
+        let none = Folds::default();
+        assert!(Layout::visible(&doc, &none, 4, 0, 0, 8, None, false).ends);
+        assert!(!Layout::visible(&doc, &none, 4, 0, 0, 2, None, false).ends);
+        let doc = crate::state::document::Document::new(None, ropey::Rope::from_str("ab\ncd ef gh"));
+        assert!(!Layout::visible(&doc, &none, 4, 0, 0, 2, Some(3), false).ends);
+        assert!(Layout::visible(&doc, &none, 4, 0, 0, 4, Some(3), false).ends);
     }
 
     #[test]
