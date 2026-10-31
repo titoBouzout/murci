@@ -134,12 +134,8 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
             continue;
         }
         let clip = clip_of(primitive.clip_rect, points_per_pixel, pad, width, height);
-        for triangle in mesh.indices.chunks_exact(3) {
-            let vertices = [
-                mesh.vertices[triangle[0] as usize],
-                mesh.vertices[triangle[1] as usize],
-                mesh.vertices[triangle[2] as usize],
-            ];
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let vertices = triangle.map(|index| mesh.vertices[index as usize]);
             fill(&mut pixels, width, &clip, &atlas, vertices, points_per_pixel, pad as f32);
         }
     }

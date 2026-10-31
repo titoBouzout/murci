@@ -607,8 +607,17 @@ impl FileTree {
             };
             name.to_lowercase().starts_with(prefix).then_some(())
         };
+        // `from` need not be a row at all — a file deleted under the cursor, a
+        // row inside a folder since shut — so the lap is ended by the wrap too.
+        let mut wrapped = false;
         let mut at = match after {
-            true => self.next_row(from, cache).or_else(|| self.first_row())?,
+            true => match self.next_row(from, cache) {
+                Some(next) => next,
+                None => {
+                    wrapped = true;
+                    self.first_row()?
+                }
+            },
             false => from.clone(),
         };
         // Round the list once and no more: the row started from is the last one
@@ -619,7 +628,11 @@ impl FileTree {
             }
             at = match self.next_row(&at, cache) {
                 Some(next) => next,
-                None => self.first_row()?,
+                None if wrapped => return None,
+                None => {
+                    wrapped = true;
+                    self.first_row()?
+                }
             };
             if at == *from {
                 return matches(&at).map(|()| at);
@@ -1568,6 +1581,17 @@ mod tests {
         assert_eq!(
             seek!(at("/p/src"), "s", true),
             Some(PathBuf::from("/p/src/stray.rs"))
+        );
+
+        // A cursor on a row that is not in the list — deleted, or under a shut
+        // folder — must not send a prefix nothing answers to round forever.
+        assert_eq!(seek!(at("/p/gone.rs"), "zz", true), None);
+        assert_eq!(seek!(at("/p/gone.rs"), "zz", false), None);
+        tree.collapse(&at("/p/src"));
+        assert_eq!(seek!(at("/p/src/stray.rs"), "zz", true), None);
+        assert_eq!(
+            seek!(at("/p/gone.rs"), "ru", false),
+            Some(PathBuf::from("/p/run.sh"))
         );
     }
 
