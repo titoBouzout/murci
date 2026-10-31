@@ -2561,6 +2561,15 @@ impl AppState {
             Action::ReloadTab(index) => self.reload_tab(index, w),
             Action::PathMoved { from, to } => self.retarget(&from, &to, w),
             Action::SavedAs { doc, path, close } => self.saved_as(doc, path, close, w),
+            Action::FileGone { path } => {
+                // Our own write is about to put it back, and says so itself.
+                if self.saving.contains_key(&path) {
+                    return;
+                }
+                if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
+                    doc.gone = true;
+                }
+            }
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
             }
@@ -4103,6 +4112,7 @@ impl AppState {
                 // nothing.
                 if let Some(document) = self.docs.get_mut(doc) {
                     document.disk = disk;
+                    document.gone = false;
                 }
                 // Unless this text never came off the disk at all — a buffer
                 // put back from the session with work in it that was never
@@ -4182,6 +4192,7 @@ impl AppState {
                         // Now known, so the next notification about this path
                         // is answered by the worker and never reaches here.
                         doc.disk = disk;
+                        doc.gone = false;
                     }
                     // A file of the editor's own that a tab happens to be
                     // showing: the same mark answers for the settings read from
@@ -4258,7 +4269,7 @@ impl AppState {
                 // that was in memory a moment ago anyway.
                 let splice = moved.edit(&doc.text, &new);
                 let worth_keeping =
-                    doc.is_dirty() || !doc.history.is_empty();
+                    doc.edited() || !doc.history.is_empty();
                 // And whatever was kept for this file from last time is this
                 // buffer's business now, either way: it is claimed here so
                 // that nothing can offer the same absolute offsets twice.
@@ -4266,6 +4277,7 @@ impl AppState {
                 let Some(doc) = self.docs.get_mut(id) else { return };
                 doc.text = new;
                 doc.disk = disk;
+                doc.gone = false;
                 // The file on disk may have been rewritten with different
                 // terminators; the status line has to say what is there now.
                 doc.line_ending = document::LineEnding::detect(&doc.text);
@@ -4442,7 +4454,7 @@ impl AppState {
                 let open: Vec<(PathBuf, bool, Option<u64>)> = self
                     .docs
                     .values()
-                    .filter_map(|d| Some((d.path.clone()?, d.is_dirty(), d.disk)))
+                    .filter_map(|d| Some((d.path.clone()?, d.edited(), d.known())))
                     // A write of ours in flight will say what that file holds.
                     .filter(|(path, _, _)| !self.saving.contains_key(path))
                     .collect();
@@ -4506,6 +4518,10 @@ impl AppState {
                     }
                 }
                 let Some(id) = self.doc_by_path(&path) else { return };
+                // It differs, so it is there.
+                if let Some(doc) = self.docs.get_mut(id) {
+                    doc.gone = false;
+                }
                 // The history kept for this file is *not* thrown away here.
                 // This is the moment the disk moved on, not the moment the
                 // buffer did: below, an unsaved buffer is a question, and the
@@ -4518,7 +4534,7 @@ impl AppState {
                 //
                 // Saved while the read was in flight: there is nothing to lose
                 // any more, so it follows the disk like any untouched buffer.
-                if !self.docs.get(id).is_some_and(|d| d.is_dirty()) {
+                if !self.docs.get(id).is_some_and(|d| d.edited()) {
                     let known = self.docs.get(id).and_then(|d| d.disk);
                     w.fs.reload_file(path, self.reads_binaries(), known);
                     return;
@@ -4574,6 +4590,7 @@ impl AppState {
                             // the notification it is about to cause names a
                             // text this buffer already has.
                             doc.disk = disk;
+                            doc.gone = false;
                             // The buffer matches the disk again, so the lines
                             // worth trimming on the next save are the lines
                             // typed in from here.
@@ -4678,10 +4695,12 @@ impl AppState {
                     // or read. The worker answers only if the file has moved
                     // on from it.
                     let known = match doc {
-                        Some((_, d)) => d.disk,
+                        Some((_, d)) => d.known(),
                         None => self.user_marks.get(path).copied(),
                     };
-                    let dirty = doc.is_some_and(|(_, d)| d.is_dirty());
+                    // Edited, not dirty: a buffer whose file went away with
+                    // nothing typed into it follows the file when it comes back.
+                    let dirty = doc.is_some_and(|(_, d)| d.edited());
                     match doc.is_some() && !dirty {
                         // A buffer with nothing to lose follows what is on
                         // disk, so the text itself is what is wanted.
@@ -8756,7 +8775,7 @@ impl AppState {
                 let Some(path) = doc.path.as_deref() else {
                     return false;
                 };
-                !doc.is_dirty()
+                !doc.edited()
                     && paths.iter().any(|gone| path == gone || path.starts_with(gone))
             })
             .map(|(id, _)| *id)
@@ -12082,6 +12101,8 @@ impl AppState {
             let Some(doc) = self.docs.get_mut(*id) else { continue };
             let was_open = doc.lsp_open;
             doc.path = Some(new.clone());
+            // Moved, not deleted: the file is at the new name.
+            doc.gone = false;
             // The name decides the language, so a `.txt` renamed to `.rs` is
             // Rust from here on. An explicit choice from the status bar is left
             // alone — it was made about this buffer, not about its name.
@@ -14367,13 +14388,13 @@ impl AppState {
         // The way out is different, and this is the whole of the difference:
         // there `session.json` carries the unsaved text, so the buffer comes
         // back as it was and the history still describes it.
-        if document.is_dirty() {
+        if document.edited() {
             return;
         }
         self.undo_store.insert(
             path,
             Entry {
-                stamp: Stamp::of(document.len_chars(), document.is_dirty(), document.disk),
+                stamp: Stamp::of(document.len_chars(), document.edited(), document.disk),
                 undo: undo::tail(document.history.steps(), undo::MAX_DOC_BYTES).to_vec(),
                 redo: undo::tail(document.history.ahead(), undo::MAX_DOC_BYTES).to_vec(),
             },
@@ -14934,7 +14955,7 @@ impl AppState {
         let Some(path) = document.path.clone() else { return false };
         let Some(entry) = self.undo_store.take(&path) else { return false };
         let Some(document) = self.docs.get_mut(doc) else { return false };
-        if !entry.stamp.fits(chars, document.is_dirty(), document.disk) {
+        if !entry.stamp.fits(chars, document.edited(), document.disk) {
             return false;
         }
         document.adopt(entry.undo, entry.redo);
@@ -15026,7 +15047,7 @@ impl AppState {
             out.insert(
                 path.clone(),
                 Entry {
-                    stamp: Stamp::of(doc.len_chars(), doc.is_dirty(), doc.disk),
+                    stamp: Stamp::of(doc.len_chars(), doc.edited(), doc.disk),
                     undo: undo::tail(doc.history.steps(), undo::MAX_DOC_BYTES).to_vec(),
                     redo: undo::tail(doc.history.ahead(), undo::MAX_DOC_BYTES).to_vec(),
                 },
@@ -21300,6 +21321,45 @@ mod tests {
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(quiet(&rx, &path), "a deleted file was answered");
         assert_eq!(state.docs[doc].text.to_string(), "here\n", "the buffer kept it");
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A buffer whose file was deleted under it is the only copy left, so the
+    /// tab says it is unsaved; the file coming back as it was makes it clean.
+    #[test]
+    fn a_deleted_file_leaves_its_buffer_unsaved_until_it_comes_back() {
+        let dir = crate::testing::temp_root().join(format!("te-gone-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gone.txt");
+        std::fs::write(&path, "here\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("here\n")));
+        state.open_doc_tab(doc);
+        state.docs[doc].disk = Some(crate::workers::fs::mark("here\n"));
+        assert!(!state.docs[doc].is_dirty());
+
+        let settle = |state: &mut AppState| {
+            while let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
+                state.apply(action, &w);
+            }
+        };
+        crate::workers::delete::file(&path).unwrap();
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        settle(&mut state);
+        assert!(state.docs[doc].is_dirty(), "the buffer is all that is left");
+        assert_eq!(state.docs[doc].text.to_string(), "here\n");
+
+        std::fs::write(&path, "here\n").unwrap();
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        settle(&mut state);
+        assert!(!state.docs[doc].is_dirty(), "the file is back as the buffer has it");
 
         let _ = crate::workers::delete::dir_all(&dir);
     }

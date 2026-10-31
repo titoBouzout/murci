@@ -827,11 +827,16 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     // Gone, or unreadable. Only worth saying to somebody who
                     // asked: a file deleted while the editor happened to be
                     // watching its folder is a row disappearing from the tree,
-                    // not an error.
-                    Err(e) if asked => {
-                        let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+                    // not an error. Gone is still worth knowing — its tab is
+                    // now the only copy.
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::NotFound {
+                            let _ = actions.send(Action::FileGone { path: path.clone() });
+                        }
+                        if asked {
+                            let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+                        }
                     }
-                    Err(_) => {}
                     }
                 }
                 // Read, marked, and thrown away: what is wanted is the one bit of
@@ -844,6 +849,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     queue.extend(rx.try_iter());
                     if queue.iter().any(|other| other.follows() == Some(path.as_path())) {
                         continue;
+                    }
+                    if let Err(e) = &read
+                        && e.kind() == std::io::ErrorKind::NotFound
+                    {
+                        let _ = actions.send(Action::FileGone { path: path.clone() });
                     }
                     if let Ok(Some(text)) = read {
                         let disk = mark_rope(&text);

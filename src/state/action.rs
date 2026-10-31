@@ -896,6 +896,9 @@ pub enum Action {
     /// question, not a reload. Carries no text: what to do about it is the
     /// user's answer, and the file is read again when they give it.
     FileDiffers { path: PathBuf, disk: Option<u64> },
+    /// A file open in a buffer was looked for and is not there. The buffer
+    /// keeps its text and becomes unsaved work: it is the only copy left.
+    FileGone { path: PathBuf },
     /// What branch the repository holding `dir` is on — `None` when there is
     /// no repository above it. Answered by folder rather than by document,
     /// because the question is about where the file *is*: every open document

@@ -477,6 +477,9 @@ pub struct Document {
     /// across two processes and across a clock too coarse to tell two writes
     /// apart. See `workers::fs::mark`.
     pub disk: Option<u64>,
+    /// The file was looked for and is not there: deleted or moved away under
+    /// the buffer. Unsaved, since closing would lose the only copy left.
+    pub gone: bool,
     pub language: Language,
 
     pub highlights: Derived<HighlightMap>,
@@ -665,6 +668,7 @@ impl Document {
             // Whoever built this rope says what it and the file agree on: a
             // read knows, and a buffer made out of thin air has nothing to say.
             disk: None,
+            gone: false,
             language,
             highlights: Derived::default(),
             diagnostics: Derived::default(),
@@ -716,7 +720,21 @@ impl Document {
         }
     }
 
+    /// Whether closing this would lose anything: work typed here, or a file
+    /// that has gone from disk and lives only in this buffer now.
     pub fn is_dirty(&self) -> bool {
+        self.gone || self.edited()
+    }
+
+    /// What the worker is told the file last held. Nothing, once it has gone,
+    /// so whatever turns up at the path again is answered rather than matched.
+    pub fn known(&self) -> Option<u64> {
+        if self.gone { None } else { self.disk }
+    }
+
+    /// Whether the text has moved on from the state its file was last known to
+    /// hold — the history's question, which a deleted file does not change.
+    pub fn edited(&self) -> bool {
         // A buffer with no path and nothing in it has nothing to lose: there is
         // no file it is out of step with, and no text that would be written to
         // one. Typing into it and deleting it again puts it back to that, and
@@ -738,7 +756,7 @@ impl Document {
     /// cannot say which state down the stack matched the file, and stays
     /// modified until it is written.
     pub fn adopt(&mut self, undo: Vec<Transaction>, redo: Vec<Transaction>) {
-        let clean = !self.is_dirty();
+        let clean = !self.edited();
         self.history.adopt(undo, redo);
         if clean {
             self.history.mark_saved();

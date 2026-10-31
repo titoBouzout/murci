@@ -249,6 +249,16 @@ fn field(
         if !edit.has_focus() {
             edit.request_focus();
         }
+        // All of it selected, so typing replaces the last question rather than
+        // appending to it.
+        if let Some(mut field_state) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(field.text.chars().count()),
+            );
+            field_state.cursor.set_char_range(Some(all));
+            field_state.store(ui.ctx(), edit.id);
+        }
         actions.push(Action::ShelfFieldFocused { view });
     }
     // Up and Down walk the searches already made, and Escape puts the row
