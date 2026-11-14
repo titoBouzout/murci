@@ -35,10 +35,9 @@ const SLIDE: f32 = 0.12;
 /// Horizontal tab strip: dirty markers, close buttons, drag reordering — and
 /// no scrollbar.
 ///
-/// When the tabs do not fit they *shrink*, all of them together, down to
-/// `tab_min_width` — a name still has to be readable; past that the strip
-/// scrolls, under the wheel and two arrows at its end, and a tab that becomes
-/// the active one is brought into view.
+/// Each tab is as wide as its name and close square need. When they do not
+/// fit the strip scrolls, under the wheel and two arrows at its end, and a tab
+/// that becomes the active one is brought into view.
 ///
 /// The shape is the one every browser settled on: the active tab is a panel
 /// with two rounded top corners in the document's own colour, continuous with
@@ -159,34 +158,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         ),
     );
 
-    // The narrowest a tab can be at all: the width at which the close
-    // affordance is exactly centred in it. The cross is drawn against the
-    // right-hand padding, so its middle is the tab's middle when the tab is
-    // twice the distance from that middle to its right edge — padding, then
-    // half the box. Shrink past that and the last thing left on the tab is a
-    // cross sitting off to one side of it, which reads as a tab that has been
-    // cut in half rather than as a button. `tab_min_width` is the floor when it
-    // is wider, which it is meant to be — a tab is worth its name — and past
-    // the floor the strip scrolls.
-    //
-    // Plus the border, which is not part of the tab's face: what is squeezed
-    // down to a close box is what the user sees, and the strip beside it is the
-    // gap in another guise.
-    let squeezed = CLOSE_BOX + metrics.tab_padding.right * 2.0 + border;
-    let floor = natural_min.max(squeezed);
-
-    // What each tab would like to be, then what it gets. Shrinking is
-    // proportional, so a bar of long names and short ones keeps looking like
-    // one — and it stops at `floor`.
+    // A tab is as wide as its name and its close square need, padded the same
+    // on every side, and never squeezed below that: a tab that cannot show its
+    // name is a tab you have to hover to identify. When they do not fit, the
+    // strip scrolls. `tab_max_width` still caps a very long name.
     let font = FontId::proportional(11.0);
     // The name's own width, plus the padding at both ends, plus the close
     // square and the air before it — which is a padding too, so the mark is
-    // spaced the same from the name as from the edge.
-    // — and the border, so a tab is the same width whether the air beside it is
-    // outside it or inside it.
+    // spaced the same from the name as from the edge — and the border, so a
+    // tab is the same width whether the air beside it is outside or inside it.
     let reserved =
         metrics.tab_padding.horizontal() + CLOSE_BOX + metrics.tab_padding.right + border;
-    let natural: Vec<f32> = state
+    let widths: Vec<f32> = state
         .win()
         .tabs
         .iter()
@@ -204,10 +187,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         })
         .collect();
     let gaps = count.saturating_sub(1) as f32 * gap;
-    // Every tab can shrink to the floor and none below it, so this is exactly
-    // whether the strip will scroll — and when it will, the arrows take their
-    // room out of the strip's end before the tabs are fitted into the rest.
-    let arrows = (count as f32 * floor + gaps > strip.width()).then(|| {
+    let total: f32 = widths.iter().sum::<f32>() + gaps;
+    // When the strip will scroll, the arrows take their room out of its end.
+    let arrows = (total > strip.width()).then(|| {
         let end = strip.right();
         strip.max.x = (end - BUTTON_W * 2.0).max(strip.left());
         let arrow = |back: f32| {
@@ -219,52 +201,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         [arrow(1.0), arrow(0.0)]
     });
     let room = strip.width();
-    // The room the tabs themselves have, once the air between them is paid for.
-    let avail = (room - gaps).max(0.0);
-    let total_natural: f32 = natural.iter().sum();
-    // One scale for all of them — except the ones that have already reached the
-    // floor, which stop paying and leave the rest to make up the difference.
-    // Scaling everything by one factor and then clamping the short ones up, the
-    // way this used to, quietly *adds* width back: the bar overflows and starts
-    // scrolling while there is still slack in the long tabs to give. So the
-    // floored ones are taken out of the sum and the factor is worked out again,
-    // until no more of them hit the floor. That is at most one pass per tab in
-    // this window, and it lands on a row that fills the strip exactly — the
-    // scroll begins at the frame the last tab reaches the floor, and not one
-    // pixel of resizing before it.
-    let mut floored = vec![false; count];
-    let mut scale = 1.0f32;
-    if total_natural > avail && total_natural > 0.0 {
-        scale = avail / total_natural;
-        loop {
-            let (mut fixed, mut free, mut caught) = (0.0, 0.0, false);
-            for index in 0..count {
-                if !floored[index] && natural[index] * scale < floor {
-                    floored[index] = true;
-                    caught = true;
-                }
-                match floored[index] {
-                    true => fixed += floor,
-                    false => free += natural[index],
-                }
-            }
-            if !caught {
-                break;
-            }
-            scale = match free > 0.0 {
-                true => ((avail - fixed) / free).max(0.0),
-                false => 0.0,
-            };
-        }
-    }
-    let widths: Vec<f32> = natural
-        .iter()
-        .zip(&floored)
-        .map(|(w, &at_floor)| match at_floor {
-            true => floor,
-            false => w * scale,
-        })
-        .collect();
 
     // Where each tab belongs, in the strip's own coordinates — before the
     // scroll, so that sliding the bar is not mistaken for a tab moving. A
@@ -281,10 +217,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .collect();
 
     let active = state.win().active_tab;
-    // Past the squeeze the bar slides. `max_scroll` is how far there is to
-    // slide, and it also clamps the offset already stored — a tab closing can
-    // leave the strip scrolled further than there is strip.
-    let total: f32 = widths.iter().sum::<f32>() + count.saturating_sub(1) as f32 * gap;
+    // `max_scroll` is how far there is to slide, and it also clamps the offset
+    // already stored — a tab closing can leave the strip scrolled further than
+    // there is strip.
     let max_scroll = (total - room).max(0.0);
     let mut scroll = state.win().tab_scroll.clamp(0.0, max_scroll);
     // A tab that has just become the active one is brought on screen, by the

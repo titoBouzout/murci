@@ -41,10 +41,10 @@
   // Air between two tabs. The same as the strip's own left padding by default, so it is one margin, the same one the first tab keeps from the edge of the window. While the window floats it is a gap of bare bar; while it is maximized or fullscreen the same width is a border along each tab's right instead — it looks the same, and it belongs to the tab, so there is no strip of bar left between two tabs for a click to fall down.
   "tab_spacing": 3.0,
 
-  // How narrow a tab may be squeezed before the strip starts to scroll.
-  "tab_min_width": 100.0,
+  // The narrowest a tab is, however short its name. Tabs are never squeezed below their name and close button; when they do not fit, the strip scrolls.
+  "tab_min_width": 44.0,
 
-  // How wide a tab may grow when there is room.
+  // The widest a tab grows; a longer name is cut short.
   "tab_max_width": 180.0,
 
   // Corner radius of a tab's two top corners.

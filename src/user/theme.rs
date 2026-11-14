@@ -419,7 +419,7 @@ impl Default for Metrics {
             // window than to its neighbour, and the row read as doubly spaced
             // everywhere except at the end.
             tab_spacing: 3.0,
-            tab_min_width: 100.0,
+            tab_min_width: 44.0,
             tab_max_width: 180.0,
             // Square. A tab is a panel the document continues out of, and the
             // shape that says so is the straight edge it shares with the text —
@@ -750,8 +750,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("tabbar_padding", "Air around the tabs inside that strip. Nothing below them, which is where a tab meets the document — and neither the top nor the left one is paid while the window is maximized or fullscreen, so the first tab reaches the corner of the screen and every tab can be hit by throwing the pointer at the top of it."),
     ("tab_padding", "Air inside one tab, around its name. Wider on the left than on the right on purpose: the right is measured to the close square, which is a box larger than the dot or the cross drawn inside it, so an equal number leaves the name looking flush against the edge while the mark looks spaced. Taller above than below on purpose too: the name and the mark are centred in what this leaves, so more at the top drops the pair towards the seam where the tab meets the document."),
     ("tab_spacing", "Air between two tabs. The same as the strip's own left padding by default, so it is one margin, the same one the first tab keeps from the edge of the window. While the window floats it is a gap of bare bar; while it is maximized or fullscreen the same width is a border along each tab's right instead — it looks the same, and it belongs to the tab, so there is no strip of bar left between two tabs for a click to fall down."),
-    ("tab_min_width", "How narrow a tab may be squeezed before the strip starts to scroll."),
-    ("tab_max_width", "How wide a tab may grow when there is room."),
+    ("tab_min_width", "The narrowest a tab is, however short its name. Tabs are never squeezed below their name and close button; when they do not fit, the strip scrolls."),
+    ("tab_max_width", "The widest a tab grows; a longer name is cut short."),
     ("tab_rounding", "Corner radius of a tab's two top corners."),
     ("tabbar_grip", "Blank kept at the end of the tab bar, before the corner buttons, to drag the window by."),
     ("icon_button", "The square one icon button occupies, wherever one is drawn in the chrome."),
