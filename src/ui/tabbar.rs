@@ -3,6 +3,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
 use crate::keymap::command::Target;
 use crate::state::action::Action;
 use crate::state::AppState;
+use crate::state::tab::TabId;
 use crate::user::menus::MenuId;
 
 /// Below this a tab has no room for a name, so it does not try to draw one.
@@ -34,14 +35,10 @@ const SLIDE: f32 = 0.12;
 /// Horizontal tab strip: dirty markers, close buttons, drag reordering — and
 /// no scrollbar.
 ///
-/// When the tabs do not fit they *shrink*, all of them together, down to the
-/// width of their own close button; only past that does the bar scroll, and it
-/// scrolls to keep the tab you are in on screen rather than growing a bar of
-/// its own. A tab strip with a scrollbar under it spends a third of its height
-/// saying how much of itself is off screen, which is a thing you can see by
-/// looking at it. The wheel over the bar moves between tabs — the strip is a
-/// row of tabs, so turning the wheel on it walks the row, and the scroll
-/// follows because the tab you land on is brought into view.
+/// When the tabs do not fit they *shrink*, all of them together, down to
+/// `tab_min_width` — a name still has to be readable; past that the strip
+/// scrolls, under the wheel and two arrows at its end, and a tab that becomes
+/// the active one is brought into view.
 ///
 /// The shape is the one every browser settled on: the active tab is a panel
 /// with two rounded top corners in the document's own colour, continuous with
@@ -154,7 +151,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .or(folders)
         .or(corner.map(|buttons| buttons[0]))
         .map_or(full.right(), |first| first.left());
-    let strip = Rect::from_min_max(
+    let mut strip = Rect::from_min_max(
         full.left_top(),
         Pos2::new(
             (tail - metrics.tabbar_grip).max(full.left()),
@@ -162,24 +159,25 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         ),
     );
 
-    // The narrowest a tab may be squeezed: the width at which the close
+    // The narrowest a tab can be at all: the width at which the close
     // affordance is exactly centred in it. The cross is drawn against the
     // right-hand padding, so its middle is the tab's middle when the tab is
     // twice the distance from that middle to its right edge — padding, then
     // half the box. Shrink past that and the last thing left on the tab is a
     // cross sitting off to one side of it, which reads as a tab that has been
-    // cut in half rather than as a button. So this is the floor, and past it
-    // the strip scrolls.
+    // cut in half rather than as a button. `tab_min_width` is the floor when it
+    // is wider, which it is meant to be — a tab is worth its name — and past
+    // the floor the strip scrolls.
     //
     // Plus the border, which is not part of the tab's face: what is squeezed
     // down to a close box is what the user sees, and the strip beside it is the
     // gap in another guise.
     let squeezed = CLOSE_BOX + metrics.tab_padding.right * 2.0 + border;
+    let floor = natural_min.max(squeezed);
 
     // What each tab would like to be, then what it gets. Shrinking is
     // proportional, so a bar of long names and short ones keeps looking like
-    // one — and it stops at `squeezed`, where the name is gone and only the
-    // close target is left to preserve.
+    // one — and it stops at `floor`.
     let font = FontId::proportional(11.0);
     // The name's own width, plus the padding at both ends, plus the close
     // square and the air before it — which is a padding too, so the mark is
@@ -205,8 +203,22 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             (text_w + reserved).clamp(natural_min, natural_max)
         })
         .collect();
-    let room = strip.width();
     let gaps = count.saturating_sub(1) as f32 * gap;
+    // Every tab can shrink to the floor and none below it, so this is exactly
+    // whether the strip will scroll — and when it will, the arrows take their
+    // room out of the strip's end before the tabs are fitted into the rest.
+    let arrows = (count as f32 * floor + gaps > strip.width()).then(|| {
+        let end = strip.right();
+        strip.max.x = (end - BUTTON_W * 2.0).max(strip.left());
+        let arrow = |back: f32| {
+            Rect::from_center_size(
+                Pos2::new(end - BUTTON_W * (back + 0.5), buttons_y),
+                Vec2::new(BUTTON_W, h),
+            )
+        };
+        [arrow(1.0), arrow(0.0)]
+    });
+    let room = strip.width();
     // The room the tabs themselves have, once the air between them is paid for.
     let avail = (room - gaps).max(0.0);
     let total_natural: f32 = natural.iter().sum();
@@ -227,12 +239,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         loop {
             let (mut fixed, mut free, mut caught) = (0.0, 0.0, false);
             for index in 0..count {
-                if !floored[index] && natural[index] * scale < squeezed {
+                if !floored[index] && natural[index] * scale < floor {
                     floored[index] = true;
                     caught = true;
                 }
                 match floored[index] {
-                    true => fixed += squeezed,
+                    true => fixed += floor,
                     false => free += natural[index],
                 }
             }
@@ -248,8 +260,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let widths: Vec<f32> = natural
         .iter()
         .zip(&floored)
-        .map(|(w, &floor)| match floor {
-            true => squeezed,
+        .map(|(w, &at_floor)| match at_floor {
+            true => floor,
             false => w * scale,
         })
         .collect();
@@ -275,24 +287,24 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let total: f32 = widths.iter().sum::<f32>() + count.saturating_sub(1) as f32 * gap;
     let max_scroll = (total - room).max(0.0);
     let mut scroll = state.win().tab_scroll.clamp(0.0, max_scroll);
-    // And the tab you are in is on screen, always. Nothing else writes the
-    // offset — the wheel switches tabs rather than sliding the strip — so this
-    // is not a scroll fighting the user's: it is the whole of what the offset
-    // means. Selecting a tab from the palette, from a chord, or by walking the
-    // row with the wheel brings the strip to it, by the least it can move: to
-    // its left edge when it is off the left, to its right edge when it is off
-    // the right, and not at all when it is already between them.
+    // A tab that has just become the active one is brought on screen, by the
+    // least the strip can move. Only then: the wheel and the arrows slide the
+    // strip away from it, and revealing it every frame would undo them.
     //
     // Off the exact slots, not the animated ones, so a tab still sliding into
     // place is revealed where it is going rather than where it is.
-    if let Some(index) = active {
-        let (left, right) = (slots[index], slots[index] + widths[index]);
-        scroll = scroll.min(left).max(right - room).clamp(0.0, max_scroll);
+    let revealed = ui.id().with(("tab_revealed", state.win().id));
+    let active_id = active.and_then(|index| state.win().tabs.get(index)).map(|tab| tab.id);
+    if ui.data(|d| d.get_temp::<Option<TabId>>(revealed)) != Some(active_id) {
+        ui.data_mut(|d| d.insert_temp(revealed, active_id));
+        if let Some(index) = active {
+            let (left, right) = (slots[index], slots[index] + widths[index]);
+            scroll = scroll.min(left).max(right - room).clamp(0.0, max_scroll);
+        }
     }
     if state.win().tab_scroll != scroll {
         actions.push(Action::ScrollTabs {
             dx: scroll - state.win().tab_scroll,
-            max: max_scroll,
         });
     }
     // Where the row of tabs ends on screen: hard against the last tab while
@@ -300,61 +312,31 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // filled it. Everything past it is blank bar.
     let after_tabs = (strip.left() + total - scroll).clamp(strip.left(), strip.right());
 
-    // The wheel over the bar walks the row. A tab strip is a row of one thing,
-    // and a wheel on a row of one thing moves you along it — the same gesture
-    // every tabbed program answers this way — so it resolves `next_tab` and
-    // `prev_tab` rather than nudging the offset: what the user is choosing is a
-    // tab, and the strip sliding to show it is the consequence, above.
-    if count > 1 {
-        let over = ui.ctx().pointer_latest_pos().is_some_and(|p| full.contains(p));
-        if over {
-            // Either axis: a tilt wheel means the same thing here as a plain
-            // one, and both of them mean "the next tab along".
-            let notches = ui.input(|i| {
-                let mut d = 0.0;
-                for event in &i.events {
-                    let egui::Event::MouseWheel { unit, delta, .. } = event else {
-                        continue;
-                    };
-                    let amount = if delta.x.abs() > delta.y.abs() {
-                        -delta.x
-                    } else {
-                        -delta.y
-                    };
-                    d += match unit {
-                        egui::MouseWheelUnit::Line => amount,
-                        egui::MouseWheelUnit::Point => amount / SCROLL_PER_NOTCH,
-                        egui::MouseWheelUnit::Page => amount * 3.0,
-                    };
-                }
-                d
-            });
-            // A notch is a tab, and a device that reports fractions of one is
-            // remembered until it has turned a whole one — a trackpad otherwise
-            // either does nothing or flies through the row, depending on how
-            // its points divide. At most one step a frame, because the two tabs
-            // a fast flick would cross resolve from the same state and would be
-            // the same tab twice.
-            let step = ui.data_mut(|d| {
-                let acc = d.get_temp_mut_or_default::<f32>(ui.id().with("tab_wheel"));
-                // A turn the other way starts again rather than paying off what
-                // was left of the last one.
-                if *acc != 0.0 && notches != 0.0 && acc.signum() != notches.signum() {
-                    *acc = 0.0;
-                }
-                *acc += notches;
-                let step = acc.trunc().clamp(-1.0, 1.0);
-                *acc -= acc.trunc();
-                step
-            });
-            let command = match step {
-                s if s > 0.0 => Some(crate::keymap::Command::NextTab),
-                s if s < 0.0 => Some(crate::keymap::Command::PrevTab),
-                _ => None,
-            };
-            if let Some(command) = command {
-                actions.extend(command.to_action(state));
+    // The wheel over the bar slides the strip, either axis: a tilt wheel means
+    // the same here as a plain one. Fractions of a notch slide a fraction of
+    // the step, so a trackpad is smooth rather than stepped.
+    if arrows.is_some() && ui.ctx().pointer_latest_pos().is_some_and(|p| full.contains(p)) {
+        let notches = ui.input(|i| {
+            let mut d = 0.0;
+            for event in &i.events {
+                let egui::Event::MouseWheel { unit, delta, .. } = event else {
+                    continue;
+                };
+                let amount = if delta.x.abs() > delta.y.abs() {
+                    -delta.x
+                } else {
+                    -delta.y
+                };
+                d += match unit {
+                    egui::MouseWheelUnit::Line => amount,
+                    egui::MouseWheelUnit::Point => amount / SCROLL_PER_NOTCH,
+                    egui::MouseWheelUnit::Page => amount * 3.0,
+                };
             }
+            d
+        });
+        if notches != 0.0 {
+            actions.extend(crate::keymap::Command::ScrollTabs(1.0).scaled(notches).to_action(state));
         }
     }
 
@@ -606,7 +588,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // cannot be moved. There is no handle drawn in it: blank bar is what you
     // drag a window by, and a glyph saying so was one more mark in the chrome.
     let blank = Rect::from_min_max(
-        Pos2::new(after_tabs, full.top()),
+        Pos2::new(arrows.map_or(after_tabs, |[_, right]| right.right()), full.top()),
         Pos2::new(tail, full.top() + h),
     );
     if blank.width() > 0.0 {
@@ -636,6 +618,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // falls back to the active tab, and the ones that need a tab when
         // there is none take themselves out.
         super::context_menu::attach(state, &response, MenuId::Tab, Target::None, &mut actions);
+    }
+
+    // Commands, so a chord and the palette reach the same slide.
+    if let Some([left, right]) = arrows {
+        for (rect, id, glyph, tip, by) in [
+            (left, "tabbar_scroll_left", super::icon::CHEVRON_LEFT, "Scroll tabs left", -2.0),
+            (right, "tabbar_scroll_right", super::icon::CHEVRON_RIGHT, "Scroll tabs right", 2.0),
+        ] {
+            if super::button::icon_at(state, ui, rect, ui.id().with(id), glyph, tip).clicked() {
+                actions.extend(crate::keymap::Command::ScrollTabs(by).to_action(state));
+            }
+        }
     }
 
     // The folder list, at the head of the corner group: it is the one control

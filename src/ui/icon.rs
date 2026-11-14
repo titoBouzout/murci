@@ -152,6 +152,8 @@ pub const CHECK_BOX_BLANK: &str = "\u{e835}"; // check_box_outline_blank
 /// one glyph in the window with its own weight and its own idea of centre.
 pub const CHEVRON_DOWN: &str = "\u{e313}"; // keyboard_arrow_down
 pub const CHEVRON_RIGHT: &str = "\u{e315}"; // keyboard_arrow_right
+/// The tab strip's scroll arrows: the right-hand one is `CHEVRON_RIGHT`.
+pub const CHEVRON_LEFT: &str = "\u{e314}"; // keyboard_arrow_left
 /// The mark on the status line's progress button: the arc of a circle that is
 /// not closed, which is what every spinner ever drawn is. It is turned by the
 /// button while something is running and left still when nothing is — the same

@@ -366,10 +366,9 @@ pub enum Action {
     /// once the write has landed.
     SavedAs { doc: DocId, path: PathBuf, close: Option<TabId> },
     MoveTab { from: usize, to: usize },
-    /// Slide the tab strip. Only reachable once the tabs have shrunk as far as
-    /// they may and still overflow; `max` is how far the bar can go, which only
-    /// the bar knows, so it comes with the request rather than being guessed.
-    ScrollTabs { dx: f32, max: f32 },
+    /// Slide the tab strip. How far it can go is the bar's to say — only it
+    /// measures the tabs — and it clamps the offset on the frame it draws.
+    ScrollTabs { dx: f32 },
     NewFile,
     /// Text the editor made rather than read: an answer that is worth a whole
     /// tab to look at, with a name in the strip and a syntax to colour it by.
@@ -790,14 +789,16 @@ pub enum Action {
     CreatePath { path: PathBuf, dir: bool },
     MovePath { from: PathBuf, to: PathBuf },
     CopyPathTo { from: PathBuf, to: PathBuf },
-    /// A paste that has nothing to ask about: every landing is free, so move or
-    /// copy the lot. Resolved by the desktop worker, which is where the
-    /// filesystem may be looked at.
-    PastePaths { cut: bool, items: Vec<(PathBuf, PathBuf)> },
-    /// The rest of that paste: names already taken at the destination. The
-    /// user says whether they are replaced or kept beside what is there —
-    /// never silently, since either answer loses a file if it is the wrong one.
-    PasteConflict { cut: bool, items: Vec<Landing> },
+    /// A paste into a folder, as the desktop worker planned it: `items` land on
+    /// free names, `conflicts` on names already taken. Unconfirmed, it asks
+    /// first — a stray Ctrl+V into the tree drops files into somebody's
+    /// project unseen. Confirmed, it runs, and asks about `conflicts` then.
+    PastePaths {
+        cut: bool,
+        items: Vec<(PathBuf, PathBuf)>,
+        conflicts: Vec<Landing>,
+        confirmed: bool,
+    },
 
     // ---- search ----------------------------------------------------------
     /// Open — or come back to — the tab that answers "what is in these files",

@@ -35,7 +35,7 @@ use crate::user::session::{self, Session};
 use crate::user::settings::Settings;
 use crate::user::syntax_colors::SyntaxColors;
 
-use action::ClipOp;
+use action::{ClipOp, Landing};
 
 /// Clipboard work the frame loop performs on our behalf, since the clipboard
 /// belongs to egui and `apply` has no access to a context.
@@ -2304,10 +2304,9 @@ impl AppState {
                     // A copy is not a move, and it replaces whatever the last
                     // cut was: the clipboard holds one thing.
                     ClipOp::Copy => self.cut.clear(),
-                    // A cut is spent once it is pasted, exactly as in a file
-                    // manager. The rows it named are about to be somewhere
-                    // else, and `PathMoved` is what says they got there.
-                    ClipOp::Paste => self.cut.clear(),
+                    // Not spent yet: the paste asks first, and a cancelled one
+                    // leaves the cut where it was (`PastePaths`).
+                    ClipOp::Paste => {}
                 }
                 crate::workers::os::clipboard(&w.actions, op, paths)
             }
@@ -2590,9 +2589,9 @@ impl AppState {
                     self.win_mut().active_tab = Some(to);
                 }
             }
-            Action::ScrollTabs { dx, max } => {
+            Action::ScrollTabs { dx } => {
                 let at = self.win().tab_scroll;
-                self.win_mut().tab_scroll = (at + dx).clamp(0.0, max.max(0.0));
+                self.win_mut().tab_scroll = (at + dx).max(0.0);
             }
             Action::NewFile => self.open_blank(),
             Action::Acknowledgements => {
@@ -3586,16 +3585,7 @@ impl AppState {
                 let paths = self.tree().targets();
                 // Folders open and shut, files open: `OpenPaths` is that rule
                 // already, and it is the rule a double click has always taken.
-                let opened = paths.iter().any(|path| !self.tree_cache.is_dir(path));
                 self.apply(Action::OpenPaths(paths), w);
-                // A file opened is a file to work in, so the keyboard goes with
-                // it. It also has to: leaving the keyboard in the tree would
-                // leave Delete meaning "delete the file" while the user is
-                // looking at the text they just opened, which is the tenth
-                // rule's worry arriving by another door.
-                if opened {
-                    self.win_mut().pane = Pane::Editor;
-                }
             }
             Action::TreeSeek { prefix, restart } => {
                 let from = match self.tree_cursor() {
@@ -3774,7 +3764,24 @@ impl AppState {
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
             Action::MovePath { from, to } => w.fs.rename(from, to),
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
-            Action::PastePaths { cut, items } => {
+            Action::PastePaths { cut, items, conflicts, confirmed: false } => {
+                self.ask_paste(cut, items, conflicts)
+            }
+            Action::PastePaths { cut, items, conflicts, confirmed: true } => {
+                if cut {
+                    // A cut is spent once it is pasted, exactly as in a file
+                    // manager. `PathMoved` is what says the rows got there.
+                    self.cut.clear();
+                    let pasted = items
+                        .iter()
+                        .map(|(from, _)| from.clone())
+                        .chain(conflicts.iter().map(|landing| landing.from.clone()))
+                        .collect();
+                    crate::workers::os::spend_cut(pasted);
+                }
+                if let Some(dir) = items.first().and_then(|(_, to)| to.parent()) {
+                    self.set_status(format!("pasted {} into {}", items.len(), dir.display()));
+                }
                 for (from, to) in items {
                     if cut {
                         w.fs.rename(from, to);
@@ -3782,56 +3789,9 @@ impl AppState {
                         w.fs.copy(from, to);
                     }
                 }
-            }
-            Action::PasteConflict { cut, items } => {
-                // Asked once for the whole paste, naming what is in the way:
-                // one dialog per file would be a stack of modals about the same
-                // decision, and only the last of them would be seen.
-                let what = match items.as_slice() {
-                    [one] => format!(
-                        "This already exists.\n\nReplace it, or keep both and \
-                         paste it as {}?",
-                        one.free
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                    ),
-                    many => format!(
-                        "These {} already exist.\n\nReplace them, or \
-                         keep both and paste beside them?",
-                        many.len()
-                    ),
-                };
-                let listed: Vec<String> =
-                    items.iter().map(|item| item.to.display().to_string()).collect();
-                let replace = items
-                    .iter()
-                    .map(|item| (item.from.clone(), item.to.clone()))
-                    .collect();
-                let beside = items
-                    .into_iter()
-                    .map(|item| (item.from, item.free))
-                    .collect();
-                self.ask(dialog::Dialog {
-                    title: "Already there".into(),
-                    message: what,
-                    paths: listed,
-                    buttons: vec![
-                        dialog::Button::new(
-                            "Replace",
-                            Action::PastePaths { cut, items: replace },
-                        ),
-                        dialog::Button::new(
-                            "Keep Both",
-                            Action::PastePaths { cut, items: beside },
-                        ),
-                        dialog::Button::cancel("Skip"),
-                    ],
-                    // Keeping both is the answer that cannot lose a file, so it
-                    // is what Enter offers; Escape leaves everything alone.
-                    default: 1,
-                    cancel: 2,
-                });
+                if !conflicts.is_empty() {
+                    self.ask_paste_conflict(cut, conflicts);
+                }
             }
             Action::RefreshTree => {
                 for dir in self.tree_mut().visible_dirs() {
@@ -5805,6 +5765,103 @@ impl AppState {
 
     /// Ask for a name in the given folder, then create a file or a directory.
     /// The dialog blocks, so it never runs on this thread.
+    /// Ask before a paste lands in the tree, naming everything it brings. A
+    /// paste meant for the text that reached the sidebar instead is the case
+    /// this is for, so Enter is Cancel (the tenth rule).
+    fn ask_paste(&mut self, cut: bool, items: Vec<(PathBuf, PathBuf)>, conflicts: Vec<Landing>) {
+        let Some(dir) = items
+            .iter()
+            .map(|(_, to)| to.as_path())
+            .chain(conflicts.iter().map(|landing| landing.to.as_path()))
+            .next()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+        else {
+            return;
+        };
+        let count = items.len() + conflicts.len();
+        let verb = if cut { "Move" } else { "Copy" };
+        let what = match count {
+            1 => "this".to_string(),
+            n => format!("these {n}"),
+        };
+        let mut message = format!("{verb} {what} into {}?", dir.display());
+        if !conflicts.is_empty() {
+            message.push_str(&format!(
+                "\n\n{} already there; you will be asked about {} next.",
+                conflicts.len(),
+                if conflicts.len() == 1 { "it" } else { "them" },
+            ));
+        }
+        let paths: Vec<String> = items
+            .iter()
+            .map(|(from, _)| from)
+            .chain(conflicts.iter().map(|landing| &landing.from))
+            .map(|from| from.display().to_string())
+            .collect();
+        self.ask(
+            dialog::Dialog::confirm(
+                "Paste Files",
+                message,
+                dialog::Button::new(
+                    verb,
+                    Action::PastePaths { cut, items, conflicts, confirmed: true },
+                ),
+            )
+            .about(paths),
+        );
+    }
+
+    /// The part of a paste whose names are taken. Asked once for the whole of
+    /// it: one dialog per file would be a stack of modals about one decision.
+    fn ask_paste_conflict(&mut self, cut: bool, items: Vec<Landing>) {
+        let what = match items.as_slice() {
+            [one] => format!(
+                "This already exists.\n\nReplace it, or keep both and \
+                 paste it as {}?",
+                one.free
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            ),
+            many => format!(
+                "These {} already exist.\n\nReplace them, or \
+                 keep both and paste beside them?",
+                many.len()
+            ),
+        };
+        let listed: Vec<String> =
+            items.iter().map(|item| item.to.display().to_string()).collect();
+        let replace = items
+            .iter()
+            .map(|item| (item.from.clone(), item.to.clone()))
+            .collect();
+        let beside = items
+            .into_iter()
+            .map(|item| (item.from, item.free))
+            .collect();
+        self.ask(dialog::Dialog {
+            title: "Already there".into(),
+            message: what,
+            paths: listed,
+            buttons: vec![
+                dialog::Button::new(
+                    "Replace",
+                    Action::PastePaths { cut, items: replace, conflicts: Vec::new(), confirmed: true },
+                ),
+                dialog::Button::new(
+                    "Keep Both",
+                    Action::PastePaths { cut, items: beside, conflicts: Vec::new(), confirmed: true },
+                ),
+                dialog::Button::cancel("Skip"),
+            ],
+            // Keeping both is the answer that cannot lose a file, so it
+            // is what Enter offers; Escape leaves everything alone.
+            default: 1,
+            cancel: 2,
+        });
+    }
+
     fn ask_for_name(&self, w: &Workers, dir: PathBuf, folder: bool) {
         let tx = w.actions.clone();
         ask_the_desktop(move || {
@@ -6469,6 +6526,7 @@ impl AppState {
     pub fn open_blank(&mut self) {
         let doc = self.docs.insert(Document::new(None, Rope::new()));
         self.open_doc_tab(doc);
+        self.win_mut().pane = Pane::Editor;
     }
 
     /// Ask which branch a file's repository is on.
@@ -8670,6 +8728,10 @@ impl AppState {
             self.apply(Action::AddTreeRoot(path), w);
             return;
         }
+        // A file opened is a file to work in, by whatever route — a double
+        // click, a new file, a drop. Left in the tree, the next Ctrl+V pastes
+        // files into the project and Delete deletes one.
+        self.win_mut().pane = Pane::Editor;
         if let Some(doc) = self.doc_by_path(&path) {
             if let Some(index) = self.tab_of_doc(doc) {
                 self.win_mut().active_tab = Some(index);
@@ -25635,6 +25697,47 @@ mod tests {
         (state, workers, tab)
     }
 
+    /// Opening a file from the tree, by whatever route, takes the keyboard to
+    /// it: left in the tree, the next Ctrl+V pastes files into the project.
+    #[test]
+    fn opening_a_file_takes_the_keyboard_out_of_the_tree() {
+        let (mut state, w, tab) = with_a_file();
+        let path = state.doc_of(tab).and_then(|doc| doc.path.clone()).unwrap();
+        state.apply(Action::FocusPane(Pane::Sidebar), &w);
+        assert!(state.tree_has_keyboard());
+        state.apply(Action::OpenPaths(vec![path]), &w);
+        assert!(!state.tree_has_keyboard(), "a double click left the keyboard in the tree");
+
+        state.apply(Action::FocusPane(Pane::Sidebar), &w);
+        state.apply(Action::NewFile, &w);
+        assert!(!state.tree_has_keyboard(), "a new file left the keyboard in the tree");
+    }
+
+    /// A paste into the tree names what it brings and waits to be told; Enter
+    /// is Cancel, and a cancelled cut is still a cut.
+    #[test]
+    fn a_paste_into_the_tree_asks_first() {
+        let (mut state, w, _tab) = with_a_file();
+        let from = PathBuf::from("/elsewhere/a.rs");
+        state.cut = vec![from.clone()];
+        state.apply(
+            Action::PastePaths {
+                cut: true,
+                items: vec![(from.clone(), PathBuf::from("/project/a.rs"))],
+                conflicts: Vec::new(),
+                confirmed: false,
+            },
+            &w,
+        );
+        let dialog = state.win().dialog.as_ref().expect("it pasted without asking");
+        assert_eq!(dialog.paths, [from.display().to_string()]);
+        assert_eq!(dialog.default, dialog.cancel, "Enter pastes");
+        let cancel = dialog.cancel;
+        state.apply(Action::AnswerDialog(cancel), &w);
+        assert!(state.win().dialog.is_none());
+        assert!(state.is_cut(&from), "a cancelled paste spent the cut");
+    }
+
     /// The report is about a mark that is there: asking for one where the
     /// checker said nothing opens nothing, and Escape answers the report
     /// before it answers anything else.
@@ -30117,10 +30220,19 @@ fn main(el: DOMElement)
         assert!(!state.is_cut(Path::new("/p/lib")));
         assert!(!state.is_cut(Path::new("/p/a.rs")));
 
-        // And a paste spends a cut, as it does in a file manager.
+        // And a paste spends a cut, as it does in a file manager — once it has
+        // been confirmed, which `a_paste_into_the_tree_asks_first` is about.
         cut(&mut state, ClipOp::Cut, &["/p/z.rs"]);
         assert!(state.is_cut(Path::new("/p/z.rs")));
-        cut(&mut state, ClipOp::Paste, &["/p/elsewhere"]);
+        state.apply(
+            Action::PastePaths {
+                cut: true,
+                items: vec![(PathBuf::from("/p/z.rs"), PathBuf::from("/p/elsewhere/z.rs"))],
+                conflicts: Vec::new(),
+                confirmed: true,
+            },
+            &w,
+        );
         assert!(!state.is_cut(Path::new("/p/z.rs")));
     }
 

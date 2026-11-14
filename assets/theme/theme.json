@@ -42,7 +42,7 @@
   "tab_spacing": 3.0,
 
   // How narrow a tab may be squeezed before the strip starts to scroll.
-  "tab_min_width": 44.0,
+  "tab_min_width": 100.0,
 
   // How wide a tab may grow when there is room.
   "tab_max_width": 180.0,

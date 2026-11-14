@@ -419,7 +419,7 @@ impl Default for Metrics {
             // window than to its neighbour, and the row read as doubly spaced
             // everywhere except at the end.
             tab_spacing: 3.0,
-            tab_min_width: 44.0,
+            tab_min_width: 100.0,
             tab_max_width: 180.0,
             // Square. A tab is a panel the document continues out of, and the
             // shape that says so is the straight edge it shares with the text —

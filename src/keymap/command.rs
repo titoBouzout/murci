@@ -135,6 +135,8 @@ pub enum Command {
     SelectTab(isize),
     /// Drag the active tab along the bar by that many places.
     MoveTab(isize),
+    /// Slide the tab strip by that many narrowest tabs; negative is left.
+    ScrollTabs(f32),
     Quit,
     /// Open the target: a file in a tab, a folder by expanding it.
     Open,
@@ -707,6 +709,8 @@ impl Command {
             ("Previous Tab".into(), Command::PrevTab),
             ("Move Tab Left".into(), Command::MoveTab(-1)),
             ("Move Tab Right".into(), Command::MoveTab(1)),
+            ("Scroll Tabs Left".into(), Command::ScrollTabs(-2.0)),
+            ("Scroll Tabs Right".into(), Command::ScrollTabs(2.0)),
             ("Clone Tab".into(), Command::CloneTab),
             ("Move Tab to New Window".into(), Command::TearOffTab),
             ("Close Tab".into(), Command::CloseTab),
@@ -1331,6 +1335,9 @@ impl Command {
             "move_tab" => Command::MoveTab(integer("by", 1)?),
             "move_tab_left" => Command::MoveTab(-1),
             "move_tab_right" => Command::MoveTab(1),
+            "scroll_tabs" => Command::ScrollTabs(number("by", 1.0)?),
+            "scroll_tabs_left" => Command::ScrollTabs(-2.0),
+            "scroll_tabs_right" => Command::ScrollTabs(2.0),
             "quit" => Command::Quit,
 
             "open" => Command::Open,
@@ -1693,6 +1700,7 @@ impl Command {
         match self {
             Command::AdjustZoom(delta) => Command::AdjustZoom(delta * factor),
             Command::AdjustFontSize(delta) => Command::AdjustFontSize(delta * factor),
+            Command::ScrollTabs(by) => Command::ScrollTabs(by * factor),
             other => other.clone(),
         }
     }
@@ -2015,6 +2023,11 @@ impl Command {
                 }
                 Action::MoveTab { from, to }
             }
+            // How far there is to go is the tab bar's to say, from the widths
+            // it measures; it clamps the offset on the frame it draws.
+            Command::ScrollTabs(by) => Action::ScrollTabs {
+                dx: by * state.theme().metrics.tab_min_width,
+            },
             Command::Quit => Action::Quit,
 
             Command::ToggleSidebar => Action::ToggleSidebar,

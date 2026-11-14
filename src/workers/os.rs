@@ -891,13 +891,22 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
 fn paste(actions: &Sender<Action>, target: PathBuf) {
     let dir = container(&target);
     for action in plan_paste(read_clipboard(), &dir) {
-        // A cut is spent once it is pasted, exactly as in a file manager.
-        if matches!(&action, Action::PastePaths { cut: true, .. })
-            && let Ok(mut slot) = FALLBACK.lock() {
-                *slot = None;
-            }
         let _ = actions.send(action);
     }
+}
+
+/// A cut has been pasted, so it is spent, exactly as in a file manager — but
+/// only the one that was pasted: a newer cut taken meanwhile stays.
+pub fn spend_cut(pasted: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        if let Ok(mut slot) = FALLBACK.lock()
+            && slot
+                .as_ref()
+                .is_some_and(|(cut, ours)| *cut && ours.iter().any(|path| pasted.contains(path)))
+        {
+            *slot = None;
+        }
+    });
 }
 
 /// What a paste into `dir` comes to, as the actions it produces: the part that
@@ -943,18 +952,14 @@ fn plan_paste(clipboard: Option<(bool, Vec<PathBuf>)>, dir: &Path) -> Vec<Action
             ready.push((from, to));
         }
     }
-    let pasted = ready.len();
-    let asked = conflicts.len();
-    if !ready.is_empty() {
-        out.push(Action::PastePaths { cut, items: ready });
-    }
-    if !conflicts.is_empty() {
-        out.push(Action::PasteConflict { cut, items: conflicts });
-    }
-    // What is being asked about speaks for itself, in a dialog; this reports
-    // only what happened without asking.
-    if pasted > 0 || asked == 0 {
-        out.push(Action::Status(format!("pasted {pasted} into {}", dir.display())));
+    match ready.is_empty() && conflicts.is_empty() {
+        true => out.push(Action::Status(format!("pasted 0 into {}", dir.display()))),
+        false => out.push(Action::PastePaths {
+            cut,
+            items: ready,
+            conflicts,
+            confirmed: false,
+        }),
     }
     out
 }
@@ -1132,7 +1137,7 @@ mod tests {
         let view = crate::state::tab::TabId(1);
         let moves = |actions: &[Action], cut: bool, to: &Path| {
             actions.iter().any(|action| {
-                matches!(action, Action::PastePaths { cut: c, items }
+                matches!(action, Action::PastePaths { cut: c, items, confirmed: false, .. }
                     if *c == cut && items.iter().any(|(_, landing)| landing == to))
             })
         };
@@ -1153,7 +1158,6 @@ mod tests {
         for (from, cut) in [(&file_manager_cut, true), (&sidebar_cut, true)] {
             let actions = plan_paste(from.clone(), &dir);
             assert!(moves(&actions, cut, &dir.join("a.rs")));
-            assert!(says(&actions, "pasted 1"));
         }
         for from in [&file_manager_copy, &sidebar_copy] {
             let actions = plan_paste(from.clone(), &dir);
@@ -1178,8 +1182,8 @@ mod tests {
         // A name already taken is a question, never an overwrite.
         std::fs::write(dir.join("a.rs"), "").unwrap();
         let actions = plan_paste(file_manager_copy.clone(), &dir);
-        assert!(actions.iter().any(|a| matches!(a, Action::PasteConflict { .. })));
-        assert!(!actions.iter().any(|a| matches!(a, Action::PastePaths { .. })));
+        assert!(actions.iter().any(|a| matches!(a, Action::PastePaths { items, conflicts, .. }
+            if items.is_empty() && conflicts.len() == 1)));
         crate::workers::delete::file(&dir.join("a.rs")).unwrap();
 
         // And a folder cannot be pasted inside itself, however it got there.
