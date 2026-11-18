@@ -2980,6 +2980,36 @@ mod fork_tests {
         out
     }
 
+    /// Two contexts that `set` each other without consuming anything finish the
+    /// line: neither is the push or the pop the older loop guard watches.
+    #[test]
+    fn non_consuming_sets_that_answer_each_other_do_not_hang() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: SetLoop
+scope: source.setloop
+contexts:
+  main:
+    - match: (?=test)
+      set: first
+  first:
+    - match: (?=t)
+      set: second
+    - match: \w+
+      scope: word.matched
+  second:
+    - match: (?=t)
+      set: first
+    - match: \w+
+      scope: word.matched
+"#]);
+        let seen = scopes(&set, "SetLoop", "test");
+        assert!(
+            seen.iter().any(|stack| stack.contains("word.matched")),
+            "the rest of the line was not read: {seen:?}"
+        );
+    }
+
     /// A `push:` of several contexts, popped all the way back at a position
     /// that never moved, terminates.
     ///

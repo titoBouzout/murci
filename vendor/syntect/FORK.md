@@ -1,6 +1,6 @@
 # vendor/syntect — our fork
 
-A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
+A copy of upstream `syntect` at **master, `4efbec1`** — *not* a release; the
 last one is 5.3.0 — with **thirty-seven changes** — all in `src/parsing/` bar two: a
 five-line addition to `src/dumps.rs`, and the selector grammar in
 `src/highlighting/selector.rs`. Everything else is upstream byte for
@@ -37,7 +37,7 @@ it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
 **Where the number stands:** the corpus runs **whole**, in 37 seconds, and
-**every assertion in it passes** — 584,426 of 584,426, all 46 folders, all 207
+**every assertion in it passes** — 586,958 of 586,958, every folder, all 208
 files, with **nothing diverging from the parser's scope stack**. The last
 divergence was `Regular Expressions`' `syntax_test_regexp.re` — 18 ops at
 `dea6ab9`, 3 after change 21, 4 after change 22, 0 after change 23, which is the
@@ -1753,11 +1753,11 @@ the numbers live beside it.
 
 | | |
 |---|---|
-| the corpus | **0 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. All 46 folders, all 207 files |
+| the corpus | **0 of 586,958** assertions fail, in one whole run. Every folder, all 208 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **37 s**, plus 86 s for the debug prefilter half. Nothing is left out |
 | `make bench` | **51.0–52.5 / 45.6–46.7 / 30.7–31.8** µs per line over four runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
-| the build | 198 of Sublime's definitions, 0 skipped, 136 third-party, 1 unresolved context reference — which the build names every time |
+| the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
 second — which is what it always claimed to be and was not: `MURCI_CORPUS`
@@ -1774,7 +1774,10 @@ fail. It is the thing that will tell you what a change did.
 
 Nothing outstanding: #691 is change 19 — including ST's own answer to the
 definition it fires on, which was the last thing open on it — and #692's second
-half is change 20.
+half is change 20. Upstream's #706 covers the third shape, two contexts that
+`set` each other without consuming anything;
+`non_consuming_sets_that_answer_each_other_do_not_hang` pins it here. That guard
+is upstream's and has not been put to ST on this machine.
 
 ### What is ours to send upstream
 
@@ -1782,8 +1785,8 @@ half is change 20.
 have one, and none is in their tracker.
 
 **All of it is ported and committed**, on `murci-patches` in the upstream
-clone at `$UPSTREAM` (branched from `4aa7803`, the version
-this fork is vendored from). `src/` there is the same code as `src/` here — **the same code, no longer the
+clone at `$UPSTREAM`, and published as upstream's PR #705, whose branch is merged
+with the master this fork is vendored from. `src/` there is the same code as `src/` here — **the same code, no longer the
 same bytes**: the branch has had the `MURCI FORK:` markers and the paths
 into `tools/sublime-oracle/` stripped out of its comments, because upstream has
 no use for either. The drift check is therefore comments-blind:
@@ -2104,7 +2107,7 @@ different engine (does a branch that ran out hand the position back; does a
 replay nest; does a `pop: N + branch:` unwind on the retry) with the fork test
 that pins it as the way to ask. The eight we owe upstream are worth sending
 **before** #701, since after it they no longer apply to any file that exists.
-Nothing in the series is out of draft, and upstream master is still `4aa7803`.
+Nothing in the series had left draft when this was read.
 
 - [ ] **Read #696 – #701 before any re-vendor**, and decide per change: carried,
       obsolete, or re-derived. The fork tests survive the rewrite; the diffs do
