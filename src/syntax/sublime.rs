@@ -1976,6 +1976,11 @@ mod tests {
                 "dump_uncompressed_to_writer",
             ),
             (
+                "Sublime Text's limit on non-consuming actions at one position",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "NON_CONSUMING_ACTION_LIMIT",
+            ),
+            (
                 "the bound on a zero-width escape that will not stop firing",
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "ZERO_WIDTH_ESCAPE_FIRE_LIMIT",
@@ -2980,10 +2985,10 @@ mod fork_tests {
         out
     }
 
-    /// Two contexts that `set` each other without consuming anything finish the
-    /// line: neither is the push or the pop the older loop guard watches.
+    /// Two contexts that `set` each other without consuming anything end the
+    /// line, unread, at Sublime Text's limit on such actions.
     #[test]
-    fn non_consuming_sets_that_answer_each_other_do_not_hang() {
+    fn non_consuming_sets_that_answer_each_other_end_the_line() {
         let set = set_of(&[r#"%YAML 1.2
 ---
 name: SetLoop
@@ -3005,8 +3010,8 @@ contexts:
 "#]);
         let seen = scopes(&set, "SetLoop", "test");
         assert!(
-            seen.iter().any(|stack| stack.contains("word.matched")),
-            "the rest of the line was not read: {seen:?}"
+            seen.iter().all(|stack| !stack.contains("word.matched")),
+            "the rest of the line was read: {seen:?}"
         );
     }
 

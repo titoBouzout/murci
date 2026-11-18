@@ -1,0 +1,15 @@
+%YAML 1.2
+---
+# MURCI ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: set_loop_self
+scope: source.set-loop-self
+file_extensions: [set_loop_self]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: (?=t)
+      set: main
+    - match: '[a-z]'
+      scope: in.main

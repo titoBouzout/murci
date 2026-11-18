@@ -1735,6 +1735,21 @@ filed against. The same forty languages then plateau at 22 MB. A wrong guess
 costs one unpack and cannot repeat, because the pass that needs it files it
 under itself.
 
+## 39. Non-consuming actions end the line at Sublime's limit, and `main` by name is not the file — `parser.rs`, `yaml_load.rs`, `syntax_set.rs`
+
+Upstream's #706 stops a `set` loop by remembering each state and stepping one
+character on. ST does neither. It counts zero-width `push`, `set`, `branch` and
+`embed` actions at one position, and a `fail` retry with them; pops are free. It
+takes `NON_CONSUMING_ACTION_LIMIT` of them, then leaves the rest of the line
+unread and starts the next line from the context it reached. The `set_loop_*`
+reference cases are ST's columns for it.
+
+Those cases also showed two things about `main`. A rule naming `main` enters it
+without the file's scope, which only a `scope:` reference brings, so it links to
+`__named_main`. And the file level holds `main`'s `meta_content_scope`: it
+outlives the first `main` being set over or popped, and only that rule's trigger
+does not see it (`file_level_meta_content`, the `self_main_*` cases).
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1774,10 +1789,8 @@ fail. It is the thing that will tell you what a change did.
 
 Nothing outstanding: #691 is change 19 — including ST's own answer to the
 definition it fires on, which was the last thing open on it — and #692's second
-half is change 20. Upstream's #706 covers the third shape, two contexts that
-`set` each other without consuming anything;
-`non_consuming_sets_that_answer_each_other_do_not_hang` pins it here. That guard
-is upstream's and has not been put to ST on this machine.
+half is change 20. Change 39 replaces upstream's #706 guard for the third shape,
+contexts that `set` each other without consuming anything.
 
 ### What is ours to send upstream
 
