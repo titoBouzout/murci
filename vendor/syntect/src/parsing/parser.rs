@@ -17,6 +17,7 @@ use crate::parsing::syntax_definition::ContextId;
 use crate::parsing::syntax_set::{SyntaxReference, SyntaxSet};
 use fnv::FnvHasher;
 use regex_syntax::escape;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::num::NonZeroUsize;
@@ -235,6 +236,27 @@ pub struct ParseState {
     /// strict precedence over normal patterns — it is checked first and can
     /// truncate the search region.
     escape_stack: Vec<EscapeEntry>,
+    /// MURCI FORK: how many `parse_line_inner_from` calls are running, a
+    /// replay being one inside another. Names the call a `Prefix::Pending`
+    /// belongs to. See `Prefix`.
+    call_depth: usize,
+    /// MURCI FORK: the line `parse_line_pausable` stopped part-way through,
+    /// to go on with when it is handed the same line again.
+    paused: Option<Box<LineWalk>>,
+}
+
+/// MURCI FORK: one line's parse between two tokens — everything the token
+/// loop carries from one to the next.
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct LineWalk {
+    match_start: usize,
+    search_cache: SearchCache,
+    regions: Region,
+    non_consuming_push_at: (usize, usize, usize),
+    non_consuming_actions: (usize, usize),
+    res: Vec<(usize, ScopeStackOp)>,
+    /// The caller's `skipped_branches`, given back when the line is done.
+    outer_skipped: Vec<(usize, String)>,
 }
 
 /// A resolved escape pattern from an `embed` operation, stored on the escape stack.
@@ -297,7 +319,7 @@ struct BranchPoint {
     /// rules of the new alternative — e.g. in multi-line SQL `LIKE …
     /// ESCAPE …`, every non-whitespace before the `LIKE` fires
     /// `else-pop` in the escape-alternative, derailing the stack).
-    prefix_ops: Vec<(usize, ScopeStackOp)>,
+    prefix_ops: Prefix,
     /// Capture Push/Pop ops emitted alongside the branch_point match's
     /// `pat_scope`. Re-emitted on fail-retry between the pat_scope
     /// Push and Pop so captures like `keyword.declaration.data.haskell`
@@ -306,6 +328,37 @@ struct BranchPoint {
     /// (where `alt[0]` `data-signature` fails into `alt[1]` `data-context`)
     /// drops the keyword scope from the `data` token.
     capture_ops: Vec<(usize, ScopeStackOp)>,
+}
+
+/// MURCI FORK: a branch point's `prefix_ops`, copied out of the line's ops
+/// only once the line is done with them.
+///
+/// Copying them as each branch point was made cost the length of the line so
+/// far, and a minified line opens a branch at nearly every `(` — the square of
+/// the line, for a copy only a branch still open when its line ends ever
+/// reads. `ops[..len]` does not change while the call that made it runs, short
+/// of a `fail` cutting below `len`, so the copy is taken then or when that call
+/// returns.
+#[derive(Debug, Clone, Eq, PartialEq)]
+enum Prefix {
+    /// The first `len` ops of the call at `depth`, with the enclosing replay's
+    /// prefix in front when the call is one.
+    Pending { depth: usize, len: usize },
+    Taken(Vec<(usize, ScopeStackOp)>),
+}
+
+impl Prefix {
+    /// What a cross-line `fail` composes its first line from. Always taken by
+    /// then: the branch point is from a line whose call has returned.
+    fn ops(&self) -> Vec<(usize, ScopeStackOp)> {
+        match self {
+            Prefix::Taken(ops) => ops.clone(),
+            Prefix::Pending { .. } => {
+                debug_assert!(false, "a prefix read before its line was done");
+                Vec::new()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -487,8 +540,16 @@ struct RegexMatch<'a> {
     escape_index: usize,
 }
 
-/// Maps the pattern to the start index, which is -1 if not found.
-type SearchCache = HashMap<*const MatchPattern, Option<Region>, BuildHasherDefault<FnvHasher>>;
+/// What each pattern's regex found on this line, searched from the position
+/// beside it: its first match at or after that position, or none.
+///
+/// MURCI FORK: the position is what makes an entry true for any later search
+/// — no match was found between it and the cached one — so a rewind before it
+/// re-searches that one pattern instead of clearing every entry. Clearing on
+/// every `fail` made each one re-scan to the end of the line, and a minified
+/// line with a branch on every `(` cost the square of its length.
+type SearchCache =
+    HashMap<*const MatchPattern, (usize, Option<Region>), BuildHasherDefault<FnvHasher>>;
 
 /// MURCI FORK: change 31. What one `push:` of several contexts clears in
 /// a version 1 syntax: all of their `clear_scopes` added up, applied once,
@@ -556,19 +617,33 @@ const TOKENS_PER_CLOCK_CHECK: usize = 256;
 ///
 /// Shared by the current line and by any buffered lines a cross-line `fail` replays
 /// during the same call, so a replay cannot escape the limit.
-struct TokenBudget {
+struct TokenBudget<'p> {
     tokens: usize,
     limit: Option<NonZeroUsize>,
     deadline: Option<(Instant, Duration)>,
+    /// MURCI FORK: asked every `TOKENS_PER_PAUSE_CHECK` tokens whether the
+    /// line should stop where it is. See `ParseState::parse_line_pausable`.
+    pause: Option<&'p mut dyn FnMut() -> bool>,
 }
 
-impl TokenBudget {
+/// MURCI FORK: how often `pause` is asked. A token is about a microsecond, so
+/// a pause lands a few microseconds after it is due and the asking costs
+/// nothing measurable.
+const TOKENS_PER_PAUSE_CHECK: usize = 16;
+
+impl TokenBudget<'_> {
     fn unlimited() -> Self {
         TokenBudget {
             tokens: 0,
             limit: None,
             deadline: None,
+            pause: None,
         }
+    }
+
+    fn pause_due(&mut self) -> bool {
+        self.tokens.is_multiple_of(TOKENS_PER_PAUSE_CHECK)
+            && self.pause.as_mut().is_some_and(|pause| pause())
     }
 
     /// Counts one token and fails once the limit or the deadline is exceeded.
@@ -772,6 +847,8 @@ impl ParseState {
             flushed_ops: Vec::new(),
             warnings: Vec::new(),
             escape_stack: Vec::new(),
+            call_depth: 0,
+            paused: None,
         }
     }
 
@@ -799,7 +876,7 @@ impl ParseState {
         line: &str,
         syntax_set: &SyntaxSet,
     ) -> Result<ParseLineOutput, ParsingError> {
-        self.parse_line_budgeted(line, syntax_set, &mut TokenBudget::unlimited())
+        self.parse_line_whole(line, syntax_set, &mut TokenBudget::unlimited())
     }
 
     /// Like [`Self::parse_line`], but gives up once the line would need more than `limit`
@@ -832,7 +909,7 @@ impl ParseState {
             limit,
             ..TokenBudget::unlimited()
         };
-        self.parse_line_budgeted(line, syntax_set, &mut budget)
+        self.parse_line_whole(line, syntax_set, &mut budget)
     }
 
     /// Like [`Self::parse_line`], but gives up once parsing the line has taken longer than
@@ -859,15 +936,52 @@ impl ParseState {
                 .map(|deadline| (deadline, timeout)),
             ..TokenBudget::unlimited()
         };
+        self.parse_line_whole(line, syntax_set, &mut budget)
+    }
+
+    /// MURCI FORK: [`Self::parse_line`], except that it stops part-way
+    /// when `pause` says so — asked every few tokens — and answers `None`.
+    /// Handed the same line again, it goes on from the token it stopped at,
+    /// with everything it had, so a line of any length can be parsed a slice
+    /// at a time and come out as it would have whole.
+    ///
+    /// Until that line is finished this state is in the middle of it: give it
+    /// that line and no other.
+    pub fn parse_line_pausable(
+        &mut self,
+        line: &str,
+        syntax_set: &SyntaxSet,
+        pause: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<ParseLineOutput>, ParsingError> {
+        let mut budget = TokenBudget {
+            pause: Some(pause),
+            ..TokenBudget::unlimited()
+        };
         self.parse_line_budgeted(line, syntax_set, &mut budget)
+    }
+
+    /// A parse with nothing that can pause it, which therefore finishes.
+    fn parse_line_whole(
+        &mut self,
+        line: &str,
+        syntax_set: &SyntaxSet,
+        budget: &mut TokenBudget<'_>,
+    ) -> Result<ParseLineOutput, ParsingError> {
+        debug_assert!(budget.pause.is_none() && self.paused.is_none());
+        let output = self.parse_line_budgeted(line, syntax_set, budget)?;
+        Ok(output.unwrap_or_else(|| unreachable!("nothing could pause it")))
     }
 
     fn parse_line_budgeted(
         &mut self,
         line: &str,
         syntax_set: &SyntaxSet,
-        budget: &mut TokenBudget,
-    ) -> Result<ParseLineOutput, ParsingError> {
+        budget: &mut TokenBudget<'_>,
+    ) -> Result<Option<ParseLineOutput>, ParsingError> {
+        if let Some(walk) = self.paused.take() {
+            let ops = self.finish_line(line, syntax_set, *walk, budget)?;
+            return Ok(self.end_line(line, ops));
+        }
         if self.stack.is_empty() {
             return Err(ParsingError::MissingMainContext);
         }
@@ -888,7 +1002,15 @@ impl ParseState {
         self.line_number += 1;
 
         let ops = self.parse_line_inner(line, syntax_set, budget)?;
+        Ok(self.end_line(line, ops))
+    }
 
+    /// What is left of a line once its tokens are done — or `None` when it was
+    /// paused instead, and is not done.
+    fn end_line(&mut self, line: &str, ops: Vec<(usize, ScopeStackOp)>) -> Option<ParseLineOutput> {
+        if self.paused.is_some() {
+            return None;
+        }
         // Collect any corrected ops produced by a cross-line `fail` during the
         // parse above.  These are stored by `handle_fail` in `self.flushed_ops`.
         let replayed = std::mem::take(&mut self.flushed_ops);
@@ -903,7 +1025,7 @@ impl ParseState {
 
         let warnings = std::mem::take(&mut self.warnings);
 
-        Ok(ParseLineOutput {
+        Some(ParseLineOutput {
             ops,
             replayed,
             warnings,
@@ -918,6 +1040,23 @@ impl ParseState {
         !self.branch_points.is_empty()
     }
 
+    /// MURCI FORK: copy out the prefix of every branch point this call
+    /// promised one to that `ops` is about to lose: one reaching past `keep`,
+    /// or every one when `keep` is `None` and the call is done. See `Prefix`.
+    fn take_prefixes(&mut self, ops: &[(usize, ScopeStackOp)], keep: Option<usize>) {
+        let depth = self.call_depth;
+        let replay = self.replay_line.as_ref().map(|replay| &replay.prefix);
+        for bp in &mut self.branch_points {
+            if let Prefix::Pending { depth: at, len } = bp.prefix_ops {
+                if at == depth && keep.is_none_or(|keep| len > keep) {
+                    let mut prefix = replay.cloned().unwrap_or_default();
+                    prefix.extend_from_slice(&ops[..len.min(ops.len())]);
+                    bp.prefix_ops = Prefix::Taken(prefix);
+                }
+            }
+        }
+    }
+
     /// Inner parsing loop: processes `line` with the current parser state and
     /// returns the scope-stack operations.  Does **not** touch `pending_lines`
     /// or `flushed_ops`, so it is safe to call recursively from `handle_fail`
@@ -926,7 +1065,7 @@ impl ParseState {
         &mut self,
         line: &str,
         syntax_set: &SyntaxSet,
-        budget: &mut TokenBudget,
+        budget: &mut TokenBudget<'_>,
     ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
         self.parse_line_inner_from(line, syntax_set, 0, None, budget)
     }
@@ -946,9 +1085,8 @@ impl ParseState {
         // MURCI FORK: a branch that ran out at a byte of *this* string,
         // to suppress there. See `ReplayRequest::skip`.
         skip: Option<(usize, String)>,
-        budget: &mut TokenBudget,
+        budget: &mut TokenBudget<'_>,
     ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
-        let mut match_start = start_at;
         let mut res = Vec::new();
 
         if start_at == 0 && self.first_line {
@@ -960,11 +1098,6 @@ impl ParseState {
             self.first_line = false;
         }
 
-        let mut regions = Region::new();
-        let fnv = BuildHasherDefault::<FnvHasher>::default();
-        let mut search_cache: SearchCache = HashMap::with_capacity_and_hasher(128, fnv);
-        // Used for detecting loops with push/pop, see long comment above.
-        let mut non_consuming_push_at = (0, 0, 0);
         // MURCI FORK: fresh for every call, replays included — a
         // cross-line replay re-entering the same offset is not a loop. See
         // `zero_width_escape_fires`.
@@ -978,27 +1111,67 @@ impl ParseState {
         // of a shorter one. See `skipped_branches`.
         let outer_skipped = std::mem::take(&mut self.skipped_branches);
         self.skipped_branches.extend(skip);
-        // The position and count behind `NON_CONSUMING_ACTION_LIMIT`.
-        let mut non_consuming_actions = (start_at, 0);
 
-        while self.parse_next_token(
-            line,
-            syntax_set,
-            &mut match_start,
-            &mut search_cache,
-            &mut regions,
-            &mut non_consuming_push_at,
-            &mut non_consuming_actions,
-            &mut res,
-            budget,
-        )? {
-            budget.spend()?;
-        }
+        let walk = LineWalk {
+            match_start: start_at,
+            search_cache: HashMap::with_capacity_and_hasher(128, BuildHasherDefault::default()),
+            regions: Region::new(),
+            // Used for detecting loops with push/pop, see long comment above.
+            non_consuming_push_at: (0, 0, 0),
+            // The position and count behind `NON_CONSUMING_ACTION_LIMIT`.
+            non_consuming_actions: (start_at, 0),
+            res,
+            outer_skipped,
+        };
+        self.finish_line(line, syntax_set, walk, budget)
+    }
 
-        // MURCI FORK: see `outer_skipped` above.
-        self.skipped_branches = outer_skipped;
+    /// MURCI FORK: the token loop of a line, from wherever `walk` is. Gives
+    /// the line back to `paused` part-way when the budget says to pause, which
+    /// it only ever does for the line itself: a replay inside it runs whole.
+    fn finish_line(
+        &mut self,
+        line: &str,
+        syntax_set: &SyntaxSet,
+        mut walk: LineWalk,
+        budget: &mut TokenBudget<'_>,
+    ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
+        self.call_depth += 1;
+        let parsed = loop {
+            match self.parse_next_token(
+                line,
+                syntax_set,
+                &mut walk.match_start,
+                &mut walk.search_cache,
+                &mut walk.regions,
+                &mut walk.non_consuming_push_at,
+                &mut walk.non_consuming_actions,
+                &mut walk.res,
+                budget,
+            ) {
+                Ok(true) => {}
+                Ok(false) => break Ok(()),
+                Err(error) => break Err(error),
+            }
+            if let Err(error) = budget.spend() {
+                break Err(error);
+            }
+            if self.call_depth == 1 && self.replay_line.is_none() && budget.pause_due() {
+                self.call_depth -= 1;
+                self.paused = Some(Box::new(walk));
+                return Ok(Vec::new());
+            }
+        };
+        // MURCI FORK: this call's ops are final, so what its branch points
+        // were promised is taken now. See `Prefix`.
+        self.take_prefixes(&walk.res, None);
+        self.call_depth -= 1;
+        parsed?;
 
-        Ok(res)
+        // MURCI FORK: see `outer_skipped` in `parse_line_inner_from`.
+        self.skipped_branches = walk.outer_skipped;
+
+        Ok(walk.res)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1012,7 +1185,7 @@ impl ParseState {
         non_consuming_push_at: &mut (usize, usize, usize),
         non_consuming_actions: &mut (usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
-        budget: &mut TokenBudget,
+        budget: &mut TokenBudget<'_>,
     ) -> Result<bool, ParsingError> {
         // MURCI FORK: the guard is armed over the *range* a non-consuming
         // push reached, not over one depth of it, and what it watches for is a
@@ -1093,8 +1266,7 @@ impl ParseState {
                 if zero_width {
                     *self.zero_width_escape_fires.entry(match_start).or_insert(0) += 1;
                 }
-                search_cache.clear();
-                return Ok(true);
+                                return Ok(true);
             }
 
             if reg_match.would_loop {
@@ -1154,7 +1326,6 @@ impl ParseState {
                     start,
                     non_consuming_push_at,
                     ops,
-                    search_cache,
                     budget,
                 );
             }
@@ -1272,7 +1443,6 @@ impl ParseState {
                 start,
                 non_consuming_push_at,
                 ops,
-                search_cache,
                 budget,
             )?;
 
@@ -1287,8 +1457,7 @@ impl ParseState {
             match line[*start..].char_indices().nth(1) {
                 Some((i, _)) => {
                     *start += i;
-                    search_cache.clear();
-                    Ok(true)
+                                        Ok(true)
                 }
                 // End of line: no character to advance onto.
                 None => Ok(false),
@@ -1374,7 +1543,9 @@ impl ParseState {
         let mut pop_would_loop = false;
 
         for (from_with_proto, ctx, captures) in context_chain {
-            for (pat_context, pat_index) in context_iter(syntax_set, syntax_set.get_context(ctx)?) {
+            for run in pattern_runs(syntax_set, *ctx)? {
+            let pat_context = syntax_set.get_context(&run.context)?;
+            for pat_index in run.from as usize..run.to as usize {
                 let match_pat = pat_context.match_at(pat_index)?;
 
                 // MURCI FORK: the branch that just ran out at this byte
@@ -1443,7 +1614,7 @@ impl ParseState {
                         }
 
                         best_match = Some(RegexMatch {
-                            regions: match_region,
+                            regions: match_region.clone(),
                             context: pat_context,
                             pat_index,
                             from_with_prototype: from_with_proto,
@@ -1458,6 +1629,7 @@ impl ParseState {
                         }
                     }
                 }
+            }
             }
         }
 
@@ -1480,16 +1652,19 @@ impl ParseState {
         Ok(best_match)
     }
 
-    fn search_with_end(
+    /// MURCI FORK: the match is lent, not copied — out of the cache or out
+    /// of `regions` — because only the one that turns out to be the best of
+    /// the candidates is ever kept, and most lookups are cache hits.
+    fn search_with_end<'c>(
         &self,
         line: &str,
         start: usize,
         search_end: usize,
         match_pat: &MatchPattern,
         captures: Option<&(Region, String)>,
-        search_cache: &mut SearchCache,
-        regions: &mut Region,
-    ) -> Option<Region> {
+        search_cache: &'c mut SearchCache,
+        regions: &'c mut Region,
+    ) -> Option<&'c Region> {
         // println!("{} - {:?} - {:?}", match_pat.regex_str, match_pat.has_captures, cur_level.captures.is_some());
         let match_ptr = match_pat as *const MatchPattern;
 
@@ -1501,26 +1676,6 @@ impl ParseState {
         // command name with the cut in place. Neither read nor written while
         // the line is cut.
         let cut = search_end < line.len();
-
-        if let Some(maybe_region) = search_cache.get(&match_ptr).filter(|_| !cut) {
-            if let Some(ref region) = *maybe_region {
-                let (cached_start, cached_end) = region.pos(0).unwrap();
-                if cached_start >= start && cached_end <= search_end {
-                    // Cached match is valid within the truncated region.
-                    return Some(region.clone());
-                } else if cached_start >= start && cached_start < search_end {
-                    // Match starts within range but extends past search_end.
-                    // Can't use cache — need to re-search. Fall through below.
-                } else if cached_start >= search_end {
-                    // Cached match is beyond our search end — treat as no match
-                    return None;
-                }
-                // cached_start < start: cache miss, re-search below
-            } else {
-                // Didn't find a match earlier, so no point trying to match it again
-                return None;
-            }
-        }
 
         let (regex, can_cache) = match (match_pat.has_captures, captures) {
             (true, Some(captures)) => {
@@ -1558,48 +1713,59 @@ impl ParseState {
         } else {
             line
         };
-        let matched = regex.search(haystack, start, search_end, Some(regions), allow_empty);
-
-        if matched {
-            let (match_start, match_end) = regions.pos(0).unwrap();
-            // this is necessary to avoid infinite looping on dumb patterns
-            let does_something = match match_pat.operation {
-                MatchOperation::None => match_start != match_end,
-                MatchOperation::Push { .. }
-                | MatchOperation::Branch { .. }
-                | MatchOperation::Embed { .. } => self.stack.len() < 100,
-                // MURCI FORK: change 4's other half. An unresolvable
-                // `fail` is let through to `perform_op` as an ordinary rule
-                // rather than stopping the line — and a rule that changes
-                // nothing must not match empty, or the parser sits at the same
-                // position forever. `MatchOperation::None` says exactly that
-                // one line above; this is the same rule for the same reason.
-                //
-                // `- match: '(?=;)' fail: nobody` is the shape, and it hangs
-                // without this: upstream's own `branch_fail_nonexistent_name`
-                // is that definition, and it is one of the tests this fork
-                // cannot run (`cargo test -p syntect` does not compile here),
-                // so it went unnoticed until the changes were ported back onto
-                // an upstream checkout. A user's own `syntaxes/` folder reaches
-                // it with two lines.
-                MatchOperation::Fail(ref name) => {
-                    match_start != match_end || self.can_rewind_to(name)
+        // Only the whole line is filed, and only under the pattern's own regex:
+        // a cut search is about a shorter line, a backreference about one match.
+        // Searched from at or before `start`, and not passed since: still the
+        // first match from here.
+        let current = |(origin, found): &(usize, Option<Region>)| {
+            *origin <= start && found.as_ref().is_none_or(|region| region.pos(0).unwrap().0 >= start)
+        };
+        let found = match (can_cache && !cut).then(|| search_cache.entry(match_ptr)) {
+            Some(Entry::Occupied(entry)) if current(entry.get()) => entry.into_mut().1.as_ref(),
+            // Passed, or searched from past `start` before a rewind: searched
+            // again from here, and filed under here.
+            entry => {
+                let matched = regex.search(haystack, start, search_end, Some(regions), allow_empty);
+                let filed = (start, matched.then(|| regions.clone()));
+                match entry {
+                    Some(Entry::Occupied(mut entry)) => {
+                        entry.insert(filed);
+                    }
+                    Some(Entry::Vacant(entry)) => {
+                        entry.insert(filed);
+                    }
+                    None => {}
                 }
-                _ => true,
-            };
-            if can_cache && does_something && !cut {
-                // Only cache when searching the full line — truncated searches
-                // could give different results for later positions.
-                search_cache.insert(match_pat, Some(regions.clone()));
+                matched.then_some(&*regions)
             }
-            if does_something {
-                // print!("catch {} at {} on {}", match_pat.regex_str, match_start, line);
-                return Some(regions.clone());
-            }
-        } else if can_cache && !cut {
-            search_cache.insert(match_pat, None);
-        }
-        None
+        };
+        let region = found?;
+        let (match_start, match_end) = region.pos(0).unwrap();
+        // Asked on every answer, cached or not: whether a match does anything
+        // depends on the state it is found in, and that moves under the cache.
+        let does_something = match match_pat.operation {
+            MatchOperation::None => match_start != match_end,
+            MatchOperation::Push { .. }
+            | MatchOperation::Branch { .. }
+            | MatchOperation::Embed { .. } => self.stack.len() < 100,
+            // MURCI FORK: change 4's other half. An unresolvable
+            // `fail` is let through to `perform_op` as an ordinary rule
+            // rather than stopping the line — and a rule that changes
+            // nothing must not match empty, or the parser sits at the same
+            // position forever. `MatchOperation::None` says exactly that
+            // one line above; this is the same rule for the same reason.
+            //
+            // `- match: '(?=;)' fail: nobody` is the shape, and it hangs
+            // without this: upstream's own `branch_fail_nonexistent_name`
+            // is that definition, and it is one of the tests this fork
+            // cannot run (`cargo test -p syntect` does not compile here),
+            // so it went unnoticed until the changes were ported back onto
+            // an upstream checkout. A user's own `syntaxes/` folder reaches
+            // it with two lines.
+            MatchOperation::Fail(ref name) => match_start != match_end || self.can_rewind_to(name),
+            _ => true,
+        };
+        does_something.then_some(region)
     }
 
     /// Returns true if the stack was changed.
@@ -1614,8 +1780,7 @@ impl ParseState {
         start: &mut usize,
         non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
-        search_cache: &mut SearchCache,
-        budget: &mut TokenBudget,
+        budget: &mut TokenBudget<'_>,
     ) -> Result<bool, ParsingError> {
         let (match_start, match_end) = reg_match.regions.pos(0).unwrap();
         let context = reg_match.context;
@@ -1644,7 +1809,6 @@ impl ParseState {
                     start,
                     non_consuming_push_at,
                     ops,
-                    search_cache,
                     syntax_set,
                     budget,
                 );
@@ -1696,13 +1860,9 @@ impl ParseState {
                     pop_count,
                     // MURCI FORK: inside a replay, what this line has
                     // already been given comes first. See `Replay::prefix`.
-                    prefix_ops: match &self.replay_line {
-                        Some(replay) => {
-                            let mut prefix = replay.prefix.clone();
-                            prefix.extend(ops.iter().cloned());
-                            prefix
-                        }
-                        None => ops.clone(),
+                    prefix_ops: Prefix::Pending {
+                        depth: self.call_depth,
+                        len: ops.len(),
                     },
                     capture_ops: pat
                         .captures
@@ -1797,9 +1957,8 @@ impl ParseState {
         start: &mut usize,
         non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
-        search_cache: &mut SearchCache,
         syntax_set: &SyntaxSet,
-        budget: &mut TokenBudget,
+        budget: &mut TokenBudget<'_>,
     ) -> Result<bool, ParsingError> {
         // Find the branch point by name (most recent first), skipping
         // records whose alternative's pushed frame is no longer on
@@ -1889,6 +2048,7 @@ impl ParseState {
             self.escape_stack = escape_stack_snapshot;
             self.first_line = first_line_snapshot;
             *non_consuming_push_at = non_consuming_push_at_snapshot;
+            self.take_prefixes(ops, Some(ops_snapshot_len));
             ops.truncate(ops_snapshot_len.min(ops.len()));
 
             if is_cross_line {
@@ -1916,7 +2076,7 @@ impl ParseState {
                 let resume_at = match_start_pos.min(first.len());
                 let request = ReplayRequest {
                     from: pending_lines_snapshot_len,
-                    prefix: prefix_ops,
+                    prefix: prefix_ops.ops(),
                     resume_at,
                     skip: Some((resume_at, name.to_string())),
                 };
@@ -1935,11 +2095,11 @@ impl ParseState {
                 // it, which was exhausted under a reading this restart has
                 // just replaced. See `skipped_branches`.
                 self.skipped_branches.clear();
+                self.take_prefixes(ops, Some(0));
                 ops.clear();
                 *start = 0;
                 *non_consuming_push_at = (0, 0, 0);
-                search_cache.clear();
-                return Ok(true);
+                                return Ok(true);
             }
 
             // Same-line exhaustion. MURCI FORK: rewind to where the
@@ -1963,8 +2123,7 @@ impl ParseState {
             } else {
                 *start = line.len();
             }
-            search_cache.clear();
-            return Ok(true);
+                        return Ok(true);
         }
 
         // Determine if this is a cross-line fail (branch was created on a previous line).
@@ -2064,7 +2223,7 @@ impl ParseState {
             // safe because every one of them names its line: a later round for
             // a line already in the list simply wins, which is how the reading
             // chosen last is the one that survives.
-            let mut prefix = prefix_ops;
+            let mut prefix = prefix_ops.ops();
             // MURCI FORK: the trigger's own unwinding comes first, exactly
             // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
             prefix.extend(unwind_ops.iter().cloned());
@@ -2108,6 +2267,7 @@ impl ParseState {
             // and what ran out on it goes with the reading that ran out. See
             // `skipped_branches`.
             self.skipped_branches.clear();
+            self.take_prefixes(ops, Some(0));
             ops.clear();
             *start = 0;
             *non_consuming_push_at = (0, 0, 0);
@@ -2127,6 +2287,7 @@ impl ParseState {
             }
         } else {
             // Same-line fail: truncate ops back to the snapshot point and rewind.
+            self.take_prefixes(ops, Some(ops_snapshot_len));
             ops.truncate(ops_snapshot_len.min(ops.len()));
             // MURCI FORK: except at column 0 of an empty line, where the
             // rewind goes to the end of it instead.
@@ -2202,9 +2363,6 @@ impl ParseState {
             }
         }
 
-        // Clear search cache since we're rewinding.
-        search_cache.clear();
-
         Ok(true)
     }
 
@@ -2233,7 +2391,7 @@ impl ParseState {
         &mut self,
         mut req: ReplayRequest,
         syntax_set: &SyntaxSet,
-        budget: &mut TokenBudget,
+        budget: &mut TokenBudget<'_>,
     ) -> Result<(), ParsingError> {
         loop {
             let corrections = self.run_replay(&req, syntax_set, budget)?;
@@ -2255,7 +2413,7 @@ impl ParseState {
         &mut self,
         req: &ReplayRequest,
         syntax_set: &SyntaxSet,
-        budget: &mut TokenBudget,
+        budget: &mut TokenBudget<'_>,
     ) -> Result<Vec<(usize, Vec<(usize, ScopeStackOp)>)>, ParsingError> {
         let lines: Vec<String> = self.pending_lines[req.from..].to_vec();
         let mut out = Vec::with_capacity(lines.len());

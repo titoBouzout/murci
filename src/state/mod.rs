@@ -787,6 +787,10 @@ pub struct AppState {
     /// was written, so a hand-edited file is never rewritten in our own format
     /// a moment after the user saved it.
     settings_known: Settings,
+    /// Which documents the colourer was last told are on screen, and where.
+    /// The worker's copy, kept to notice when [`AppState::shown`] moves away
+    /// from it (`sync_showing`).
+    shown_told: HashMap<DocId, crate::workers::highlight::Priority>,
     /// When the preferences last moved away from that, if they have.
     settings_touched: Option<std::time::Instant>,
     /// The same for `theme.json`. Geometry is not usually something the editor
@@ -1057,6 +1061,7 @@ impl Default for AppState {
             user_marks: HashMap::new(),
             settings: Settings::default(),
             settings_known: Settings::default(),
+            shown_told: HashMap::new(),
             theme: Theme::default(),
             syntax: SyntaxColors::default(),
             settings_touched: None,
@@ -9521,9 +9526,9 @@ impl AppState {
         });
     }
 
-    /// Where a document is on screen, and so how badly its colours are wanted:
-    /// `Front` in the window being worked in, `Behind` in another one, `None`
-    /// when nothing is showing it at all.
+    /// Every document on screen, and how badly its colours are wanted:
+    /// `Front` in the window being worked in, `Behind` in another one. One
+    /// nothing is showing is not in it at all.
     ///
     /// What a window shows is the tab on show and every popup over it — a
     /// popup is a view like any other and the pointer is on it. A restore that
@@ -9535,9 +9540,9 @@ impl AppState {
     ///
     /// Bounded by the windows and their popups, which is what a person opened
     /// by hand.
-    fn showing(&self, doc: DocId) -> Option<crate::workers::highlight::Priority> {
+    fn shown(&self) -> HashMap<DocId, crate::workers::highlight::Priority> {
         use crate::workers::highlight::Priority;
-        let mut found = None;
+        let mut shown = HashMap::new();
         for win in &self.windows {
             // A pending index that no tab has yet means this window is showing
             // nothing it will still be showing a moment from now.
@@ -9545,19 +9550,39 @@ impl AppState {
                 Some(index) => win.tabs.get(index).map(|tab| tab.id),
                 None => win.active_tab_id(),
             };
-            let shows = on_show
+            let priority = match win.id == self.window {
+                true => Priority::Front,
+                false => Priority::Behind,
+            };
+            for view in on_show
                 .into_iter()
                 .chain(win.popups.iter().map(|popup| popup.id))
                 .filter_map(|id| self.views.get(&id))
-                .any(|view| view.doc == doc);
-            if shows {
-                if win.id == self.window {
-                    return Some(Priority::Front);
-                }
-                found = Some(Priority::Behind);
+            {
+                // The window being worked in outranks any other showing it too.
+                shown
+                    .entry(view.doc)
+                    .and_modify(|was| {
+                        if priority == Priority::Front {
+                            *was = priority;
+                        }
+                    })
+                    .or_insert(priority);
             }
         }
-        found
+        shown
+    }
+
+    /// Tell the colourer what is on screen when that has changed since it was
+    /// last told: a tab brought forward goes first, and a walk through a tab
+    /// put away waits for it to come back. Once a frame, bounded by the windows
+    /// and their popups.
+    pub fn sync_showing(&mut self, w: &Workers) {
+        let shown = self.shown();
+        if shown != self.shown_told {
+            w.highlight.showing(shown.clone());
+            self.shown_told = shown;
+        }
     }
 
     /// Ask the colourer for the window this document is showing, or mark for
@@ -9575,9 +9600,9 @@ impl AppState {
     /// puts, and either one says the map in hand cannot answer. Being drawn is
     /// what makes a document worth colouring, so being drawn is what asks.
     fn request_highlight(&mut self, doc: DocId, w: &Workers) {
-        let Some(priority) = self.showing(doc) else {
+        if !self.shown().contains_key(&doc) {
             return;
-        };
+        }
         // Resolved here rather than on the worker, because both halves of it
         // live here: what somebody said about this one file beats what they
         // said about its extension, and the worker only obeys the answer.
@@ -9622,7 +9647,6 @@ impl AppState {
             text: document.text.clone(),
             dirty_from,
             window: document.highlight_window,
-            priority,
             segments: document.segments.clone(),
             // Empty when the checker is off, and then the colourer does not
             // even look: a file nobody is checking pays nothing for this.
@@ -31307,7 +31331,7 @@ fn main(el: DOMElement)
         // is showing nothing it will still be showing when the reads land.
         state.win_mut().pending_active = Some(2);
         assert!(
-            state.showing(first).is_none(),
+            !state.shown().contains_key(&first),
             "a tab on its way past is not the one being restored"
         );
 
@@ -31316,8 +31340,8 @@ fn main(el: DOMElement)
         state.apply(Action::NewFile, &w);
         let third = state.view(state.win().tabs[2].id).unwrap().doc;
         assert_eq!(
-            state.showing(third),
-            Some(crate::workers::highlight::Priority::Front),
+            state.shown().get(&third),
+            Some(&crate::workers::highlight::Priority::Front),
             "the tab the session asked for is the one being waited on"
         );
     }

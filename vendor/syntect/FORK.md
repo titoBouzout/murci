@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4efbec1`** — *not* a release; the
-last one is 5.3.0 — with **thirty-seven changes** — all in `src/parsing/` bar two: a
+last one is 5.3.0 — with **forty-three changes** — all in `src/parsing/` bar two: a
 five-line addition to `src/dumps.rs`, and the selector grammar in
 `src/highlighting/selector.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
@@ -24,7 +24,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — thirty-seven of them at the last count, of which three
+with the changes below — forty-three of them at the last count, of which three
 are the difference between an editor and an editor that hangs or falls over, one
 is what a line of colouring costs, and the rest are what a definition is supposed
 to produce.
@@ -1750,6 +1750,59 @@ without the file's scope, which only a `scope:` reference brings, so it links to
 outlives the first `main` being set over or popped, and only that rule's trigger
 does not see it (`file_level_meta_content`, the `self_main_*` cases).
 
+## 40. The search cache survives a rewind — `parser.rs`
+
+Each entry now says where its search began: no match lies between there and the
+one it holds, so it answers any later search from that point on. Upstream keeps
+no such position and so clears every entry on every `fail`, and each pattern
+that matches nowhere further on scans to the end of the line again. A minified
+line opens a branch at nearly every `(`, so that was the square of its length:
+the first window of a 1.5 MB minified bundle went from 19 s to 2.4 s with this
+and change 41, its last window from 88 s to 7 s.
+
+A rewind re-searches the one pattern from the rewind point. Searching only the
+starts between there and the entry's own was tried and is wrong: Oniguruma's
+range bounds where a match may *end* as well as start (the same fact change 18
+rests on), and C# and SQL lost assertions.
+
+Whether a match *does* anything — a push under the depth limit, a `fail` with
+somewhere to go — is asked of every answer, cached or not, because it depends on
+the state, which moves under the cache. And the match is lent rather than
+copied: most lookups are hits, and only the best candidate's region is kept.
+
+## 41. A branch point's prefix is copied when its line is done — `parser.rs`
+
+`prefix_ops` was a copy of every op emitted so far on the line, made as each
+branch point was created — the length of the line so far, at nearly every `(` of
+a minified one. Only a branch still open when its line ends ever reads it, for a
+cross-line `fail`. So a branch point records `Prefix::Pending` with how many ops
+precede it, and the copy is taken when the call that made it returns, or before
+a `fail` cuts `ops` below that length. `call_depth` names the call, because a
+replay is a call inside another with ops of its own.
+
+## 42. A context's patterns are walked once — `syntax_definition.rs`
+
+`MatchIter` re-walked a context's `include`s for every token, allocating two
+`Vec`s each time, for an order that cannot change once the set is linked — a
+fifth of the parse. `pattern_runs` walks it once and keeps it on the `Context`
+as runs of consecutive patterns. The cache is derived from the patterns, so it
+has no say in equality; `context_iter` is unchanged.
+
+## 43. A line can be parsed a slice at a time — `parser.rs`
+
+`parse_line_pausable` stops between two tokens when asked and answers `None`,
+and handed the same line again goes on from that token with everything it had
+(`LineWalk`: position, ops, the search cache, the loop guards). The editor's
+colourer serves every open document from one thread, and a minified line is
+seconds of work; without this a small file opened beside a large one waited for
+the line in progress. It pauses only the line itself, never a replay inside it.
+
+`the_parser_agrees_with_itself_paused_mid_line` parses all of upstream's corpus
+both ways, pausing at every chance, and asserts the ops and corrections are
+identical; `make conformance` runs it. What still cannot be cut is a single
+regex search: JavaScript's object-key lookahead holds `\[ .* \]`, which reads
+to the end of the line from every `[`, and on that bundle one search is 1.2 s.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -2536,7 +2589,7 @@ checks; "What is ours to send upstream" says what to run there before a push.
    vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the thirty-seven changes **by hand**, reading them out of this file. By
+3. Re-apply the changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

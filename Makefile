@@ -225,9 +225,11 @@ syntax-if-touched: ## `make check` uses this: the syntax tests, only if touched
 # reason to time rather than to believe a note.
 CORPUS_BUDGET ?= 300
 
-conformance: ## upstream's corpus: what this colours the way Sublime says (~2 min)
+conformance: ## upstream's corpus: what this colours the way Sublime says (~4 min)
 	$(BUDGET) $(CORPUS_BUDGET) "conformance (scopes)" \
 	  $(CARGO) test --release -- --ignored --nocapture upstreams_own_tests_say_what_this_colours
+	$(BUDGET) $(CORPUS_BUDGET) "conformance (paused)" \
+	  $(CARGO) test --release -- --ignored --nocapture the_parser_agrees_with_itself_paused_mid_line
 	$(BUDGET) $(CORPUS_BUDGET) "conformance (prefilter)" \
 	  $(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine
 

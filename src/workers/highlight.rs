@@ -40,21 +40,18 @@ const STRIDE: usize = 128;
 /// trip to the worker.
 const MARGIN: usize = 64;
 
-/// Lines of catch-up one pass will run before handing the thread back.
+/// How long one pass may hold the thread before it hands it back.
 ///
-/// The first look into a region no checkpoint covers has to run the state
-/// machine down to it, and in a very long file that is seconds of work — a
-/// Sublime Rust definition costs around 60 µs a line, so a jump to the end of a
-/// 200,000-line file is about thirteen of them. There is no making that walk
-/// shorter, but there is no reason for it to be *one* piece of work: this
-/// worker serves every document, and a file being walked must not be a file
-/// nothing else gets coloured behind.
-///
-/// So a pass that cannot reach the window inside this many lines stops, keeps
-/// the checkpoints it laid — they are the progress — and returns unfinished.
-/// The loop takes anything else that is waiting, then resumes. At the price of
-/// 60 µs a line that is a quarter of a second before another document's turn.
-const CATCH_UP: usize = 4096;
+/// This worker serves every document, and the cost of a line is not bounded
+/// by anything a line count can say: a minified file is a few hundred lines,
+/// some of them a quarter of a megabyte, and its first window took seconds.
+/// Counting lines let that be one piece of work, and a small file opened
+/// beside it waited the whole of it. So a pass is measured by the clock —
+/// between lines, and between tokens inside a long one — and when it runs
+/// over it stops with everything it has (a [`Walk`]) and goes on later from
+/// exactly there. What another document waits is a slice, or the one regex
+/// search in progress when it ran out, which nothing can cut.
+const SLICE: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// How badly the answer is wanted, which is the same question as where the
 /// document is on screen.
@@ -77,10 +74,6 @@ pub enum Priority {
 pub struct HighlightRequest {
     pub doc: DocId,
     pub version: u64,
-    /// Where the document asking is on screen. Worked out by the state layer,
-    /// which is the only place that knows what is on show; the worker only
-    /// obeys it.
-    pub priority: Priority,
     pub language: Language,
     /// What the document is called on disk, when it is a file: the extension
     /// is how a language the `Language` menu never heard of still gets a
@@ -154,6 +147,9 @@ enum Message {
     /// The definitions on disk changed. Rebuild the set and forget every
     /// checkpoint: they were produced by syntaxes that may no longer exist.
     Reload,
+    /// Every document on screen, and where. Sent when it changes; a document
+    /// not in it is not on screen, and its work waits until it is.
+    Showing(HashMap<DocId, Priority>),
 }
 
 impl HighlightHandle {
@@ -169,6 +165,9 @@ impl HighlightHandle {
     /// Re-read the syntax definitions, including the user's own.
     pub fn reload(&self) {
         let _ = self.tx.send(Message::Reload);
+    }
+    pub fn showing(&self, shown: HashMap<DocId, Priority>) {
+        let _ = self.tx.send(Message::Showing(shown));
     }
 }
 
@@ -216,13 +215,48 @@ struct DocCache {
     /// Bounded by the languages in one file, which is one for nearly every
     /// file and a handful for a page of HTML.
     uses: Vec<usize>,
+    /// Moves whenever checkpoints are thrown away, so a [`Walk`] that went on
+    /// past them can tell that what it would lay next no longer follows on.
+    generation: u64,
 }
 
 impl DocCache {
+    /// The cache of `doc`, for `syntax`: a document read through another
+    /// syntax than last time keeps nothing it had.
+    fn of<'d>(
+        docs: &'d mut HashMap<DocId, DocCache>,
+        doc: DocId,
+        syntaxes: &Syntaxes,
+        syntax: &syntect::parsing::SyntaxReference,
+    ) -> &'d mut DocCache {
+        let cache = docs.entry(doc).or_insert_with(|| DocCache {
+            syntax: syntax.name.clone(),
+            rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
+            checkpoints: Vec::new(),
+            uses: Vec::new(),
+            generation: 0,
+        });
+        if cache.syntax != syntax.name {
+            cache.syntax = syntax.name.clone();
+            cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
+            cache.checkpoints.clear();
+            cache.generation += 1;
+            // And what it was read through before is not what it is read
+            // through now. Kept, this document would go on holding Perl
+            // unpacked because it was Perl until the status bar said otherwise
+            // — the pass about to run files what it actually needs.
+            cache.uses.clear();
+        }
+        cache
+    }
+
     /// Forget every checkpoint past `line`, which is the first line whose
     /// state may have changed; the top of the file is always kept.
     fn keep_through(&mut self, line: usize, syntax: &syntect::parsing::SyntaxReference) {
         let kept = self.checkpoints.partition_point(|at| at.line <= line);
+        if kept < self.checkpoints.len() {
+            self.generation += 1;
+        }
         self.checkpoints.truncate(kept);
         if self.checkpoints.is_empty() {
             self.checkpoints.push(Checkpoint {
@@ -287,57 +321,44 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // `Language` enum happens to carry.
     let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
 
-    // A walk that ran out of budget before it reached its window, waiting to be
-    // picked up again once everything else that was asked for has been
-    // answered. At most one: the state layer keeps one job per document in
-    // flight, and this one has not replied yet, so nothing new can arrive for
-    // the document it belongs to.
-    let mut resume: Option<Box<HighlightRequest>> = None;
-    // What has been asked for and not yet done, at most one entry per document
-    // for the same reason. Requests wait here rather than being coloured as
-    // they are taken off the channel, so the choice of what to do next is made
-    // over everything that is waiting instead of over whichever arrived first:
-    // ten files landing at once must not put the window the user is looking at
-    // tenth. Bounded by the documents that are on screen, which is what the
-    // state layer asks for at all.
-    #[allow(clippy::vec_box)]
-    let mut pending: Vec<Box<HighlightRequest>> = Vec::new();
+    // What has been asked for and not yet answered: at most one job per
+    // document, since the state layer keeps one in flight per document, and a
+    // job that ran out of its slice waits here with its walk. They wait rather
+    // than being coloured as they come off the channel, so the choice of what
+    // to do next is made over everything that is waiting instead of over
+    // whichever arrived first: ten files landing at once must not put the
+    // window the user is looking at tenth.
+    let mut jobs: Vec<Job> = Vec::new();
+    // Where each document on screen is. Empty until the state layer has said,
+    // and then nothing runs: everything it asks for is on screen, and it says
+    // so in the same frame.
+    let mut shown: HashMap<DocId, Priority> = HashMap::new();
 
     loop {
-        // Block only when there is nothing to do. Anything waiting is taken
-        // first, the resumed walk last, and work happens only once the channel
-        // has run dry, so no choice is ever made with a message still unread.
-        //
-        // Last on purpose, and not by rank: a queued pass is a viewport, a
-        // slice of walk is `CATCH_UP` lines — a quarter of a second against a
-        // millisecond. Letting the viewport through costs the walk that
-        // millisecond, and holding it back would cost the window that asked
-        // for it the whole walk. So even a `Behind` viewport goes first; what
-        // the ranking decides is the order among the passes, which is where
-        // the difference is between two comparable pieces of work.
-        let msg = match pending.is_empty() && resume.is_none() {
-            true => match rx.recv() {
+        // Block only when there is nothing to do, and work only once the
+        // channel has run dry, so no choice is ever made with a message still
+        // unread.
+        let runnable = jobs.iter().any(|job| shown.contains_key(&job.req.doc));
+        let msg = match runnable {
+            false => match rx.recv() {
                 Ok(msg) => Some(msg),
                 Err(_) => return,
             },
-            false => match rx.try_recv() {
+            true => match rx.try_recv() {
                 Ok(msg) => Some(msg),
                 Err(crossbeam_channel::TryRecvError::Empty) => None,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => return,
             },
         };
         let Some(msg) = msg else {
-            // Nothing waiting: the most wanted pass there is, else another
-            // slice of the walk. `highlight` resumes from the furthest
-            // checkpoint it laid, so the request describes where it is going,
-            // never how far it has got.
-            let req = match take_next(&mut pending) {
-                Some(req) => req,
-                None => resume.take().expect("a resumed pass with nothing to resume"),
+            let Some(Job { req, walk }) = next_job(&mut jobs, &shown) else {
+                continue;
             };
             let (doc, version) = (req.doc, req.version);
-            match highlight(&syntaxes, &mut docs, req) {
-                Pass::More(req) => resume = Some(req),
+            let deadline = std::time::Instant::now() + SLICE;
+            let mut out_of_time = || std::time::Instant::now() >= deadline;
+            match highlight(&syntaxes, &mut docs, req, walk, &mut out_of_time) {
+                Pass::More(req, walk) => queue(&mut jobs, Job { req, walk: Some(walk) }),
                 Pass::Done(map, syntax, rules) => {
                     if actions
                         .send(Action::Highlights { doc, version, syntax, rules, map })
@@ -353,10 +374,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             Message::Drop(doc) => {
                 docs.remove(&doc);
                 // Its checkpoints are gone, so a walk into it would start from
-                // the top of a document nobody is showing — and neither is a
-                // pass that was still waiting its turn when it went.
-                resume = resume.filter(|req| req.doc != doc);
-                pending.retain(|req| req.doc != doc);
+                // the top of a document nobody is showing.
+                jobs.retain(|job| job.req.doc != doc);
                 // And its languages go with it, unless another document is
                 // read through them: a definition unpacked is a megabyte or
                 // two that nothing here ever handed back, so the last Perl
@@ -373,26 +392,26 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 syntaxes = Syntaxes::load();
                 docs.clear();
                 // Every checkpoint was produced by a syntax that may no longer
-                // exist, the half-finished walk's included. What was *asked
-                // for* is kept, the walk's request with it: it says which lines
-                // of which document are wanted, which is still true, and it
-                // will be coloured by the new set from the top, since the
-                // checkpoints it had got as far as are gone.
+                // exist, every walk's state included. What was *asked for* is
+                // kept: it says which lines of which document are wanted, which
+                // is still true, and it will be coloured by the new set from
+                // the top.
                 //
-                // Requeued rather than dropped, because a request that never
-                // gets a reply is a document that never asks again: the state
-                // layer marks it in flight when it sends and clears that on
+                // Kept rather than dropped, because a request that never gets
+                // a reply is a document that never asks again: the state layer
+                // marks it in flight when it sends and clears that on
                 // `Action::Highlights`, and the editor widget will not ask for
                 // a window it believes is already on its way. A definition
                 // dropped into the user folder during a long walk used to
                 // leave that file uncoloured until its tab was closed.
-                if let Some(req) = resume.take() {
-                    queue(&mut pending, req);
+                for job in &mut jobs {
+                    job.walk = None;
                 }
                 // A definition dropped into the user folder is a name the menu
                 // did not have a moment ago.
                 let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
             }
+            Message::Showing(now) => shown = now,
             Message::Scope(req) => {
                 let (doc, version, view, at, ask) =
                     (req.doc, req.version, req.view, req.at, req.ask);
@@ -412,13 +431,16 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                     return;
                 }
             }
-            Message::Request(req) => {
-                // Queued, not coloured: what to do next is decided in the
-                // branch above, once nothing is left to read.
-                queue(&mut pending, req);
-            }
+            Message::Request(req) => queue(&mut jobs, Job { req, walk: None }),
         }
     }
+}
+
+/// A request waiting for the thread, and how far its pass got if it has had
+/// a slice already.
+struct Job {
+    req: Box<HighlightRequest>,
+    walk: Option<Box<Walk>>,
 }
 
 /// Hand back every definition no open document is read through.
@@ -439,40 +461,36 @@ fn forget_unused(syntaxes: &mut Syntaxes, docs: &HashMap<DocId, DocCache>) -> us
     syntaxes.forget_all_but(&keep)
 }
 
-/// Put a request in the queue: one entry per document, always.
+/// Put a job in the queue: one entry per document, always.
 ///
 /// The state layer keeps one job in flight per document and so cannot send a
 /// second, and replacing rather than appending means that stays true here
-/// whatever it does — including for a walk handed back by a reload, whose
-/// document may have been asked about again in the meantime.
-#[allow(clippy::vec_box)]
-fn queue(pending: &mut Vec<Box<HighlightRequest>>, req: Box<HighlightRequest>) {
-    pending.retain(|queued| queued.doc != req.doc);
-    pending.push(req);
+/// whatever it does. A walk handed back goes to the end, behind the work that
+/// arrived while it ran.
+fn queue(jobs: &mut Vec<Job>, job: Job) {
+    jobs.retain(|queued| queued.req.doc != job.req.doc);
+    jobs.push(job);
 }
 
-/// The pass to run next: the first one for a view in the window the user is
-/// in, else the one that has been waiting longest.
+/// The job to give the thread next, or none while nothing waiting is on
+/// screen: the window the user is in before any other window, and among those
+/// the one that has waited longest.
 ///
-/// Passing one over cannot starve it. There is at most one request per
-/// document and only the documents on screen are ever asked for, so the queue
-/// is a handful of entries at its worst; a `Behind` request waits for the
-/// `Front` ones in front of it, each of which is a viewport of work, and is
-/// then the oldest thing there. Nothing is dropped and nothing is reordered
-/// within a rank.
-// Boxed because that is how a request arrives and how a half-finished one
-// waits: the channel carries `Box<HighlightRequest>` and so does `resume`, and
-// a request holds a rope and four strings.
-#[allow(clippy::vec_box)]
-fn take_next(pending: &mut Vec<Box<HighlightRequest>>) -> Option<Box<HighlightRequest>> {
-    if pending.is_empty() {
-        return None;
-    }
-    let at = pending
-        .iter()
-        .position(|req| req.priority == Priority::Front)
-        .unwrap_or(0);
-    Some(pending.remove(at))
+/// A document nobody is showing waits, walk and all, and goes on from where
+/// it stopped when it is shown again: colours are for a view to draw, and a
+/// tab put away mid-walk is not worth the thread the one brought forward
+/// needs. Passing one over cannot starve it either, because a slice is
+/// bounded and a document is only ever asked about once at a time.
+fn next_job(jobs: &mut Vec<Job>, shown: &HashMap<DocId, Priority>) -> Option<Job> {
+    let rank = |job: &Job| match shown.get(&job.req.doc) {
+        Some(Priority::Front) => Some(0),
+        Some(Priority::Behind) => Some(1),
+        None => None,
+    };
+    let at = (0..jobs.len())
+        .filter(|&at| rank(&jobs[at]).is_some())
+        .min_by_key(|&at| rank(&jobs[at]))?;
+    Some(jobs.remove(at))
 }
 
 /// What one pass of the colourer produced: the window, or the news that it is
@@ -483,41 +501,54 @@ enum Pass {
         Option<std::sync::Arc<str>>,
         Option<std::sync::Arc<SyntaxRules>>,
     ),
-    /// The same request, to be given back to `highlight` when the thread is
-    /// free. Nothing is sent to the editor for it: the job is still in flight
-    /// as far as the state layer is concerned, and the colours on screen are
-    /// the ones it already had rather than a flash of none.
-    More(Box<HighlightRequest>),
+    /// The same request and how far it got, to be given back to `highlight`
+    /// when the thread is free. Nothing is sent to the editor for it: the job
+    /// is still in flight as far as the state layer is concerned, and the
+    /// colours on screen are the ones it already had rather than a flash of
+    /// none.
+    More(Box<HighlightRequest>, Box<Walk>),
 }
 
+/// A pass that ran out of [`SLICE`]: everything it had, so the next slice
+/// starts on the line it stopped before, with the parse state, the lines a
+/// `fail` can still take back and the window coloured so far.
+struct Walk {
+    /// The next line to read.
+    line: usize,
+    /// Set while `line` is part-read — the parser paused inside it — and
+    /// holding what it started under while a `fail` could take it back.
+    mid_line: Option<Option<ScopeStack>>,
+    first: usize,
+    last: usize,
+    state: ParseState,
+    stack: ScopeStack,
+    lines: Vec<Box<[Span]>>,
+    prose: Vec<Prose>,
+    colors: Vec<Colored>,
+    scopes: Scopes,
+    /// The lines a `fail` can still take back — see `Buffered`. Empty
+    /// whenever no branch point is open, which is nearly always.
+    buffered: Vec<Buffered>,
+    proser: Proser,
+    colorer: Colorer,
+    /// [`Syntaxes::materialized`] when the pass began. See `DocCache::used`.
+    unpacked_before: Vec<bool>,
+    /// The cache's generation it went on from. See `DocCache::generation`.
+    generation: u64,
+}
+
+/// One pass of the colourer: the window `req` asks for, or as much of the way
+/// there as fits before `out_of_time` says so — asked between lines, after one
+/// at least, so every pass gets somewhere.
 fn highlight(
     syntaxes: &Syntaxes,
     docs: &mut HashMap<DocId, DocCache>,
     mut req: Box<HighlightRequest>,
+    walk: Option<Box<Walk>>,
+    out_of_time: &mut dyn FnMut() -> bool,
 ) -> Pass {
     let doc = req.doc;
     let text = req.text.clone();
-
-    // Built per request rather than kept: the list is a handful of selectors
-    // from a file the user edits, and a request is a viewport.
-    //
-    // Which is a parse of those selectors per pass — measured at 9.8 µs for
-    // the eighteen `skip_scopes` ships with and 2.8 µs for `color_scopes`,
-    // against 1.4 ms for a sixty-line pass. Under a percent, for a list that
-    // can change under the editor between one pass and the next, so keeping
-    // one in the `DocCache` and working out when it went stale would buy
-    // nothing and be a second thing to keep in step.
-    let mut proser = Proser::new(&req.prose_scopes, &req.skip_scopes);
-    let mut colorer = Colorer::new(&req.color_scopes);
-    // Interned for this map alone: a span is an index into the table the map
-    // carries, so nothing has to agree with a table from a request before it.
-    let mut scopes = Scopes::default();
-
-    let line_count = text.len_lines();
-    let (first, last) = (
-        req.window.0.saturating_sub(MARGIN).min(line_count),
-        (req.window.1 + MARGIN).min(line_count),
-    );
 
     // A composed document — a hover reply, an install offer — is several
     // syntaxes stacked in one buffer, and is bounded by construction. It is
@@ -546,59 +577,86 @@ fn highlight(
     // this document and given back when the last document needing it goes.
     // See `DocCache::uses`.
     let own = syntaxes.index_of(&Resolved { set, syntax });
-    let unpacked_before = syntaxes.materialized();
-
-    let cache = docs.entry(doc).or_insert_with(|| DocCache {
-        syntax: syntax.name.clone(),
-        rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
-        checkpoints: Vec::new(),
-        uses: Vec::new(),
-    });
-    if cache.syntax != syntax.name {
-        cache.syntax = syntax.name.clone();
-        cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
-        cache.checkpoints.clear();
-        // And what it was read through before is not what it is read through
-        // now. Kept, this document would go on holding Perl unpacked because
-        // it was Perl until the status bar said otherwise — the pass about to
-        // run files what it actually needs.
-        cache.uses.clear();
-    }
+    let cache = DocCache::of(docs, doc, syntaxes, syntax);
     let rules = cache.rules.clone();
-    // Everything the edit could not reach survives: a checkpoint is the state
-    // before its line, so it is still true when that line is at or before the
-    // first line that changed.
-    cache.keep_through(req.dirty_from, syntax);
 
-    // Resume from the nearest checkpoint at or below the window.
-    let resume = cache.resume(first);
-    let from = resume.line;
-    // How far this pass will get. Reaching the window is the whole job when it
-    // is a stride or two away, which is every edit and every scroll; when it is
-    // a hundred thousand lines away — the first look into the far end of a long
-    // file — the walk stops at the budget and the loop comes back to it. The
-    // window itself is never cut in half: once the catch-up is done the rest is
-    // a viewport, and a viewport is what a pass is for.
-    let unfinished = first > from + CATCH_UP;
-    let end = match unfinished {
-        true => from + CATCH_UP,
-        false => last,
-    };
-    let mut state = resume.state.clone();
-    let mut stack = resume.stack.clone();
-    let mut lines: Vec<Box<[Span]>> = Vec::with_capacity(last.saturating_sub(first));
-    let mut prose: Vec<Prose> = Vec::new();
-    let mut colors: Vec<Colored> = Vec::new();
-    let mut owned = String::new();
-    // The lines a `fail` can still take back — see `Buffered`. Empty whenever
-    // no branch point is open, which is nearly always.
-    let mut buffered: Vec<Buffered> = Vec::new();
-
-    for line in from..end {
-        // Laid down on the way past, so the next request resumes here.
-        if cache.due(line, &state) {
-            cache.lay(line, &state, &stack);
+    // Where it left off, unless the checkpoints moved under it in between: then
+    // what it would lay next no longer follows on, and the pass starts again
+    // from the ones that are left.
+    let mut walk = match walk.filter(|walk| walk.generation == cache.generation) {
+        Some(walk) => walk,
+        None => {
+            // Everything the edit could not reach survives: a checkpoint is the
+            // state before its line, so it is still true when that line is at
+            // or before the first line that changed. Spent here, so a pass
+            // started again keeps what this one lays.
+            cache.keep_through(req.dirty_from, syntax);
+            req.dirty_from = usize::MAX;
+            let line_count = text.len_lines();
+            let (first, last) = (
+                req.window.0.saturating_sub(MARGIN).min(line_count),
+                (req.window.1 + MARGIN).min(line_count),
+            );
+            let resume = cache.resume(first);
+            Box::new(Walk {
+                line: resume.line,
+                mid_line: None,
+                first,
+                last,
+                state: resume.state.clone(),
+                stack: resume.stack.clone(),
+                lines: Vec::with_capacity(last.saturating_sub(first)),
+                prose: Vec::new(),
+                colors: Vec::new(),
+                // Interned for this map alone: a span is an index into the
+                // table the map carries, so nothing has to agree with a table
+                // from a request before it.
+                scopes: Scopes::default(),
+                buffered: Vec::new(),
+                // Built per request rather than kept: the list is a handful of
+                // selectors from a file the user edits. Measured at 9.8 µs for
+                // the eighteen `skip_scopes` ships with and 2.8 µs for
+                // `color_scopes`, against 1.4 ms for a sixty-line pass.
+                proser: Proser::new(&req.prose_scopes, &req.skip_scopes),
+                colorer: Colorer::new(&req.color_scopes),
+                unpacked_before: syntaxes.materialized(),
+                generation: cache.generation,
+            })
         }
+    };
+    let Walk {
+        line: next,
+        mid_line,
+        first,
+        last,
+        state,
+        stack,
+        lines,
+        prose,
+        colors,
+        scopes,
+        buffered,
+        proser,
+        colorer,
+        ..
+    } = &mut *walk;
+    let (first, last) = (*first, *last);
+    let mut owned = String::new();
+
+    while *next < last {
+        let line = *next;
+        // What this line starts under, for as long as a `fail` can still take
+        // it back. See `Buffered`. Taken once, when the line is begun.
+        let was = match mid_line.take() {
+            Some(was) => was,
+            None => {
+                // Laid down on the way past, so the next request resumes here.
+                if cache.due(line, state) {
+                    cache.lay(line, state, stack);
+                }
+                state.is_speculative().then(|| stack.clone())
+            }
+        };
         let slice = line_str(text.line(line), &mut owned);
         // Prose, colours and interned stacks are for the lines that end up in
         // the map and for no others: everything below the window is walked to
@@ -609,33 +667,43 @@ fn highlight(
         // the document, on the one path that must only ever cost what is on
         // screen.
         let keep = line >= first;
-        // What this line starts under, for as long as a `fail` can still take
-        // it back. See `Buffered`.
-        let was = state.is_speculative().then(|| stack.clone());
-        let Ok(out) = state.parse_line(slice, set) else {
-            // A syntax that cannot make progress: uncoloured beats wrong, and
-            // the next edit rebuilds from a checkpoint. The buffer goes with
-            // it — there is nothing left to correct against.
-            buffered.clear();
-            if keep {
-                lines.push(Box::from(Vec::new()));
+        // A line can be the whole of a slice — a minified one is — so the
+        // parser is asked to stop inside it as well, and goes on from there.
+        let out = match state.parse_line_pausable(slice, set, out_of_time) {
+            Ok(Some(out)) => out,
+            Ok(None) => {
+                *mid_line = Some(was);
+                walk.generation = cache.generation;
+                cache.used(own, &walk.unpacked_before, syntaxes);
+                return Pass::More(req, walk);
             }
-            continue;
+            Err(_) => {
+                // A syntax that cannot make progress: uncoloured beats wrong,
+                // and the next edit rebuilds from a checkpoint. The buffer
+                // goes with it — there is nothing left to correct against.
+                buffered.clear();
+                if keep {
+                    lines.push(Box::from(Vec::new()));
+                }
+                *next += 1;
+                continue;
+            }
         };
+        *next += 1;
         // A cross-line `fail` first: this line's own ops were parsed from the
         // corrected state, so applying them to an uncorrected stack would
         // colour it from a reading the parser has just discarded.
         if !out.replayed.is_empty() {
             let rebuilt = correct(
                 &out.replayed,
-                &mut buffered,
-                &mut lines,
-                &mut prose,
-                &mut colors,
-                &mut scopes,
-                &mut stack,
-                &mut proser,
-                &mut colorer,
+                buffered,
+                lines,
+                prose,
+                colors,
+                scopes,
+                stack,
+                proser,
+                colorer,
                 first,
             );
             // A checkpoint past a line that has just been re-read describes a
@@ -647,20 +715,20 @@ fn highlight(
             }
         }
         let mut extras = Extras {
-            prose: (line >= first && !proser.is_empty()).then_some(ProseSink {
-                proser: &mut proser,
+            prose: (keep && !proser.is_empty()).then_some(ProseSink {
+                proser: &mut *proser,
                 line,
-                out: &mut prose,
+                out: &mut *prose,
             }),
-            color: (line >= first && !colorer.is_empty()).then_some(ColorSink {
-                colorer: &mut colorer,
+            color: (keep && !colorer.is_empty()).then_some(ColorSink {
+                colorer: &mut *colorer,
                 line,
-                out: &mut colors,
+                out: &mut *colors,
             }),
         };
         let spans = runs_of(
-            keep.then_some(&mut scopes),
-            &mut stack,
+            keep.then_some(&mut *scopes),
+            stack,
             slice,
             &out.ops,
             &mut extras,
@@ -679,20 +747,21 @@ fn highlight(
         if keep {
             lines.push(spans);
         }
+        if *next < last && out_of_time() {
+            // Its own trims are not news to it.
+            walk.generation = cache.generation;
+            cache.used(own, &walk.unpacked_before, syntaxes);
+            return Pass::More(req, walk);
+        }
     }
-
-    if unfinished {
-        // The state before the line the walk stopped at, so the next pass
-        // starts exactly here rather than a stride back.
-        cache.lay(end, &state, &stack);
-        // The progress is in the checkpoints now, and throwing them away on
-        // the next pass is the one thing that would make this loop forever.
-        req.dirty_from = usize::MAX;
-        cache.used(own, &unpacked_before, syntaxes);
-        return Pass::More(req);
-    }
-    cache.used(own, &unpacked_before, syntaxes);
-
+    cache.used(own, &walk.unpacked_before, syntaxes);
+    let Walk {
+        lines,
+        prose,
+        colors,
+        scopes,
+        ..
+    } = *walk;
     Pass::Done(
         HighlightMap {
             first,
@@ -744,22 +813,7 @@ fn scope_at(
     let own = syntaxes.index_of(&Resolved { set, syntax });
     let unpacked_before = syntaxes.materialized();
 
-    let cache = docs.entry(doc).or_insert_with(|| DocCache {
-        syntax: syntax.name.clone(),
-        rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
-        checkpoints: Vec::new(),
-        uses: Vec::new(),
-    });
-    if cache.syntax != syntax.name {
-        cache.syntax = syntax.name.clone();
-        cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
-        cache.checkpoints.clear();
-        // And what it was read through before is not what it is read through
-        // now. Kept, this document would go on holding Perl unpacked because
-        // it was Perl until the status bar said otherwise — the pass about to
-        // run files what it actually needs.
-        cache.uses.clear();
-    }
+    let cache = DocCache::of(docs, doc, syntaxes, syntax);
     cache.keep_through(dirty_from, syntax);
 
     let resume = cache.resume(line);
@@ -1247,22 +1301,28 @@ mod queue_tests {
         (0..4).map(|_| docs.insert(())).collect()
     }
 
-    fn request(doc: DocId, version: u64, priority: Priority) -> Box<HighlightRequest> {
-        Box::new(HighlightRequest {
-            doc,
-            version,
-            priority,
-            language: Language::PlainText,
-            path: None,
-            syntax_choice: None,
-            text: Rope::new(),
-            dirty_from: 0,
-            window: (0, 0),
-            prose_scopes: String::new(),
-            skip_scopes: String::new(),
-            color_scopes: String::new(),
-            segments: Vec::new(),
-        })
+    fn job(doc: DocId, version: u64) -> Job {
+        Job {
+            req: Box::new(HighlightRequest {
+                doc,
+                version,
+                language: Language::PlainText,
+                path: None,
+                syntax_choice: None,
+                text: Rope::new(),
+                dirty_from: 0,
+                window: (0, 0),
+                prose_scopes: String::new(),
+                skip_scopes: String::new(),
+                color_scopes: String::new(),
+                segments: Vec::new(),
+            }),
+            walk: None,
+        }
+    }
+
+    fn next(jobs: &mut Vec<Job>, shown: &HashMap<DocId, Priority>) -> Option<DocId> {
+        next_job(jobs, shown).map(|job| job.req.doc)
     }
 
     /// Ten files landing at once must not put the one being looked at tenth.
@@ -1271,26 +1331,42 @@ mod queue_tests {
     #[test]
     fn the_window_being_worked_in_goes_first() {
         let id = ids();
-        let mut pending = vec![
-            request(id[0], 1, Priority::Behind),
-            request(id[1], 1, Priority::Behind),
-            request(id[2], 1, Priority::Front),
-            request(id[3], 1, Priority::Behind),
-        ];
-        assert_eq!(take_next(&mut pending).unwrap().doc, id[2]);
+        let mut jobs: Vec<Job> = id.iter().map(|doc| job(*doc, 1)).collect();
+        let shown: HashMap<DocId, Priority> = [
+            (id[0], Priority::Behind),
+            (id[1], Priority::Behind),
+            (id[2], Priority::Front),
+            (id[3], Priority::Behind),
+        ]
+        .into();
+        assert_eq!(next(&mut jobs, &shown), Some(id[2]));
         // And then the rest in the order they were asked for: nothing is
         // reordered within a rank, and nothing passed over is dropped.
-        assert_eq!(take_next(&mut pending).unwrap().doc, id[0]);
-        assert_eq!(take_next(&mut pending).unwrap().doc, id[1]);
-        assert_eq!(take_next(&mut pending).unwrap().doc, id[3]);
-        assert!(take_next(&mut pending).is_none());
+        assert_eq!(next(&mut jobs, &shown), Some(id[0]));
+        assert_eq!(next(&mut jobs, &shown), Some(id[1]));
+        assert_eq!(next(&mut jobs, &shown), Some(id[3]));
+        assert_eq!(next(&mut jobs, &shown), None);
+    }
+
+    /// A tab put away mid-walk waits with its walk, and takes it up again from
+    /// where it stopped once it is shown: the thread goes to what is on screen.
+    #[test]
+    fn a_document_nobody_is_showing_waits() {
+        let id = ids();
+        let mut jobs = vec![job(id[0], 1), job(id[1], 1)];
+        let only_second: HashMap<DocId, Priority> = [(id[1], Priority::Front)].into();
+        assert_eq!(next(&mut jobs, &only_second), Some(id[1]));
+        assert_eq!(next(&mut jobs, &only_second), None);
+        assert_eq!(jobs.len(), 1, "the hidden one was dropped rather than kept");
+        let both: HashMap<DocId, Priority> = [(id[0], Priority::Behind), (id[1], Priority::Front)].into();
+        assert_eq!(next(&mut jobs, &both), Some(id[0]));
     }
 
     /// Nothing waiting is nothing to do — the loop blocks rather than
     /// unwrapping an empty queue.
     #[test]
     fn an_empty_queue_has_nothing_to_run() {
-        assert!(take_next(&mut Vec::new()).is_none());
+        assert!(next_job(&mut Vec::new(), &HashMap::new()).is_none());
     }
 
     /// A second request for a document replaces the first: it describes a later
@@ -1299,36 +1375,68 @@ mod queue_tests {
     #[test]
     fn a_document_is_queued_once() {
         let id = ids();
-        let mut pending = vec![request(id[0], 1, Priority::Behind)];
-        queue(&mut pending, request(id[0], 2, Priority::Front));
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].version, 2);
+        let mut jobs = vec![job(id[0], 1)];
+        queue(&mut jobs, job(id[0], 2));
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].req.version, 2);
     }
 
-    /// A reload arrives in the middle of a long walk. The half-finished pass
-    /// goes back in the queue rather than being dropped: the state layer marks
-    /// a document in flight when it asks and clears it on the reply, so a
-    /// request that never gets one is a document that never asks again.
+    /// Two walks at once are two jobs. A single slot for "the walk to resume"
+    /// let a second long pass overwrite the first, and the document it belonged
+    /// to never heard back — and never asked again, being in flight.
     #[test]
-    fn a_reload_hands_the_unfinished_walk_back_to_the_queue() {
+    fn a_second_walk_does_not_replace_the_first() {
         let id = ids();
-        let mut pending = vec![request(id[1], 1, Priority::Front)];
-        let mut resume = Some(request(id[0], 1, Priority::Behind));
-        if let Some(req) = resume.take() {
-            queue(&mut pending, req);
-        }
-        assert!(resume.is_none());
-        assert_eq!(pending.len(), 2);
-        assert!(pending.iter().any(|req| req.doc == id[0]));
-        // And the window being worked in is still what runs first.
-        assert_eq!(take_next(&mut pending).unwrap().doc, id[1]);
-        assert_eq!(take_next(&mut pending).unwrap().doc, id[0]);
+        let mut jobs = Vec::new();
+        queue(&mut jobs, job(id[0], 1));
+        queue(&mut jobs, job(id[1], 1));
+        assert_eq!(jobs.len(), 2);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slice of `SLICE_LINES` lines rather than of the clock, so how many
+    /// passes a walk takes is the same on every machine.
+    const SLICE_LINES: usize = 4096;
+
+    fn slice() -> impl FnMut() -> bool {
+        slice_of(SLICE_LINES)
+    }
+
+    fn slice_of(lines: usize) -> impl FnMut() -> bool {
+        let mut left = lines;
+        move || {
+            left -= 1;
+            left == 0
+        }
+    }
+
+    /// A slice that runs out inside the window hands back what it coloured
+    /// so far with the rest of the walk, and the map that comes out at the end
+    /// is the one a single pass makes. A window of minified lines is where
+    /// that matters: one of them can be the whole of a slice.
+    #[test]
+    fn a_window_cut_into_slices_comes_out_whole() {
+        let source = "s = \"\"\"\nstill in the string\n\"\"\"\nx = 1  # note\n".repeat(50);
+        let whole = Worker::new().ask(&source, Language::Python, (0, 120), 0);
+
+        let mut worker = Worker::new();
+        let mut req = worker.request(&source, Language::Python, (0, 120));
+        let (mut walk, mut slices) = (None, 0);
+        let cut = loop {
+            slices += 1;
+            match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice_of(7)) {
+                Pass::Done(map, ..) => break map,
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+            }
+        };
+        assert!(slices > 10, "{slices} slices");
+        let read = |map: &HighlightMap| (0..200).map(|line| format!("{:?} {:?}", runs(map, line), map.line(line))).collect::<Vec<_>>();
+        assert_eq!(read(&cut), read(&whole));
+    }
 
     /// A worker kept alive across requests, so a test can watch what the
     /// second request does with what the first one left behind.
@@ -1377,9 +1485,27 @@ mod tests {
                 .0
         }
 
+        /// What the editor would send for `window` of `source`.
+        pub(super) fn request(&self, source: &str, language: Language, window: (usize, usize)) -> Box<HighlightRequest> {
+            Box::new(HighlightRequest {
+                doc: self.doc,
+                version: 1,
+                language,
+                path: None,
+                syntax_choice: None,
+                text: Rope::from_str(source),
+                dirty_from: 0,
+                window,
+                segments: Vec::new(),
+                prose_scopes: String::new(),
+                skip_scopes: String::new(),
+                color_scopes: self.color_scopes.clone(),
+            })
+        }
+
         /// The map, and how many passes it took — a long walk hands the thread
-        /// back at the budget and is given it again, the way the worker's loop
-        /// does between messages.
+        /// back at the end of its slice and is given it again, the way the
+        /// worker's loop does between messages.
         fn passes(
             &mut self,
             source: &str,
@@ -1389,26 +1515,16 @@ mod tests {
             prose_scopes: &str,
             skip_scopes: &str,
         ) -> (HighlightMap, usize) {
-            let mut req = Box::new(HighlightRequest {
-                doc: self.doc,
-                version: 1,
-                language,
-                path: None,
-                syntax_choice: None,
-                text: Rope::from_str(source),
-                dirty_from,
-                window,
-                priority: Priority::Front,
-                segments: Vec::new(),
-                prose_scopes: prose_scopes.to_string(),
-                skip_scopes: skip_scopes.to_string(),
-                color_scopes: self.color_scopes.clone(),
-            });
+            let mut req = self.request(source, language, window);
+            req.dirty_from = dirty_from;
+            req.prose_scopes = prose_scopes.to_string();
+            req.skip_scopes = skip_scopes.to_string();
             // Capped, so a walk that never arrives fails the test instead of hanging it.
+            let mut walk = None;
             for pass in 1..=64 {
-                match highlight(&self.syntaxes, &mut self.docs, req) {
+                match highlight(&self.syntaxes, &mut self.docs, req, walk, &mut slice()) {
                     Pass::Done(map, ..) => return (map, pass),
-                    Pass::More(more) => req = more,
+                    Pass::More(more, part) => (req, walk) = (more, Some(part)),
                 }
             }
             panic!("the walk never reached {window:?}")
@@ -1572,16 +1688,16 @@ mod tests {
                 text: Rope::from_str(source),
                 dirty_from: 0,
                 window: (0, 4),
-                priority: Priority::Front,
                 segments: Vec::new(),
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
                 color_scopes: String::new(),
             });
+            let mut walk = None;
             loop {
-                match highlight(syntaxes, docs, req) {
+                match highlight(syntaxes, docs, req, walk, &mut slice()) {
                     Pass::Done(..) => return,
-                    Pass::More(more) => req = more,
+                    Pass::More(more, part) => (req, walk) = (more, Some(part)),
                 }
             }
         }
@@ -1645,16 +1761,16 @@ mod tests {
             text: Rope::from_str("fn main() { let x = 1; }\n"),
             dirty_from: 0,
             window: (0, 1),
-            priority: Priority::Front,
             segments: Vec::new(),
             prose_scopes: String::new(),
             skip_scopes: String::new(),
             color_scopes: String::new(),
         });
+        let mut walk = None;
         loop {
-            match highlight(&syntaxes, &mut docs, req) {
+            match highlight(&syntaxes, &mut docs, req, walk, &mut slice()) {
                 Pass::Done(..) => break,
-                Pass::More(more) => req = more,
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
             }
         }
         let now = docs[&rust].uses.clone();
@@ -1778,8 +1894,8 @@ mod tests {
         assert!(all_are(&resumed, line, "string"), "{:?}", runs(&resumed, line));
     }
 
-    /// A walk into a region no checkpoint covers is handed back at the budget
-    /// and resumed, and what comes out the far end is what one long pass would
+    /// A walk into a region no checkpoint covers is handed back at the end of
+    /// its slice and resumed, and what comes out the far end is what one long pass would
     /// have produced. The colours are the point: a pass that resumed from its
     /// own checkpoint in the wrong place would colour the far window as if the
     /// text above it were not there.
@@ -1789,9 +1905,9 @@ mod tests {
         // between is a string only because of what came thousands of lines
         // above it, so nothing but a correctly resumed walk can colour it.
         let mut source = String::from("s = \"\"\"\n");
-        source.push_str(&"still inside the string\n".repeat(CATCH_UP * 3));
+        source.push_str(&"still inside the string\n".repeat(SLICE_LINES * 3));
         source.push_str("\"\"\"\nx = 1\n");
-        let line = CATCH_UP * 3 - 4;
+        let line = SLICE_LINES * 3 - 4;
 
         let mut worker = Worker::new();
         let (map, passes) = worker.passes(&source, Language::Python, (line, line + 2), 0, "", "");
@@ -1806,8 +1922,7 @@ mod tests {
         assert_eq!(passes, 1, "a walk that had already arrived went again");
         assert!(all_are(&again, line, "string"), "{:?}", runs(&again, line));
 
-        // And a window a stride away is still one pass: the budget only ever
-        // splits the catch-up, never the viewport.
+        // And a window a stride away is one pass: a viewport fits in a slice.
         let (near, passes) = worker.passes(&source, Language::Python, (line - 200, line - 198), usize::MAX, "", "");
         assert_eq!(passes, 1);
         assert!(all_are(&near, line - 200, "string"));
@@ -1825,8 +1940,8 @@ mod tests {
             return;
         }
         // Five lines a block, so some block straddles every stride boundary.
-        let source = "const f = (\n  a,\n  b,\n  c\n) => a;\n".repeat(CATCH_UP);
-        let line = CATCH_UP * 4;
+        let source = "const f = (\n  a,\n  b,\n  c\n) => a;\n".repeat(SLICE_LINES);
+        let line = SLICE_LINES * 4;
         let mut worker = Worker::new();
         let (map, passes) = worker.passes(&source, Language::TypeScript, (line, line + 5), 0, "", "");
         assert!(passes <= 5, "{passes} passes");
@@ -2312,3 +2427,4 @@ pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
         println!("html:       {lines} lines, {each:.1} us/line");
     }
 }
+

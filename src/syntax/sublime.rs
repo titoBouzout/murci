@@ -2125,6 +2125,26 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "let holder_metas = match (v1, holder)",
             ),
+            (
+                "the search cache that knows where each search began",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "HashMap<*const MatchPattern, (usize, Option<Region>)",
+            ),
+            (
+                "a branch point's prefix copied when its line is done",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "Pending { depth: usize, len: usize }",
+            ),
+            (
+                "a context's patterns walked once",
+                include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
+                "fn pattern_runs",
+            ),
+            (
+                "a line parsed a slice at a time",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "pub fn parse_line_pausable",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -5684,9 +5704,13 @@ contexts:
     /// minute is too long to spend on every `cargo test`. `make conformance`
     /// runs it, and workflow rule 5 asks for it after touching
     /// `vendor/syntect`.
-    #[test]
-    #[ignore = "half a minute over 8 MB of upstream's tests; make conformance"]
-    fn the_parser_agrees_with_the_engine_over_upstreams_own_tests() {
+    /// Each file of upstream's corpus, its text, and the definition it is for.
+    type Corpus<'s> = Vec<(std::path::PathBuf, String, &'s syntect::parsing::SyntaxReference)>;
+
+    /// Upstream's corpus, read, with the definition each file names in its
+    /// header — and how many name one the set does not have. `None` when there
+    /// is no corpus to read, which is said once, here.
+    fn upstreams_corpus(set: &syntect::parsing::SyntaxSet) -> Option<(Corpus<'_>, usize)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes/Tests");
         if !root.is_dir() {
             eprintln!(
@@ -5694,7 +5718,7 @@ contexts:
                  build that has never had a network. `make syntaxes` fetches it.",
                 root.display()
             );
-            return;
+            return None;
         }
         let mut files = Vec::new();
         let mut dirs = vec![root.clone()];
@@ -5708,12 +5732,10 @@ contexts:
             }
         }
         files.sort();
-
-        let syntaxes = super::Syntaxes::load();
-        let set = syntaxes.set();
-        let (mut parsed, mut lines, mut unknown) = (0usize, 0usize, 0usize);
-        for file in &files {
-            let text = std::fs::read_to_string(file).unwrap_or_default();
+        let mut unknown = 0;
+        let mut corpus = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
             // The first line says which definition the file is for:
             // `// SYNTAX TEST "Packages/C#/C#.sublime-syntax"`.
             let Some(named) = text
@@ -5728,10 +5750,68 @@ contexts:
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let Some(syntax) = set.find_syntax_by_name(&stem) else {
-                unknown += 1;
-                continue;
-            };
+            match set.find_syntax_by_name(&stem) {
+                Some(syntax) => corpus.push((file, text, syntax)),
+                None => unknown += 1,
+            }
+        }
+        Some((corpus, unknown))
+    }
+
+    /// A line parsed in pieces is the line parsed whole: the same ops, the same
+    /// corrections, on every line of upstream's corpus, with the parser paused
+    /// at every chance it has. The worker parses a long line a slice at a time
+    /// so a small file is not kept waiting behind it, and this is what says
+    /// the pieces add up. `make conformance` runs it.
+    #[test]
+    #[ignore = "a minute over 8 MB of upstream's tests; make conformance"]
+    fn the_parser_agrees_with_itself_paused_mid_line() {
+        let syntaxes = super::Syntaxes::load();
+        let set = syntaxes.set();
+        let Some((corpus, _)) = upstreams_corpus(set) else {
+            return;
+        };
+        let (mut lines, mut pauses) = (0usize, 0usize);
+        for (file, text, syntax) in &corpus {
+            let mut whole = syntect::parsing::ParseState::new(syntax);
+            let mut pieces = syntect::parsing::ParseState::new(syntax);
+            for (number, line) in text.split_inclusive('\n').enumerate() {
+                lines += 1;
+                let at = number + 1;
+                let expected = whole.parse_line(line, set);
+                let got = loop {
+                    match pieces.parse_line_pausable(line, set, &mut || true) {
+                        Ok(Some(out)) => break Ok(out),
+                        Ok(None) => pauses += 1,
+                        Err(error) => break Err(error),
+                    }
+                };
+                match (expected, got) {
+                    (Ok(expected), Ok(got)) => {
+                        assert_eq!(got.ops, expected.ops, "{}:{at}", file.display());
+                        assert_eq!(got.replayed, expected.replayed, "{}:{at}", file.display());
+                    }
+                    (Err(_), Err(_)) => {}
+                    (expected, got) => panic!("{}:{at}: whole {:?}, in pieces {:?}", file.display(), expected.err(), got.err()),
+                }
+            }
+        }
+        eprintln!("{} files, {lines} lines, {pauses} pauses", corpus.len());
+        // A pause is offered every few tokens, so a short line never sees one;
+        // what this rules out is a corpus that never paused at all.
+        assert!(pauses > 0, "nothing paused over {lines} lines");
+    }
+
+    #[test]
+    #[ignore = "half a minute over 8 MB of upstream's tests; make conformance"]
+    fn the_parser_agrees_with_the_engine_over_upstreams_own_tests() {
+        let syntaxes = super::Syntaxes::load();
+        let set = syntaxes.set();
+        let Some((corpus, unknown)) = upstreams_corpus(set) else {
+            return;
+        };
+        let (mut parsed, mut lines) = (0usize, 0usize);
+        for (file, text, syntax) in &corpus {
             parsed += 1;
             let mut state = syntect::parsing::ParseState::new(syntax);
             // Corrections applied before anything is applied to the stack, as
