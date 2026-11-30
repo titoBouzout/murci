@@ -1848,7 +1848,9 @@ these say, which is how a build broken for months reached the PR:
   here and fails without the feature. CI runs `cargo hack --feature-powerset`;
   `cargo check --no-default-features --features regex-fancy,default-syntaxes`
   is the case that caught it.
-- **`cargo fmt --check`**, which fails the job on layout alone.
+- **`cargo fmt --check`**, which fails the job on layout alone. Run `cargo fmt`
+  in the clone and carry any code line it moves back into this copy, or the
+  drift check, which is not whitespace-blind, reports it.
 - **`cargo test`**, including the `public_api` snapshot: a change to anything
   `pub` updates `tests/snapshots/public-api.txt` in the same commit
   (`UPDATE_SNAPSHOTS=yes cargo test --test public_api`). It installs a nightly
