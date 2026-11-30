@@ -544,6 +544,11 @@ harder, end it — and the tests cannot catch that one.
      there, and this proves they still do what they are for.
    - **Say so in the commit**, with the version moved from and to, so the next
      upgrade knows what it is following.
+   - **A change to `vendor/syntect` goes upstream too.** It ships here first,
+     without waiting, and the same code goes to the upstream clone behind the
+     open PR in the same sitting. `vendor/syntect/FORK.md`, "What is ours to
+     send upstream", has the drift check and what upstream's CI runs that
+     `make check` does not — run it there before pushing.
 
 ## Layout
 

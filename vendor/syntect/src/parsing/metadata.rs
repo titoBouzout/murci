@@ -620,6 +620,37 @@ mod tests {
         assert!(metadata.items.increase_indent_pattern.is_some());
     }
 
+    /// The three indentation keys `KEYS_WE_USE` did not list.
+    ///
+    /// Dropped where the entries are merged, so a field for one of them would
+    /// have read `None` for every file that has it and nothing would have
+    /// looked wrong. They are flags rather than patterns because what they say
+    /// — an unclosed bracket at the end of a line indents the next one, a
+    /// pasted block keeps the indentation it came with — cannot be written as
+    /// one.
+    #[test]
+    fn the_indentation_flags_are_read() {
+        let go = LoadMetadata::quick_load("testdata/Packages/Go/Indentation Rules.tmPreferences")
+            .unwrap();
+        assert_eq!(go.items.indent_parens, Some(false));
+        assert_eq!(go.items.indent_square_brackets, Some(false));
+        assert_eq!(go.items.preserve_indent, Some(false));
+        // A file that turns one of them on, so `Some(false)` above cannot be a
+        // deserializer that answers `false` for everything.
+        let json =
+            LoadMetadata::quick_load("testdata/Packages/JSON/Indentation Rules.tmPreferences")
+                .unwrap();
+        assert_eq!(json.items.indent_square_brackets, Some(true));
+        // And one that mentions none of them: not said is not `false`.
+        let rust =
+            LoadMetadata::quick_load("testdata/Packages/Rust/Indentation Rules.tmPreferences")
+                .unwrap();
+        assert_eq!(rust.items.indent_parens, None);
+        assert_eq!(rust.items.indent_square_brackets, None);
+        assert_eq!(rust.items.preserve_indent, None);
+        assert_eq!(rust.items.indent_on_paste, None);
+    }
+
     #[test]
     fn parse_yaml_meta() {
         let path = "testdata/Packages/YAML/Indentation Rules.tmPreferences";

@@ -1797,38 +1797,72 @@ contexts that `set` each other without consuming anything.
 #631 asks for one cluster per PR with a minimal synthetic repro. All of these
 have one, and none is in their tracker.
 
-**All of it is ported and committed**, on `murci-patches` in the upstream
-clone at `$UPSTREAM`, and published as upstream's PR #705, whose branch is merged
-with the master this fork is vendored from. `src/` there is the same code as `src/` here — **the same code, no longer the
-same bytes**: the branch has had the `MURCI FORK:` markers and the paths
-into `tools/sublime-oracle/` stripped out of its comments, because upstream has
-no use for either. The drift check is therefore comments-blind:
+**All of it is ported and committed**, on `syntect-parser-fixes` in the
+upstream clone at `$UPSTREAM`, and published as upstream's PR #705, whose
+branch is merged with the master this fork is vendored from.
+
+**Two copies, one code, and neither waits for the other.** This copy is what
+the editor builds, so a fix lands here first and ships without waiting for
+upstream; the clone is what upstream reads, so the same fix goes there too, in
+the same sitting. `src/` is the same code in both — **the same code, not the
+same bytes**: the branch has the `MURCI FORK:` markers and the paths into
+`tools/sublime-oracle/` stripped out of its comments, because upstream has no
+use for either. A test upstream's suite carries goes in both, though only the
+clone can run it.
+
+**The one difference on purpose is change 38** (`is_materialized`,
+`forget_contexts` in `syntax_set.rs`): an API for the editor's memory, not a
+correction, and so not part of that PR. Anything else the check below prints is
+drift, and is fixed before either side is committed.
 
 `$UPSTREAM` is wherever that clone is on this machine — it is not in this
-repository, and nothing here knows where you keep it:
+repository, and nothing here knows where you keep it. The check is
+comments-blind, and also names a file that exists on one side only:
 
 ```sh
 UPSTREAM=../vendor/syntect   # wherever the upstream clone is
-for f in dumps.rs highlighting/selector.rs parsing/parser.rs parsing/regex.rs \
-         parsing/scope.rs parsing/syntax_definition.rs parsing/syntax_set.rs \
-         parsing/yaml_load.rs parsing/metadata.rs; do
-  diff <(grep -vE '^[[:space:]]*(//|///|//!)' vendor/syntect/src/$f) \
-       <(grep -vE '^[[:space:]]*(//|///|//!)' $UPSTREAM/src/$f) \
+for f in $( { (cd vendor/syntect/src && find . -name '*.rs'); \
+               (cd "$UPSTREAM/src" && find . -name '*.rs'); } | sort -u); do
+  [ -f "vendor/syntect/src/$f" ] && [ -f "$UPSTREAM/src/$f" ] \
+    || { echo "ONE SIDE ONLY: $f"; continue; }
+  diff <(grep -vE '^[[:space:]]*(//|///|//!)' "vendor/syntect/src/$f") \
+       <(grep -vE '^[[:space:]]*(//|///|//!)' "$UPSTREAM/src/$f") >/dev/null \
     || echo "DIFFERS: $f"
 done
 ```
 
-Silence means the code is identical, which it is. Every other file in `src/` is
-byte-identical, `metadata.rs` included — the `unIndentedLinePattern` spelling fix
-is carried here too (change 35).
+It should print `DIFFERS: ./parsing/syntax_set.rs` and nothing else — change
+38. Every file it does not print is the same code.
+
+**Before touching the clone, bring it up to date.** Commits reach the PR from
+more than one place, so fetch the branch and fast-forward first; a clone left
+behind is a push that is refused, or a fix written against code the PR no
+longer has.
+
+**Before pushing, run what upstream's CI runs — `.github/workflows/CI.yml`
+there is the list, and none of it runs here.** `make check` passes whatever
+these say, which is how a build broken for months reached the PR:
+
+- **Every feature set, not only the one the editor builds.** This editor turns
+  `yaml-load` on, so code that calls into `yaml_load` from outside it builds
+  here and fails without the feature. CI runs `cargo hack --feature-powerset`;
+  `cargo check --no-default-features --features regex-fancy,default-syntaxes`
+  is the case that caught it.
+- **`cargo fmt --check`**, which fails the job on layout alone.
+- **`cargo test`**, including the `public_api` snapshot: a change to anything
+  `pub` updates `tests/snapshots/public-api.txt` in the same commit
+  (`UPDATE_SNAPSHOTS=yes cargo test --test public_api`). It installs a nightly
+  through `rustup`, so where there is no `rustup` it cannot run, and the
+  report says it was not run.
+- **`RUSTDOCFLAGS='--deny warnings' cargo doc`**: a broken intra-doc link is a
+  failed job.
 
 The first ten commits are the changes that stand on their own, ported by hand
 into upstream's shape — their tests, their `testdata/Packages` (v4050, not the
 corpus here), their `known_syntest_failures*.txt` regenerated where a change
 moves them. The eleventh brings the remaining twenty-four over wholesale, and
-says what each file gains. `cargo test` passes whole there (193 + 8 + 1 + 13,
-199 with `--features metadata`), and `make syntest` / `make syntest-fancy` agree
-with the recorded tables.
+says what each file gains. `cargo test` passes whole there, and `make syntest`
+/ `make syntest-fancy` agree with the recorded tables.
 
 **Upstream's own corpus goes 34,874 failing assertions to 141, with no panics
 left**, which is the first end-to-end number this fork has ever had against a
@@ -2479,7 +2513,9 @@ for.
 compile, because `testdata/` and the dev-dependencies were dropped when
 vendoring. A change to something as central as `MatchOperation` is covered by
 `make conformance`, the fork tests, and nothing else — which is why every change
-above carries a corpus number and a probe rather than a passing suite.
+above carries a corpus number and a probe rather than a passing suite. The
+suite does run in the upstream clone, and so does everything upstream's CI
+checks; "What is ours to send upstream" says what to run there before a push.
 
 ## Moving it to a new version
 
