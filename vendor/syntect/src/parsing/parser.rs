@@ -343,7 +343,10 @@ struct BranchPoint {
 enum Prefix {
     /// The first `len` ops of the call at `depth`, with the enclosing replay's
     /// prefix in front when the call is one.
-    Pending { depth: usize, len: usize },
+    Pending {
+        depth: usize,
+        len: usize,
+    },
     Taken(Vec<(usize, ScopeStackOp)>),
 }
 
@@ -1266,7 +1269,7 @@ impl ParseState {
                 if zero_width {
                     *self.zero_width_escape_fires.entry(match_start).or_insert(0) += 1;
                 }
-                                return Ok(true);
+                return Ok(true);
             }
 
             if reg_match.would_loop {
@@ -1457,7 +1460,7 @@ impl ParseState {
             match line[*start..].char_indices().nth(1) {
                 Some((i, _)) => {
                     *start += i;
-                                        Ok(true)
+                    Ok(true)
                 }
                 // End of line: no character to advance onto.
                 None => Ok(false),
@@ -1544,92 +1547,92 @@ impl ParseState {
 
         for (from_with_proto, ctx, captures) in context_chain {
             for run in pattern_runs(syntax_set, *ctx)? {
-            let pat_context = syntax_set.get_context(&run.context)?;
-            for pat_index in run.from as usize..run.to as usize {
-                let match_pat = pat_context.match_at(pat_index)?;
+                let pat_context = syntax_set.get_context(&run.context)?;
+                for pat_index in run.from as usize..run.to as usize {
+                    let match_pat = pat_context.match_at(pat_index)?;
 
-                // MURCI FORK: the branch that just ran out at this byte
-                // is the one rule that must not be tried again here — it would
-                // re-enter the alternatives that have already all failed. Every
-                // other rule of the context is searched as usual, which is the
-                // fall-through. See `skipped_branches`.
-                if let MatchOperation::Branch { name, .. } = &match_pat.operation {
-                    if self
-                        .skipped_branches
-                        .iter()
-                        .any(|(at, exhausted)| *at == start && exhausted == name)
-                    {
-                        continue;
-                    }
-                }
-
-                if let Some(match_region) = self.search_with_end(
-                    line,
-                    start,
-                    search_end,
-                    match_pat,
-                    captures,
-                    search_cache,
-                    regions,
-                ) {
-                    let (match_start, match_end) = match_region.pos(0).unwrap();
-
-                    // println!("matched pattern {:?} at start {} end {} (pop would loop: {}, min start: {}, initial start: {}, check_pop_loop: {}, stack_len: {})", match_pat, match_start, match_end, pop_would_loop, min_start, start, check_pop_loop, self.stack.len());
-
-                    if match_start < min_start || (match_start == min_start && pop_would_loop) {
-                        // New match is earlier in text than old match,
-                        // or old match was a looping pop at the same
-                        // position.
-
-                        // println!("setting as current match");
-
-                        min_start = match_start;
-
-                        let consuming = match_end > start;
-                        // MURCI FORK: a non-consuming `pop: N` loops when
-                        // it lands back on the depth the push started from — the
-                        // pre-push stack restored, so the push rule fires again
-                        // at a position that never moved. Landing below it is
-                        // not a loop: the context that owned the trigger has
-                        // gone with the frames (Haskell's `immediately-pop2`, the
-                        // fallback alternative for `declaration-type-end`).
-                        // See `armed_pre`.
-                        pop_would_loop = !consuming
-                            && match (armed_pre, &match_pat.operation) {
-                                (Some(pre), MatchOperation::Pop(n)) => {
-                                    self.stack.len().saturating_sub(*n) == pre
-                                }
-                                _ => false,
-                            };
-
-                        let push_too_deep = matches!(
-                            match_pat.operation,
-                            MatchOperation::Push { .. }
-                                | MatchOperation::Branch { .. }
-                                | MatchOperation::Embed { .. }
-                        ) && self.stack.len() >= 100;
-
-                        if push_too_deep {
-                            return Ok(None);
-                        }
-
-                        best_match = Some(RegexMatch {
-                            regions: match_region.clone(),
-                            context: pat_context,
-                            pat_index,
-                            from_with_prototype: from_with_proto,
-                            would_loop: pop_would_loop,
-                            escape_index: 0, // not an escape match
-                        });
-
-                        if match_start == start && !pop_would_loop {
-                            // We're not gonna find a better match after this,
-                            // so as an optimization we can stop matching now.
-                            return Ok(best_match);
+                    // MURCI FORK: the branch that just ran out at this byte
+                    // is the one rule that must not be tried again here — it would
+                    // re-enter the alternatives that have already all failed. Every
+                    // other rule of the context is searched as usual, which is the
+                    // fall-through. See `skipped_branches`.
+                    if let MatchOperation::Branch { name, .. } = &match_pat.operation {
+                        if self
+                            .skipped_branches
+                            .iter()
+                            .any(|(at, exhausted)| *at == start && exhausted == name)
+                        {
+                            continue;
                         }
                     }
+
+                    if let Some(match_region) = self.search_with_end(
+                        line,
+                        start,
+                        search_end,
+                        match_pat,
+                        captures,
+                        search_cache,
+                        regions,
+                    ) {
+                        let (match_start, match_end) = match_region.pos(0).unwrap();
+
+                        // println!("matched pattern {:?} at start {} end {} (pop would loop: {}, min start: {}, initial start: {}, check_pop_loop: {}, stack_len: {})", match_pat, match_start, match_end, pop_would_loop, min_start, start, check_pop_loop, self.stack.len());
+
+                        if match_start < min_start || (match_start == min_start && pop_would_loop) {
+                            // New match is earlier in text than old match,
+                            // or old match was a looping pop at the same
+                            // position.
+
+                            // println!("setting as current match");
+
+                            min_start = match_start;
+
+                            let consuming = match_end > start;
+                            // MURCI FORK: a non-consuming `pop: N` loops when
+                            // it lands back on the depth the push started from — the
+                            // pre-push stack restored, so the push rule fires again
+                            // at a position that never moved. Landing below it is
+                            // not a loop: the context that owned the trigger has
+                            // gone with the frames (Haskell's `immediately-pop2`, the
+                            // fallback alternative for `declaration-type-end`).
+                            // See `armed_pre`.
+                            pop_would_loop = !consuming
+                                && match (armed_pre, &match_pat.operation) {
+                                    (Some(pre), MatchOperation::Pop(n)) => {
+                                        self.stack.len().saturating_sub(*n) == pre
+                                    }
+                                    _ => false,
+                                };
+
+                            let push_too_deep = matches!(
+                                match_pat.operation,
+                                MatchOperation::Push { .. }
+                                    | MatchOperation::Branch { .. }
+                                    | MatchOperation::Embed { .. }
+                            ) && self.stack.len() >= 100;
+
+                            if push_too_deep {
+                                return Ok(None);
+                            }
+
+                            best_match = Some(RegexMatch {
+                                regions: match_region.clone(),
+                                context: pat_context,
+                                pat_index,
+                                from_with_prototype: from_with_proto,
+                                would_loop: pop_would_loop,
+                                escape_index: 0, // not an escape match
+                            });
+
+                            if match_start == start && !pop_would_loop {
+                                // We're not gonna find a better match after this,
+                                // so as an optimization we can stop matching now.
+                                return Ok(best_match);
+                            }
+                        }
+                    }
                 }
-            }
             }
         }
 
@@ -1718,7 +1721,10 @@ impl ParseState {
         // Searched from at or before `start`, and not passed since: still the
         // first match from here.
         let current = |(origin, found): &(usize, Option<Region>)| {
-            *origin <= start && found.as_ref().is_none_or(|region| region.pos(0).unwrap().0 >= start)
+            *origin <= start
+                && found
+                    .as_ref()
+                    .is_none_or(|region| region.pos(0).unwrap().0 >= start)
         };
         let found = match (can_cache && !cut).then(|| search_cache.entry(match_ptr)) {
             Some(Entry::Occupied(entry)) if current(entry.get()) => entry.into_mut().1.as_ref(),
@@ -2099,7 +2105,7 @@ impl ParseState {
                 ops.clear();
                 *start = 0;
                 *non_consuming_push_at = (0, 0, 0);
-                                return Ok(true);
+                return Ok(true);
             }
 
             // Same-line exhaustion. MURCI FORK: rewind to where the
@@ -2123,7 +2129,7 @@ impl ParseState {
             } else {
                 *start = line.len();
             }
-                        return Ok(true);
+            return Ok(true);
         }
 
         // Determine if this is a cross-line fail (branch was created on a previous line).
@@ -8383,5 +8389,38 @@ contexts:
             .parse_line_with_limit("FAIL\n", &ss, NonZeroUsize::new(1000))
             .unwrap();
         assert_eq!(output.replayed.len(), 1);
+    }
+
+    /// A line parsed a slice at a time comes out as it does whole: the same
+    /// ops and the same corrections, with the parser paused at every chance it
+    /// has, over files that open branches across lines and embed one syntax in
+    /// another.
+    #[test]
+    fn a_line_parsed_in_pieces_is_the_line_parsed_whole() {
+        use crate::parsing::SyntaxSet;
+        let ss = SyntaxSet::load_from_folder("testdata/Packages").unwrap();
+        let mut pauses = 0;
+        for path in [
+            "testdata/Packages/JavaScript/tests/syntax_test_js_bindings.js",
+            "testdata/Packages/JavaScript/tests/syntax_test_js_template.js",
+            "testdata/Packages/HTML/tests/syntax_test_scope.html",
+        ] {
+            let text = std::fs::read_to_string(path).unwrap();
+            let syntax = ss.find_syntax_for_file(path).unwrap().unwrap();
+            let mut whole = ParseState::new(syntax);
+            let mut pieces = ParseState::new(syntax);
+            for (number, line) in text.split_inclusive('\n').enumerate() {
+                let expected = whole.parse_line(line, &ss).unwrap();
+                let got = loop {
+                    match pieces.parse_line_pausable(line, &ss, &mut || true).unwrap() {
+                        Some(out) => break out,
+                        None => pauses += 1,
+                    }
+                };
+                assert_eq!(got.ops, expected.ops, "{path}:{}", number + 1);
+                assert_eq!(got.replayed, expected.replayed, "{path}:{}", number + 1);
+            }
+        }
+        assert!(pauses > 0, "nothing paused");
     }
 }

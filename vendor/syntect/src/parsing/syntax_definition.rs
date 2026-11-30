@@ -285,7 +285,8 @@ impl<'a> Iterator for MatchIter<'a> {
     type Item = (&'a Context, usize);
 
     fn next(&mut self) -> Option<(&'a Context, usize)> {
-        self.next_with_id().map(|(_, context, index)| (context, index))
+        self.next_with_id()
+            .map(|(_, context, index)| (context, index))
     }
 }
 
@@ -310,9 +311,10 @@ impl<'a> MatchIter<'a> {
                     }
                     Pattern::Include(ref ctx_ref) => {
                         let (context_id, ctx_ptr) = match *ctx_ref {
-                            ContextReference::Direct(ref context_id) => {
-                                (*context_id, self.syntax_set.get_context(context_id).unwrap())
-                            }
+                            ContextReference::Direct(ref context_id) => (
+                                *context_id,
+                                self.syntax_set.get_context(context_id).unwrap(),
+                            ),
                             _ => return self.next_with_id(), // skip this and move onto the next one
                         };
                         self.ctx_stack.push((Some(context_id), ctx_ptr));
@@ -377,7 +379,10 @@ pub fn context_iter<'a>(syntax_set: &'a SyntaxSet, context: &'a Context) -> Matc
 ///
 /// Walking it again for every token was a fifth of the parse: two `Vec`s and
 /// a lookup per `include`, for an order that cannot change once linked.
-pub(crate) fn pattern_runs(syntax_set: &SyntaxSet, id: ContextId) -> Result<&[PatternRun], ParsingError> {
+pub(crate) fn pattern_runs(
+    syntax_set: &SyntaxSet,
+    id: ContextId,
+) -> Result<&[PatternRun], ParsingError> {
     let context = syntax_set.get_context(&id)?;
     Ok(context.runs.0.get_or_init(|| {
         let mut walk = MatchIter {
@@ -392,7 +397,11 @@ pub(crate) fn pattern_runs(syntax_set: &SyntaxSet, id: ContextId) -> Result<&[Pa
             let index = index as u32;
             match runs.last_mut() {
                 Some(run) if run.context == at && run.to == index => run.to += 1,
-                _ => runs.push(PatternRun { context: at, from: index, to: index + 1 }),
+                _ => runs.push(PatternRun {
+                    context: at,
+                    from: index,
+                    to: index + 1,
+                }),
             }
         }
         runs.into_boxed_slice()

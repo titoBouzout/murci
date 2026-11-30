@@ -2133,7 +2133,7 @@ mod tests {
             (
                 "a branch point's prefix copied when its line is done",
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
-                "Pending { depth: usize, len: usize }",
+                "fn take_prefixes",
             ),
             (
                 "a context's patterns walked once",
