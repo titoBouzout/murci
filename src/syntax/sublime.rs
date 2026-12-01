@@ -2927,6 +2927,78 @@ mod fork_tests {
         seen
     }
 
+    /// Two contexts that include each other are a cycle the include walk
+    /// followed forever, inside the first `parse_line` (upstream's #709).
+    #[test]
+    fn contexts_that_include_each_other_still_parse() {
+        let set = set_of(&["%YAML 1.2\n---\nname: Cycle\nscope: source.cycle\ncontexts:\n  main:\n    - include: loop\n  loop:\n    - include: main\n    - match: 'a'\n      scope: keyword.a\n"]);
+        assert!(
+            scopes(&set, "Cycle", "ba\n").iter().any(|one| one.contains("keyword.a")),
+            "the rule behind the cycle never answered"
+        );
+    }
+
+    /// Non-consuming actions that grow the stack or skip the depth a loop
+    /// guard is armed at: upstream's #712 and #656, each a hang there.
+    #[test]
+    fn non_consuming_cycles_upstream_hangs_on_end_here() {
+        for yaml in [
+            "%YAML 1.2\n---\nname: Grow\nscope: source.grow\ncontexts:\n  main:\n    - match: '(?=x)'\n      set: [main, main]\n",
+            "%YAML 1.2\n---\nname: Skip\nscope: source.skip\ncontexts:\n  main:\n    - match: ''\n      push: [a, b, c]\n  a: []\n  b:\n    - match: ''\n      pop: 2\n  c:\n    - match: ''\n      pop: 1\n",
+            "%YAML 1.2\n---\nname: Same\nscope: source.same\ncontexts:\n  main:\n    - match: '(?=.)'\n      set: main\n    - match: '.*'\n",
+        ] {
+            let set = set_of(&[yaml]);
+            let syntax = &set.syntaxes()[1];
+            ParseState::new(syntax)
+                .parse_line("xyz\n", &set)
+                .expect("the line parses");
+        }
+    }
+
+    /// A `first_line_match` that cannot compile refuses its definition at load,
+    /// as any other regex does; the first-line lookup compiled it with
+    /// `expect` and took the editor down (upstream's #564).
+    #[test]
+    fn a_first_line_match_that_cannot_compile_is_refused_at_load() {
+        let yaml = "%YAML 1.2\n---\nname: Bad\nscope: source.bad\nfirst_line_match: 'x('\ncontexts:\n  main: []\n";
+        assert!(SyntaxDefinition::load_from_str(yaml, true, None).is_err());
+    }
+
+    /// A child that `extends` a parent loads its regexes unvalidated, waiting
+    /// for the parent's variables. One that is refused, or whose regexes still
+    /// cannot compile once merged, must not keep a pattern that panics the
+    /// first search reaching it (upstream's #564).
+    #[test]
+    fn an_extends_child_whose_regexes_cannot_compile_parses_without_them() {
+        let root = crate::testing::temp_root().join("murci-extends-bad-regex");
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let files = [
+            ("Base.sublime-syntax", "%YAML 1.2\n---\nname: Base\nscope: source.base\nversion: 2\nvariables:\n  open: 'a'\ncontexts:\n  main:\n    - match: '{{open}}'\n      push: inner\n  inner:\n    - match: 'b'\n      pop: 1\n"),
+            // Merges, then its variable breaks the parent's pattern.
+            ("Merged.sublime-syntax", "%YAML 1.2\n---\nname: Merged\nscope: source.merged\nversion: 2\nextends: Base.sublime-syntax\nvariables:\n  open: 'a('\n"),
+            // Refused for its version, with a pattern of its own.
+            ("Refused.sublime-syntax", "%YAML 1.2\n---\nname: Refused\nscope: source.refused\nextends: Base.sublime-syntax\ncontexts:\n  main:\n    - match: 'x('\n      push: main\n"),
+        ];
+        for (name, yaml) in files {
+            std::fs::write(root.join(name), yaml).unwrap();
+        }
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add_plain_text_syntax();
+        builder.add_from_folder(&root, true).expect("the folder loads");
+        let set = builder.build();
+        for name in ["Merged", "Refused"] {
+            let syntax = set
+                .syntaxes()
+                .iter()
+                .find(|one| one.name == name)
+                .unwrap_or_else(|| panic!("{name} is in the set"));
+            let mut state = ParseState::new(syntax);
+            state.parse_line("xa(b\n", &set).expect("the line parses");
+        }
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// The same definition read both ways: version 1, and version 2.
     ///
     /// Sublime gates its bug fixes behind `version:`, so the difference
@@ -5616,6 +5688,42 @@ contexts:
     ///
     /// Fails without `ParseState::replay_pending`: the last correction for the
     /// declaration line is alternative 2's, and `meta.cast.cs` is in it.
+    /// Upstream's reported hangs and out-of-range ops, on the shipped set:
+    /// every op of every line, corrections included, lands inside the line it
+    /// is for (#721, #637, #707, #460).
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn upstreams_reported_hangs_and_panics_stay_fixed() {
+        if super::without_sublimes_definitions("upstreams_reported_hangs_and_panics_stay_fixed") {
+            return;
+        }
+        let syntaxes = super::Syntaxes::load();
+        let set = syntaxes.set();
+        for (ext, source) in [
+            ("java", "@MultiLineAnnotation(\n  foo = BAR,\n)\nclass X {}\n"),
+            ("java", "if (x)\n  return\n}\nif (v.isNull() == TRUE)\n"),
+            ("md", "  $$\n\n"),
+            ("md", "$$\n\n"),
+            ("pl", "if($a=~/(.+)/)\n{\n}\n"),
+            ("ts", "i < 0 ? (l) : ([i + 1]);\n"),
+            ("js", "{\n    // c\n\n    \"foo\": \"bar\" // c\n\n    /*\n       c\n    */\n}\n"),
+        ] {
+            let syntax = set.find_syntax_by_extension(ext).expect("the syntax is in the set");
+            let lines: Vec<&str> = source.split_inclusive('\n').collect();
+            let mut state = ParseState::new(syntax);
+            for line in &lines {
+                let out = state.parse_line(line, set).expect("the line parses");
+                let corrected = out.replayed.iter().map(|(number, ops)| (lines[number - 1], ops));
+                for (text, ops) in std::iter::once((*line, &out.ops)).chain(corrected) {
+                    assert!(
+                        ops.iter().all(|(at, _)| *at <= text.len()),
+                        "{ext}: an op past the end of {text:?}: {ops:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_fail_inside_a_replay_does_not_lose_the_reading_that_answered() {

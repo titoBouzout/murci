@@ -1803,6 +1803,31 @@ identical; `make conformance` runs it. What still cannot be cut is a single
 regex search: JavaScript's object-key lookahead holds `\[ .* \]`, which reads
 to the end of the line from every `[`, and on that bundle one search is 1.2 s.
 
+## 44. An `include` cycle is walked once — `syntax_definition.rs`
+
+Two contexts that include each other sent `MatchIter` round the cycle for ever,
+growing its stack until the process was killed: upstream's #709, which skips
+the same way. An `include` of a context the walk is already inside is passed
+over (`MatchIter::enter`), since its patterns are ones the walk yields anyway.
+`contexts_that_include_each_other_still_parse` is the repro.
+
+## 45. A regex that reaches the set has compiled — `yaml_load.rs`, `syntax_set.rs`
+
+`Regex::regex` compiles with `expect`, on the promise that every pattern was
+tried at load. Two kinds were not, and both are a file in the user's
+`syntaxes/` folder away from a panic (upstream's #564, from the other end):
+
+- **`first_line_match`** was never tried. It is now, and a definition whose one
+  cannot compile is refused at load like any other bad regex.
+- **An `extends` child** loads its regexes unvalidated, waiting for the
+  parent's variables. When that `extends` was refused (change 33), or the
+  merged regexes still did not compile, the child stayed in the set with them.
+  It is refused now, and a refused child whose regexes do not compile on their
+  own keeps no contexts.
+
+`a_first_line_match_that_cannot_compile_is_refused_at_load` and
+`an_extends_child_whose_regexes_cannot_compile_parses_without_them`.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1821,10 +1846,10 @@ the numbers live beside it.
 
 | | |
 |---|---|
-| the corpus | **0 of 586,958** assertions fail, in one whole run. Every folder, all 208 files |
+| the corpus | **0 of 617,991** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **37 s**, plus 86 s for the debug prefilter half. Nothing is left out |
-| `make bench` | **51.0–52.5 / 45.6–46.7 / 30.7–31.8** µs per line over four runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
+| `make bench` | **41.0–43.0 / 38.7–39.1 / 27.0–27.8** µs per line over three runs each side of changes 44 and 45 (Rust / TypeScript / HTML); the set loads in 9–11 ms |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -2468,6 +2493,18 @@ least once.
 
 Recorded so they are not re-investigated.
 
+- **Read again by running each report's own reproducer**
+  (`upstreams_reported_hangs_and_panics_stay_fixed`,
+  `non_consuming_cycles_upstream_hangs_on_end_here`): #721's three
+  out-of-range panics, #637's Perl text, #707's TypeScript ternary, #460's
+  JavaScript, #712's growing `set`, #656's skipped guard depth and #709's
+  zero-width `set` all parse here, every op inside its line. #709's include
+  cycle and #564's unvalidated regexes did not, and are changes 44 and 45.
+- **#720** is change 42 and the lent region of `search_with_end` already; what
+  is left of it is a cheaper hash for `SearchCache`. **#719** is load time
+  (see "Closed"), and **#714** is `fancy-regex`, which this build does not use.
+  **#613, #561, #604, #611, #627, #576, #540, #480, #185** are API for other
+  callers, and **#722, #558** README lines.
 - **#704 — CVE-2019-16163.** Affects `onig ^5.0` as resolved by syntect 3.x and
   4.x. We resolve onig 6.5.3 / onig_sys 69.9.3. Not affected.
 - **#574 — merging two syntax sets panics.** The report adds syntaxes from
