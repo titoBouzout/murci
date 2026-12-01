@@ -178,12 +178,6 @@ Licence text: [0BSD](https://spdx.org/licenses/0BSD.html) [Apache-2.0](https://s
 
 `adler2 2.0.1`
 
-### `Apache-2.0  OR  MIT` — 1
-
-Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [MIT](https://spdx.org/licenses/MIT.html)
-
-`fnv 1.0.7`
-
 ### `Apache-2.0 AND ISC` — 1
 
 Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [ISC](https://spdx.org/licenses/ISC.html)

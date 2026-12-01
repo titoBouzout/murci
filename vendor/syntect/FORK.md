@@ -1828,6 +1828,17 @@ tried at load. Two kinds were not, and both are a file in the user's
 `a_first_line_match_that_cannot_compile_is_refused_at_load` and
 `an_extends_child_whose_regexes_cannot_compile_parses_without_them`.
 
+## 46. The set loads its contexts as bytes, and the search cache hashes a pointer once — `dumps.rs`, `syntax_set.rs`, `parser.rs`
+
+Upstream's #719 and the hash from #720, taken as their PRs have them so they
+come out when those merge. `serialized_lazy_contexts` was decoded one `u8` at a
+time through serde's sequence visitor; it is a byte buffer now, read from the
+slice in one copy, and bincode writes both the same way, so no dump changes.
+`SearchCache` is keyed by a pointer and hashed it with FNV's eight dependent
+rounds, about forty times a token; one multiply does. `fnv` is gone with it.
+`make bench`: the set loads in 5.8–6.9 ms from 9.6–9.9, and a Rust line costs
+38.2–39.8 µs from 40.6–43.5; TypeScript and HTML move within noise.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1849,7 +1860,7 @@ the numbers live beside it.
 | the corpus | **0 of 617,991** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **37 s**, plus 86 s for the debug prefilter half. Nothing is left out |
-| `make bench` | **41.0–43.0 / 38.7–39.1 / 27.0–27.8** µs per line over three runs each side of changes 44 and 45 (Rust / TypeScript / HTML); the set loads in 9–11 ms |
+| `make bench` | **38.2–39.8 / 37.4–42.0 / 26.9–27.7** µs per line over four runs (Rust / TypeScript / HTML); the set loads in 5.8–6.9 ms |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -2500,9 +2511,9 @@ Recorded so they are not re-investigated.
   JavaScript, #712's growing `set`, #656's skipped guard depth and #709's
   zero-width `set` all parse here, every op inside its line. #709's include
   cycle and #564's unvalidated regexes did not, and are changes 44 and 45.
-- **#720** is change 42 and the lent region of `search_with_end` already; what
-  is left of it is a cheaper hash for `SearchCache`. **#719** is load time
-  (see "Closed"), and **#714** is `fancy-regex`, which this build does not use.
+- **#720** is change 42, the lent region of `search_with_end`, and change 46's
+  hash. **#719** is change 46. **#714** is `fancy-regex`, which this build does
+  not use.
   **#613, #561, #604, #611, #627, #576, #540, #480, #185** are API for other
   callers, and **#722, #558** README lines.
 - **#704 — CVE-2019-16163.** Affects `onig ^5.0` as resolved by syntect 3.x and
@@ -2577,27 +2588,29 @@ quantifiers and `\h`.
   only a per-line cost.
 
 **The user has decided against it**, and the reasoning above is kept for the
-next person who proposes it rather than as an open item: this fork takes
-correctness work, not performance work, and a plausible 3–5× with no measured
-pathology behind it is not a reason to write an Oniguruma literal extractor.
+next person who proposes it rather than as an open item: a plausible 3–5× with
+no measured pathology behind it is not a reason to write an Oniguruma literal
+extractor, the riskiest code anywhere in this work.
 Reopening it would need a profiler (`perf` is absent here) answering one
 question first — what share of the per-line cost is Oniguruma backtracking
 against `find_best_match` overhead — because that answer could make the whole
 step unnecessary.
 
-### Closed: not features, not performance
+### Closed: not features
 
-Recorded so they are not proposed again. None is a bug; each is something this
-fork could gain rather than something it gets wrong, and that is not what it is
-for.
+Recorded so they are not proposed again. None is a bug or a cost; each is
+something this fork could gain rather than something it gets wrong.
 
 - **#418 — read `.tmLanguage` natively.** `bat` curates several languages that
   only exist as plists; `add_from_folder` reads `.sublime-syntax` and nothing
   else, so we skip them — as `bat` does. A language nobody has a
   `.sublime-syntax` for is a file the user drops in, which already works.
-- **#541, #481** — delaying `parse_regex`'s transformations, and comments in
-  regexes bloating the set. Both are size and load-time, and load-time is 9.5 ms.
-- **The automaton above**, for the same reason and with its own measurements.
+- **The automaton above**, with its own measurements.
+
+Speed is a goal as much as correctness, so these stay open: **#541** (delaying
+`parse_regex`'s transformations, which is a user `syntaxes/` folder's build)
+and **#481** (comments in regexes making the set bigger, so slower to load).
+Each is measured with `make bench` before it is taken.
 
 ### What this fork cannot check about itself
 
