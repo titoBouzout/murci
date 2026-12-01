@@ -1636,8 +1636,8 @@ them:
   strongest of its operands, and `MatchPower` follows that rather than summing.
 
 `ScopeSelector` gains one field, `conjuncts`, which is what a `&` puts there.
-That is a change to a serialised type: `assets/default.themedump` is `bincode`
-and had to be regenerated (`make themes` on the branch), and until it was,
+That is a change to a serialised type: `assets/default.themedump` is a
+serialised dump and had to be regenerated (`make themes` on the branch), and until it was,
 `ThemeSet::load_defaults` aborted the process on a nonsense allocation — the
 same landmine the packdumps had, found the same way.
 
@@ -1833,11 +1833,24 @@ tried at load. Two kinds were not, and both are a file in the user's
 Upstream's #719 and the hash from #720, taken as their PRs have them so they
 come out when those merge. `serialized_lazy_contexts` was decoded one `u8` at a
 time through serde's sequence visitor; it is a byte buffer now, read from the
-slice in one copy, and bincode writes both the same way, so no dump changes.
+slice in one copy, and the dump writes both the same way, so no dump changes.
 `SearchCache` is keyed by a pointer and hashed it with FNV's eight dependent
 rounds, about forty times a token; one multiply does. `fnv` is gone with it.
 `make bench`: the set loads in 5.8–6.9 ms from 9.6–9.9, and a Rust line costs
 38.2–39.8 µs from 40.6–43.5; TypeScript and HTML move within noise.
+
+## 47. Dumps go through `serde-wincode`, and `plist` is at least 1.10 — `dumps.rs`, `Cargo.toml`
+
+Upstream's #694 and #703, taken as their PRs have them. `bincode` is
+unmaintained (RUSTSEC-2025-0141) and `serde-wincode` writes the same format:
+upstream's own tests load the dumps `bincode` wrote, and a theme or metadata
+dump rewritten by it decompresses to identical bytes (only the zlib streams
+inside a packdump differ). It has no `std::io` writer without its own `std`
+feature, so a dump is serialised into memory and written in one go, which is a
+build's and a cache save's cost, never a load's. `plist` below 1.10 pulls a
+`quick-xml` with RUSTSEC-2026-0194 and -0195; the lock already had 1.10, and
+the manifest now cannot resolve lower. `make bench`: the set loads in 6.3–6.9
+ms, lines within noise.
 
 ## The plan of work
 
@@ -2250,10 +2263,6 @@ Nothing in the series had left draft when this was read.
 - [ ] **Read #696 – #701 before any re-vendor**, and decide per change: carried,
       obsolete, or re-derived. The fork tests survive the rewrite; the diffs do
       not.
-- [ ] **#694 replaces `bincode` with `serde-wincode`** (RUSTSEC-2025-0141),
-      byte-compatible with bincode 1.3. Change 2 is a five-line addition to
-      `dumps.rs`; re-check it reads the same way, and that our dumps' fingerprint
-      rebuild still covers a format change.
 
 - [ ] **Watch for it merging** and re-vendor then, following "Moving it to a new
       version" below. Expect the chain, not one PR.
@@ -2511,6 +2520,15 @@ Recorded so they are not re-investigated.
   JavaScript, #712's growing `set`, #656's skipped guard depth and #709's
   zero-width `set` all parse here, every op inside its line. #709's include
   cycle and #564's unvalidated regexes did not, and are changes 44 and 45.
+- **Closed issues and unmerged PRs were read too.** Everything merged is
+  already here (upstream master is merged into the PR branch). #632 – #634 and
+  #624 became #636, which is in. #547, #178, #104, #201, #529, #261 and #133
+  were each run here and behave: a lone `\` regex is refused at load, both
+  `with_prototype`s apply, an included context pops on a backreference, 100,000
+  `[` colour in 70 ms, a BOM does not hide the first line, and a scheme's rules
+  merge per attribute in score order. #508 is `fancy-regex`'s. #430's
+  `from_utf8` unwraps cannot fire: the rewriters only split the input at ASCII
+  bytes.
 - **#720** is change 42, the lent region of `search_with_end`, and change 46's
   hash. **#719** is change 46. **#714** is `fancy-regex`, which this build does
   not use.
@@ -2523,10 +2541,7 @@ Recorded so they are not re-investigated.
   plus `add_from_folder`, the supported path. Re-check if that ever changes.
 - **#297 — `ParseState` is not `Send`/`Sync` with onig.** Checkpoints are created
   and read on the highlight worker and never cross a thread.
-- **#623, #606 — `bincode` is unmaintained.** Every dump we read is one we wrote,
-  and both are rebuilt when their fingerprint does not match. A format change costs
-  a rebuild. Upstream's answer is **#694**, `serde-wincode`, byte-compatible;
-  it arrives with the upgrade and is not ours to carry.
+- **#623, #606 — `bincode` is unmaintained.** Change 47.
 - **#684 — collapsing a rule `scope:` against an atom it unwinds** — is
   contradicted by the application in all four shapes it could mean: ST keeps the
   repeat, and so does this. Probed rather than reasoned about, `probes/DupScope`
@@ -2557,8 +2572,7 @@ Recorded so they are not re-investigated.
   the editor has no LaTeX export and never will. It is already an open PR of
   theirs, so carrying it early buys nobody anything. Left alone deliberately, not
   missed.
-- **#694, #703** are dependencies (`serde-wincode` for RUSTSEC-2025-0141, a
-  `plist` bump), **#693** is a README line, and **#696 – #701** are the 6.0
+- **#693** is a README line, and **#696 – #701** are the 6.0
   rewrite. None is a colouring difference, and the rewrite is a refactor this
   fork does not take.
 - **#679, #680** are upstream's own test data. #680 pins Packages at `v4202`,

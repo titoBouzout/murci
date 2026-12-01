@@ -448,8 +448,8 @@ harder, end it — and the tests cannot catch that one.
   choice (`MIT OR Apache-2.0`) is fine. GPL, LGPL, AGPL, MPL, SSPL or a
   source-available licence is not, whatever it does — and neither is one with
   no licence at all.
-- **GPL *3*, and that is forced.** `vendor/winit` and fourteen crates are
-  Apache-2.0 only, which GPLv3 can absorb and GPLv2 cannot. Nothing here may
+- **GPL *3*, and that is forced.** `vendor/winit` and the crates under
+  `Apache-2.0` in `THIRD-PARTY.md` are Apache-2.0 only, which GPLv3 can absorb and GPLv2 cannot. Nothing here may
   be relicensed to GPLv2, and nothing may take a dependency that requires it.
 - **A new dependency is a row in `THIRD-PARTY.md`**, generated from
   `cargo metadata`, and Apache-2.0 §4 requires its notice terms to travel with
