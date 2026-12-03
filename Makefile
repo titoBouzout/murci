@@ -49,7 +49,7 @@ SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 
-.PHONY: help all build run check test bench clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
+.PHONY: help all build run check test bench syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -149,6 +149,12 @@ syntaxes: ## re-fetch Sublime's definitions, then rebuild
 # with the machine has no business failing `cargo test`.
 bench: ## what a line of colouring costs, in microseconds
 	$(BUDGET) $(BENCH_BUDGET) "bench" $(CARGO) test --release -- --ignored --nocapture what_a_line_costs
+
+# vendor/syntect and the upstream clone are one code in two places. The clone
+# is a machine's business: name it as SYNTECT_UPSTREAM in local.mk.
+syntect-drift: ## what code differs between vendor/syntect and the upstream clone (REF=commit)
+	@test -n "$(SYNTECT_UPSTREAM)" || { echo "name the upstream clone as SYNTECT_UPSTREAM in local.mk"; exit 2; }
+	@tools/syntect-drift.sh "$(SYNTECT_UPSTREAM)" $(REF)
 
 # Upstream's own test corpus: 8 MB of sample code in a couple of hundred
 # languages, with the scopes each line should come out with written in its

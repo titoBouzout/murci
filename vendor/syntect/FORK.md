@@ -1,6 +1,6 @@
 # vendor/syntect — our fork
 
-A copy of upstream `syntect` at **master, `4efbec1`** — *not* a release; the
+A copy of upstream `syntect` at **master, `ff80708`** — *not* a release; the
 last one is 5.3.0 — with **forty-three changes** — all in `src/parsing/` bar two: a
 five-line addition to `src/dumps.rs`, and the selector grammar in
 `src/highlighting/selector.rs`. Everything else is upstream byte for
@@ -1870,10 +1870,10 @@ the numbers live beside it.
 
 | | |
 |---|---|
-| the corpus | **0 of 617,991** assertions fail, in one whole run. Every folder, all 212 files |
+| the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **37 s**, plus 86 s for the debug prefilter half. Nothing is left out |
-| `make bench` | **38.2–39.8 / 37.4–42.0 / 26.9–27.7** µs per line over four runs (Rust / TypeScript / HTML); the set loads in 5.8–6.9 ms |
+| `make bench` | **38.7–40.2 / 37.3–38.5 / 27.0–28.1** µs per line over seven runs (Rust / TypeScript / HTML); the set loads in 6.1–6.7 ms |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -1899,9 +1899,11 @@ contexts that `set` each other without consuming anything.
 #631 asks for one cluster per PR with a minimal synthetic repro. All of these
 have one, and none is in their tracker.
 
-**All of it is ported and committed**, on `syntect-parser-fixes` in the
-upstream clone at `$UPSTREAM`, and published as upstream's PR #705, whose
-branch is merged with the master this fork is vendored from.
+**All of it is upstream now**: PR #705 merged as `debf887`, and this copy is
+upstream's master since, with change 38 the only code of its own. New work goes
+on a fresh branch off upstream's master in the clone at `$UPSTREAM`, and what
+upstream merges comes back here as a diff, `git diff <last> <new> -- src`
+applied over `vendor/syntect` — the drift check is what says it landed whole.
 
 **Two copies, one code, and neither waits for the other.** This copy is what
 the editor builds, so a fix lands here first and ships without waiting for
@@ -1918,23 +1920,13 @@ correction, and so not part of that PR. Anything else the check below prints is
 drift, and is fixed before either side is committed.
 
 `$UPSTREAM` is wherever that clone is on this machine — it is not in this
-repository, and nothing here knows where you keep it. The check is
-comments-blind, and also names a file that exists on one side only:
+repository, so it is named as `SYNTECT_UPSTREAM` in the untracked `local.mk`.
+`make syntect-drift` compares the clone's working tree, `make syntect-drift
+REF=<commit>` one of its commits; both are comments-blind, name a file that
+exists on one side only, and print the code that differs.
 
-```sh
-UPSTREAM=../vendor/syntect   # wherever the upstream clone is
-for f in $( { (cd vendor/syntect/src && find . -name '*.rs'); \
-               (cd "$UPSTREAM/src" && find . -name '*.rs'); } | sort -u); do
-  [ -f "vendor/syntect/src/$f" ] && [ -f "$UPSTREAM/src/$f" ] \
-    || { echo "ONE SIDE ONLY: $f"; continue; }
-  diff <(grep -vE '^[[:space:]]*(//|///|//!)' "vendor/syntect/src/$f") \
-       <(grep -vE '^[[:space:]]*(//|///|//!)' "$UPSTREAM/src/$f") >/dev/null \
-    || echo "DIFFERS: $f"
-done
-```
-
-It should print `DIFFERS: ./parsing/syntax_set.rs` and nothing else — change
-38. Every file it does not print is the same code.
+It should print `parsing/syntax_set.rs` and nothing else — change 38. Every
+file it does not print is the same code.
 
 **Before touching the clone, bring it up to date.** Commits reach the PR from
 more than one place, so fetch the branch and fast-forward first; a clone left
