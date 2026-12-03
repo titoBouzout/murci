@@ -44,6 +44,9 @@ pub enum ParsingError {
     /// [`ParseState::parse_line_with_timeout`].
     #[error("Line exceeded its time limit of {timeout:?}")]
     TimeLimitExceeded { timeout: Duration },
+    /// The syntax's lazy context bytes did not deserialize.
+    #[error("syntax context data is corrupt: {0}")]
+    CorruptLazyContexts(String),
 }
 
 /// Keeps the current parser state (the internal syntax interpreter stack) between lines of parsing.
@@ -103,6 +106,9 @@ const ZERO_WIDTH_ESCAPE_FIRE_LIMIT: u32 = 100;
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ParseState {
     stack: Vec<StateLevel>,
+    /// Set when the syntax's lazy context bytes did not deserialize.
+    /// `parse_line` returns that error instead of panicking on first use.
+    lazy_contexts_error: Option<String>,
     first_line: bool,
     // See issue #101. Contains indices of frames pushed by `with_prototype`s.
     // Doesn't look at `with_prototype`s below top of stack.
@@ -850,14 +856,23 @@ impl ParseState {
     /// Creates a state from a syntax definition, keeping its own reference-counted point to the
     /// main context of the syntax
     pub fn new(syntax: &SyntaxReference) -> ParseState {
-        let start_state = StateLevel {
-            mcs_skipped: 0,
-            context: syntax.context_ids()["__start"],
-            prototypes: Vec::new(),
-            captures: None,
+        let (stack, lazy_contexts_error) = match syntax.context_ids() {
+            Ok(ids) => {
+                let start_state = StateLevel {
+                    mcs_skipped: 0,
+                    context: ids["__start"],
+                    prototypes: Vec::new(),
+                    captures: None,
+                };
+                (vec![start_state], None)
+            }
+            // Deserialization failed. `parse_line` returns that error.
+            // Indexing `__start` here is the panic this avoids.
+            Err(err) => (Vec::new(), Some(err.to_string())),
         };
         ParseState {
-            stack: vec![start_state],
+            stack,
+            lazy_contexts_error,
             first_line: true,
             proto_starts: Vec::new(),
             branch_points: Vec::new(),
@@ -1001,6 +1016,9 @@ impl ParseState {
         syntax_set: &SyntaxSet,
         budget: &mut TokenBudget<'_>,
     ) -> Result<Option<ParseLineOutput>, ParsingError> {
+        if let Some(message) = &self.lazy_contexts_error {
+            return Err(ParsingError::CorruptLazyContexts(message.clone()));
+        }
         if let Some(walk) = self.paused.take() {
             let ops = self.finish_line(line, syntax_set, *walk, budget)?;
             return Ok(self.end_line(line, ops));
@@ -1061,6 +1079,52 @@ impl ParseState {
     /// `false` and all ops emitted so far are final.
     pub fn is_speculative(&self) -> bool {
         !self.branch_points.is_empty()
+    }
+
+    /// Returns `true` when `self` and `other` will parse any further input into
+    /// the same `ops`, however many lines each has consumed, unlike `==`.
+    /// `replayed` corrections still name lines by each state's own count. Always
+    /// `false` while either side is [`is_speculative`](Self::is_speculative) or
+    /// paused mid-line.
+    pub fn is_equivalent_to(&self, other: &ParseState) -> bool {
+        // Exhaustive, so a new field has to be classified here.
+        let ParseState {
+            stack,
+            first_line,
+            proto_starts,
+            pending_lines,
+            skipped_branches,
+            replay_line,
+            replay_pending,
+            escape_stack,
+            call_depth,
+            flushed_ops,
+            warnings,
+            lazy_contexts_error,
+            // Checked to be empty below.
+            branch_points: _,
+            paused: _,
+            // Relative to a branch point, except as the `replayed` line tag.
+            line_number: _,
+            // Reset at the start of every line.
+            zero_width_escape_fires: _,
+        } = self;
+        !self.is_speculative()
+            && !other.is_speculative()
+            && self.paused.is_none()
+            && other.paused.is_none()
+            && *stack == other.stack
+            && *first_line == other.first_line
+            && *proto_starts == other.proto_starts
+            && *pending_lines == other.pending_lines
+            && *skipped_branches == other.skipped_branches
+            && *replay_line == other.replay_line
+            && *replay_pending == other.replay_pending
+            && *escape_stack == other.escape_stack
+            && *call_depth == other.call_depth
+            && *flushed_ops == other.flushed_ops
+            && *warnings == other.warnings
+            && *lazy_contexts_error == other.lazy_contexts_error
     }
 
     /// Copy out the prefix of every branch point this call
@@ -2619,7 +2683,7 @@ impl ParseState {
             return Ok(&[]);
         };
         let syntax = &syntax_set.syntaxes()[file_level.context.syntax_index];
-        if syntax.context_ids().get("__main") != Some(&first_main.context) {
+        if syntax.context_ids()?.get("__main") != Some(&first_main.context) {
             return Ok(&[]);
         }
         let scopes = &syntax_set
@@ -7423,6 +7487,84 @@ contexts:
             state3.is_speculative(),
             "should be speculative after branch_point creation"
         );
+    }
+
+    #[test]
+    fn is_equivalent_to_ignores_lines_consumed() {
+        let syntax_str = r#"
+name: EquivalenceTest
+scope: source.equiv
+contexts:
+  main:
+    - match: '/\*'
+      push: comment
+    - match: 'TRY'
+      branch_point: bp
+      branch: [try-ctx, fallback-ctx]
+  comment:
+    - meta_scope: comment.equiv
+    - match: '\*/'
+      pop: true
+  try-ctx:
+    - match: '\n'
+    - match: 'FAIL'
+      fail: bp
+    - match: '\w+'
+      pop: true
+  fallback-ctx:
+    - match: '.*'
+      pop: true
+"#;
+        let ss = link(SyntaxDefinition::load_from_str(syntax_str, true, None).unwrap());
+        let parse = |lines: &[&str]| {
+            let mut state = ParseState::new(&ss.syntaxes()[0]);
+            for line in lines {
+                state.parse_line(line, &ss).unwrap();
+            }
+            state
+        };
+
+        let short = parse(&["a\n", "b\n"]);
+        let long = parse(&["a\n", "x\n", "y\n", "b\n"]);
+        assert_ne!(short, long, "`==` compares the line count");
+        assert!(short.is_equivalent_to(&long));
+        assert!(long.is_equivalent_to(&short));
+
+        assert!(!short.is_equivalent_to(&parse(&["a\n", "/* b\n"])));
+        assert!(!short.is_equivalent_to(&ParseState::new(&ss.syntaxes()[0])));
+
+        let speculative = parse(&["TRY\n"]);
+        assert!(speculative.is_speculative());
+        assert!(!speculative.is_equivalent_to(&speculative.clone()));
+        assert!(!short.is_equivalent_to(&speculative));
+        assert!(!speculative.is_equivalent_to(&short));
+        let resolved = parse(&["TRY\n", "word b\n"]);
+        assert!(!resolved.is_speculative());
+        assert!(resolved.is_equivalent_to(&short));
+
+        // The contract itself: the same next line, the same ops.
+        let (mut short, mut long) = (short, long);
+        let next = "c /* d */ e\n";
+        let short_ops = short.parse_line(next, &ss).unwrap().ops;
+        let long_ops = long.parse_line(next, &ss).unwrap().ops;
+        assert_eq!(short_ops, long_ops);
+        assert!(short.is_equivalent_to(&long));
+
+        // A later cross-line `fail` corrects the `TRY` line the same way on both,
+        // tagged with each state's own line count.
+        let fail = [short, long].map(|mut state| {
+            state.parse_line("TRY\n", &ss).unwrap();
+            state.parse_line("FAIL\n", &ss).unwrap()
+        });
+        let [(short_line, short_fix)] = &fail[0].replayed[..] else {
+            panic!("one correction expected: {:?}", fail[0].replayed)
+        };
+        let [(long_line, long_fix)] = &fail[1].replayed[..] else {
+            panic!("one correction expected: {:?}", fail[1].replayed)
+        };
+        assert_eq!((*short_line, *long_line), (4, 6));
+        assert_eq!(short_fix, long_fix);
+        assert_eq!(fail[0].ops, fail[1].ops);
     }
 
     #[test]

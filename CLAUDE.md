@@ -500,8 +500,9 @@ harder, end it — and the tests cannot catch that one.
    `wl_data_device` its Wayland backend never had — both directions — and
    `xdg-session-management-v1`, without which no window comes back where it
    was left there;
-   `vendor/syntect` is upstream's **master** plus the PRs of ours still open
-   there, byte for byte, and `vendor/syntect/FORK.md` says which.
+   `vendor/syntect` is `next` — upstream's **master** with the open PRs worth
+   having merged, ours included — byte for byte, and `vendor/syntect/FORK.md`
+   says which.
    Upgrading `eframe`, `egui`, `winit` or that crate is not done until the
    patch is back on the new version.
    - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
@@ -545,9 +546,9 @@ harder, end it — and the tests cannot catch that one.
    - **Say so in the commit**, with the version moved from and to, so the next
      upgrade knows what it is following.
    - **A change to `vendor/syntect` is a PR upstream first.** It is made on a
-     branch in the upstream clone, sent, and copied here as that branch's
-     commit, without waiting for it to merge; `make syntect-drift REF=<branch>`
-     proves the copy. `vendor/syntect/FORK.md`, "Sending a change upstream",
+     branch off upstream's master in the clone, sent, merged into `next`, and
+     copied here from it without waiting for upstream; `make syntect-drift
+     REF=next` proves the copy. `vendor/syntect/FORK.md`, "Sending a change upstream",
      has the steps and what upstream's CI runs that `make check` does not.
 
 ## Layout
@@ -624,8 +625,8 @@ vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
                   cannot put one anywhere.
                   Change sites are marked `MURCI PATCH`.
                   `vendor/PATCH.md` is why, for both. `syntect` is
-                  upstream's **master**, not a release, plus our PRs still
-                  open there; which ones is `vendor/syntect/FORK.md`'s to say
+                  upstream's **master**, not a release, with the open PRs
+                  worth having merged, ours included; which ones is `vendor/syntect/FORK.md`'s to say
                   and deliberately not listed here, and `make syntect-drift`
                   is the diff.
 ```

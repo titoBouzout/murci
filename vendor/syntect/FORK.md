@@ -1,19 +1,20 @@
-# vendor/syntect — upstream, plus what we have sent it
+# vendor/syntect — upstream's master, plus the open PRs worth having
 
-A copy of upstream `syntect` at **master, `ff80708`** — *not* a release — with
-**one patch on top: [#732]**, which is open upstream. Everything else is
-upstream byte for byte, minus `examples/`, `tests/`, `benches/`, `testdata/`
-and their `Cargo.toml` sections, which reference test data this copy does not
-carry.
+A copy of **`next`**, a branch in the upstream clone pushed to the fork:
+upstream's master (`ff80708`, *not* a release) with open PRs merged into it as
+merge commits, so each keeps its author — today #724, #728, #731 and our own
+[#732] — and our fixes to them as commits on top. Byte for byte, minus
+`examples/`, `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections,
+which reference test data this copy does not carry. `make syntect-drift
+REF=next` prints no drift.
 
 Upstream is MIT, © Tristan Hume and contributors —
 <https://github.com/trishume/syntect>. `LICENSE.txt` is theirs.
 
 **The rule is that this copy holds nothing upstream has not been sent.** A
-change to the parser is a branch in the upstream clone and a PR there first,
-and comes here as that branch's commit, byte for byte. So `vendor/syntect/src`
-is always upstream's master plus our open PRs, `make syntect-drift REF=<branch>`
-says so in one diff, and each PR that merges is one thing fewer to carry.
+change of ours is a branch off upstream's master and a PR there first, then
+merged into `next`, and comes here from `next`. Each PR that merges upstream is
+one thing fewer that `next` carries.
 
 The parser this editor relied on was a fork for most of its life, forty-seven
 changes long. All of them went upstream as #705 (merged as `debf887`), and the
@@ -23,7 +24,21 @@ comments and code still say "change 23" in places; that is where to look.
 
 [#732]: https://github.com/trishume/syntect/pull/732
 
-## What is carried: #732, giving a definition back
+## What `next` carries beyond master
+
+- **#724** (SebTardif): an empty `push: [[]]` and a variable that expands to
+  itself are load errors, not a panic and a stack overflow. A syntax dropped in
+  the user's folder reaches that code.
+- **#728** (SebTardif): context bytes that do not deserialize are a parse
+  error, not a panic.
+- **#731** (guille): `ParseState::is_equivalent_to`, whether two states will
+  parse what follows the same, however many lines each has read.
+- **Ours on top:** #728 adds a field to `ParseState` and #731 destructures it
+  exhaustively, so the two did not compile together; and the public API
+  snapshot none of the three updated.
+- **#732**, ours, below.
+
+### #732, giving a definition back
 
 `SyntaxSet::is_materialized`, `forget_contexts` and `forget_all_contexts`. A
 syntax holds its contexts serialized until the first parse with it, and from
@@ -40,9 +55,9 @@ in `src/syntax/sublime.rs`, driven by `forget_unused` in
 unpacked, embedded languages included, and closing one gives back what no
 remaining document needs.
 
-**When #732 merges**, re-vendor from upstream and delete this section. If it
-merges in another shape, those two call sites are all that change; the
-compiler says where.
+**When #732 merges**, merge upstream's master into `next`, re-vendor, and
+delete this section. If it merges in another shape, those two call sites are
+all that change; the compiler says where.
 
 ## Sending a change upstream, and bringing it back
 
@@ -54,12 +69,13 @@ The clone is `$UPSTREAM`, wherever it is on this machine — named as
 2. **Make the change there**, with its test, its probe and its corpus number
    (see "How a parser change gets justified here"), and run what upstream's CI
    runs — below.
-3. **Open the PR**, then copy the branch's `src/` over `vendor/syntect/src`.
-   When more than one PR is open, a branch in the clone that merges all of them
-   is what this copy is, and what `REF` names.
-4. **`make syntect-drift REF=<branch>`** must print no drift. Then `make
-   check`, `make bench` and `make conformance` here, with before and after in
-   the commit.
+3. **Open the PR, then merge the branch into `next`** — a merge commit, the
+   same way as anyone else's PR worth having. Run upstream's CI checks on the
+   merge: PRs that pass alone can break together, and what we would do better
+   goes on top as a commit of ours. Push `next` to the fork.
+4. **Copy `next` here** (see "Moving to a new upstream"), and `make
+   syntect-drift REF=next` prints no drift. Then `make check`, `make bench` and
+   `make conformance` here, with before and after in the commit.
 
 **Before pushing, run what upstream's CI runs — `.github/workflows/CI.yml`
 there is the list, and none of it runs here.** `make check` passes whatever
@@ -82,14 +98,14 @@ these say, which is how a build broken for months reached the PR:
 
 ## Moving to a new upstream
 
-1. `git archive <ref> src assets Cargo.toml Readme.md CHANGELOG.md DESIGN.md
-   LICENSE.txt` from the clone, over `vendor/syntect`, where `<ref>` is
-   upstream's master — or the branch merging it with whatever is still open.
+1. Merge upstream's master into `next`, and run upstream's CI checks there.
+   Then `git archive next src assets Cargo.toml Readme.md CHANGELOG.md
+   DESIGN.md LICENSE.txt` from the clone, over `vendor/syntect`.
 2. Drop the `[dev-dependencies]` and `[[bench]]` sections from its
    `Cargo.toml`. `assets/` is kept because upstream's own tests read it; this
    editor does not, and `default-syntaxes` is **off** here: the only thing it
    offers is `SyntaxSet::load_defaults_*`, which nothing calls.
-3. `make syntect-drift REF=<ref>` prints no drift.
+3. `make syntect-drift REF=next` prints no drift.
 4. `make check`, then `make bench` and `make conformance`, before and after,
    and say in the commit which commit it moved from and to.
    **Run the corpus before you trust the build**: it is what found the Perl
