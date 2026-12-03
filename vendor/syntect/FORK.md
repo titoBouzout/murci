@@ -26,7 +26,9 @@ merges it, and what is ours is the diff on top.
 
 **A change of ours is a commit on `next`**, not a PR of its own: they are sent
 upstream together, when the user decides, and come here from `next` in the
-meantime. Someone else's PR worth having is merged into `next`; each that merges
+meantime. All of syntect's source work happens there, because the point is to
+give back: anything that benefits syntect's other users — a fix, a speedup, a
+test, a tool — is written for upstream, not for this editor, and goes to them. Someone else's PR worth having is merged into `next`; each that merges
 upstream is one thing fewer that `next` carries.
 
 The parser this editor relied on was a fork for most of its life, forty-seven
