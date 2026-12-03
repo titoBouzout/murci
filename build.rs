@@ -426,6 +426,38 @@ struct Staged {
     ours: std::collections::HashSet<String>,
 }
 
+/// Sublime's `table_cell` in Markdown repeats a variable that carries its own
+/// `+`, and Oniguruma backtracks exponentially through the nesting on every line
+/// that is not a table row, until its retry limit stops it some 80 ms later.
+/// Inlining the variable's alternatives matches the same strings without it.
+/// A workaround until sublimehq/Packages#4651 is merged, then deleted.
+const TABLE_CELL_NESTED: &str = "      (?:
+        {{balance_square_brackets_pipes_and_emphasis}}
+      | {{balanced_emphasis}}
+      )+  # at least one character";
+const TABLE_CELL_FLAT: &str = "      (?:
+        \\\\.
+      | [^\\[\\]`_*|]
+      | {{backticks}}
+      | \\[ (?: \\\\. | [^\\[\\]`_*|] | {{backticks}} )* \\]
+      | {{balanced_emphasis}}
+      )+  # at least one character";
+
+/// Markdown's definition with [`TABLE_CELL_FLAT`] in place of
+/// [`TABLE_CELL_NESTED`], or a warning that upstream no longer has the nesting
+/// and this can go.
+fn flatten_table_cell(text: String, report: &mut Vec<String>) -> String {
+    if text.matches(TABLE_CELL_NESTED).count() == 1 {
+        report.push("Markdown: table_cell flattened (sublimehq/Packages#4651)".to_string());
+        return text.replace(TABLE_CELL_NESTED, TABLE_CELL_FLAT);
+    }
+    println!(
+        "cargo:warning=syntaxes: Markdown's table_cell is no longer the nested one; \
+         delete flatten_table_cell (sublimehq/Packages#4651)"
+    );
+    text
+}
+
 fn stage(
     from: &Path,
     to: &Path,
@@ -456,6 +488,10 @@ fn stage(
                 staged.skipped += 1;
                 continue;
             }
+        };
+        let text = match rel == Path::new("Markdown/Markdown.sublime-syntax") {
+            true => flatten_table_cell(text, report),
+            false => text,
         };
         // Parsed here and thrown away: this is the question "will the set
         // still build with this in it", asked before the answer can take the

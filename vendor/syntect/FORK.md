@@ -119,7 +119,7 @@ these say, which is how a build broken for months reached the PR:
 |---|---|
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
-| `make conformance`, whole | **37 s**, plus 86 s for the debug prefilter half. Nothing is left out |
+| `make conformance`, whole | **4.3 s**, plus 19 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
 | `make bench` | **38.7–40.2 / 37.3–38.5 / 27.0–28.1** µs per line over seven runs (Rust / TypeScript / HTML); the set loads in 6.1–6.7 ms |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
