@@ -9,7 +9,7 @@ Three dependencies of ours, and one file each says why.
   Wayland — into the window, and out of it. Two new modules and a handful of
   small edits, described below.
 - **`syntect`** — upstream's master with the open PRs worth having merged,
-  ours included (`next` in the upstream clone), byte for byte, so each one that
+  and commits of ours on top (`next` in the upstream clone), byte for byte, so each one that
   merges upstream is one fewer to carry. `vendor/syntect/FORK.md`
   says which, and `make syntect-drift` diffs it against the upstream clone.
 

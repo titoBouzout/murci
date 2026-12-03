@@ -1,28 +1,28 @@
 # vendor/syntect — upstream's master, plus the open PRs worth having
 
 A copy of **`next`**, a branch in the upstream clone pushed to the fork:
-upstream's master (`ff80708`, *not* a release) with open PRs merged into it as
-merge commits, so each keeps its author — today #724, #728, #731 and our own
-[#732] — and our fixes to them as commits on top. Byte for byte, minus
-`examples/`, `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections,
-which reference test data this copy does not carry. `make syntect-drift
-REF=next` prints no drift.
+upstream's master (`317da93`, *not* a release) with open PRs merged into it as
+merge commits, so each keeps its author — today #724 and #728 — and commits of
+ours on top. Byte for byte, minus `examples/`,
+`tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
+reference test data this copy does not carry. `make syntect-drift REF=next`
+prints no drift.
 
 Upstream is MIT, © Tristan Hume and contributors —
 <https://github.com/trishume/syntect>. `LICENSE.txt` is theirs.
 
-**The rule is that this copy holds nothing upstream has not been sent.** A
-change of ours is a branch off upstream's master and a PR there first, then
-merged into `next`, and comes here from `next`. Each PR that merges upstream is
-one thing fewer that `next` carries.
+**A change of ours is a commit on `next`**, not a PR of its own: they are sent
+upstream together, when the user decides, and come here from `next` in the
+meantime. Someone else's PR worth having is merged into `next`; each that merges
+upstream is one thing fewer that `next` carries.
 
 The parser this editor relied on was a fork for most of its life, forty-seven
 changes long. All of them went upstream as #705 (merged as `debf887`), and the
 write-up of each — what it changed, the probe that settled it, the number it
 moved — is in this file's history: `git log -p -- vendor/syntect/FORK.md`. The
 comments and code still say "change 23" in places; that is where to look.
-
-[#732]: https://github.com/trishume/syntect/pull/732
+`SyntaxSet::forget_contexts` (#732) and `ParseState::is_equivalent_to` (#731),
+which the editor's colourer calls, are upstream too.
 
 ## What `next` carries beyond master
 
@@ -31,33 +31,11 @@ comments and code still say "change 23" in places; that is where to look.
   the user's folder reaches that code.
 - **#728** (SebTardif): context bytes that do not deserialize are a parse
   error, not a panic.
-- **#731** (guille): `ParseState::is_equivalent_to`, whether two states will
-  parse what follows the same, however many lines each has read.
-- **Ours on top:** #728 adds a field to `ParseState` and #731 destructures it
-  exhaustively, so the two did not compile together; and the public API
-  snapshot none of the three updated.
-- **#732**, ours, below.
-
-### #732, giving a definition back
-
-`SyntaxSet::is_materialized`, `forget_contexts` and `forget_all_contexts`. A
-syntax holds its contexts serialized until the first parse with it, and from
-then on the unpacked contexts and the regexes compiled from them, for the life
-of the set. For an editor that is a cache with no end to it: over upstream's
-default set, two lines in each of its 199 syntaxes leave 184 MB that never
-comes back, and 14 MB when each is forgotten after use. In the editor, forty
-languages opened one after another took the highlighting worker from 15 MB to
-63 MB without it, and to a 22 MB plateau with it.
-
-The editor's side is `Syntaxes::materialized` and `Syntaxes::forget_all_but`
-in `src/syntax/sublime.rs`, driven by `forget_unused` in
-`src/workers/highlight.rs`: each document records the definitions its passes
-unpacked, embedded languages included, and closing one gives back what no
-remaining document needs.
-
-**When #732 merges**, merge upstream's master into `next`, re-vendor, and
-delete this section. If it merges in another shape, those two call sites are
-all that change; the compiler says where.
+- **Ours on top:** #728 adds a field to `ParseState` that `is_equivalent_to`
+  has to compare, and the public API snapshot #724 and #728 did not update.
+- **Ours:** the search cache's map and the regions in it are kept on the
+  `ParseState` from one line to the next instead of being allocated and freed
+  on every line. About 5% off a line, measured on upstream's own test files.
 
 ## Sending a change upstream, and bringing it back
 
@@ -65,14 +43,15 @@ The clone is `$UPSTREAM`, wherever it is on this machine — named as
 `SYNTECT_UPSTREAM` in the untracked `local.mk`.
 
 1. **Bring the clone up to date first.** Commits reach the fork from more than
-   one machine, so fetch, and cut the branch from upstream's current master.
-2. **Make the change there**, with its test, its probe and its corpus number
+   one machine, so fetch, and merge upstream's master into `next`.
+2. **Make the change on `next`**, with its test, its probe and its corpus number
    (see "How a parser change gets justified here"), and run what upstream's CI
-   runs — below.
-3. **Open the PR, then merge the branch into `next`** — a merge commit, the
-   same way as anyone else's PR worth having. Run upstream's CI checks on the
-   merge: PRs that pass alone can break together, and what we would do better
-   goes on top as a commit of ours. Push `next` to the fork.
+   runs — below. It is not sent upstream on its own: that is the user's call,
+   for the changes together.
+3. **Someone else's PR worth having** is merged into `next` as a merge commit,
+   so it keeps its author. Run upstream's CI checks on the merge: PRs that pass
+   alone can break together, and what we would do better goes on top as a
+   commit of ours. Push `next` to the fork.
 4. **Copy `next` here** (see "Moving to a new upstream"), and `make
    syntect-drift REF=next` prints no drift. Then `make check`, `make bench` and
    `make conformance` here, with before and after in the commit.

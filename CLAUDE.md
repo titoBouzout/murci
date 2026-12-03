@@ -501,7 +501,7 @@ harder, end it — and the tests cannot catch that one.
    `xdg-session-management-v1`, without which no window comes back where it
    was left there;
    `vendor/syntect` is `next` — upstream's **master** with the open PRs worth
-   having merged, ours included — byte for byte, and `vendor/syntect/FORK.md`
+   having merged, and commits of ours on top — byte for byte, and `vendor/syntect/FORK.md`
    says which.
    Upgrading `eframe`, `egui`, `winit` or that crate is not done until the
    patch is back on the new version.
@@ -545,10 +545,10 @@ harder, end it — and the tests cannot catch that one.
      there, and this proves they still do what they are for.
    - **Say so in the commit**, with the version moved from and to, so the next
      upgrade knows what it is following.
-   - **A change to `vendor/syntect` is a PR upstream first.** It is made on a
-     branch off upstream's master in the clone, sent, merged into `next`, and
-     copied here from it without waiting for upstream; `make syntect-drift
-     REF=next` proves the copy. `vendor/syntect/FORK.md`, "Sending a change upstream",
+   - **A change to `vendor/syntect` is a commit on `next` first.** It is made
+     in the clone, on `next`, and copied here from it; `make syntect-drift
+     REF=next` proves the copy. It goes upstream with the others when the user
+     decides, not as a PR of its own. `vendor/syntect/FORK.md`, "Sending a change upstream",
      has the steps and what upstream's CI runs that `make check` does not.
 
 ## Layout
@@ -626,7 +626,7 @@ vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
                   Change sites are marked `MURCI PATCH`.
                   `vendor/PATCH.md` is why, for both. `syntect` is
                   upstream's **master**, not a release, with the open PRs
-                  worth having merged, ours included; which ones is `vendor/syntect/FORK.md`'s to say
+                  worth having merged and commits of ours on top; which ones is `vendor/syntect/FORK.md`'s to say
                   and deliberately not listed here, and `make syntect-drift`
                   is the diff.
 ```
