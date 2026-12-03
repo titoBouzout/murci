@@ -49,7 +49,7 @@ SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 
-.PHONY: help all build run check test bench syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
+.PHONY: help all build run check test bench profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -149,6 +149,25 @@ syntaxes: ## re-fetch Sublime's definitions, then rebuild
 # with the machine has no business failing `cargo test`.
 bench: ## what a line of colouring costs, in microseconds
 	$(BUDGET) $(BENCH_BUDGET) "bench" $(CARGO) test --release -- --ignored --nocapture what_a_line_costs
+
+# Where that time goes: the same test, sampled by `perf`, with the report
+# written beside the samples. PROFILE names another test to sample instead.
+# Only the test binary is recorded, named by cargo itself rather than guessed:
+# cargo's own work would otherwise be a fifth of the samples. User space
+# only, since `perf_event_paranoid` 2 refuses kernel samples.
+PROFILE ?= what_a_line_costs
+# Frame pointers, because perf's DWARF unwinding stops at libc here and never
+# says which of our code called the allocator or `memmove`.
+PROFILE_FLAGS := RUSTFLAGS="-C force-frame-pointers=yes"
+profile: ## where a line of colouring goes, sampled with perf (PROFILE=test)
+	$(BUDGET) $(BUILD_BUDGET) "profile build" env $(PROFILE_FLAGS) $(CARGO) test --profile profiling --no-run
+	bin=$$(env $(PROFILE_FLAGS) $(CARGO) test --profile profiling --no-run --message-format=json 2>/dev/null \
+	  | python3 -c 'import json,sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["kind"] == ["bin"]))') && \
+	$(BUDGET) $(BENCH_BUDGET) "profile" perf record -e cycles:u --user-callchains -F 20000 \
+	  --call-graph fp -o target/profiling/perf.data -- "$$bin" --ignored --nocapture $(PROFILE)
+	perf report -i target/profiling/perf.data --children --inline --stdio --sort symbol -g none \
+	  --percent-limit 0.5 > target/profiling/report.txt
+	@echo "report: target/profiling/report.txt"
 
 # vendor/syntect and the upstream clone are one code in two places. The clone
 # is a machine's business: name it as SYNTECT_UPSTREAM in local.mk.

@@ -27,6 +27,14 @@ strip = true
 # nothing, since a backtrace through `egui` is not what a failure here is
 # about. `unpacked` leaves what is left in the object files instead of copying
 # it into the binary.
+# Release as it ships, with the symbols and line tables `perf` needs to name
+# what it sampled (`make profile`). Its own directory, so it never touches the
+# build `make install` uses.
+[profile.profiling]
+inherits = "release"
+strip = false
+debug = "line-tables-only"
+
 [profile.dev]
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
