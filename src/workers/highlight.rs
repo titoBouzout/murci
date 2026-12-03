@@ -315,6 +315,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // nor shares it.
     let mut syntaxes = Syntaxes::load();
     let mut docs: HashMap<DocId, DocCache> = HashMap::new();
+    // Languages no open document uses, most recently closed first; see `forget_unused`.
+    let mut recently_closed: Vec<usize> = Vec::new();
     // What the set can colour with, said once as soon as it is known: this is
     // the only thread the set lives on, and the status bar's menu has to be
     // able to offer what is actually there rather than the twenty names the
@@ -372,12 +374,13 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
         };
         match msg {
             Message::Drop(doc) => {
-                docs.remove(&doc);
+                let closed = docs.remove(&doc).map(|cache| cache.uses).unwrap_or_default();
                 // Its checkpoints are gone, so a walk into it would start from
                 // the top of a document nobody is showing.
                 jobs.retain(|job| job.req.doc != doc);
                 // And its languages go with it, unless another document is
-                // read through them: a definition unpacked is a megabyte or
+                // read through them or they are among the `KEPT_CLOSED` most
+                // recently closed: a definition unpacked is a megabyte or
                 // two that nothing here ever handed back, so the last Perl
                 // file closing used to leave Perl's contexts and Oniguruma's
                 // compiled patterns behind for the rest of the session. See
@@ -386,11 +389,12 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 // Here rather than on a timer, because this is the only moment
                 // the answer can change, and it is a moment the user is
                 // already waiting on nothing.
-                forget_unused(&mut syntaxes, &docs);
+                forget_unused(&mut syntaxes, &docs, &closed, &mut recently_closed, KEPT_CLOSED);
             }
             Message::Reload => {
                 syntaxes = Syntaxes::load();
                 docs.clear();
+                recently_closed.clear();
                 // Every checkpoint was produced by a syntax that may no longer
                 // exist, every walk's state included. What was *asked for* is
                 // kept: it says which lines of which document are wanted, which
@@ -443,21 +447,40 @@ struct Job {
     walk: Option<Box<Walk>>,
 }
 
-/// Hand back every definition no open document is read through.
+/// How many languages no open document uses stay unpacked, so closing a file
+/// and opening another of its kind does not pay the unpack again. A megabyte
+/// or two each.
+const KEPT_CLOSED: usize = 10;
+
+/// Hand back every definition no open document is read through, bar the
+/// `kept_closed` most recently closed.
 ///
 /// The keep list is the union of what each remaining document has needed
 /// ([`DocCache::uses`]) — its own language and whatever is embedded in it — so
-/// a language is given up only when the last file in it has gone. Nothing is
-/// lost either way: a definition given back is unpacked again from the bytes
-/// the set still holds, and the document that needs it files it under itself
-/// on that pass, so a wrong guess here costs one unpack and cannot repeat.
+/// a language is given up only when the last file in it has gone. `closed` is
+/// what the document that just went had needed, and goes to the front of
+/// `recently_closed`. Nothing is lost either way: a definition given back is
+/// unpacked again from the bytes the set still holds, and the document that
+/// needs it files it under itself on that pass, so a wrong guess here costs
+/// one unpack and cannot repeat.
 ///
 /// Answers how many were given back, which is what the test asserts on.
-fn forget_unused(syntaxes: &mut Syntaxes, docs: &HashMap<DocId, DocCache>) -> usize {
-    let keep: Vec<usize> = docs
+fn forget_unused(
+    syntaxes: &mut Syntaxes,
+    docs: &HashMap<DocId, DocCache>,
+    closed: &[usize],
+    recently_closed: &mut Vec<usize>,
+    kept_closed: usize,
+) -> usize {
+    let in_use: Vec<usize> = docs
         .values()
         .flat_map(|cache| cache.uses.iter().copied())
         .collect();
+    recently_closed.retain(|index| !closed.contains(index));
+    recently_closed.splice(0..0, closed.iter().copied());
+    recently_closed.retain(|index| !in_use.contains(index));
+    recently_closed.truncate(kept_closed);
+    let keep: Vec<usize> = in_use.into_iter().chain(recently_closed.iter().copied()).collect();
     syntaxes.forget_all_but(&keep)
 }
 
@@ -1720,12 +1743,18 @@ mod tests {
         );
 
         // Nothing goes while both are open.
-        assert_eq!(forget_unused(&mut syntaxes, &docs), 0);
+        let mut recent = Vec::new();
+        assert_eq!(forget_unused(&mut syntaxes, &docs, &[], &mut recent, 0), 0);
 
-        // Rust closes: Rust goes, and everything the page reads through stays.
+        // Rust closes with room kept for it: nothing goes.
         let rust_uses = docs[&rust].uses.clone();
         docs.remove(&rust);
-        assert!(forget_unused(&mut syntaxes, &docs) > 0);
+        assert_eq!(forget_unused(&mut syntaxes, &docs, &rust_uses, &mut recent, KEPT_CLOSED), 0);
+        assert_eq!(recent, rust_uses.iter().copied().filter(|at| !embedded.contains(at)).collect::<Vec<_>>());
+
+        // With no room, Rust goes, and everything the page reads through stays.
+        assert!(forget_unused(&mut syntaxes, &docs, &[], &mut recent, 0) > 0);
+        assert!(recent.is_empty());
         for index in &embedded {
             assert!(
                 syntaxes.materialized()[*index],
@@ -1778,7 +1807,7 @@ mod tests {
             was.iter().any(|index| !now.contains(index)),
             "it is Plain Text now and still filed under {was:?}"
         );
-        forget_unused(&mut syntaxes, &docs);
+        forget_unused(&mut syntaxes, &docs, &[], &mut Vec::new(), 0);
         for index in was.iter().filter(|at| !now.contains(at) && !embedded.contains(at)) {
             assert!(
                 !syntaxes.materialized()[*index],
