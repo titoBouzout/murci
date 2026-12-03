@@ -56,6 +56,14 @@ which the editor's colourer calls, are upstream too.
     bytes to 272: every default syntax unpacked goes from 184 MB to 121 MB.
   - Each escape's search is kept for the line like a pattern's, instead of
     being repeated at every token inside an embed: HTML's test file 28% faster.
+  - Each distinct pattern string is compiled once, shared through a table
+    of weak references by every regex deserialized with it, and a clone
+    shares it too: a set holds about four patterns per distinct string.
+    `make engines` peaks at 130 MB instead of 219; HTML's line is a third
+    cheaper here, since an embed's escape was recompiled on every push.
+  - Tried and not taken: filing the search cache by context with a vector
+    per pattern, rather than a map entry per pattern — no faster on `make
+    bench`, and the probe it removes was not where the time went.
   - `make engines` (the `synops` example): Packages' syntax tests and `bat`'s
     curated definitions and sample files, parsed by each regex engine and
     diffed against `testdata/known_engine_differences.txt`, with load time,
@@ -139,8 +147,8 @@ these say, which is how a build broken for months reached the PR:
 |---|---|
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
-| `make conformance`, whole | **4.3 s**, plus 19 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **35.8–37.0 / 27.2–27.9 / 19.7–21.2** µs per line over five runs (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 6.0–6.7 ms and the run peaks at 26 MB |
+| `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
+| `make bench` | **36.0–36.4 / 27.3–28.5 / 13.0–13.7** µs per line over five runs (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 6.1–6.5 ms and the run peaks at 26 MB |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
