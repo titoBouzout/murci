@@ -109,12 +109,12 @@ pub fn dump_to_uncompressed_file<T: Serialize, P: AsRef<Path>>(
     serialize_to_writer_impl(o, out, false)
 }
 
-/// MURCI FORK: the same as [`dump_to_uncompressed_file`], to a writer
+/// The same as [`dump_to_uncompressed_file`], to a writer
 /// rather than to a path.
 ///
-/// The editor caches its merged syntax set in one file with a fingerprint in
-/// front of the dump, so that the two cannot be found disagreeing. That needs
-/// somewhere to write the dump that is not the start of a file.
+/// A caller that caches a merged syntax set with a fingerprint in front of the
+/// dump, so that the two cannot be found disagreeing, needs somewhere to write
+/// it that is not the start of a file.
 #[cfg(feature = "dump-create")]
 pub fn dump_uncompressed_to_writer<T: Serialize, W: Write>(
     to_dump: &T,
@@ -138,7 +138,7 @@ pub fn from_uncompressed_dump_file<T: DeserializeOwned, P: AsRef<Path>>(
 /// macro.
 #[cfg(feature = "dump-load")]
 pub fn from_uncompressed_data<T: DeserializeOwned>(v: &[u8]) -> Result<T, DumpError> {
-    // MURCI FORK: from the slice, which reads a byte buffer in one copy (#719).
+    // From the slice, which reads a byte buffer in one copy (#719).
     T::deserialize(serde_wincode::Deserializer::<_>::new(v))
         .map_err(|e| DumpError::Serialize(Box::new(e)))
 }
@@ -150,7 +150,7 @@ fn serialize_to_writer_impl<T: Serialize, W: Write>(
     output: W,
     use_compression: bool,
 ) -> Result<(), DumpError> {
-    // MURCI FORK: `serde-wincode` writes what `bincode` 1.3 wrote, which is not
+    // `serde-wincode` writes what `bincode` 1.3 wrote, which is not
     // maintained (RUSTSEC-2025-0141, #694); dumps already on disk still load.
     fn write<T: Serialize, W: Write>(to_dump: &T, mut output: W) -> Result<(), DumpError> {
         let mut buf = Vec::new();

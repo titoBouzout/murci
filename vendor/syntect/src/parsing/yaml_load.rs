@@ -195,8 +195,8 @@ impl SyntaxDefinition {
             scope: top_level_scope,
             file_extensions,
             // TODO maybe cache a compiled version of this Regex
-            // MURCI FORK: compiled here like every other regex, since the
-            // first-line lookup compiles it with `expect` (#564).
+            // Compiled here like every other regex, since the first-line
+            // lookup compiles it with `expect` (#564).
             first_line_match: get_key(h, "first_line_match", |x| x.as_str())
                 .ok()
                 .map(|s| {
@@ -409,7 +409,7 @@ impl SyntaxDefinition {
                     pop_count,
                 }
             } else if let Ok(s) = get_key(map, "push", Some) {
-                // MURCI FORK: `pop: N + push: X`, which was read as a bare
+                // `pop: N + push: X`, which was read as a bare
                 // `Pop(N)` — the push was **silently dropped**, leaving the parser
                 // on the outer context instead of the one the rule names. Four
                 // rules in the definitions we ship do this: Java's
@@ -643,7 +643,7 @@ impl SyntaxDefinition {
         }
     }
 
-    // MURCI FORK: the captures are kept whole here and narrowed to the
+    // The captures are kept whole here and narrowed to the
     // groups that consume once, at the end of the build, by
     // `filter_captures_to_consuming_groups`. Narrowing them here reads the
     // regex *before* `extends` has merged the parent's variables in, and a
@@ -710,7 +710,7 @@ impl SyntaxDefinition {
             meta_content_scope.remove(0);
         }
 
-        // MURCI FORK: The file level holds `main`'s `meta_content_scope`, so it survives
+        // The file level holds `main`'s `meta_content_scope`, so it survives
         // the first `main` being set over or popped, as it does in Sublime Text.
         if let Some(start) = contexts.get_mut("__start") {
             start.meta_content_scope = std::iter::once(top_level_scope)
@@ -798,7 +798,7 @@ fn re_resolve_variables(raw_regex: &str, state: &ReResolveState<'_>) -> String {
     result
 }
 
-/// MURCI FORK: drop the captures naming a group that does not consume.
+/// Drop the captures naming a group that does not consume.
 ///
 /// A scope on a group inside a lookaround is never applied, so it is not worth
 /// carrying; that is upstream's reason for narrowing a `captures:` mapping to

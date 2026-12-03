@@ -55,8 +55,7 @@ pub struct MetadataItems {
     pub decrease_indent_pattern: Option<Regex>,
     pub bracket_indent_next_line_pattern: Option<Regex>,
     pub disable_indent_next_line_pattern: Option<Regex>,
-    // MURCI FORK: the key in a `.tmPreferences` file is
-    // `unIndentedLinePattern`, with a
+    // The key in a `.tmPreferences` file is `unIndentedLinePattern`, with a
     // capital I — Sublime spells this one that way and no other. `camelCase`
     // over the field name gives `unindentedLinePattern`, so the key was dropped
     // in silence: the file still deserialises because `KEYS_WE_USE` has the
@@ -66,27 +65,28 @@ pub struct MetadataItems {
     #[serde(rename = "unIndentedLinePattern")]
     pub unindented_line_pattern: Option<Regex>,
     pub indent_parens: Option<bool>,
-    // MURCI FORK: four keys Sublime writes and `KEYS_WE_USE` used to drop
-    // before anything here could read them. `indentParens` was the odd one out:
-    // readable all along and simply never asked for.
+    // Three keys `KEYS_WE_USE` drops before anything here can read them, and
+    // so three fields that could not have existed: a key not in that list is
+    // discarded while the entries are merged, whatever the struct says.
+    // `indentParens` above is the odd one out — readable all along.
     //
-    // The two flags are the other half of the indent patterns. A pattern says
-    // "a line that looks like this opens a block"; these say "an unclosed
-    // bracket at the end of a line does", which no pattern can express without
-    // counting. Nine files carry `indentSquareBrackets` and five
-    // `indentParens`; all five of the latter and six of the former turn the
-    // behaviour *off* for a language whose own patterns already say when a
-    // bracket matters, and the three that turn it on (C++, JSON, Racket) are
-    // saying a bracket is all there is — which only means something once the
-    // default is readable too.
+    // They are the half of the indentation rules that is not a pattern. A
+    // pattern says "a line that looks like this opens a block"; a flag says
+    // "an unclosed bracket at the end of a line does", which no pattern can
+    // express without counting. In `testdata/Packages` seven files carry
+    // `indentSquareBrackets` and four `indentParens`; all four of the latter
+    // and five of the former turn the behaviour *off* for a language whose own
+    // patterns already say when a bracket matters, and the two that turn it on
+    // (C++, JSON) are saying a bracket is all there is.
     //
-    // `preserveIndent` and `indentOnPaste` are about text that arrives in a
-    // block rather than being typed: whether a reindent may touch the
-    // indentation the text came with. Sublime's own `Default` package scopes
-    // `preserveIndent: true` to `comment`, and of the twelve files that set it
-    // the three saying `true` are block comments and a heredoc saying the same
-    // thing — leave what is inside me alone — while the other nine say `false`
-    // at the language's own scope, taking that default back for code.
+    // `preserveIndent` and `indentOnPaste` are the same shape for text that
+    // arrives in a block rather than being typed: whether a reindent may touch
+    // the indentation it came with. Sublime's own `Default` package scopes
+    // `preserveIndent: true` to `comment`, and of the twelve files that carry
+    // it the three saying `true` are block comments and a heredoc saying that
+    // too, while the other nine say `false` at the language's own scope.
+    // Nothing in `testdata/Packages` carries `indentOnPaste` at all — the key
+    // is Sublime's, and third-party packages use it.
     pub indent_square_brackets: Option<bool>,
     pub preserve_indent: Option<bool>,
     /// `simple` is the only value Sublime's own packages use.
@@ -444,16 +444,15 @@ impl<'a> ScopedMetadata<'a> {
 
     /// Whether an unclosed `(` at the end of a line indents the next one.
     ///
-    /// A flag rather than a pattern, and `None` when the language does not say
-    /// — which is not the same as `false`: Sublime's `Default` package sets it
-    /// `true` for bare `source`, so the answer for a language that never
-    /// mentions it comes from there and not from a default written into an
-    /// editor.
+    /// `None` when the language does not say, which is not the same as
+    /// `false`: Sublime's `Default` package sets it `true` for bare `source`,
+    /// so what a definition that never mentions the key gets is decided by a
+    /// `.tmPreferences` and not by a default written into a library.
     pub fn indent_parens(&self) -> Option<bool> {
         self.best_match(|ind| ind.indent_parens)
     }
 
-    /// The same question for `[`, which Sublime's fallback does *not* turn on.
+    /// The same question for `[`, which that fallback does *not* turn on.
     pub fn indent_square_brackets(&self) -> Option<bool> {
         self.best_match(|ind| ind.indent_square_brackets)
     }

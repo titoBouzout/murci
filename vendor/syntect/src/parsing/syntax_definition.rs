@@ -118,13 +118,13 @@ pub struct Context {
     #[serde(default)]
     pub(crate) embed_scope_replaces: bool,
 
-    /// MURCI FORK: the patterns in the order a parser tries them, includes
+    /// The patterns in the order a parser tries them, includes
     /// followed. See `pattern_runs`.
     #[serde(skip)]
     pub(crate) runs: PatternRuns,
 }
 
-/// MURCI FORK: a run of consecutive match patterns in one context, in the
+/// A run of consecutive match patterns in one context, in the
 /// order `MatchIter` reaches them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PatternRun {
@@ -133,7 +133,7 @@ pub(crate) struct PatternRun {
     pub(crate) to: u32,
 }
 
-/// MURCI FORK: a context's [`PatternRun`]s, worked out the first time a
+/// A context's [`PatternRun`]s, worked out the first time a
 /// parser asks. Derived from the patterns, so it has no say in equality.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PatternRuns(std::sync::OnceLock<Box<[PatternRun]>>);
@@ -178,7 +178,7 @@ pub enum Pattern {
 #[derive(Debug)]
 pub struct MatchIter<'a> {
     syntax_set: &'a SyntaxSet,
-    // MURCI FORK: with each context's id, for `pattern_runs`; the one it
+    // With each context's id, for `pattern_runs`; the one it
     // started from has none, since `context_iter` is handed only the context.
     ctx_stack: Vec<(Option<ContextId>, &'a Context)>,
     index_stack: Vec<usize>,
@@ -230,7 +230,7 @@ pub enum ContextReference {
 pub enum MatchOperation {
     /// Pushes `ctx_refs`, after first popping `pop_count` contexts.
     ///
-    /// MURCI FORK: `pop_count` is new, and it is not a `Set`. Sublime
+    /// `pop_count` is new, and it is not a `Set`. Sublime
     /// documents the difference — "for `push`, `embed` and `branch` actions, the
     /// pop treats the match as if it were a lookahead, which means the match
     /// will not receive the `meta_scope` of the contexts that are popped",
@@ -291,8 +291,8 @@ impl<'a> Iterator for MatchIter<'a> {
 }
 
 impl<'a> MatchIter<'a> {
-    /// MURCI FORK: an `include` of a context the walk is already inside adds
-    /// only patterns the walk yields anyway, and following it never ends (#709).
+    /// An `include` of a context the walk is already inside adds only
+    /// patterns the walk yields anyway, and following it never ends (#709).
     fn enter(&mut self, id: ContextId, context: &'a Context) {
         if self
             .ctx_stack
@@ -339,7 +339,7 @@ impl<'a> MatchIter<'a> {
                             _ => return self.next_with_id(),
                         };
                         let ctx_ptr = self.syntax_set.get_context(context_id).unwrap();
-                        // MURCI FORK: the included context goes on first,
+                        // The included context goes on first,
                         // and the prototype on top of it. `ctx_stack` is a
                         // stack — `next` reads its *last* entry — so whatever
                         // is pushed last is iterated first, and pushing the
@@ -385,7 +385,7 @@ pub fn context_iter<'a>(syntax_set: &'a SyntaxSet, context: &'a Context) -> Matc
     }
 }
 
-/// MURCI FORK: what [`context_iter`] would walk from the context at `id`,
+/// What [`context_iter`] would walk from the context at `id`,
 /// as runs of consecutive patterns, worked out once and kept on the context.
 ///
 /// Walking it again for every token was a fifth of the parse: two `Vec`s and
@@ -522,7 +522,7 @@ impl MatchPattern {
             region.pos(i).map(|(start, end)| escape(&text[start..end]))
         });
 
-        // MURCI FORK: no prefilter. This pattern is rebuilt at every
+        // No prefilter. This pattern is rebuilt at every
         // token it is tried at, so working one out costs a `regex-syntax`
         // parse per token to save at most a single search.
         Regex::new_unfiltered(new_regex)

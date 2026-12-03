@@ -71,7 +71,7 @@ pub struct SyntaxReference {
     pub(crate) serialized_lazy_contexts: Vec<u8>,
 }
 
-/// MURCI FORK: the lazy contexts as one byte buffer rather than a sequence of
+/// The lazy contexts as one byte buffer rather than a sequence of
 /// `u8`s decoded one at a time; the dump writes the two the same way (#719).
 mod bytes {
     use serde::de::{Deserializer, SeqAccess, Visitor};
@@ -469,6 +469,50 @@ impl SyntaxSet {
             .ok_or(ParsingError::MissingContext(*context_id))
     }
 
+    /// Whether the syntax at `index` in [`syntaxes`](Self::syntaxes) holds its
+    /// unpacked contexts: linked contexts and the regexes compiled from them.
+    ///
+    /// A syntax holds only its serialized contexts until the first parse
+    /// with it, and keeps the unpacked ones from then on.
+    /// Returns `false` for an index past the end.
+    pub fn is_materialized(&self, index: usize) -> bool {
+        self.syntaxes
+            .get(index)
+            .is_some_and(|syntax| syntax.lazy_contexts.get().is_some())
+    }
+
+    /// Drops the unpacked contexts of the syntax at `index`, keeping the
+    /// serialized ones. The next parse with it unpacks them again, the same
+    /// way the first parse did.
+    ///
+    /// Unpacked contexts are a cache with no eviction. In a long-running
+    /// process that sees many languages, they grow to every language it has
+    /// parsed, and most of the size is compiled regexes. Call this when a
+    /// language is no longer in use.
+    ///
+    /// [`ContextId`]s and [`ParseState`](crate::parsing::ParseState)s stay
+    /// valid: unpacking gives the same contexts at the same ids.
+    /// `&mut self` is what makes this safe, because parsing borrows contexts
+    /// out of the set.
+    ///
+    /// Returns whether anything was dropped.
+    pub fn forget_contexts(&mut self, index: usize) -> bool {
+        self.syntaxes
+            .get_mut(index)
+            .is_some_and(|syntax| syntax.lazy_contexts.take().is_some())
+    }
+
+    /// Drops the unpacked contexts of every syntax, as
+    /// [`forget_contexts`](Self::forget_contexts) does for one, and returns
+    /// how many were dropped. For a process that wants to bound its memory
+    /// without tracking which languages it still uses.
+    pub fn forget_all_contexts(&mut self) -> usize {
+        self.syntaxes
+            .iter_mut()
+            .filter_map(|syntax| syntax.lazy_contexts.take())
+            .count()
+    }
+
     fn first_line_cache(&self) -> &FirstLineCache {
         self.first_line_cache
             .get_or_init(|| FirstLineCache::new(self.syntaxes()))
@@ -531,41 +575,6 @@ impl SyntaxSet {
                     }
                 }
             }
-        }
-    }
-}
-
-impl SyntaxSet {
-    /// MURCI FORK: whether this syntax's contexts have been unpacked.
-    ///
-    /// A `SyntaxReference` carries its contexts twice: as the bytes they were
-    /// dumped as, and — once anything has parsed with it — as the linked
-    /// `Context`s [`SyntaxReference::lazy_contexts`] holds. The second copy is
-    /// the expensive one, a megabyte or two per language once Oniguruma has
-    /// compiled the patterns in it, and upstream has no way to ask which
-    /// syntaxes are carrying it.
-    pub fn is_materialized(&self, index: usize) -> bool {
-        self.syntaxes
-            .get(index)
-            .is_some_and(|syntax| syntax.lazy_contexts.get().is_some())
-    }
-
-    /// MURCI FORK: give that second copy back.
-    ///
-    /// The dumped bytes stay, so this is not a loss of anything — the next
-    /// parse with this syntax unpacks them again, exactly as the first one
-    /// did, and a `ContextId` is a pair of indices into a deterministic dump
-    /// and so still means what it meant. What it costs is that unpacking, once.
-    ///
-    /// `&mut self` is the whole safety argument: a materialized context is
-    /// handed out as `&Context`, and nothing can be holding one while this is
-    /// called.
-    ///
-    /// Returns whether there was anything to give back.
-    pub fn forget_contexts(&mut self, index: usize) -> bool {
-        match self.syntaxes.get_mut(index) {
-            Some(syntax) => syntax.lazy_contexts.take().is_some(),
-            None => false,
         }
     }
 }
@@ -732,7 +741,7 @@ impl SyntaxSetBuilder {
             Self::resolve_extends(syntax_definitions, &path_syntaxes, lines_include_newline);
         warnings.extend(extends_warnings);
 
-        // MURCI FORK: and only now are the regexes final, so only now can
+        // And only now are the regexes final, so only now can
         // a `captures:` mapping be narrowed to the groups that consume. Doing
         // it while reading the YAML measures a child's regex before its
         // parent's variables exist — see `parse_captures`. Without YAML loading
@@ -914,7 +923,7 @@ impl SyntaxSetBuilder {
 
         // Track which syntaxes need extends resolution
         let mut unresolved: HashSet<usize> = HashSet::new();
-        // MURCI FORK: change 33 — the syntaxes whose `extends` was
+        // — the syntaxes whose `extends` was
         // refused for a reason other than a missing parent. See the pass at
         // the end that gives them a `main`.
         let mut broken: HashSet<usize> = HashSet::new();
@@ -928,7 +937,7 @@ impl SyntaxSetBuilder {
             return (syntax_definitions, warnings);
         }
 
-        // MURCI FORK: how far away each syntax's variables were declared.
+        // How far away each syntax's variables were declared.
         //
         // A syntax not in here declares everything it has, at depth 0; a
         // resolved child records, per variable, how many `extends` hops from it
@@ -996,7 +1005,7 @@ impl SyntaxSetBuilder {
                          extends will not be applied",
                         syntax_definitions[child_idx].name
                     ));
-                    // MURCI FORK: change 33. A refused `extends` leaves a
+                    // A refused `extends` leaves a
                     // syntax that cannot be parsed, and this said so and walked
                     // away. See `broken` below.
                     broken.insert(child_idx);
@@ -1018,7 +1027,7 @@ impl SyntaxSetBuilder {
                          extends will not be applied",
                         syntax_definitions[child_idx].name
                     ));
-                    // MURCI FORK: change 33, the other refusal.
+                    // The other refusal.
                     broken.insert(child_idx);
                     unresolved.remove(&child_idx);
                     syntax_roots.insert(child_idx, child_idx);
@@ -1028,13 +1037,13 @@ impl SyntaxSetBuilder {
 
                 // Merge all parents left-to-right: later parent overrides earlier
                 //
-                // MURCI FORK: only among declarations the same distance
+                // Only among declarations the same distance
                 // away. A parent that *declares* a variable or a context beats
                 // one that merely inherited it, whichever order they are listed
                 // in, and "later wins" decides only a tie.
                 //
                 // Asked of Sublime Text rather than argued —
-                // `tools/sublime-oracle/probes/extends_variable_precedence.probe`
+                // the `extends_variable_precedence.probe` probe
                 // and `…_reversed.probe` are a grandchild of two parents, one
                 // declaring the variable and one inheriting the base's, in both
                 // orders; ST takes the declared one both times.
@@ -1195,7 +1204,7 @@ impl SyntaxSetBuilder {
                     let mut scope_repo = crate::parsing::scope::lock_global_scope_repo();
                     let top_level_scope = child.scope;
 
-                    // MURCI FORK: a child that does not declare `main`
+                    // A child that does not declare `main`
                     // inherits the parent's, and the parent's already carries
                     // the parent's file scope at position 0 — put there by the
                     // parent's own `add_initial_contexts`. Regenerating below
@@ -1204,7 +1213,7 @@ impl SyntaxSetBuilder {
                     // source.shell.bash` and `Regular Expressions`
                     // `source.regexp source.regexp.basic`, where Sublime Text
                     // pushes the child's alone — asked directly,
-                    // `tools/sublime-oracle/probes/regexp_modes.probe` and
+                    // the `regexp_modes.probe` probe and
                     // `shellscript.probe`.
                     //
                     // It cost no assertion either way — the atom was being
@@ -1247,8 +1256,8 @@ impl SyntaxSetBuilder {
                         "failed to re-resolve regexes for '{}' after extends: {}",
                         child.name, e
                     ));
-                    // MURCI FORK: refused like any other bad regex, rather than
-                    // kept with patterns nothing compiled (#564).
+                    // Refused like any other bad regex, rather than kept with
+                    // patterns nothing compiled (#564).
                     broken.insert(child_idx);
                 }
 
@@ -1258,7 +1267,7 @@ impl SyntaxSetBuilder {
             }
         }
 
-        // MURCI FORK: change 33. Every syntax whose `extends` was
+        // Every syntax whose `extends` was
         // refused, not only the ones whose parent could not be found.
         //
         // The two version/base refusals above take the child out of
@@ -1269,14 +1278,12 @@ impl SyntaxSetBuilder {
         // the first line of the first file that resolved to it took the
         // process down.
         //
-        // It is a file the user writes: `<install>/user/syntaxes/MyJava.
-        // sublime-syntax` extending Sublime's Java without repeating its
-        // `version: 2` is the whole of it, and Java is one of the 172
-        // definitions that declare 2. The reference says the versions must
-        // match; it does not say the editor may fall over when they do not.
-        // `a_user_definition_whose_parent_is_another_version_still_opens` is
-        // the regression test, from the user's folder rather than from a
-        // builder, because that is the path that reaches it.
+        // It is a file an end user writes: a two-line `.sublime-syntax`
+        // extending Sublime's Java without repeating its `version: 2` is the
+        // whole of it. The reference says the versions must match; it does not
+        // say the library may fall over when they do not.
+        // `extends_refused_for_a_version_mismatch_still_parses` is the
+        // regression test.
         let broken: BTreeSet<usize> = broken.union(&unresolved).copied().collect();
         if !broken.is_empty() {
             for idx in &broken {
@@ -1297,9 +1304,9 @@ impl SyntaxSetBuilder {
                 // name/extension lookups and won't cause panics when used.
                 syntax.hidden = true;
 
-                // MURCI FORK: its regexes were loaded unvalidated, waiting for
-                // the parent's variables; one that cannot compile panics the
-                // first search that reaches it (#564), so it keeps none.
+                // Its regexes were loaded unvalidated, waiting for the
+                // parent's variables; one that cannot compile panics the first
+                // search that reaches it (#564), so it keeps none.
                 if crate::parsing::yaml_load::re_resolve_all_regexes(syntax, lines_include_newline)
                     .is_err()
                 {
@@ -1349,16 +1356,16 @@ impl SyntaxSetBuilder {
 
         // First try matching against path_syntaxes (path ends with extends value)
         //
-        // MURCI FORK: last match, not first.
+        // Last match, not first.
         //
         // Everything else in `syntect` resolves a reference to the *last*
         // definition that answers — `find_id` does, and the `name_to_index`
         // fallback below does, because it is built by inserting every name in
         // order. Only this loop took the first, and the difference shows the
-        // moment one builder holds two copies of a package: the editor layers
-        // the user's `Packages` on top of the compiled set, so `TSX` at
-        // `<user>/Packages/JavaScript/TSX.sublime-syntax` would find the
-        // *compiled* `JSX` for one of its parents and the user's for another.
+        // moment one builder holds two copies of a package — the supported way
+        // to let a user's `Packages` override the one that shipped — so `TSX`
+        // in the second copy would find the *first* copy's `JSX` for one of its
+        // parents and the second's for another.
         // Upstream's own check then sees parents deriving from different base
         // syntaxes and drops the inheritance entirely — "syntax 'TSX' extends
         // parents that derive from different base syntaxes; extends will not
@@ -1421,7 +1428,7 @@ impl SyntaxSetBuilder {
                             alternatives: ref context_refs,
                             ..
                         } => Some(context_refs),
-                        // MURCI FORK: an `embed:` is where the walk
+                        // An `embed:` is where the walk
                         // stops. Sublime was asked, with four probes rather
                         // than one, because two rules explain the same file:
                         // `prototype_in_pushed` says a context *pushed* from
@@ -1634,7 +1641,7 @@ impl SyntaxSetBuilder {
         };
         if let Some(context_refs) = maybe_context_refs {
             for context_ref in context_refs.iter_mut() {
-                // MURCI FORK: A rule naming `main` enters that context without the file's
+                // A rule naming `main` enters that context without the file's
                 // scope, which only a `scope:` reference brings with it.
                 let names_main =
                     matches!(context_ref, ContextReference::Named(name) if name == "main");
@@ -4026,5 +4033,59 @@ mod tests {
             &name_to_index,
         );
         assert_eq!(result, None, "non-matching path should return None");
+    }
+
+    fn two_syntax_set() -> SyntaxSet {
+        let mut builder = SyntaxSetBuilder::new();
+        for (name, word) in [("One", "one"), ("Two", "two")] {
+            let yaml = format!(
+                "name: {name}\nscope: source.{word}\ncontexts:\n  main:\n    - match: '{word}'\n      scope: keyword.{word}\n"
+            );
+            builder.add(SyntaxDefinition::load_from_str(&yaml, true, None).unwrap());
+        }
+        builder.build()
+    }
+
+    fn parse(
+        set: &SyntaxSet,
+        index: usize,
+        line: &str,
+    ) -> Vec<(usize, crate::parsing::ScopeStackOp)> {
+        ParseState::new(&set.syntaxes()[index])
+            .parse_line(line, set)
+            .unwrap()
+            .ops
+    }
+
+    #[test]
+    fn forgotten_contexts_unpack_again_to_the_same_ops() {
+        let mut set = two_syntax_set();
+        assert!(!set.is_materialized(0));
+        let before = parse(&set, 0, "one one\n");
+        assert!(set.is_materialized(0));
+        assert!(
+            !set.is_materialized(1),
+            "only the syntax parsed is unpacked"
+        );
+
+        assert!(set.forget_contexts(0));
+        assert!(!set.is_materialized(0));
+        assert!(!set.forget_contexts(0), "nothing left to drop");
+        assert!(!set.forget_contexts(99), "an index past the end");
+        assert!(!set.is_materialized(99));
+
+        assert_eq!(parse(&set, 0, "one one\n"), before);
+        assert!(set.is_materialized(0));
+    }
+
+    #[test]
+    fn forget_all_contexts_counts_what_it_dropped() {
+        let mut set = two_syntax_set();
+        assert_eq!(set.forget_all_contexts(), 0);
+        parse(&set, 0, "one\n");
+        parse(&set, 1, "two\n");
+        assert_eq!(set.forget_all_contexts(), 2);
+        assert!(!set.is_materialized(0) && !set.is_materialized(1));
+        assert_eq!(set.forget_all_contexts(), 0);
     }
 }

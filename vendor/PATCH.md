@@ -8,12 +8,9 @@ Three dependencies of ours, and one file each says why.
   `wl_data_device` it never had, which is the whole of drag-and-drop on
   Wayland — into the window, and out of it. Two new modules and a handful of
   small edits, described below.
-- **`syntect`** — a *fork*: the parser is meaningfully different, and
-  `vendor/syntect/FORK.md` is its record. Not a patch file, deliberately: the
-  changes are too big for one to stay readable, a stored diff drifts against a
-  function upstream has rewritten, and the point of a fork is that the source
-  in front of you *is* the answer. Every change site is marked
-  `MURCI FORK` so `grep` finds them all.
+- **`syntect`** — upstream's master plus our PRs still open there, byte for
+  byte, so each one that merges is one fewer to carry. `vendor/syntect/FORK.md`
+  says which, and `make syntect-drift` diffs it against the upstream clone.
 
 All three are wired up with
 

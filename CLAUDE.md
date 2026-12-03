@@ -500,9 +500,8 @@ harder, end it — and the tests cannot catch that one.
    `wl_data_device` its Wayland backend never had — both directions — and
    `xdg-session-management-v1`, without which no window comes back where it
    was left there;
-   `vendor/syntect` is a fork
-   of upstream's **master**, and `vendor/syntect/FORK.md` says what is in it —
-   some of it the difference between an editor and an editor that hangs.
+   `vendor/syntect` is upstream's **master** plus the PRs of ours still open
+   there, byte for byte, and `vendor/syntect/FORK.md` says which.
    Upgrading `eframe`, `egui`, `winit` or that crate is not done until the
    patch is back on the new version.
    - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
@@ -512,11 +511,12 @@ harder, end it — and the tests cannot catch that one.
    - **The version must be the one `eframe` resolves** (`cargo tree -i
      egui-winit`, `cargo tree -i winit`), or cargo builds both and the patch
      does nothing.
-   - **The guard is a test** — `the_vendored_backend_is_still_patched`,
-     `the_vendored_windowing_is_still_patched` and
-     `the_vendored_parser_is_still_patched` fail the moment a marker is gone,
-     so a re-vendor that forgets one cannot reach a commit. Never delete a
-     marker to make it pass.
+   - **The guard is a test** — `the_vendored_backend_is_still_patched` and
+     `the_vendored_windowing_is_still_patched` fail the moment a marker is
+     gone, so a re-vendor that forgets one cannot reach a commit. Never delete a
+     marker to make it pass. `vendor/syntect` needs no marker: what it carries
+     is API the editor calls, so losing it fails the build, and
+     `make syntect-drift` diffs the rest.
    - **`make bench` after touching `vendor/syntect`**, and say in the commit
      what a line costs before and after. The parser is the frame loop's
      supplier, and a change there that quietly doubles it is the kind nothing
@@ -544,11 +544,11 @@ harder, end it — and the tests cannot catch that one.
      there, and this proves they still do what they are for.
    - **Say so in the commit**, with the version moved from and to, so the next
      upgrade knows what it is following.
-   - **A change to `vendor/syntect` goes upstream too.** It ships here first,
-     without waiting, and the same code goes to the upstream clone behind the
-     open PR in the same sitting. `vendor/syntect/FORK.md`, "What is ours to
-     send upstream", has the drift check and what upstream's CI runs that
-     `make check` does not — run it there before pushing.
+   - **A change to `vendor/syntect` is a PR upstream first.** It is made on a
+     branch in the upstream clone, sent, and copied here as that branch's
+     commit, without waiting for it to merge; `make syntect-drift REF=<branch>`
+     proves the copy. `vendor/syntect/FORK.md`, "Sending a change upstream",
+     has the steps and what upstream's CI runs that `make check` does not.
 
 ## Layout
 
@@ -623,12 +623,11 @@ vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
                   there — a client is never told where its windows are and
                   cannot put one anywhere.
                   Change sites are marked `MURCI PATCH`.
-                  `vendor/PATCH.md` is why, for both. `syntect` is a *fork*
-                  of upstream's **master**, not a release; what it changes is
-                  `vendor/syntect/FORK.md`'s to say and is deliberately not
-                  listed here, since the copy that was named four of them while
-                  there were twenty-four. Change sites are marked
-                  `MURCI FORK` — grep is the diff.
+                  `vendor/PATCH.md` is why, for both. `syntect` is
+                  upstream's **master**, not a release, plus our PRs still
+                  open there; which ones is `vendor/syntect/FORK.md`'s to say
+                  and deliberately not listed here, and `make syntect-drift`
+                  is the diff.
 ```
 
 The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to
