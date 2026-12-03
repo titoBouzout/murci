@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Breaking changes
+- `MatchOperation::Embed`'s `escape` is a `Box<EscapeInfo>`, which takes a pattern from 1024 bytes to 272 with the prefilter boxed too
 
 - `ParseState::parse_line` now returns `Result<ParseLineOutput, ParsingError>` instead of a bare `Vec` [#614]
 - `MatchOperation` enum: new `Branch`, `Fail` [#614], and `Embed` [#615] variants
@@ -48,6 +49,7 @@
 - `fancy-regex` searches in seek mode [#714]
 - Add `ParseState::is_equivalent_to`, which tells whether two states will parse further input identically regardless of how many lines each has consumed [#731]
 - Keep the parser's per-line search cache, and the match regions in it, from one line to the next instead of allocating and freeing them on every line
+- Keep each `escape`'s search for the line like a pattern's, instead of searching it again from scratch at every token inside an `embed`
 
 ### Dependencies
 

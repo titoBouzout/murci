@@ -33,9 +33,14 @@ which the editor's colourer calls, are upstream too.
   error, not a panic.
 - **Ours on top:** #728 adds a field to `ParseState` that `is_equivalent_to`
   has to compare, and the public API snapshot #724 and #728 did not update.
-- **Ours:** the search cache's map and the regions in it are kept on the
-  `ParseState` from one line to the next instead of being allocated and freed
-  on every line. About 5% off a line, measured on upstream's own test files.
+- **Ours:**
+  - The search cache's map and the regions in it are kept on the `ParseState`
+    from one line to the next instead of being allocated and freed on every
+    line. About 5% off a line, measured on upstream's own test files.
+  - The prefilter and `embed:`'s escape are boxed, taking a pattern from 1024
+    bytes to 272: every default syntax unpacked goes from 184 MB to 121 MB.
+  - Each escape's search is kept for the line like a pattern's, instead of
+    being repeated at every token inside an embed: HTML's test file 28% faster.
 
 ## Sending a change upstream, and bringing it back
 
