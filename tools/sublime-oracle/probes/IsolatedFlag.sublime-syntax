@@ -1,0 +1,22 @@
+%YAML 1.2
+---
+# How far does an isolated inline flag reach — to the next `|`, or past it?
+#
+# Oniguruma's own syntax reads `ab(?i)c|def` as `ab(?i:c|def)`: the flag opens a
+# group to the next `)` and swallows the alternatives after it, so `def` alone
+# does not match. Perl, PCRE and fancy-regex read it as `(?:ab(?i)c)|def`.
+# syntect hands the string to Oniguruma as it stands, and `bat`'s Fortran
+# (Modern) is a definition that comes out differently for it. Sublime matches
+# with its own engine first and Oniguruma only for what that engine cannot do,
+# so both are asked: the `\1` lines force the backreference onto Oniguruma.
+name: IsolatedFlag
+scope: source.isolated-flag
+hidden: true
+contexts:
+  main:
+    - match: 'ab(?i)c|def'
+      scope: hit.alternation
+    - match: '(?:x(?i)y|z)'
+      scope: hit.group
+    - match: '(q)\1(?i)c|ghi'
+      scope: hit.backreference

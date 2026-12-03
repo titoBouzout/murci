@@ -557,6 +557,27 @@ def regexp_modes():
 
 
 
+def isolated_flag():
+    """Whether an isolated `(?i)` reaches past the `|` after it.
+
+    One row per question, and `IsolatedFlag.sublime-syntax` says why each one is
+    there. A row that comes back scoped `hit.*` matched; Oniguruma's reading of
+    the flag leaves `def`, `z` and `ghi` unmatched.
+    """
+    text = "def\nz\nghi\nabC\n"
+    syntax = "Packages/murci-oracle/IsolatedFlag.sublime-syntax"
+    scoped(
+        "isolated_flag",
+        {
+            "alternation": {"syntax": syntax, "text": text, "row": 0},
+            "group": {"syntax": syntax, "text": text, "row": 1},
+            "backreference": {"syntax": syntax, "text": text, "row": 2},
+            "flagged": {"syntax": syntax, "text": text, "row": 3},
+        },
+    )
+    return {"text": text}
+
+
 def markdown_link_def():
     """What a blank line after an unterminated link title belongs to.
 
@@ -1116,6 +1137,7 @@ def run():
     guarded("shellscript-input", shellscript)
     guarded("regexp-modes-input", regexp_modes)
     guarded("markdown-link-def-input", markdown_link_def)
+    guarded("isolated-flag-input", isolated_flag)
     guarded("csharp-tuple-type-input", csharp_tuple_type)
     guarded("probe-inputs", probes)
     guarded("version-gates-input", version_gates)
