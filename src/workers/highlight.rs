@@ -1647,6 +1647,11 @@ mod tests {
             }
         }
 
+        /// Drops every document's cached passes, keeping the set and its regexes.
+        pub(super) fn forget_documents(&mut self) {
+            self.docs.clear();
+        }
+
         pub(super) fn ask(
             &mut self,
             source: &str,
@@ -2709,12 +2714,12 @@ pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
 
     fn timed(language: Language, source: &str) -> (usize, f64) {
         let lines = Rope::from_str(source).len_lines();
+        // Once over the whole text, so every regex it reaches is compiled: that
+        // is once a pattern for the process, not a line's cost. The same worker
+        // is timed, since a new one loads a set of its own with nothing compiled.
         let mut worker = Worker::new();
-        // Once to build the set and warm the regex compilation, which is lazy
-        // and would otherwise land entirely in the first measurement.
-        worker.ask(source, language, (0, 1), 0);
-
-        let mut worker = Worker::new();
+        worker.ask(source, language, (0, lines), 0);
+        worker.forget_documents();
         let start = std::time::Instant::now();
         let map = worker.ask(source, language, (0, lines), 0);
         let elapsed = start.elapsed();
@@ -2746,6 +2751,16 @@ pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
         let html = "<div class=\"box\" id=\"x\">\n<p>Some text here</p>\n<script>const x = 1;</script>\n</div>\n".repeat(400);
         let (lines, each) = timed(Language::Html, &html);
         println!("html:       {lines} lines, {each:.1} us/line");
+
+        // The process's high-water mark: the sets the workers loaded and all
+        // they compiled. Linux says it; elsewhere the line is left out.
+        let peak = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+            let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+            Some(line["VmHWM:".len()..].trim().to_owned())
+        });
+        if let Some(peak) = peak {
+            println!("memory:     {peak} at peak");
+        }
     }
 }
 
