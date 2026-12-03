@@ -11,6 +11,19 @@ prints no drift.
 Upstream is MIT, © Tristan Hume and contributors —
 <https://github.com/trishume/syntect>. `LICENSE.txt` is theirs.
 
+**Every millisecond counts, and so does every byte.** The parser is the frame
+loop's supplier and the set lives in memory for the whole session, so any
+measured improvement to time per line, load time or memory is welcome, however
+small — `make bench` before and after says it, and a few percent is a reason,
+not a rounding error.
+
+**Upstream first, then ours on top.** When a PR upstream — or a fix posted on an
+issue — goes the way we want, or close enough to be the lead, it is merged into
+`next` as it stands, keeping its author, and whatever our goal still needs is a
+commit of ours after it. Never a rewrite of our own beside theirs: what is
+theirs stays recognisable, so it drops out of `next` cleanly when upstream
+merges it, and what is ours is the diff on top.
+
 **A change of ours is a commit on `next`**, not a PR of its own: they are sent
 upstream together, when the user decides, and come here from `next` in the
 meantime. Someone else's PR worth having is merged into `next`; each that merges
@@ -313,7 +326,7 @@ something this fork could gain rather than something it gets wrong.
   `.sublime-syntax` for is a file the user drops in, which already works.
 - **The automaton above**, with its own measurements.
 
-Speed is a goal as much as correctness, so these stay open: **#541** (delaying
+Speed and memory are goals as much as correctness, so these stay open: **#541** (delaying
 `parse_regex`'s transformations, which is a user `syntaxes/` folder's build)
 and **#481** (comments in regexes making the set bigger, so slower to load).
 Each is measured with `make bench` before it is taken.
