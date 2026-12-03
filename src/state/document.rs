@@ -518,10 +518,12 @@ pub struct Document {
     /// it was opened holding is not coming back.
     pub replaced: bool,
 
-    /// Lowest line edited since the last highlight request. The colourer
-    /// resumes from a saved parse state at or before it, so this is how an
-    /// edit at the bottom of a long file costs the bottom of a long file.
-    pub dirty_from: usize,
+    /// What was edited since the colourer was last sent this document. It
+    /// resumes from a saved parse state at or before the first line of it, so
+    /// this is how an edit at the bottom of a long file costs the bottom of a
+    /// long file — and finds its way back to the states below an edit, so one
+    /// at the top does not cost the whole file either.
+    pub dirty: crate::workers::highlight::Dirty,
     /// Window of lines the colourer was last asked for, so a scroll that stays
     /// inside it costs nothing.
     pub highlight_window: (usize, usize),
@@ -676,7 +678,7 @@ impl Document {
             prose_sent: None,
             history: History::default(),
             replaced: false,
-            dirty_from: 0,
+            dirty: crate::workers::highlight::Dirty::ALL,
             highlight_window: (0, 0),
             syntax_rules: None,
             syntax: None,
@@ -1202,9 +1204,9 @@ impl Document {
 
         self.version += 1;
         self.lsp_dirty = true;
-        self.dirty_from = self.dirty_from.min(line);
         let was = edit.removed.matches('\n').count();
         let now = edit.inserted.matches('\n').count();
+        self.dirty.edited(line, was, now);
         self.touched.edited(line, now, now as isize - was as isize);
     }
 

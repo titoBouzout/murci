@@ -84,10 +84,9 @@ pub struct HighlightRequest {
     /// is where both of those live; the worker only obeys it.
     pub syntax_choice: Option<std::sync::Arc<str>>,
     pub text: Rope,
-    /// First line whose text changed since the last request. Checkpoints at or
-    /// before it survive — an edit on line 900 cannot change what line 100 is
-    /// inside of — so only the tail is thrown away.
-    pub dirty_from: usize,
+    /// What changed since the last request of either kind for this document.
+    /// Applied the moment it arrives, in the order requests are sent.
+    pub dirty: Dirty,
     /// Lines the editor wants coloured, end exclusive.
     pub window: (usize, usize),
     /// Which scopes hold prose, and which of them are not prose after all —
@@ -105,6 +104,68 @@ pub struct HighlightRequest {
     /// language throughout; non-empty only for a composed document, where each
     /// run is parsed separately and the maps are stacked back up.
     pub segments: Vec<Segment>,
+}
+
+/// Which lines of a document changed since the colourer was last sent it.
+///
+/// A checkpoint at or before `from` is still true. One past every change, at
+/// `to` or later, describes text that only moved by `delta` lines, so it is
+/// kept as a candidate: the walk compares its own state there, and when the
+/// two agree, every candidate below is true again and nothing under the edit
+/// is read twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dirty {
+    /// The first line whose text changed.
+    pub from: usize,
+    /// The first line past every change, in the text as it is now. `usize::MAX`
+    /// when that is not known, and then nothing below `from` is kept.
+    pub to: usize,
+    /// How many lines the text gained since, or lost when negative.
+    pub delta: isize,
+}
+
+impl Dirty {
+    pub const CLEAN: Dirty = Dirty {
+        from: usize::MAX,
+        to: 0,
+        delta: 0,
+    };
+
+    /// The whole text, as a document arrives.
+    pub const ALL: Dirty = Dirty {
+        from: 0,
+        to: usize::MAX,
+        delta: 0,
+    };
+
+    /// Everything from `line` on, as though it had all been retyped.
+    pub fn everything_from(&mut self, line: usize) {
+        self.from = self.from.min(line);
+        self.to = usize::MAX;
+    }
+
+    /// A splice starting on `line` that took away `removed` newlines and put in
+    /// `added`.
+    pub fn edited(&mut self, line: usize, removed: usize, added: usize) {
+        let shift = added as isize - removed as isize;
+        let to = match self.to {
+            usize::MAX => usize::MAX,
+            to if to > line + removed => to.saturating_add_signed(shift),
+            to => to,
+        };
+        self.to = to.max(line.saturating_add(added + 1));
+        self.from = self.from.min(line);
+        self.delta += shift;
+    }
+
+    /// Where the line that was `line` before these changes is now, if it and
+    /// everything after it are untouched.
+    fn moved(&self, line: usize) -> Option<usize> {
+        if self.to == usize::MAX {
+            return None;
+        }
+        line.checked_add_signed(self.delta).filter(|now| *now >= self.to)
+    }
 }
 
 #[derive(Clone)]
@@ -128,11 +189,9 @@ pub struct ScopeRequest {
     pub path: Option<PathBuf>,
     pub syntax_choice: Option<std::sync::Arc<str>>,
     pub text: Rope,
-    /// Same meaning as a highlight request's: the first line whose text changed
-    /// since the colourer was last given this document. Checkpoints past it are
-    /// thrown away here too, so an answer is never read out of a parse state
-    /// belonging to text that has since been typed over.
-    pub dirty_from: usize,
+    /// Same meaning as a highlight request's, and taken the same way: each edit
+    /// reaches the worker once, with whichever request goes first.
+    pub dirty: Dirty,
     /// Character offset in the document — where the caret is.
     pub at: usize,
     /// What the answer is for. The worker does the same work either way; it
@@ -189,6 +248,17 @@ struct Checkpoint {
     stack: ScopeStack,
 }
 
+impl Checkpoint {
+    /// The state before the first line.
+    fn top(syntax: &syntect::parsing::SyntaxReference) -> Checkpoint {
+        Checkpoint {
+            line: 0,
+            state: ParseState::new(syntax),
+            stack: ScopeStack::new(),
+        }
+    }
+}
+
 /// What the worker remembers about one document between requests.
 struct DocCache {
     /// The syntax these checkpoints were produced by. A document whose
@@ -202,6 +272,10 @@ struct DocCache {
     /// [`STRIDE`] or more apart, at the first line past that where no branch
     /// is open, since a `fail` can re-read any line after an open one.
     checkpoints: Vec<Checkpoint>,
+    /// Checkpoints from before an edit, moved to where their lines are now and
+    /// not yet known to hold: all of them past the last of `checkpoints`. See
+    /// [`Dirty`] and [`DocCache::converge`].
+    candidates: Vec<Checkpoint>,
     /// Which definitions in the set this document is read through: its own,
     /// and every language embedded in it that a pass has had to unpack.
     ///
@@ -232,14 +306,16 @@ impl DocCache {
         let cache = docs.entry(doc).or_insert_with(|| DocCache {
             syntax: syntax.name.clone(),
             rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
-            checkpoints: Vec::new(),
+            checkpoints: vec![Checkpoint::top(syntax)],
+            candidates: Vec::new(),
             uses: Vec::new(),
             generation: 0,
         });
         if cache.syntax != syntax.name {
             cache.syntax = syntax.name.clone();
             cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
-            cache.checkpoints.clear();
+            cache.checkpoints = vec![Checkpoint::top(syntax)];
+            cache.candidates.clear();
             cache.generation += 1;
             // And what it was read through before is not what it is read
             // through now. Kept, this document would go on holding Perl
@@ -252,19 +328,56 @@ impl DocCache {
 
     /// Forget every checkpoint past `line`, which is the first line whose
     /// state may have changed; the top of the file is always kept.
-    fn keep_through(&mut self, line: usize, syntax: &syntect::parsing::SyntaxReference) {
-        let kept = self.checkpoints.partition_point(|at| at.line <= line);
+    fn keep_through(&mut self, line: usize) {
+        let kept = self.checkpoints.partition_point(|at| at.line <= line).max(1);
         if kept < self.checkpoints.len() {
             self.generation += 1;
         }
         self.checkpoints.truncate(kept);
-        if self.checkpoints.is_empty() {
-            self.checkpoints.push(Checkpoint {
-                line: 0,
-                state: ParseState::new(syntax),
-                stack: ScopeStack::new(),
-            });
+    }
+
+    /// The text changed by `dirty`.
+    ///
+    /// What the edit cannot reach stays; what is past every change becomes a
+    /// candidate at the line it moved to; the rest goes.
+    fn edited(&mut self, dirty: &Dirty) {
+        if *dirty == Dirty::CLEAN {
+            return;
         }
+        let kept = self.checkpoints.partition_point(|at| at.line <= dirty.from).max(1);
+        if kept < self.checkpoints.len() {
+            self.generation += 1;
+        }
+        let mut candidates: Vec<Checkpoint> = self
+            .checkpoints
+            .drain(kept..)
+            .chain(self.candidates.drain(..))
+            .filter_map(|mut at| {
+                if at.line > dirty.from {
+                    at.line = dirty.moved(at.line)?;
+                }
+                Some(at)
+            })
+            .collect();
+        candidates.dedup_by_key(|at| at.line);
+        self.candidates = candidates;
+    }
+
+    /// Whether the walk, about to read `line` from `state` and `stack`, has come
+    /// back to where it was before the edit: if so, every candidate is true
+    /// again and joins the checkpoints. Candidates the walk has gone past are
+    /// dropped, since it has found out they no longer hold.
+    fn converge(&mut self, line: usize, state: &ParseState, stack: &ScopeStack) -> bool {
+        let passed = self.candidates.partition_point(|at| at.line < line);
+        self.candidates.drain(..passed);
+        let agrees = self.candidates.first().is_some_and(|at| {
+            at.line == line && at.stack == *stack && state.is_equivalent_to(&at.state)
+        });
+        let joins = agrees && self.checkpoints.last().is_some_and(|last| last.line < line);
+        if joins {
+            self.checkpoints.append(&mut self.candidates);
+        }
+        joins
     }
 
     /// The nearest checkpoint at or before `line`.
@@ -417,6 +530,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             }
             Message::Showing(now) => shown = now,
             Message::Scope(req) => {
+                arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
                 let (doc, version, view, at, ask) =
                     (req.doc, req.version, req.view, req.at, req.ask);
                 let (scopes, syntax) = scope_at(&syntaxes, &mut docs, *req);
@@ -435,7 +549,10 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                     return;
                 }
             }
-            Message::Request(req) => queue(&mut jobs, Job { req, walk: None }),
+            Message::Request(req) => {
+                arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
+                queue(&mut jobs, Job { req, walk: None });
+            }
         }
     }
 }
@@ -482,6 +599,32 @@ fn forget_unused(
     recently_closed.truncate(kept_closed);
     let keep: Vec<usize> = in_use.into_iter().chain(recently_closed.iter().copied()).collect();
     syntaxes.forget_all_but(&keep)
+}
+
+/// A request for `doc` at `version` has arrived, carrying the edits since the
+/// last one.
+///
+/// Applied here, in the order requests were sent, rather than when the work is
+/// done: a scope request answered at once and a colouring job still waiting
+/// must not apply theirs out of turn. And a job still waiting on older text is
+/// moved onto this text, so nothing ever walks a version the checkpoints have
+/// left behind; its reply is newer, which is only better.
+fn arrived(
+    docs: &mut HashMap<DocId, DocCache>,
+    jobs: &mut [Job],
+    doc: DocId,
+    version: u64,
+    text: &Rope,
+    dirty: &Dirty,
+) {
+    if let Some(cache) = docs.get_mut(&doc) {
+        cache.edited(dirty);
+    }
+    for job in jobs.iter_mut().filter(|job| job.req.doc == doc && job.req.version < version) {
+        job.req.text = text.clone();
+        job.req.version = version;
+        job.walk = None;
+    }
 }
 
 /// Put a job in the queue: one entry per document, always.
@@ -566,7 +709,7 @@ struct Walk {
 fn highlight(
     syntaxes: &Syntaxes,
     docs: &mut HashMap<DocId, DocCache>,
-    mut req: Box<HighlightRequest>,
+    req: Box<HighlightRequest>,
     walk: Option<Box<Walk>>,
     out_of_time: &mut dyn FnMut() -> bool,
 ) -> Pass {
@@ -609,12 +752,8 @@ fn highlight(
     let mut walk = match walk.filter(|walk| walk.generation == cache.generation) {
         Some(walk) => walk,
         None => {
-            // Everything the edit could not reach survives: a checkpoint is the
-            // state before its line, so it is still true when that line is at
-            // or before the first line that changed. Spent here, so a pass
-            // started again keeps what this one lays.
-            cache.keep_through(req.dirty_from, syntax);
-            req.dirty_from = usize::MAX;
+            // The edits that led here were applied to the checkpoints when the
+            // request arrived (`arrived`).
             let line_count = text.len_lines();
             let (first, last) = (
                 req.window.0.saturating_sub(MARGIN).min(line_count),
@@ -673,6 +812,17 @@ fn highlight(
         let was = match mid_line.take() {
             Some(was) => was,
             None => {
+                // Back where the text was before the edit: everything below is
+                // as it was, so a window further down starts from the
+                // checkpoint nearest it instead of reading its way there.
+                if cache.converge(line, state, stack) && line < first && buffered.is_empty() {
+                    let resume = cache.resume(first);
+                    if resume.line > line {
+                        (*next, *state, *stack) =
+                            (resume.line, resume.state.clone(), resume.stack.clone());
+                        continue;
+                    }
+                }
                 // Laid down on the way past, so the next request resumes here.
                 if cache.due(line, state) {
                     cache.lay(line, state, stack);
@@ -734,7 +884,7 @@ fn highlight(
             // resume from it. The ones at or before the earliest rebuilt line
             // are still true and the rest go.
             if let Some(at) = rebuilt {
-                cache.keep_through(at, syntax);
+                cache.keep_through(at);
             }
         }
         let mut extras = Extras {
@@ -817,7 +967,6 @@ fn scope_at(
         path,
         syntax_choice,
         text,
-        dirty_from,
         at,
         ..
     } = req;
@@ -837,7 +986,6 @@ fn scope_at(
     let unpacked_before = syntaxes.materialized();
 
     let cache = DocCache::of(docs, doc, syntaxes, syntax);
-    cache.keep_through(dirty_from, syntax);
 
     let resume = cache.resume(line);
     let from = resume.line;
@@ -1333,7 +1481,7 @@ mod queue_tests {
                 path: None,
                 syntax_choice: None,
                 text: Rope::new(),
-                dirty_from: 0,
+                dirty: Dirty::CLEAN,
                 window: (0, 0),
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
@@ -1346,6 +1494,20 @@ mod queue_tests {
 
     fn next(jobs: &mut Vec<Job>, shown: &HashMap<DocId, Priority>) -> Option<DocId> {
         next_job(jobs, shown).map(|job| job.req.doc)
+    }
+
+    /// A job still waiting when newer text arrives for its document walks the
+    /// newer text: the checkpoints have already moved to it, and a walk of the
+    /// old text would lay states for lines that are somewhere else now.
+    #[test]
+    fn a_waiting_job_moves_onto_the_text_that_arrived_after_it() {
+        let ids = ids();
+        let mut jobs = vec![job(ids[0], 3), job(ids[1], 3)];
+        let newer = Rope::from_str("newer\n");
+        arrived(&mut HashMap::new(), &mut jobs, ids[0], 5, &newer, &Dirty::ALL);
+        assert_eq!(jobs[0].req.version, 5);
+        assert_eq!(jobs[0].req.text, newer);
+        assert_eq!(jobs[1].req.version, 3, "another document's job is its own");
     }
 
     /// Ten files landing at once must not put the one being looked at tenth.
@@ -1517,7 +1679,7 @@ mod tests {
                 path: None,
                 syntax_choice: None,
                 text: Rope::from_str(source),
-                dirty_from: 0,
+                dirty: Dirty::CLEAN,
                 window,
                 segments: Vec::new(),
                 prose_scopes: String::new(),
@@ -1539,7 +1701,9 @@ mod tests {
             skip_scopes: &str,
         ) -> (HighlightMap, usize) {
             let mut req = self.request(source, language, window);
-            req.dirty_from = dirty_from;
+            let mut dirty = Dirty::CLEAN;
+            dirty.everything_from(dirty_from);
+            arrived(&mut self.docs, &mut [], self.doc, req.version, &req.text, &dirty);
             req.prose_scopes = prose_scopes.to_string();
             req.skip_scopes = skip_scopes.to_string();
             // Capped, so a walk that never arrives fails the test instead of hanging it.
@@ -1565,7 +1729,7 @@ mod tests {
                     path: None,
                     syntax_choice: None,
                     text: Rope::from_str(source),
-                    dirty_from: 0,
+                    dirty: Dirty::CLEAN,
                     at,
                     ask: crate::state::action::ScopeAsk::Show,
                 },
@@ -1709,7 +1873,7 @@ mod tests {
                 path: None,
                 syntax_choice: None,
                 text: Rope::from_str(source),
-                dirty_from: 0,
+                dirty: Dirty::CLEAN,
                 window: (0, 4),
                 segments: Vec::new(),
                 prose_scopes: String::new(),
@@ -1788,7 +1952,7 @@ mod tests {
             // The status bar's menu, for this one file.
             syntax_choice: Some(std::sync::Arc::from("Plain Text")),
             text: Rope::from_str("fn main() { let x = 1; }\n"),
-            dirty_from: 0,
+            dirty: Dirty::CLEAN,
             window: (0, 1),
             segments: Vec::new(),
             prose_scopes: String::new(),
@@ -2328,6 +2492,134 @@ mod tests {
         let plain = prose("Just a sentence.\n", Language::PlainText);
         assert_eq!(plain, vec!["Just a sentence."]);
     }
+    #[test]
+    fn dirty_follows_the_lines_an_edit_moves() {
+        // A line typed on line 10: what was 11 on is one further down.
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(10, 0, 1);
+        assert_eq!(dirty, Dirty { from: 10, to: 12, delta: 1 });
+        assert_eq!(dirty.moved(10), None, "the line the edit is on");
+        assert_eq!(dirty.moved(11), Some(12));
+        // Then three lines joined into one further down: the end of the
+        // changes moves to there, and so does everything past it.
+        dirty.edited(40, 2, 0);
+        assert_eq!(dirty, Dirty { from: 10, to: 41, delta: -1 });
+        assert_eq!(dirty.moved(41), None, "one of the lines joined");
+        assert_eq!(dirty.moved(43), Some(42));
+
+        // An edit inside what has already changed moves only the end of it.
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(5, 0, 3);
+        dirty.edited(6, 1, 0);
+        assert_eq!(dirty, Dirty { from: 5, to: 8, delta: 2 });
+
+        // And what is not an edit leaves nothing to find again.
+        dirty.everything_from(20);
+        assert_eq!(dirty.moved(100), None);
+    }
+
+    /// What a map says, line by line, in scope names rather than indices into
+    /// a table each map interns in its own order.
+    fn named(map: &HighlightMap) -> Vec<Vec<(u32, u32, String)>> {
+        map.lines
+            .iter()
+            .map(|spans| {
+                spans
+                    .iter()
+                    .map(|span| {
+                        let stack = &map.stacks[span.scope as usize];
+                        let names: Vec<String> = stack.iter().map(|scope| scope.build_string()).collect();
+                        (span.start, span.end, names.join(" "))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Colour `window` of `source` after `dirty`, the way the worker's loop
+    /// does: the edits applied as the request arrives, then the passes.
+    fn after_edit(worker: &mut Worker, source: &str, dirty: Dirty, window: (usize, usize)) -> HighlightMap {
+        let mut req = worker.request(source, Language::Rust, window);
+        req.version = 2;
+        arrived(&mut worker.docs, &mut [], worker.doc, req.version, &req.text, &dirty);
+        let mut walk = None;
+        for _ in 0..64 {
+            match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice()) {
+                Pass::Done(map, ..) => return map,
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+            }
+        }
+        panic!("the walk never reached {window:?}")
+    }
+
+    /// A line typed at the top of a long file does not cost the file: the walk
+    /// finds the state it had before at the first checkpoint below the edit,
+    /// and the window at the bottom starts from the checkpoint nearest it.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn an_edit_at_the_top_keeps_the_checkpoints_below_it() {
+        if crate::syntax::sublime::without_sublimes_definitions(
+            "an_edit_at_the_top_keeps_the_checkpoints_below_it",
+        ) {
+            return;
+        }
+        let body: String = (0..3000).map(|n| format!("fn f{n}() {{ let x = {n}; }}\n")).collect();
+        let mut worker = Worker::new();
+        worker.ask(&body, Language::Rust, (2900, 2940), 0);
+        let laid: Vec<(usize, ParseState)> = worker.docs[&worker.doc]
+            .checkpoints
+            .iter()
+            .skip(1)
+            .map(|at| (at.line, at.state.clone()))
+            .collect();
+        assert!(laid.len() > 10, "the walk to the bottom laid {} checkpoints", laid.len());
+
+        let edited = format!("// a line on top\n{body}");
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(0, 0, 1);
+        let map = after_edit(&mut worker, &edited, dirty, (2901, 2941));
+
+        // The very same states, one line down: a state laid again by reading
+        // the file would have read one more line, and say so.
+        let now = &worker.docs[&worker.doc].checkpoints;
+        let kept = laid
+            .iter()
+            .filter(|(line, state)| now.iter().any(|at| at.line == line + 1 && at.state == *state))
+            .count();
+        assert_eq!(kept, laid.len(), "only {kept} of {} checkpoints survived the edit", laid.len());
+
+        let fresh = Worker::new().ask(&edited, Language::Rust, (2901, 2941), 0);
+        assert_eq!(named(&map), named(&fresh));
+    }
+
+    /// And an edit that does change what follows is read all the way down: the
+    /// states before it are never found again, and nothing of them is kept.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn an_edit_that_changes_what_follows_keeps_nothing_below_it() {
+        if crate::syntax::sublime::without_sublimes_definitions(
+            "an_edit_that_changes_what_follows_keeps_nothing_below_it",
+        ) {
+            return;
+        }
+        let body: String = (0..1000).map(|n| format!("fn f{n}() {{ let x = {n}; }}\n")).collect();
+        let mut worker = Worker::new();
+        worker.ask(&body, Language::Rust, (900, 940), 0);
+
+        // A comment opened and never closed: every line under it is comment.
+        let edited = format!("/*\n{body}");
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(0, 0, 1);
+        let map = after_edit(&mut worker, &edited, dirty, (901, 941));
+
+        let fresh = Worker::new().ask(&edited, Language::Rust, (901, 941), 0);
+        assert_eq!(named(&map), named(&fresh));
+        assert!(
+            named(&map).iter().flatten().all(|(_, _, scopes)| scopes.contains("comment")),
+            "a line under the open comment is coloured as code"
+        );
+    }
+
     use std::time::Instant;
 
     /// How long from "the text is here" to "the window of lines is coloured".

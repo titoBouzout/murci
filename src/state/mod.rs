@@ -45,7 +45,7 @@ pub enum ClipboardJob {
     /// Put this text on the clipboard.
     Text(String),
 }
-use crate::workers::highlight::HighlightRequest;
+use crate::workers::highlight::{Dirty, HighlightRequest};
 use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
@@ -1568,7 +1568,7 @@ impl AppState {
                 // is a better thing to show for one frame than a white page,
                 // and it is marked stale and replaced either way.
                 doc.highlights.stale();
-                doc.dirty_from = 0;
+                doc.dirty.everything_from(0);
             }
             self.request_highlight(id, w);
         }
@@ -2887,7 +2887,7 @@ impl AppState {
                     if let Some(doc) = self.docs.get_mut(id) {
                         doc.language = language;
                         doc.highlights.stale();
-                        doc.dirty_from = 0;
+                        doc.dirty.everything_from(0);
                     }
                     self.request_highlight(id, w);
                 }
@@ -2897,7 +2897,7 @@ impl AppState {
                     if let Some(doc) = self.docs.get_mut(id) {
                         doc.syntax_choice = name;
                         doc.highlights.stale();
-                        doc.dirty_from = 0;
+                        doc.dirty.everything_from(0);
                     }
                     self.request_highlight(id, w);
                 }
@@ -4274,7 +4274,7 @@ impl AppState {
                 // it has to be said after them, because the state it is now in
                 // is the one the reload left behind.
                 doc.history.mark_saved();
-                doc.dirty_from = 0;
+                doc.dirty.everything_from(0);
                 // The colours are *not* thrown away. They describe the file as
                 // it was a moment ago, and a reload is usually a few lines
                 // different from that — so keeping them means the lines that
@@ -4736,8 +4736,7 @@ impl AppState {
                             && prose.checks_syntax(document.syntax.as_deref())
                                 != prose.checks_syntax(syntax.as_deref())
                         {
-                            document.dirty_from =
-                                document.dirty_from.min(document.highlight_window.0);
+                            document.dirty.everything_from(document.highlight_window.0);
                             document.prose_sent = None;
                             document.highlights.dirty = true;
                         }
@@ -6902,7 +6901,7 @@ impl AppState {
         let from = document.text.char_to_line(at);
         document.text.insert(at, chunk);
         document.version += 1;
-        document.dirty_from = document.dirty_from.min(from);
+        document.dirty.edited(from, 0, chunk.matches('\n').count());
         self.request_highlight(doc, w);
     }
 
@@ -7168,7 +7167,7 @@ impl AppState {
                     document.history.forget();
                     document.history.mark_saved();
                     document.replaced = true;
-                    document.dirty_from = 0;
+                    document.dirty.everything_from(0);
                     // The colours describe the answer as it was a moment ago,
                     // and a re-run is usually a few lines different from that:
                     // keeping them means the lines that did not change are
@@ -9593,7 +9592,7 @@ impl AppState {
     /// to draw, and a buffer behind nine other tabs has no view to draw them
     /// in — so ten files restored are not ten passes ahead of the one the user
     /// is looking at, and a replace across files does not colour a window of
-    /// every file it touched. Nothing is lost by not asking: `dirty_from` is
+    /// every file it touched. Nothing is lost by not asking: `dirty` is
     /// only spent by a request that goes out, so it keeps accumulating, and the
     /// editor asks for exactly the lines it is drawing on the first frame it
     /// draws them — `covers` and the map's version are the two questions it
@@ -9637,7 +9636,7 @@ impl AppState {
             return;
         }
         document.highlights.inflight = true;
-        let dirty_from = std::mem::replace(&mut document.dirty_from, usize::MAX);
+        let dirty = std::mem::replace(&mut document.dirty, Dirty::CLEAN);
         w.highlight.request(HighlightRequest {
             doc,
             version: document.version,
@@ -9645,7 +9644,7 @@ impl AppState {
             path: document.path.clone(),
             syntax_choice: chosen,
             text: document.text.clone(),
-            dirty_from,
+            dirty,
             window: document.highlight_window,
             segments: document.segments.clone(),
             // Empty when the checker is off, and then the colourer does not
@@ -9727,7 +9726,7 @@ impl AppState {
                 // map in hand was built without them (or with the old ones).
                 // Stale, not cleared: the colours are mostly still right, and
                 // dropping them flashes the whole document white.
-                doc.dirty_from = doc.dirty_from.min(doc.highlight_window.0);
+                doc.dirty.everything_from(doc.highlight_window.0);
                 doc.highlights.stale();
                 // The window it is showing, so the pass that has to happen is
                 // one that can be asked for below.
@@ -12023,7 +12022,7 @@ impl AppState {
                     document.path = Some(path.clone());
                     document.language = language;
                     document.highlights.stale();
-                    document.dirty_from = 0;
+                    document.dirty.everything_from(0);
                 }
                 w.ipc.claim(path.clone());
                 self.request_highlight(doc, w);
@@ -12196,7 +12195,7 @@ impl AppState {
             // The colours in hand were right for the text and stay right for
             // it; only what they were *computed by* may have changed.
             doc.highlights.stale();
-            doc.dirty_from = 0;
+            doc.dirty.everything_from(0);
             doc.lsp_open = false;
             // The project it belongs to is decided again on the way back in:
             // a file moved from one window's project into another's talks to
@@ -12303,8 +12302,8 @@ impl AppState {
     /// Not coalesced against the colouring pass and not marked in flight: it is
     /// one keystroke's worth of work on a worker that is already holding the
     /// checkpoints, and it neither produces nor invalidates a highlight map.
-    /// `dirty_from` is *read* rather than taken, so the colour request that
-    /// still owes this document a pass keeps it.
+    /// It takes `dirty` like the colour request does: the worker applies the
+    /// edits each request carries as it arrives, so each must arrive once.
     fn ask_scope(
         &mut self,
         view: TabId,
@@ -12322,7 +12321,7 @@ impl AppState {
         let at = at.unwrap_or_else(|| v.cursor());
         let doc = v.doc;
         let chosen = self.syntax_choice_for(doc);
-        let Some(document) = self.docs.get(doc) else {
+        let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
         w.highlight.scope(crate::workers::highlight::ScopeRequest {
@@ -12333,7 +12332,7 @@ impl AppState {
             path: document.path.clone(),
             syntax_choice: chosen,
             text: document.text.clone(),
-            dirty_from: document.dirty_from,
+            dirty: std::mem::replace(&mut document.dirty, Dirty::CLEAN),
             at: at.min(document.text.len_chars()),
             ask,
         });
@@ -12505,7 +12504,7 @@ impl AppState {
                     existing.segments = document.segments;
                     existing.label = document.label;
                     existing.version += 1;
-                    existing.dirty_from = 0;
+                    existing.dirty.everything_from(0);
                     // The output that was there described the last run. There
                     // is nothing in here anybody typed, so there is nothing to
                     // undo back to.
@@ -12893,7 +12892,7 @@ impl AppState {
             if let Some(doc) = self.docs.get_mut(id) {
                 doc.highlights.clear();
                 doc.syntax = None;
-                doc.dirty_from = 0;
+                doc.dirty.everything_from(0);
             }
             self.request_highlight(id, w);
         }
@@ -13238,7 +13237,7 @@ impl AppState {
             doc.text = Rope::new();
             doc.label = Some(title);
             doc.version += 1;
-            doc.dirty_from = 0;
+            doc.dirty.everything_from(0);
             // Whatever was typed into the last answer went with it: this is a
             // different list, and an undo back into the one before it would
             // put lines in that no longer belong to anything.
@@ -31276,7 +31275,7 @@ fn main(el: DOMElement)
     /// nobody was looking at — ahead of the one tab that was actually on
     /// screen, because every file asked for colours the moment it was read.
     ///
-    /// What is *shown* asks. Everything else keeps its `dirty_from` and asks
+    /// What is *shown* asks. Everything else keeps its `dirty` and asks
     /// on the first frame it is drawn.
     #[test]
     fn a_document_nobody_is_showing_asks_for_no_colours() {
@@ -31306,7 +31305,7 @@ fn main(el: DOMElement)
             "the one behind it is not, until something draws it"
         );
         assert_eq!(
-            state.docs.get(hidden).unwrap().dirty_from,
+            state.docs.get(hidden).unwrap().dirty.from,
             0,
             "and what it would have asked for is still owed, not spent"
         );
