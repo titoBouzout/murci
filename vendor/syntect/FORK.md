@@ -56,6 +56,27 @@ which the editor's colourer calls, are upstream too.
     bytes to 272: every default syntax unpacked goes from 184 MB to 121 MB.
   - Each escape's search is kept for the line like a pattern's, instead of
     being repeated at every token inside an embed: HTML's test file 28% faster.
+  - `make engines` (the `synops` example): Packages' syntax tests and `bat`'s
+    curated definitions and sample files, parsed by each regex engine and
+    diffed against `testdata/known_engine_differences.txt`, with load time,
+    parse time, peak memory and the slowest files on stderr. Not vendored
+    here, like the rest of `examples/` and `testdata/`.
+
+## Oniguruma or fancy-regex
+
+Oniguruma, measured by `make engines` and by this editor's own bench switched
+over. fancy-regex is about 3–4× slower per line on TypeScript and HTML, 1.4× on
+Rust, takes 4× as long to load the set, and peaks around 9× the memory on
+`make engines` and 28× on `make bench` here. Oniguruma's only bad file there is
+Markdown's table detector, which is `flatten_table_cell` in `build.rs` here and
+sublimehq/Packages#4651 upstream. Re-measure before reopening it: the gap is
+the engine's, not ours.
+
+Where the engines disagree, `known_engine_differences.txt` says so. One is
+worth a probe: Oniguruma reads an isolated `(?i)` as reaching across the `|`
+after it — `ab(?i)c|def` is `ab(?i:c|def)` — and fancy-regex reads it as Perl
+does. Which one Sublime Text does decides whether syntect should rewrite it;
+`bat`'s Fortran (Modern) is the definition that shows it.
 
 ## Sending a change upstream, and bringing it back
 
