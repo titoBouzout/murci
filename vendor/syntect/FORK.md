@@ -118,10 +118,10 @@ table detector, which is `flatten_table_cell` in `build.rs` here and
 sublimehq/Packages#4651 upstream. Re-measure before reopening it: the gap is
 the engine's, not ours.
 
-Where the engines disagree, `known_engine_differences.txt` says so: two of
-`bat`'s definitions fancy-regex cannot compile (Elixir's regex syntax for
-`\o{…}`, `hosts` for a `{254,}` its NFA refuses), and nothing else. Reporting
-those to fancy-regex is set aside for now.
+The engines agree on every file of `make engines`, and
+`known_engine_differences.txt` is empty: Oniguruma's `\o` is rewritten to what
+fancy-regex reads, and fancy-regex's size limit is raised so `bat`'s `hosts`
+compiles (about 25 MB for that one pattern, where it is searched).
 
 ## Sending a change upstream, and bringing it back
 
