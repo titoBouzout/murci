@@ -2,7 +2,7 @@
 
 A copy of **`next`**, a branch in the upstream clone pushed to the fork:
 upstream's master (`8e5b9a7`, *not* a release) with open PRs merged into it as
-merge commits, so each keeps its author — today #724, #728 and #609 — and commits of
+merge commits, so each keeps its author — today #724, #728, #609 and #540 — and commits of
 ours on top. Byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry. `make syntect-drift REF=next`
@@ -53,6 +53,13 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   has to compare, and the public API snapshot #724 and #728 did not update.
 - **#609** (1456055067): yaml-rust2, criterion and pretty_assertions to newer
   majors. Its fancy-regex and onig bumps were older than `next`'s, which stay.
+- **#540** (CosmicHorrorDev): a syntax's `variables` are packed with its
+  contexts rather than loaded with the set (#482). Since #541 the patterns
+  are remade from them on unpack, so they now travel together. This editor's
+  dump went 2,958,011 → 2,404,193 bytes, the set loads in 2.8–3.0 ms instead
+  of 4.3–4.8, and `make bench` peaks 1.8 MB lower; a line costs the same.
+- **Ours on top of #540:** `SyntaxReference::variables()`, the accessor its
+  TODO asked for, in place of the public field it removed.
 - **Ours on top of #609:** every dependency to its latest — yaml-rust2 0.13,
   fancy-regex 0.21, public-api 0.53 asked to keep parameter names so the
   snapshot does not change. fancy-regex 0.21 parses 27–34% faster on upstream's
@@ -213,7 +220,7 @@ these say, which is how a build broken for months reached the PR:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **25.3–27.8 / 19.5–20.5 / 9.5–10.5** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 4.4 ms and the run peaks at 25–29 MB |
+| `make bench` | **26.5–27.2 / 19.9–20.7 / 9.7–10.4** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 2.8–3.0 ms and the run peaks at 23 MB |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -345,7 +352,7 @@ Recorded so they are not re-investigated.
 - **#720** is change 42, the lent region of `search_with_end`, and change 46's
   hash. **#719** is change 46. **#714** is `fancy-regex`, which this build does
   not use.
-  **#613, #561, #604, #611, #627, #576, #540, #480, #185** are API for other
+  **#613, #561, #604, #611, #627, #576, #480, #185** are API for other
   callers, and **#722, #558** README lines.
 - **#704 — CVE-2019-16163.** Affects `onig ^5.0` as resolved by syntect 3.x and
   4.x. We resolve onig 6.5.3 / onig_sys 69.9.3. Not affected.
