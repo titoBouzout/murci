@@ -259,12 +259,12 @@ Four things about the probe rig cost a run each and are written at the top of
   It was the candidate fix for the Java and Markdown budget overruns; neither
   overruns any more, so it is now a bound on how much a replay can buffer rather
   than a fix for anything, and nothing needs it.
-- **Build 4173 "improved accuracy of scope selectors".** Partly spent: change 36
-  is one difference of exactly that kind — `&` and grouping, which
-  `ScopeSelectors` did not implement at all — found because it made a
-  comment-scoped `.tmPreferences` answer for a whole language. What is left
-  unasked is the rest of the matching: `score_selector` is the way to ask, and
-  the `selectors` job in `tools/sublime-oracle/` is where more cases go.
+- **Build 4173 "improved accuracy of scope selectors".** Spent: change 36 was
+  `&` and grouping, and the `selectors` job in `tools/sublime-oracle/` then
+  asked 56 cases of the rest — atoms, paths with gaps, exclusions, unions,
+  whitespace and ranking. One differed, a selector that is only an exclusion,
+  and is fixed on `next`; the answers are a test there,
+  `selectors_match_and_rank_as_sublime_text_does`.
 
 ### Where a line's time goes now
 
