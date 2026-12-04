@@ -43,6 +43,9 @@ pub struct Regex {
 struct Compiled {
     /// Shared with the key it is filed under in `interned`'s table.
     regex_str: Arc<str>,
+    /// The pattern before its variables were expanded, kept while a set is
+    /// built so `extends` can expand them again; never on an interned regex.
+    as_written: Option<Box<str>>,
     regex: OnceLock<regex_impl::Regex>,
     prefilter: OnceLock<Option<Box<Prefilter>>>,
     /// Lazily-compiled variant that won't match zero-length strings.
@@ -105,10 +108,12 @@ enum Prefilter {
     One(memchr::memmem::Finder<'static>),
     /// An alternation of them — `(?:pub|fn|let)` — searched together.
     Any(Box<aho_corasick::AhoCorasick>),
+    /// The same with SIMD, where the CPU and the literals allow it.
+    Packed(Box<aho_corasick::packed::Searcher>),
 }
 
 impl Prefilter {
-    /// Could a match begin anywhere in this stretch of text?
+    /// Could a match lie anywhere in this text?
     ///
     /// Conservative in one direction only: `true` means "run the engine", and
     /// is always allowed to be wrong. `false` means no match is possible, and
@@ -117,43 +122,68 @@ impl Prefilter {
         match self {
             Prefilter::One(finder) => finder.find(haystack).is_some(),
             Prefilter::Any(set) => set.is_match(haystack),
+            Prefilter::Packed(set) => set.find(haystack).is_some(),
         }
     }
 
-    /// The literals every match of `pattern` must start with, or `None` when
-    /// there is no useful answer.
+    /// The literals every match of `pattern` must start with, or else end
+    /// with, or `None` when there is no useful answer.
     ///
     /// `None` is the safe result and the common one: a pattern `regex-syntax`
     /// will not parse — Oniguruma has lookaround, possessive quantifiers and
     /// `\h`, and Sublime's definitions use all three — is simply not filtered.
-    /// So is one whose prefixes include the empty string, which is every
-    /// pattern that can match nothing and every pattern starting with `^`.
+    /// So is one whose prefixes and suffixes both include the empty string,
+    /// which is every pattern that can match nothing.
     fn extract(pattern: &str) -> Option<Prefilter> {
         use regex_syntax::hir::literal::{ExtractKind, Extractor};
 
-        let hir = match regex_syntax::Parser::new().parse(pattern) {
-            Ok(hir) => hir,
-            // A pattern `regex-syntax` will not read may
-            // still *start* with one it will. `(?=X)…` says that a match here
-            // requires `X` to match here too, so whatever every match of `X`
-            // has to begin with, every match of the whole pattern has to begin
-            // with. Around half of Sublime's patterns get no prefilter because
-            // of lookaround, and a good few of those are lookaround at the
-            // front — this is the half of that half which is nearly free.
-            //
-            // Still a necessary condition and nothing more: the literals are
-            // required *at the match position*, so requiring them anywhere in
-            // the rest of the line is weaker than the truth, which is the safe
-            // direction. And it is checked either way — every rejection goes
-            // to the engine it skipped under the `debug_assert` in `search`.
-            Err(_) => regex_syntax::Parser::new()
-                .parse(lookahead_head(pattern)?)
-                .ok()?,
-        };
-        let seq = Extractor::new().kind(ExtractKind::Prefix).extract(&hir);
+        fn parse(pattern: &str) -> Option<regex_syntax::hir::Hir> {
+            regex_syntax::Parser::new().parse(pattern).ok()
+        }
+        // A pattern `regex-syntax` will not read may still *start* with one it
+        // will. `(?=X)…` says that a match here requires `X` to match here
+        // too, so whatever every match of `X` has to begin with, every match
+        // of the whole pattern has to begin with. Around half of Sublime's
+        // patterns get no prefilter because of lookaround, and a good few of
+        // those are lookaround at the front.
+        //
+        // Still a necessary condition and nothing more: the literals are
+        // required *at the match position*, so requiring them anywhere in the
+        // rest of the line is weaker than the truth, which is the safe
+        // direction. And it is checked either way — every rejection goes to
+        // the engine it skipped under the `debug_assert` in `search`.
+        //
+        // Failing that, the part in front of the first lookaround: `HX` with
+        // `X` a lookaround matches only where `H` does.
+        //
+        // And last, a reading `regex-syntax` can parse that matches wherever
+        // the pattern does, and more: see `widened`.
+        //
+        // What every match ends with is in the rest of the line as surely as
+        // what it starts with, and is the answer for `\s*::` or `\w+\s*<`.
+        let widened = widened(pattern);
+        let readings: [Option<&str>; 5] = [
+            Some(pattern),
+            lookahead_head(pattern),
+            lookaround_free_head(pattern),
+            lookahead_head(pattern).and_then(lookaround_free_head),
+            widened.as_deref(),
+        ];
+        let found = readings
+            .into_iter()
+            .flatten()
+            .filter_map(parse)
+            .find_map(|hir| {
+                Self::of(Extractor::new().kind(ExtractKind::Prefix).extract(&hir))
+                    .or_else(|| Self::of(Extractor::new().kind(ExtractKind::Suffix).extract(&hir)))
+            });
+        found
+    }
+
+    fn of(seq: regex_syntax::hir::literal::Seq) -> Option<Prefilter> {
         let literals = seq.literals()?;
-        // An empty literal is a prefix of everything and rules nothing out;
-        // one that is long enough to be worth searching for is the point.
+        // An empty literal is in everything and rules nothing out; one that
+        // is long enough to be worth searching for is the point.
         if literals.is_empty() || seq.min_literal_len().unwrap_or(0) == 0 {
             return None;
         }
@@ -168,6 +198,10 @@ impl Prefilter {
             return Some(Prefilter::One(
                 memchr::memmem::Finder::new(&owned).into_owned(),
             ));
+        }
+        let mut packed = aho_corasick::packed::Config::new().builder();
+        if let Some(set) = packed.extend(literals.iter().map(|l| l.as_bytes())).build() {
+            return Some(Prefilter::Packed(Box::new(set)));
         }
         let set = aho_corasick::AhoCorasick::new(literals.iter().map(|l| l.as_bytes())).ok()?;
         Some(Prefilter::Any(Box::new(set)))
@@ -186,7 +220,7 @@ impl Prefilter {
 /// The scan has to know about escapes and character classes, or `(?=[)])`
 /// ends at the wrong place — and a lookahead cut short is a *different*
 /// expression, which is the one way this could produce literals that are not
-/// required.
+/// required. See [`structure`].
 ///
 /// **And the lookahead has to govern the whole pattern.** `(?=X)|Y` is an
 /// alternation whose second branch never sees `X` at all, so `X`'s literals
@@ -203,43 +237,231 @@ impl Prefilter {
 fn lookahead_head(pattern: &str) -> Option<&str> {
     let rest = pattern.strip_prefix("(?=")?;
     // Where the lookahead group ends, and then whether what follows it is
-    // another way for the whole pattern to match. Two passes, because they are
-    // two questions: the first `)` at depth zero closes the group, and every
-    // later paren belongs to something else — reading them as if they could
-    // still close it is how this returned `\bfn\b)(?<!\.` for
-    // `(?=\bfn\b)(?<!\.)`, which is not an expression at all.
-    let scan = |from: usize, stop_at_depth_zero: bool| -> Option<usize> {
-        let (mut depth, mut escaped, mut in_class) = (1usize, false, false);
-        for (at, c) in rest[from..].char_indices() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            match c {
-                '\\' => escaped = true,
-                '[' if !in_class => in_class = true,
-                ']' if in_class => in_class = false,
-                '(' if !in_class => depth += 1,
-                ')' if !in_class => {
-                    depth -= 1;
-                    if depth == 0 && stop_at_depth_zero {
-                        return Some(from + at);
-                    }
+    // another way for the whole pattern to match. Reading later parens as if
+    // they could still close the group is how this once returned
+    // `\bfn\b)(?<!\.` for `(?=\bfn\b)(?<!\.)`, which is not an expression.
+    let (mut depth, mut end) = (1usize, None);
+    for (at, c) in structure(rest) {
+        match c {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 && end.is_none() {
+                    end = Some(at);
+                    depth = 1;
                 }
-                // Only asked for on the second pass, where `depth` starts at
-                // one for the pattern itself: a `|` here is a branch of the
-                // whole pattern, and it never sees the lookahead.
-                '|' if !in_class && depth == 1 && !stop_at_depth_zero => return Some(from + at),
+            }
+            // A branch of the whole pattern, which never sees the lookahead.
+            b'|' if depth == 1 && end.is_some() => return None,
+            _ => {}
+        }
+    }
+    match end {
+        Some(end) if end > 0 => Some(&rest[..end]),
+        _ => None,
+    }
+}
+
+/// What comes before the first lookaround at the top level of `pattern`, if
+/// there is one and something comes before it: every match of the whole
+/// begins with a match of that. Not when the top level is an alternation,
+/// whose other branches need not start with it.
+fn lookaround_free_head(pattern: &str) -> Option<&str> {
+    let (mut depth, mut cut) = (0usize, None);
+    for (at, c) in structure(pattern) {
+        match c {
+            b'(' => {
+                if depth == 0
+                    && cut.is_none()
+                    && ["(?=", "(?!", "(?<=", "(?<!"]
+                        .iter()
+                        .any(|open| pattern[at..].starts_with(open))
+                {
+                    cut = Some(at);
+                }
+                depth += 1;
+            }
+            b')' => depth = depth.checked_sub(1)?,
+            b'|' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    match cut {
+        Some(at) if at > 0 => Some(&pattern[..at]),
+        _ => None,
+    }
+}
+
+/// `pattern` read so that `regex-syntax` can parse it, matching wherever it
+/// matches and possibly more, which is all a prefilter needs.
+///
+/// A lookaround is a condition, so dropping one only widens the pattern — but
+/// a positive lookahead with nothing after it to the end of the pattern is
+/// read as text, since what it requires is then in the line after the match.
+/// Possessive and atomic forms widen to their backtracking ones, and `\h` is
+/// Oniguruma's `[0-9a-fA-F]`. Anything without such a reading, a
+/// backreference or `\G` say, gives `None`.
+fn widened(pattern: &str) -> Option<String> {
+    let bytes = pattern.as_bytes();
+    let mut closes = HashMap::new();
+    let mut open = Vec::new();
+    for (at, c) in structure(pattern) {
+        match c {
+            b'(' => open.push(at),
+            b')' => {
+                closes.insert(open.pop()?, at);
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let (mut at, mut class, mut quantified) = (0, 0usize, false);
+    while at < bytes.len() {
+        let rest = &pattern[at..];
+        let c = bytes[at];
+        if c == b'\\' {
+            let next = *bytes.get(at + 1)?;
+            match next {
+                b'h' if class > 0 => out.push_str("0-9a-fA-F"),
+                b'h' => out.push_str("[0-9a-fA-F]"),
+                b'H' if class == 0 => out.push_str("[^0-9a-fA-F]"),
+                b'H'
+                | b'G'
+                | b'K'
+                | b'R'
+                | b'X'
+                | b'Z'
+                | b'g'
+                | b'k'
+                | b'1'..=b'9'
+                | b'y'
+                | b'Y'
+                | b'O' => return None,
+                _ => {
+                    out.push('\\');
+                    // A whole character, which may be more than one byte.
+                    let len = rest[1..].chars().next()?.len_utf8();
+                    out.push_str(&rest[1..1 + len]);
+                    at += 1 + len;
+                    quantified = false;
+                    continue;
+                }
+            }
+            at += 2;
+            quantified = false;
+            continue;
+        }
+        if class > 0 {
+            match c {
+                b'[' => class += 1,
+                b']' => class -= 1,
                 _ => {}
             }
+        } else if c == b'[' {
+            class = 1;
+            // A `]` straight after the opening bracket is a member.
+            let head = if rest.starts_with("[^]") {
+                3
+            } else if rest.starts_with("[]") {
+                2
+            } else {
+                1
+            };
+            out.push_str(&rest[..head]);
+            at += head;
+            quantified = false;
+            continue;
+        } else if c == b'(' && rest.starts_with("(?#") {
+            at += rest.find(')')? + 1;
+            continue;
+        } else if c == b'(' {
+            let close = *closes.get(&at)?;
+            if rest.starts_with("(?=") && pattern[close + 1..].bytes().all(|c| c == b')') {
+                out.push_str("(?:");
+                at += 3;
+                quantified = false;
+                continue;
+            }
+            if ["(?=", "(?!", "(?<=", "(?<!"]
+                .iter()
+                .any(|o| rest.starts_with(o))
+            {
+                // And whatever quantified it, or that would quantify the atom before.
+                at = close + 1;
+                let after = &pattern[at..];
+                let counted = after
+                    .strip_prefix('{')
+                    .and_then(|counts| counts.find('}').map(|end| (counts, end)))
+                    .filter(|(counts, end)| {
+                        counts[..*end]
+                            .bytes()
+                            .all(|c| c.is_ascii_digit() || c == b',')
+                    })
+                    .map_or(0, |(_, end)| end + 2);
+                at += counted
+                    + after[counted..]
+                        .bytes()
+                        .take_while(|c| b"*+?".contains(c))
+                        .count();
+                continue;
+            }
+            if rest.starts_with("(?>") {
+                out.push_str("(?:");
+                at += 3;
+                quantified = false;
+                continue;
+            }
+            if rest.starts_with("(?~") || rest.starts_with("(?(") || rest.starts_with("(?'") {
+                return None;
+            }
+        } else if c == b'+' && quantified {
+            // `*+`, `++` and `?+` are possessive; `{n}+` is not, in Ruby's syntax.
+            at += 1;
+            quantified = false;
+            continue;
         }
-        None
-    };
-    let end = scan(0, true)?;
-    if end == 0 || scan(end + 1, false).is_some() {
-        return None;
+        quantified = class == 0 && matches!(c, b'*' | b'+' | b'?') && !quantified;
+        let len = rest.chars().next()?.len_utf8();
+        out.push_str(&rest[..len]);
+        at += len;
     }
-    Some(&rest[..end])
+    Some(out)
+}
+
+/// The parens and bars of `pattern` that are structure — not escaped, not in
+/// a character class, not in a `(?#…)` comment — with their byte offsets.
+///
+/// Classes nest in Oniguruma (`[a[^b]]`), and a `]` first in a class is a
+/// member: a flat reading of Julia's nested classes ended a lookahead early.
+fn structure(pattern: &str) -> Vec<(usize, u8)> {
+    let bytes = pattern.as_bytes();
+    let (mut found, mut class, mut at) = (Vec::new(), 0usize, 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 1,
+            b'[' => {
+                class += 1;
+                at += 1;
+                if bytes.get(at) == Some(&b'^') {
+                    at += 1;
+                }
+                if bytes.get(at) == Some(&b']') {
+                    at += 1;
+                }
+                continue;
+            }
+            b']' if class > 0 => class -= 1,
+            _ if class > 0 => {}
+            b'(' if pattern[at..].starts_with("(?#") => match pattern[at..].find(')') {
+                Some(close) => at += close,
+                None => break,
+            },
+            c @ (b'(' | b')' | b'|') => found.push((at, c)),
+            _ => {}
+        }
+        at += 1;
+    }
+    found
 }
 
 /// A region contains text positions for capture groups in a match result.
@@ -254,9 +476,15 @@ impl Regex {
     /// Note that the regex compilation happens on first use, which is why this method does not
     /// return a result.
     pub fn new(regex_str: String) -> Self {
+        Self::with_written(regex_str, None)
+    }
+
+    /// The same, remembering what the pattern was written as.
+    pub(crate) fn with_written(regex_str: String, as_written: Option<Box<str>>) -> Self {
         Self {
             inner: Arc::new(Compiled {
                 regex_str: regex_str.into(),
+                as_written,
                 regex: OnceLock::new(),
                 regex_not_empty: OnceLock::new(),
                 prefilter: OnceLock::new(),
@@ -278,6 +506,7 @@ impl Regex {
         Self {
             inner: Arc::new(Compiled {
                 regex_str: regex_str.into(),
+                as_written: None,
                 regex: OnceLock::new(),
                 regex_not_empty: OnceLock::new(),
                 prefilter,
@@ -293,6 +522,11 @@ impl Regex {
     /// Return the regex pattern.
     pub fn regex_str(&self) -> &str {
         &self.inner.regex_str
+    }
+
+    /// The pattern as written, before its variables were expanded, where it is known.
+    pub(crate) fn as_written(&self) -> Option<&str> {
+        self.inner.as_written.as_deref()
     }
 
     /// Check if the regex matches the given text.
@@ -326,7 +560,9 @@ impl Regex {
         // it holds for the not-empty variant too — that one is this pattern
         // with zero-width matches ruled out, which can only ever match less.
         if let Some(prefilter) = self.prefilter() {
-            let haystack = &text.as_bytes()[begin.min(end)..end.min(text.len())];
+            // To the end of the text and not of the range: a match starting
+            // inside the range may end, and hold its suffix, beyond it.
+            let haystack = &text.as_bytes()[begin.min(text.len())..];
             if !prefilter.maybe(haystack) {
                 // The whole safety argument for the prefilter, checked rather
                 // than argued, on every debug build and every test run: what
@@ -660,6 +896,27 @@ mod tests {
         assert!(weak.upgrade().is_none());
         let again: Regex = serde_json::from_str(r#""dropped\\d+""#).unwrap();
         assert_eq!(again.regex_str(), "dropped\\d+");
+    }
+
+    #[test]
+    fn a_widened_pattern_matches_wherever_the_pattern_does() {
+        for (pattern, reading) in [
+            ("a++b*+c?+", Some("a+b*c?")),
+            ("x{2}+", Some("x{2}+")),
+            (r"[^\h_]\h", Some(r"[^0-9a-fA-F_][0-9a-fA-F]")),
+            (r"\H", Some(r"[^0-9a-fA-F]")),
+            (r"[\H]", None),
+            (r"(a)\1", None),
+            ("(?=a)b(?<!c)d", Some("bd")),
+            ("b(?=a(?=c))", Some("b(?:a(?:c))")),
+            ("b(?=a)+", Some("b")),
+            ("(?:b(?=a)|c)", Some("(?:b|c)")),
+            ("(?:c|b(?=a))", Some("(?:c|b(?:a))")),
+            ("(?>a|b)(?#x)", Some("(?:a|b)")),
+            (r"[(?=]\(?=", Some(r"[(?=]\(?=")),
+        ] {
+            assert_eq!(widened(pattern).as_deref(), reading, "{pattern}");
+        }
     }
 
     #[test]

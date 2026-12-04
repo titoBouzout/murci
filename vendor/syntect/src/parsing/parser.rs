@@ -317,7 +317,7 @@ struct BranchPoint {
     stack_depth: usize,
     non_consuming_push_at_snapshot: (usize, usize, usize),
     first_line_snapshot: bool,
-    with_prototype: Option<ContextReference>,
+    with_prototype: Option<Box<ContextReference>>,
     /// `pending_lines.len()` at snapshot time, for cross-line replay truncation.
     pending_lines_snapshot_len: usize,
     escape_stack_snapshot: Vec<EscapeEntry>,
@@ -424,7 +424,7 @@ fn mcs_replaced_by_embed_scope(
     if !replaces {
         return 0;
     }
-    let scope = syntax_set.syntaxes()[context_id.syntax_index].scope;
+    let scope = syntax_set.syntaxes()[context_id.syntax_index()].scope;
     usize::from(context.meta_content_scope.first() == Some(&scope))
 }
 
@@ -956,16 +956,21 @@ impl ParseState {
     /// Creates a state from a syntax definition, keeping its own reference-counted point to the
     /// main context of the syntax
     pub fn new(syntax: &SyntaxReference) -> ParseState {
-        let (stack, lazy_contexts_error) = match syntax.context_ids() {
-            Ok(ids) => {
+        let (stack, lazy_contexts_error) = match syntax.start_context() {
+            Ok(Some(start)) => {
                 let start_state = StateLevel {
                     mcs_skipped: 0,
-                    context: ids["__start"],
+                    context: start,
                     prototypes: Vec::new(),
                     captures: None,
                 };
                 (vec![start_state], None)
             }
+            // A definition built by hand may have no `__start`.
+            Ok(None) => (
+                Vec::new(),
+                Some(format!("{} has no __start context", syntax.name)),
+            ),
             // Deserialization failed. `parse_line` returns that error.
             // Indexing `__start` here is the panic this avoids.
             Err(err) => (Vec::new(), Some(err.to_string())),
@@ -2162,7 +2167,7 @@ impl ParseState {
                 pat.scope.clone(),
                 pat.captures.clone(),
                 synthetic_op,
-                pat.with_prototype.clone(),
+                pat.with_prototype.as_deref().cloned(),
             );
             self.perform_op(line, &reg_match.regions, &synthetic_pat, syntax_set)
         } else {
@@ -2721,7 +2726,7 @@ impl ParseState {
     /// Get the syntax version for the current parse state
     fn current_syntax_version(&self, syntax_set: &SyntaxSet) -> u32 {
         if let Some(level) = self.stack.last() {
-            let syntax_index = level.context.syntax_index;
+            let syntax_index = level.context.syntax_index();
             syntax_set
                 .syntaxes()
                 .get(syntax_index)
@@ -2820,8 +2825,8 @@ impl ParseState {
         let [file_level, first_main] = self.stack.as_slice() else {
             return Ok(&[]);
         };
-        let syntax = &syntax_set.syntaxes()[file_level.context.syntax_index];
-        if syntax.context_ids()?.get("__main") != Some(&first_main.context) {
+        let syntax = &syntax_set.syntaxes()[file_level.context.syntax_index()];
+        if syntax.file_main_context()? != Some(first_main.context) {
             return Ok(&[]);
         }
         let scopes = &syntax_set

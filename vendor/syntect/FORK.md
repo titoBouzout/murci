@@ -108,6 +108,30 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   - A matched rule runs its own operation: `exec_pattern` cloned it on every
     token, push and set lists included, for the branch case alone. 3–5% off
     a line on every language the bench has.
+  - More patterns are prefiltered: on the part in front of a first
+    lookaround, on what every match ends with when nothing fixed starts it,
+    and on a widened reading of a pattern `regex-syntax` cannot parse —
+    lookarounds dropped, possessive and atomic forms made plain, `\h` spelled
+    out. Several literals are searched with SIMD (Teddy) where the CPU has
+    it, which also takes back the memory the new prefilters cost. Every file
+    of `make engines` parses to the same ops; upstream's parsing bench 8–30%
+    faster a line, jquery the most. The lookahead scan also reads nested
+    classes now: Julia's underflowed its depth, a panic in a debug build.
+  - A pushed scope's style reads only the theme selectors filed under its
+    first atom: highlighting alone half the cost per line.
+  - Unpacked syntaxes are smaller: `with_prototype` boxed, `ContextId` two
+    `u32`s, a pattern as written kept on the build-time `Regex` rather than
+    on every rule, and the variables and context names let go once
+    unpacked (`variables()` reads them from the packed bytes, and returns
+    them owned). Unpacking resolves each repeated pattern and each variable
+    once, and builds a scope without a `Vec`. Every default syntax unpacked
+    holds 24.5 MB instead of 37.2, and unpacking all of them takes about a
+    fifth less. A definition without `__start` is a parse error, not a
+    panic. A dump written before this does not load.
+  - Measured and not taken: packed contexts as varints (dumps 11% smaller,
+    unpacking 11% slower); `^`-anchored searches started at the next line
+    start; an embed's escape as a shared regex; a contiguous Aho-Corasick NFA
+    (half the prefilter memory, 3% slower than Teddy).
   - Measured and not taken, each too small for what it changes: copying the
     best match's region only for the winner (118,016 copies over 21,821 lines
     of `bat`'s samples, under 0.5% of the parse even if all but one per token
@@ -210,7 +234,10 @@ these say, which is how a build broken for months reached the PR:
 
 1. Merge upstream's master into `next`, and run upstream's CI checks there.
    Then `git archive next src assets Cargo.toml Readme.md CHANGELOG.md
-   DESIGN.md LICENSE.txt` from the clone, over `vendor/syntect`.
+   DESIGN.md LICENSE.txt` from the clone, over `vendor/syntect`, through
+   `tar -xm`: the archive's times are the commit's, older than what cargo last
+   built, and `build.rs` then keeps a stale syntect that writes a dump the
+   editor cannot read.
 2. Drop the `[dev-dependencies]`, `[[example]]` and `[[bench]]` sections from
    its `Cargo.toml`: they name files this copy does not carry. `assets/` is kept because upstream's own tests read it; this
    editor does not, and `default-syntaxes` is **off** here: the only thing it

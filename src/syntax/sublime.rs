@@ -5002,14 +5002,15 @@ contexts:
             r"(?=\bfn\b)(?<!\.)",         // a lookbehind the parser cannot read
             r"(?=struct\b)\h++",          // `\h` and a possessive, neither of which it reads
             r"(?=[)]end)",                // a bracket inside a class, not the end of the group
+            r"0[xX]\h++(?!\.)",           // `\h` and a possessive, read the way it would match
         ] {
             assert!(filtered(pattern), "no prefilter for the head of {pattern}");
         }
 
         for pattern in [
             r"(?!given)\w++",   // negative: says what is *not* there, and rules nothing in
-            r"(?=\s*)x++",      // its head can match nothing
-            r"a(?=given)b++",   // not at the front, so it is about some other position
+            r"(?=\s*)\w++",     // its head can match nothing, and the rest is no literal
+            r"\w(?=given)\w++", // not at the front, so it is about some other position
         ] {
             assert!(!filtered(pattern), "a prefilter was built for {pattern}");
         }

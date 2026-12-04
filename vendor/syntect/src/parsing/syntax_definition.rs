@@ -23,20 +23,38 @@ pub struct EscapeInfo {
     pub escape_regex: Regex,
     pub has_captures: bool,
     pub escape_captures: Option<CaptureMapping>,
-    /// Raw escape regex string as written in YAML, before variable resolution.
-    /// Stored to enable re-resolution when variables are merged via extends.
-    #[serde(skip)]
-    pub(crate) raw_escape_regex_str: Option<String>,
 }
 
 /// An opaque ID for a [`Context`].
+///
+/// Two `u32`s rather than `usize`s: a set has nowhere near four billion
+/// syntaxes or contexts, and every context and stack level carries these.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ContextId {
     /// Index into [`SyntaxSet::syntaxes`]
-    pub(crate) syntax_index: usize,
+    syntax_index: u32,
 
     /// Index into [`crate::parsing::LazyContexts::contexts`] for the [`Self::syntax_index`] syntax
-    pub(crate) context_index: usize,
+    context_index: u32,
+}
+
+impl ContextId {
+    pub(crate) fn new(syntax_index: usize, context_index: usize) -> ContextId {
+        let narrow =
+            |index: usize| u32::try_from(index).expect("a set holds fewer than 2^32 of these");
+        ContextId {
+            syntax_index: narrow(syntax_index),
+            context_index: narrow(context_index),
+        }
+    }
+
+    pub(crate) fn syntax_index(self) -> usize {
+        self.syntax_index as usize
+    }
+
+    pub(crate) fn context_index(self) -> usize {
+        self.context_index as usize
+    }
 }
 
 /// The main data structure representing a syntax definition loaded from a
@@ -193,11 +211,8 @@ pub struct MatchPattern {
     pub scope: Vec<Scope>,
     pub captures: Option<CaptureMapping>,
     pub operation: MatchOperation,
-    pub with_prototype: Option<ContextReference>,
-    /// Raw regex string as written in YAML, before variable resolution and transforms.
-    /// Stored to enable re-resolution when variables are overridden via extends.
-    #[serde(skip)]
-    pub(crate) raw_regex_str: Option<String>,
+    /// Boxed, since few rules have one and every rule would carry its size.
+    pub with_prototype: Option<Box<ContextReference>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -492,8 +507,7 @@ impl MatchPattern {
             scope,
             captures,
             operation,
-            with_prototype,
-            raw_regex_str: None,
+            with_prototype: with_prototype.map(Box::new),
         }
     }
 
@@ -509,12 +523,11 @@ impl MatchPattern {
     ) -> MatchPattern {
         MatchPattern {
             has_captures,
-            regex: Regex::new(regex_str),
+            regex: Regex::with_written(regex_str, Some(raw_regex_str.into())),
             scope,
             captures,
             operation,
-            with_prototype,
-            raw_regex_str: Some(raw_regex_str),
+            with_prototype: with_prototype.map(Box::new),
         }
     }
 
@@ -560,7 +573,6 @@ mod tests {
             captures: None,
             operation: MatchOperation::None,
             with_prototype: None,
-            raw_regex_str: None,
         };
         let r = Regex::new(r"(\\\[\]\(\))(b)(c)(d)(e)".into());
         let s = r"\[]()bcde";

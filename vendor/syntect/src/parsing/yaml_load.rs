@@ -520,10 +520,9 @@ impl SyntaxDefinition {
         };
 
         let escape_info = EscapeInfo {
-            escape_regex: Regex::new(escape_regex_str),
+            escape_regex: Regex::with_written(escape_regex_str, Some(escape_raw.into())),
             has_captures: escape_has_captures,
             escape_captures,
-            raw_escape_regex_str: Some(escape_raw.to_owned()),
         };
 
         // Build the wrapper context for embed_scope (meta_content_scope)
@@ -616,11 +615,7 @@ impl SyntaxDefinition {
         raw_regex: &str,
         state: &ParserState<'_>,
     ) -> Result<String, ParseSyntaxError> {
-        Ok(rewrite::expand_variables(
-            raw_regex,
-            &|name| state.variables.get(name).map(String::as_str),
-            &mut Vec::new(),
-        )?)
+        Ok(rewrite::Expanded::new(&state.variables).expand_variables(raw_regex)?)
     }
 
     fn try_compile_regex(regex_str: &str) -> Result<(), ParseSyntaxError> {
@@ -737,11 +732,11 @@ impl SyntaxDefinition {
 /// Applies the full pipeline: resolve_variables → replace_posix → tidy → newlines → try_compile.
 pub(crate) fn re_resolve_regex(
     raw: &str,
-    variables: &HashMap<String, String>,
+    variables: &mut rewrite::Expanded<'_>,
     lines_include_newline: bool,
     validated: &mut HashSet<String>,
 ) -> Result<String, ParseSyntaxError> {
-    let regex = rewrite::resolve(raw, variables, lines_include_newline)?;
+    let regex = variables.resolve(raw, lines_include_newline)?;
     validate_once(&regex, validated)?;
     Ok(regex)
 }
@@ -799,33 +794,30 @@ pub(crate) fn re_resolve_all_regexes(
     // Kept as written at load, for want of the parent's variables. Without
     // them TypeScript's `^\#! .* {{shebang_language}}` was `^\#! .*`, and
     // claimed every shebang line there is.
+    let mut variables = rewrite::Expanded::new(&syntax.variables);
     if let Some(raw) = syntax.first_line_match.take() {
-        let regex = rewrite::expand_variables(
-            &raw,
-            &|name| syntax.variables.get(name).map(String::as_str),
-            &mut Vec::new(),
-        )?;
+        let regex = variables.expand_variables(&raw)?;
         validate_once(&regex, validated)?;
         syntax.first_line_match = Some(regex);
     }
     for context in syntax.contexts.values_mut() {
         for pattern in &mut context.patterns {
             if let Pattern::Match(ref mut match_pat) = pattern {
-                if let Some(ref raw) = match_pat.raw_regex_str {
+                if let Some(raw) = match_pat.regex.as_written().map(Box::<str>::from) {
                     let new_regex_str =
-                        re_resolve_regex(raw, &syntax.variables, lines_include_newline, validated)?;
-                    match_pat.regex = Regex::new(new_regex_str);
+                        re_resolve_regex(&raw, &mut variables, lines_include_newline, validated)?;
+                    match_pat.regex = Regex::with_written(new_regex_str, Some(raw));
                 }
                 // Also re-resolve the escape regex for embed operations
                 if let MatchOperation::Embed { ref mut escape, .. } = match_pat.operation {
-                    if let Some(ref raw) = escape.raw_escape_regex_str {
+                    if let Some(raw) = escape.escape_regex.as_written().map(Box::<str>::from) {
                         let new_regex_str = re_resolve_regex(
-                            raw,
-                            &syntax.variables,
+                            &raw,
+                            &mut variables,
                             lines_include_newline,
                             validated,
                         )?;
-                        escape.escape_regex = Regex::new(new_regex_str);
+                        escape.escape_regex = Regex::with_written(new_regex_str, Some(raw));
                     }
                 }
             }
@@ -1729,7 +1721,7 @@ mod tests {
         let main = &defn.contexts["main"];
         match &main.patterns[0] {
             Pattern::Match(mp) => {
-                assert_eq!(mp.raw_regex_str.as_deref(), Some("{{ident}}"));
+                assert_eq!(mp.regex().as_written(), Some("{{ident}}"));
                 assert_eq!(mp.regex().regex_str(), "[a-z]+");
             }
             _ => panic!("Expected Match pattern"),
