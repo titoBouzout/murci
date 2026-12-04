@@ -79,10 +79,12 @@ which the editor's colourer calls, are upstream too.
 ## Oniguruma or fancy-regex
 
 Oniguruma, measured by `make engines` and by this editor's own bench switched
-over. fancy-regex is about 3–4× slower per line on TypeScript and HTML, 1.4× on
-Rust, takes 4× as long to load the set, and peaks around 9× the memory on
-`make engines` and 28× on `make bench` here. Oniguruma's only bad file there is
-Markdown's table detector, which is `flatten_table_cell` in `build.rs` here and
+over, with regex compilation kept out of the timing. fancy-regex is slower per
+line on every language the bench has — TypeScript by about 40%, Rust and HTML
+by under 10% — takes four times as long to load `make engines`' set, peaks at
+about 1.7× the memory in the bench and 7× in `make engines`, and cannot
+compile two of `bat`'s definitions. Oniguruma's only bad file is Markdown's
+table detector, which is `flatten_table_cell` in `build.rs` here and
 sublimehq/Packages#4651 upstream. Re-measure before reopening it: the gap is
 the engine's, not ours.
 
