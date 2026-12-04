@@ -100,6 +100,12 @@ which the editor's colourer calls, are upstream too.
     per pattern; filed by compiled regex, so a rule shared by two contexts is
     searched once; the match's start kept in the entry, so a staleness check
     does not read the region's arrays.
+  - `make grammars` (the `synregex` example): every regex of Shiki's 260
+    TextMate grammars — 34,686, what VS Code-compatible highlighters such as
+    giallo read — compiled with each engine and searched over its language's
+    sample, the two diffed against `testdata/known_grammar_differences.txt`.
+    Both engines compile all of them and find the same in all 32,564 searched;
+    CI runs it. Not vendored here.
   - `make engines` (the `synops` example): Packages' syntax tests and `bat`'s
     curated definitions and sample files, parsed by each regex engine and
     diffed against `testdata/known_engine_differences.txt`, with load time,
