@@ -100,6 +100,13 @@ which the editor's colourer calls, are upstream too.
     per pattern; filed by compiled regex, so a rule shared by two contexts is
     searched once; the match's start kept in the entry, so a staleness check
     does not read the region's arrays.
+  - A child's `first_line_match` reads the variables it inherits: it was
+    expanded before `extends` merged them, and TypeScript's
+    `^\#! .* {{shebang_language}}` became `^\#! .*`, every shebang. Found when
+    `testdata/Packages` moved to upstream's latest, which `next` now pins.
+  - `make syntaxes-check` and `make syntaxes-update`: every definition test on
+    both engines, and the same after moving the definitions to their
+    upstreams' latest.
   - `make grammars` (the `synregex` example): every regex of Shiki's 260
     TextMate grammars — 34,686, what VS Code-compatible highlighters such as
     giallo read — compiled with each engine and searched over its language's
