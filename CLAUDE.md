@@ -743,7 +743,7 @@ oracle cannot answer:
 0. **Narrow the corpus.** `make corpus LANG=Java` is one folder with every
    failure printed — column, wanted, got. `MURCI_CONFORMANCE=<file>`
    narrows to one file and keeps *every* failure rather than two.
-1. **Read the build report.** `target/*/build/murci-*/out/sublimehq.report`
+1. **Read the build report.** `target/*/build/murci/*/out/sublimehq.report`
    names every skipped definition and every unresolved reference. The unlinked
    list once exposed an ordering bug the count alone hid.
    **One unresolved reference is expected and always there** — `Dockerfile
@@ -759,7 +759,7 @@ oracle cannot answer:
    definition answered. "The wrong copy answered" looks identical to a broken
    definition until you check.
 4. **Bisect the pipeline, not the code.** `MURCI_SYNTAXES_OFFLINE=1` pins
-   the definitions; the staged files under `target/*/build/*/out/packages/` are
+   the definitions; the staged files under `target/*/build/murci/*/out/packages/` are
    exactly what `syntect` was given — read those, not `.syntaxes/Packages/`.
    `build.rs` does not re-run for a change in `vendor/syntect`, so `touch
    build.rs` before measuring anything about how the set is *built*.

@@ -67,6 +67,10 @@ which the editor's colourer calls, are upstream too.
     Sublime hands those to Oniguruma and reads them its way. Probed,
     `probes/IsolatedFlag.sublime-syntax`; seven patterns in `bat`'s Fortran
     (Modern) and Vue Component, and the engines now agree on every file.
+  - Free-spacing patterns lose their comments and indentation at load
+    (#481): each run becomes one space, a pass of the same reader that
+    scopes isolated flags. 12.6% of all pattern text; the dump here 2%
+    smaller compressed, and synops' output unchanged.
   - A matched rule runs its own operation: `exec_pattern` cloned it on every
     token, push and set lists included, for the branch case alone. 3–5% off
     a line on every language the bench has.
@@ -381,10 +385,10 @@ something this fork could gain rather than something it gets wrong.
   `.sublime-syntax` for is a file the user drops in, which already works.
 - **The automaton above**, with its own measurements.
 
-Speed and memory are goals as much as correctness, so these stay open: **#541** (delaying
-`parse_regex`'s transformations, which is a user `syntaxes/` folder's build)
-and **#481** (comments in regexes making the set bigger, so slower to load).
-Each is measured with `make bench` before it is taken.
+Speed and memory are goals as much as correctness, so this stays open:
+**#541** (delaying `parse_regex`'s transformations, which is a user
+`syntaxes/` folder's build), measured with `make bench` before it is taken.
+**#481** is on `next`, above.
 
 ### What this copy cannot check about itself
 
