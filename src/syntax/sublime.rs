@@ -213,10 +213,8 @@ impl Syntaxes {
     ///
     /// *Merging* a folder of the user's own into it reads their YAML, checks
     /// every pattern in it and links what it touches; the compiled-in
-    /// syntaxes it does not touch stay packed. It is done once per state of
-    /// that folder and written down — see [`merged_cache`] — and the usual
-    /// folder, the README the install writes into it and nothing else, never
-    /// pays it at all.
+    /// syntaxes it does not touch stay packed. The usual folder, the README
+    /// the install writes into it and nothing else, never pays it at all.
     pub fn load() -> Syntaxes {
         Syntaxes::load_from(crate::user::dir().as_deref())
     }
@@ -246,17 +244,6 @@ impl Syntaxes {
             return Syntaxes { set, user_from };
         };
 
-        // The folder is unchanged since the last time it was merged: read back
-        // what that came to, and the merge was somebody else's, once.
-        let cache = user.map(|user| user.join("session/syntaxes.bin"));
-        let mark = fingerprint(&dir);
-        if let Some(cached) = cache.as_deref().and_then(|at| merged_cache(at, mark)) {
-            return Syntaxes {
-                set: cached,
-                user_from,
-            };
-        }
-
         let mut builder = set.into_builder();
         // A definition of the user's that will not load costs them that file
         // and nothing else: `add_from_folder` skips it, says so, and carries
@@ -281,11 +268,7 @@ impl Syntaxes {
                 for warning in builder.warnings() {
                     eprintln!("syntaxes in {}: {warning}", dir.display());
                 }
-                let built = builder.build();
-                if let Some(at) = cache.as_deref() {
-                    save_merged_cache(at, mark, &built);
-                }
-                built
+                builder.build()
             }
             Err(e) => {
                 eprintln!("syntaxes in {}: {e}", dir.display());
@@ -716,118 +699,9 @@ impl Syntaxes {
     }
 }
 
-/// What the folder looks like right now, in eight bytes.
-///
-/// Every definition's path, length and modification time, plus the length of
-/// the set they are layered over — so a rebuild of the editor with newer
-/// upstream definitions is a different fingerprint too, and the cache from the
-/// old binary is not read into the new one. Not a hash of the *contents*:
-/// reading every file to find out whether to avoid reading every file is the
-/// thing being avoided.
-fn fingerprint(dir: &std::path::Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = rustc_hash::FxHasher::default();
-    // What the file's *layout* is, so that changing it is not a file this
-    // build has to be able to tell from one it wrote. There is one version of
-    // this editor and no migrations: a cache written before the metadata dump
-    // went in beside the set simply does not match, and the next start merges
-    // once and writes the new one.
-    "mark+len+dump+metadump".hash(&mut hasher);
-    COMPILED.len().hash(&mut hasher);
-    COMPILED_METADATA.len().hash(&mut hasher);
-    let mut files = Vec::new();
-    collect_definitions(dir, &mut files, 0);
-    files.sort();
-    for (path, len, modified) in files {
-        path.hash(&mut hasher);
-        len.hash(&mut hasher);
-        modified.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 /// Deep enough for `<Package>/Embeddings/<Name>` and a little slack; a bound
 /// rather than an expectation, so a cycle cannot walk forever.
 const MAX_DEPTH: usize = 8;
-
-fn collect_definitions(
-    dir: &std::path::Path,
-    out: &mut Vec<(String, u64, u64)>,
-    depth: usize,
-) {
-    if depth > MAX_DEPTH {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            collect_definitions(&path, out, depth + 1);
-            continue;
-        }
-        // The metadata counts: a `.tmPreferences` of the user's says what
-        // Ctrl+/ inserts in their language, and a cache that predates it would
-        // answer with what the set said before they wrote it.
-        if path
-            .extension()
-            .is_none_or(|e| e != "sublime-syntax" && e != "tmPreferences")
-        {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|since| since.as_nanos() as u64)
-            .unwrap_or(0);
-        out.push((path.to_string_lossy().into_owned(), meta.len(), modified));
-    }
-}
-
-/// The merged set from last time, if it is still the answer.
-///
-/// Anything at all wrong with the file — missing, truncated, written by a
-/// build whose dump format has since changed — is not an error: it is a slow
-/// start and a fresh cache. There is nothing here that cannot be worked out
-/// again.
-/// The two dumps are written one after the other with the length of the first
-/// in front of them, because a `SyntaxSet` and its metadata are two documents
-/// upstream and a `bincode` reader will not tell us where the first one ended.
-fn merged_cache(at: &std::path::Path, mark: u64) -> Option<SyntaxSet> {
-    let bytes = std::fs::read(at).ok()?;
-    let (head, rest) = bytes.split_at_checked(16)?;
-    if u64::from_le_bytes(head[..8].try_into().ok()?) != mark {
-        return None;
-    }
-    let len = u64::from_le_bytes(head[8..].try_into().ok()?) as usize;
-    let (set, metadata) = rest.split_at_checked(len)?;
-    let mut set: SyntaxSet = syntect::dumps::from_uncompressed_data(set).ok()?;
-    set.set_metadata(syntect::dumps::from_uncompressed_data(metadata).ok()?);
-    Some(set)
-}
-
-/// Kept in `session/`, with the other two files the editor writes for itself —
-/// the places cache and the undo stacks — because that is what it is: not a
-/// preference and not something to hand-edit, just an answer worked out once
-/// and worth not working out again. Deleting it costs one slow start.
-fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let mut set_bytes = Vec::new();
-    if syntect::dumps::dump_uncompressed_to_writer(set, &mut set_bytes).is_err() {
-        return;
-    }
-    let mut bytes = mark.to_le_bytes().to_vec();
-    bytes.extend_from_slice(&(set_bytes.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(&set_bytes);
-    if syntect::dumps::dump_uncompressed_to_writer(set.metadata(), &mut bytes).is_ok() {
-        let _ = std::fs::write(path, bytes);
-    }
-}
 
 /// The set exactly as the build compiled it, before anything of the user's is
 /// layered on. For tests that need to ask what shipping looks like.
@@ -1943,61 +1817,6 @@ mod tests {
         );
     }
 
-    /// A folder of the user's own is merged once and read back after that.
-    ///
-    /// The merge is the expensive thing in this file — `into_builder` unlinks
-    /// every context and `build` links three hundred syntaxes again — and it
-    /// happens before the first line of the first file can be coloured. So it
-    /// is done once per state of that folder, and a start that finds the
-    /// folder as it left it reads a dump instead.
-    #[test]
-    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
-    fn a_merged_folder_is_only_merged_once() {
-        let root = crate::testing::temp_root().join("murci-syntax-cache");
-        let _ = crate::workers::delete::dir_all(&root);
-        std::fs::create_dir_all(root.join("syntaxes")).unwrap();
-        let definition = |body: &str| {
-            std::fs::write(
-                root.join("syntaxes/Mine.sublime-syntax"),
-                format!(
-                    "%YAML 1.2\n---\nname: Mine Alone\nscope: source.mine\n\
-                     file_extensions: [mine]\ncontexts:\n  main:\n    - match: {body}\n\
-                     \x20     scope: keyword.mine\n"
-                ),
-            )
-            .unwrap();
-        };
-        definition("hello");
-
-        let cache = root.join("session/syntaxes.bin");
-        assert!(!cache.exists(), "nothing has been merged yet");
-
-        let cold = Syntaxes::load_from(Some(&root));
-        let found = cold.resolve(None, Language::PlainText, Some(Path::new("a.mine")), "");
-        assert_eq!(found.syntax.name, "Mine Alone");
-        assert!(cache.exists(), "the merge was not written down");
-        let written = std::fs::metadata(&cache).unwrap().len();
-
-        // Same folder, so the same answer, out of the file this time.
-        let warm = Syntaxes::load_from(Some(&root));
-        let found = warm.resolve(None, Language::PlainText, Some(Path::new("a.mine")), "");
-        assert_eq!(found.syntax.name, "Mine Alone");
-        assert_eq!(std::fs::metadata(&cache).unwrap().len(), written);
-        // And Sublime's definitions are still underneath it.
-        let rust = warm.resolve(None, Language::PlainText, Some(Path::new("a.rs")), "");
-        assert_eq!(rust.syntax.name, "Rust");
-
-        // A folder that changed is a folder merged again: the cache names the
-        // state it was built from, and this is not that state.
-        definition("hello there");
-        assert!(
-            merged_cache(&cache, fingerprint(&root.join("syntaxes"))).is_none(),
-            "an edited folder was taken for the one that was cached"
-        );
-
-        let _ = crate::workers::delete::dir_all(&root);
-    }
-
     /// Each definition knows which reading of Sublime's rules it was written
     /// against, and knows it wherever the set came from.
     ///
@@ -2047,10 +1866,9 @@ mod tests {
             "a third-party definition came out with a version nobody declared"
         );
 
-        // And through the user's folder, which is the other dump. The
-        // definition here declares version 2, so the table cannot come from
-        // the build: it has to have survived being merged, written to
-        // `session/syntaxes.bin` and read back out of it.
+        // And through the user's folder. The definition here declares version
+        // 2, so the table cannot come from the build: it has to have survived
+        // being merged.
         let root = crate::testing::temp_root().join(format!(
             "murci-syntax-versions-{}",
             std::process::id()
@@ -2063,20 +1881,17 @@ mod tests {
         )
         .unwrap();
 
-        for pass in ["merged", "out of the cache"] {
-            let syntaxes = Syntaxes::load_from(Some(&root));
-            let found =
-                syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.versioned")), "");
-            assert_eq!(found.syntax.name, "Versioned");
-            assert_eq!(found.syntax.version, 2, "the user's definition, {pass}");
-            let ours = syntaxes
-                .set()
-                .syntaxes()
-                .iter()
-                .filter(|syntax| syntax.version == 2)
-                .count();
-            assert!(ours > two, "ours lost their versions {pass}: {ours} of {two}");
-        }
+        let syntaxes = Syntaxes::load_from(Some(&root));
+        let found = syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.versioned")), "");
+        assert_eq!(found.syntax.name, "Versioned");
+        assert_eq!(found.syntax.version, 2, "the user's definition");
+        let ours = syntaxes
+            .set()
+            .syntaxes()
+            .iter()
+            .filter(|syntax| syntax.version == 2)
+            .count();
+        assert!(ours > two, "ours lost their versions: {ours} of {two}");
 
         let _ = crate::workers::delete::dir_all(&root);
     }
@@ -2119,17 +1934,6 @@ mod tests {
         assert!(
             syntaxes.set().find_syntax_by_name("Broken").is_none(),
             "a definition with no main context was loaded anyway"
-        );
-
-        // And it *is* written down. The merge happened — one file was skipped
-        // and the rest of the folder went in — so what the cache holds is what
-        // this start came to, and the next start is entitled to read it back
-        // rather than merge again to be told the same thing.
-        // (It used to be the other way round: a folder with a bad file in it
-        // failed as a folder, so there was nothing worth caching.)
-        assert!(
-            root.join("session/syntaxes.bin").exists(),
-            "the merge that did happen was not written down"
         );
 
         let _ = crate::workers::delete::dir_all(&root);
@@ -2260,12 +2064,8 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
-    /// Building the set writes **one** file into the user's folder — its own
-    /// cache — and touches nothing else in it.
-    ///
-    /// The folder is the user's (the eleventh rule) and `session/syntaxes.bin`
-    /// is the exception that already existed: not a preference and not
-    /// anything to hand-edit, just the merge worked out once. Everything else in there was put there by them.
+    /// Building the set writes nothing into the user's folder: it is theirs
+    /// (the eleventh rule), and everything in there was put there by them.
     ///
     /// The way this goes wrong is a staging step deciding it may rewrite what
     /// it is reading — a `.tmPreferences` with a CDATA section is exactly the
@@ -2274,7 +2074,7 @@ mod tests {
     /// of file in it, byte for byte, before and after.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
-    fn building_the_set_writes_nothing_of_the_users_but_its_own_cache() {
+    fn building_the_set_writes_nothing_in_the_users_folder() {
         let root = crate::testing::temp_root().join(format!(
             "murci-syntax-untouched-{}",
             std::process::id()
@@ -2318,7 +2118,6 @@ mod tests {
         walk_names(&root, &root, &mut left);
         left.sort();
         let mut wanted: Vec<String> = files.iter().map(|(name, _)| name.to_string()).collect();
-        wanted.push("session/syntaxes.bin".to_string());
         wanted.sort();
         assert_eq!(
             left, wanted,
