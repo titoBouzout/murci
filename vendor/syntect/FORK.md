@@ -82,6 +82,18 @@ which the editor's colourer calls, are upstream too.
   - A matched rule runs its own operation: `exec_pattern` cloned it on every
     token, push and set lists included, for the branch case alone. 3–5% off
     a line on every language the bench has.
+  - Measured and not taken, each too small for what it changes: copying the
+    best match's region only for the winner (118,016 copies over 21,821 lines
+    of `bat`'s samples, under 0.5% of the parse even if all but one per token
+    went, and Oniguruma's region has no copy into an existing one); and freeing
+    a syntax's packed contexts once unpacked (5–28 KB a language — TypeScript
+    the most — against re-packing them for every clone and dump).
+  - Weighed and left to the user: storing patterns with their variables
+    unexpanded and expanding them when a syntax is first unpacked (the rest of
+    #541). It makes the packed contexts 9.9% smaller — about 200 KB resident
+    for every set loaded from a dump, about 300 KB of this editor's dump — and
+    costs a format change and some milliseconds the first time each language
+    is used.
   - Tried and not taken, each measured flat on `make bench` (and the second
     on `make engines` too): the search cache filed by context with a vector
     per pattern; filed by compiled regex, so a rule shared by two contexts is
