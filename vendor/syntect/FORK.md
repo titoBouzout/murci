@@ -1,7 +1,7 @@
 # vendor/syntect — upstream's master, plus the open PRs worth having
 
 A copy of **`next`**, a branch in the upstream clone pushed to the fork:
-upstream's master (`317da93`, *not* a release) with open PRs merged into it as
+upstream's master (`8e5b9a7`, *not* a release) with open PRs merged into it as
 merge commits, so each keeps its author — today #724, #728 and #609 — and commits of
 ours on top. Byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
@@ -38,6 +38,9 @@ moved — is in this file's history: `git log -p -- vendor/syntect/FORK.md`. The
 comments and code still say "change 23" in places; that is where to look.
 `SyntaxSet::forget_contexts` (#732) and `ParseState::is_equivalent_to` (#731),
 which the editor's colourer calls, are upstream too.
+So is caching each `escape`'s search for the line (#735): `next` had its own
+cache for it, measured the same speed as #735's on the same tree, and dropped
+it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays.
 
 ## What `next` carries beyond master
 
@@ -62,8 +65,6 @@ which the editor's colourer calls, are upstream too.
     line. About 5% off a line, measured on upstream's own test files.
   - The prefilter and `embed:`'s escape are boxed, taking a pattern from 1024
     bytes to 272: every default syntax unpacked goes from 184 MB to 121 MB.
-  - Each escape's search is kept for the line like a pattern's, instead of
-    being repeated at every token inside an embed: HTML's test file 28% faster.
   - Each distinct pattern string is compiled once, shared through a table
     of weak references by every regex deserialized with it, and a clone
     shares it too: a set holds about four patterns per distinct string.
