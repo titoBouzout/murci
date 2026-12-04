@@ -88,12 +88,13 @@ which the editor's colourer calls, are upstream too.
     went, and Oniguruma's region has no copy into an existing one); and freeing
     a syntax's packed contexts once unpacked (5–28 KB a language — TypeScript
     the most — against re-packing them for every clone and dump).
-  - Weighed and left to the user: storing patterns with their variables
-    unexpanded and expanding them when a syntax is first unpacked (the rest of
-    #541). It makes the packed contexts 9.9% smaller — about 200 KB resident
-    for every set loaded from a dump, about 300 KB of this editor's dump — and
-    costs a format change and some milliseconds the first time each language
-    is used.
+  - Patterns are packed as written and expanded when their syntax is
+    unpacked (#541), wherever expanding them gives back exactly the pattern —
+    checked one by one as they are packed. The pipeline that makes a pattern
+    moved out of `yaml-load` into `parsing::rewrite` for it, and `{{name}}` is
+    found by a scan. This editor's dump 3,184,258 → 2,948,154 bytes, the
+    bundled ones 10% smaller, definitions load faster; a language's first
+    colours about 0.2 ms more. A dump written before it does not load.
   - Tried and not taken, each measured flat on `make bench` (and the second
     on `make engines` too): the search cache filed by context with a vector
     per pattern; filed by compiled regex, so a rule shared by two contexts is
@@ -405,10 +406,7 @@ something this fork could gain rather than something it gets wrong.
   `.sublime-syntax` for is a file the user drops in, which already works.
 - **The automaton above**, with its own measurements.
 
-Speed and memory are goals as much as correctness, so this stays open:
-**#541** (delaying `parse_regex`'s transformations, which is a user
-`syntaxes/` folder's build), measured with `make bench` before it is taken.
-**#481** is on `next`, above.
+**#481** and **#541** are on `next`, above.
 
 ### What this copy cannot check about itself
 
