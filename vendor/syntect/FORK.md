@@ -75,9 +75,10 @@ which the editor's colourer calls, are upstream too.
     appears: remembered for one definition's load and one build's
     re-resolution after `extends`. Building Sublime's Packages and `bat`'s
     definitions from YAML 21% faster; this editor pays that in `build.rs`
-    and when merging the user's `syntaxes/` folder. Compressing contexts at
-    the default level instead of the best would take another fifth off, and
-    was left: the dump is 2.5% bigger.
+    and when merging the user's `syntaxes/` folder. Compression is then about
+    two fifths of a build, and was left at the best level: levels 8, 7 and 6
+    take 10%, 19% and 21% off the build and make this editor's dump 0.5%,
+    1.4% and 2.5% bigger, and the dump ships while the build is paid once.
   - A matched rule runs its own operation: `exec_pattern` cloned it on every
     token, push and set lists included, for the branch case alone. 3–5% off
     a line on every language the bench has.
