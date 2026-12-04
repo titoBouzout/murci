@@ -20,7 +20,7 @@ not a rounding error.
 **Upstream first, then ours on top.** When a PR upstream — or a fix posted on an
 issue — goes the way we want, or close enough to be the lead, it is merged into
 `next` as it stands, keeping its author, and whatever our goal still needs is a
-commit of ours after it. Never a rewrite of our own beside theirs: what is
+commit of ours after it — up to rewriting all of it, if that is what it takes. Never a rewrite of our own beside theirs: what is
 theirs stays recognisable, so it drops out of `next` cleanly when upstream
 merges it, and what is ours is the diff on top.
 
