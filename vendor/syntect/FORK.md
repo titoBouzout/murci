@@ -71,6 +71,13 @@ which the editor's colourer calls, are upstream too.
     (#481): each run becomes one space, a pass of the same reader that
     scopes isolated flags. 12.6% of all pattern text; the dump here 2%
     smaller compressed, and synops' output unchanged.
+  - A pattern is compiled once to validate it, not once per place it
+    appears: remembered for one definition's load and one build's
+    re-resolution after `extends`. Building Sublime's Packages and `bat`'s
+    definitions from YAML 21% faster; this editor pays that in `build.rs`
+    and when merging the user's `syntaxes/` folder. Compressing contexts at
+    the default level instead of the best would take another fifth off, and
+    was left: the dump is 2.5% bigger.
   - A matched rule runs its own operation: `exec_pattern` cloned it on every
     token, push and set lists included, for the branch case alone. 3–5% off
     a line on every language the bench has.
