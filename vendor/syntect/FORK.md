@@ -61,6 +61,12 @@ which the editor's colourer calls, are upstream too.
     shares it too: a set holds about four patterns per distinct string.
     `make engines` peaks at 130 MB instead of 219; HTML's line is a third
     cheaper here, since an embed's escape was recompiled on every push.
+  - An isolated inline flag stops at the alternation, as Sublime Text reads
+    it: `ab(?i)c|def` becomes `ab(?i:c)|(?i:def)`, which Oniguruma would
+    otherwise read as `ab(?i:c|def)`. Not where a backreference is, since
+    Sublime hands those to Oniguruma and reads them its way. Probed,
+    `probes/IsolatedFlag.sublime-syntax`; seven patterns in `bat`'s Fortran
+    (Modern) and Vue Component, and the engines now agree on every file.
   - Tried and not taken: filing the search cache by context with a vector
     per pattern, rather than a map entry per pattern — no faster on `make
     bench`, and the probe it removes was not where the time went.
@@ -80,11 +86,10 @@ Markdown's table detector, which is `flatten_table_cell` in `build.rs` here and
 sublimehq/Packages#4651 upstream. Re-measure before reopening it: the gap is
 the engine's, not ours.
 
-Where the engines disagree, `known_engine_differences.txt` says so. One is
-worth a probe: Oniguruma reads an isolated `(?i)` as reaching across the `|`
-after it — `ab(?i)c|def` is `ab(?i:c|def)` — and fancy-regex reads it as Perl
-does. Which one Sublime Text does decides whether syntect should rewrite it;
-`bat`'s Fortran (Modern) is the definition that shows it.
+Where the engines disagree, `known_engine_differences.txt` says so: two of
+`bat`'s definitions fancy-regex cannot compile (Elixir's regex syntax for
+`\o{…}`, `hosts` for a `{254,}` its NFA refuses), and nothing else. Reporting
+those to fancy-regex is set aside for now.
 
 ## Sending a change upstream, and bringing it back
 
