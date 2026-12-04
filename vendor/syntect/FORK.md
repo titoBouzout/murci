@@ -2,7 +2,7 @@
 
 A copy of **`next`**, a branch in the upstream clone pushed to the fork:
 upstream's master (`317da93`, *not* a release) with open PRs merged into it as
-merge commits, so each keeps its author — today #724 and #728 — and commits of
+merge commits, so each keeps its author — today #724, #728 and #609 — and commits of
 ours on top. Byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry. `make syntect-drift REF=next`
@@ -48,6 +48,14 @@ which the editor's colourer calls, are upstream too.
   error, not a panic.
 - **Ours on top:** #728 adds a field to `ParseState` that `is_equivalent_to`
   has to compare, and the public API snapshot #724 and #728 did not update.
+- **#609** (1456055067): yaml-rust2, criterion and pretty_assertions to newer
+  majors. Its fancy-regex and onig bumps were older than `next`'s, which stay.
+- **Ours on top of #609:** every dependency to its latest — yaml-rust2 0.13,
+  fancy-regex 0.21, public-api 0.53 asked to keep parameter names so the
+  snapshot does not change. fancy-regex 0.21 parses 27–34% faster on upstream's
+  parsing bench; yaml-rust2 0.10 to 0.13 load `testdata/Packages` in the same
+  time. wincode 0.6.2 and later load a dump about 15% slower than 0.6.1: that is
+  wincode's, measured and not yet looked into.
 - **Ours:**
   - The search cache's map and the regions in it are kept on the `ParseState`
     from one line to the next instead of being allocated and freed on every
@@ -204,7 +212,7 @@ these say, which is how a build broken for months reached the PR:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **34.7–35.5 / 25.7–26.6 / 12.7–13.2** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 6.1–6.5 ms and the run peaks at 26 MB |
+| `make bench` | **25.3–27.8 / 19.5–20.5 / 9.5–10.5** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 4.4 ms and the run peaks at 25–29 MB |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
