@@ -244,8 +244,8 @@ matching: `match_at` starts every search on an `alloca` stack and, on the way
 out, `STACK_SAVE` mallocs a buffer and copies the whole stack into it
 (`regexec.c`), which the search then frees — around a tenth of a line's time,
 for a copy nothing reads when the search ends there. Fixing it is a change to
-Oniguruma's C: a patched `onig_sys` vendored here, and the fix offered to
-Oniguruma, which is a decision for the user.
+Oniguruma's C, and the user has decided against patching Oniguruma: it is a
+cost of the engine, recorded so nobody measures it again.
 
 ### What is silent when broken
 
