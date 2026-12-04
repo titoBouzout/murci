@@ -246,7 +246,7 @@ Four things about the probe rig cost a run each and are written at the top of
   `Packages/CSS/CSS.sublime-syntax` of the user's was why ST failed its own CSS
   tests, and a `JS Custom` package was why it failed the JavaScript template
   ones. With both gone, **ST fails 3 assertions in its entire corpus** — 137,707 of them in 267 files,
-  at ST 4206 with its packages as of 2026-12-04 — — two in Markdown, one in PackageDev, which is not a package we build.
+  at ST 4206 with its packages as of 2026-12-04: two in Markdown, one in PackageDev, which is not a package we build.
   It was 486 when first asked.
 
 ## Open work
