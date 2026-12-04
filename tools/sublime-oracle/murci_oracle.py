@@ -1023,23 +1023,27 @@ def indentation():
     # A language per answer we need: Go and Perl turn both flags off, JSON and
     # C turn square brackets on, Java, Rust and Python mention neither, and
     # plain text has no metadata at all — which is the floor.
+    #
+    # By the shipped definition's full path: a package can ship another
+    # definition of the same name — LSP-pyright ships a `Python` — and which of
+    # the two a name finds changed from one run to the next.
     langs = {
         "plain": "Packages/Text/Plain text.tmLanguage",
-        "go": "Go",
-        "json": "JSON",
-        "c": "C",
-        "java": "Java",
-        "rust": "Rust",
-        "python": "Python",
-        "perl": "Perl",
-        "javascript": "JavaScript",
-        "css": "CSS",
+        "go": "Packages/Go/Go.sublime-syntax",
+        "json": "Packages/JSON/JSON.sublime-syntax",
+        "c": "Packages/C++/C.sublime-syntax",
+        "java": "Packages/Java/Java.sublime-syntax",
+        "rust": "Packages/Rust/Rust.sublime-syntax",
+        "python": "Packages/Python/Python.sublime-syntax",
+        "perl": "Packages/Perl/Perl.sublime-syntax",
+        "javascript": "Packages/JavaScript/JavaScript.sublime-syntax",
+        "css": "Packages/CSS/CSS.sublime-syntax",
         # Two that ship `.tmPreferences` with comment markers and no
         # indentation rules at all, against plain text, which ships none: what
         # the flags default to has to be told apart from whether the engine
         # runs for this language in the first place.
-        "clojure": "Clojure",
-        "toml": "TOML",
+        "clojure": "Packages/Clojure/Clojure.sublime-syntax",
+        "toml": "Packages/TOML/TOML.sublime-syntax",
     }
     # The line the caret is at the end of when Return is pressed.
     lines = {
