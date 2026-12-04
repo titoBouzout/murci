@@ -60,13 +60,16 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   of 4.3–4.8, and `make bench` peaks 1.8 MB lower; a line costs the same.
 - **Ours on top of #540:** `SyntaxReference::variables()`, the accessor its
   TODO asked for, in place of the public field it removed.
-- **Ours, for #562:** a merge into a built set (`into_builder`, `add_from_folder`,
-  `build`) keeps the compressed contexts of every syntax it did not change,
-  rather than compressing all of them again. This editor's merge of the
-  user's `syntaxes/` folder went from about 1.07 s to about 0.35 s, and the
-  merged set is byte for byte what it was. Still open, and older than this: a
-  scope reference that fell back to Plain Text at the first build stays Plain
-  Text through a merge, so a syntax added later does not take its place.
+- **Ours, for #562:** a merge into a built set (`into_builder`,
+  `add_from_folder`, `build`) unpacks only the syntaxes it changes or reads,
+  links those again, and leaves every other one packed as it was. Each syntax
+  records what its references to other syntaxes resolved against, outside its
+  packed contexts, and those references as written, inside them. So a
+  reference already in the set finds a syntax added later — an `embed` that
+  fell back to Plain Text, a scope a newer definition now answers to — and a
+  syntax added can extend one in the set. This editor's merge of the user's
+  `syntaxes/` folder went from about 1.07 s to about 25 ms; the record costs
+  its dump 2.9% and its start 0.1–0.2 ms and about 0.4 MB.
 - **Ours on top of #609:** every dependency to its latest — yaml-rust2 0.13,
   fancy-regex 0.21, public-api 0.53 asked to keep parameter names so the
   snapshot does not change. fancy-regex 0.21 parses 27–34% faster on upstream's
@@ -227,7 +230,7 @@ these say, which is how a build broken for months reached the PR:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **26.5–27.2 / 19.9–20.7 / 9.7–10.4** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 2.8–3.0 ms and the run peaks at 23 MB |
+| `make bench` | **26.5–27.2 / 19.9–20.7 / 9.7–10.4** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 3.0–3.1 ms and the run peaks at 23.3–23.5 MB |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a

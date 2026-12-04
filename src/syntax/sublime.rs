@@ -211,12 +211,12 @@ impl Syntaxes {
     /// which is the whole of why starting it is not slow. `make bench` prints
     /// this number.
     ///
-    /// *Merging* a folder of the user's own into it costs around four hundred
-    /// milliseconds, whether that folder holds a definition or a hundred:
-    /// `into_builder` unlinks every context and `build` links three hundred
-    /// syntaxes again. So it is done once per state of that folder and written
-    /// down — see [`merged_cache`] — and the usual folder, the README the
-    /// install writes into it and nothing else, never pays it at all.
+    /// *Merging* a folder of the user's own into it reads their YAML, checks
+    /// every pattern in it and links what it touches; the compiled-in
+    /// syntaxes it does not touch stay packed. It is done once per state of
+    /// that folder and written down — see [`merged_cache`] — and the usual
+    /// folder, the README the install writes into it and nothing else, never
+    /// pays it at all.
     pub fn load() -> Syntaxes {
         Syntaxes::load_from(crate::user::dir().as_deref())
     }
@@ -247,8 +247,7 @@ impl Syntaxes {
         };
 
         // The folder is unchanged since the last time it was merged: read back
-        // what that came to, and the four hundred milliseconds are somebody
-        // else's, once.
+        // what that came to, and the merge was somebody else's, once.
         let cache = user.map(|user| user.join("session/syntaxes.bin"));
         let mark = fingerprint(&dir);
         if let Some(cached) = cache.as_deref().and_then(|at| merged_cache(at, mark)) {
@@ -731,8 +730,8 @@ fn fingerprint(dir: &std::path::Path) -> u64 {
     // What the file's *layout* is, so that changing it is not a file this
     // build has to be able to tell from one it wrote. There is one version of
     // this editor and no migrations: a cache written before the metadata dump
-    // went in beside the set simply does not match, and the next start pays the
-    // four hundred milliseconds once and writes the new one.
+    // went in beside the set simply does not match, and the next start merges
+    // once and writes the new one.
     "mark+len+dump+metadump".hash(&mut hasher);
     COMPILED.len().hash(&mut hasher);
     COMPILED_METADATA.len().hash(&mut hasher);
@@ -2125,7 +2124,7 @@ mod tests {
         // And it *is* written down. The merge happened — one file was skipped
         // and the rest of the folder went in — so what the cache holds is what
         // this start came to, and the next start is entitled to read it back
-        // rather than pay four hundred milliseconds to be told the same thing.
+        // rather than merge again to be told the same thing.
         // (It used to be the other way round: a folder with a bad file in it
         // failed as a folder, so there was nothing worth caching.)
         assert!(
@@ -2266,8 +2265,7 @@ mod tests {
     ///
     /// The folder is the user's (the eleventh rule) and `session/syntaxes.bin`
     /// is the exception that already existed: not a preference and not
-    /// anything to hand-edit, just the four hundred milliseconds of merging
-    /// worked out once. Everything else in there was put there by them.
+    /// anything to hand-edit, just the merge worked out once. Everything else in there was put there by them.
     ///
     /// The way this goes wrong is a staging step deciding it may rewrite what
     /// it is reading — a `.tmPreferences` with a CDATA section is exactly the
