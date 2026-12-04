@@ -67,9 +67,14 @@ which the editor's colourer calls, are upstream too.
     Sublime hands those to Oniguruma and reads them its way. Probed,
     `probes/IsolatedFlag.sublime-syntax`; seven patterns in `bat`'s Fortran
     (Modern) and Vue Component, and the engines now agree on every file.
-  - Tried and not taken: filing the search cache by context with a vector
-    per pattern, rather than a map entry per pattern — no faster on `make
-    bench`, and the probe it removes was not where the time went.
+  - A matched rule runs its own operation: `exec_pattern` cloned it on every
+    token, push and set lists included, for the branch case alone. 3–5% off
+    a line on every language the bench has.
+  - Tried and not taken, each measured flat on `make bench` (and the second
+    on `make engines` too): the search cache filed by context with a vector
+    per pattern; filed by compiled regex, so a rule shared by two contexts is
+    searched once; the match's start kept in the entry, so a staleness check
+    does not read the region's arrays.
   - `make engines` (the `synops` example): Packages' syntax tests and `bat`'s
     curated definitions and sample files, parsed by each regex engine and
     diffed against `testdata/known_engine_differences.txt`, with load time,
@@ -155,7 +160,7 @@ these say, which is how a build broken for months reached the PR:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **36.0–36.4 / 27.3–28.5 / 13.0–13.7** µs per line over five runs (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 6.1–6.5 ms and the run peaks at 26 MB |
+| `make bench` | **34.7–35.5 / 25.7–26.6 / 12.7–13.2** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 6.1–6.5 ms and the run peaks at 26 MB |
 | the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -229,6 +234,18 @@ Four things about the probe rig cost a run each and are written at the top of
   comment-scoped `.tmPreferences` answer for a whole language. What is left
   unasked is the rest of the matching: `score_selector` is the way to ask, and
   the `selectors` job in `tools/sublime-oracle/` is where more cases go.
+
+### Where a line's time goes now
+
+`make profile`: Oniguruma itself is about half of it, and the parser's own
+share is mostly waiting on memory — the pattern, then its cache entry, once
+per pattern per token. The largest single piece of Oniguruma's is not
+matching: `match_at` starts every search on an `alloca` stack and, on the way
+out, `STACK_SAVE` mallocs a buffer and copies the whole stack into it
+(`regexec.c`), which the search then frees — around a tenth of a line's time,
+for a copy nothing reads when the search ends there. Fixing it is a change to
+Oniguruma's C: a patched `onig_sys` vendored here, and the fix offered to
+Oniguruma, which is a decision for the user.
 
 ### What is silent when broken
 
