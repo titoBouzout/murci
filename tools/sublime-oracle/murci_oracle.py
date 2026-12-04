@@ -811,6 +811,53 @@ def selectors():
         ("source.c++", ""),
         ("source.c++", "- comment.block"),
     ]
+    # The rest of matching, which a colour scheme leans on: what an atom
+    # matches, how a path is read, and which of several matching selectors
+    # wins. Compared with syntect by `the_scheme_selectors_score_as_sublime_does`
+    # in Murci's tree: whether each matches, and in what order they rank.
+    cases += [
+        # An atom matches whole atoms from the start, never part of one.
+        ("source.c++", "source.c"),
+        ("source.c.embedded", "source.c"),
+        ("comment.line", "comm"),
+        ("comment.line.double-slash", "comment.line"),
+        ("comment.line.double-slash", "comment.line.double-slash.c"),
+        # A path matches with gaps, in order, and its last atom need not be
+        # the innermost scope.
+        ("source.js meta.function string.quoted", "source string"),
+        ("source.js meta.function string.quoted", "source.js string.quoted"),
+        ("source.js meta.function string.quoted", "string source"),
+        ("source.js meta.function string.quoted", "meta.function"),
+        ("source.js meta.function string.quoted", "source.js meta.function"),
+        # Exclusion of what is outer, inner, a path, and of nothing present.
+        ("source.js string.quoted", "string - source"),
+        ("source.js string.quoted comment.line", "string - string comment"),
+        ("source.js string.quoted", "string - string comment"),
+        ("source.js comment.line string.quoted", "string - comment"),
+        ("source.js string.quoted", "string - comment - source.ts"),
+        # Ranking: the same innermost scope, matched by more or fewer atoms.
+        ("source.js string.quoted.double", "string"),
+        ("source.js string.quoted.double", "string.quoted"),
+        ("source.js string.quoted.double", "string.quoted.double"),
+        ("source.js string.quoted.double", "source string"),
+        ("source.js string.quoted.double", "source.js string"),
+        ("source.js string.quoted.double", "source"),
+        ("source.js string.quoted.double", "source.js"),
+        # Ranking: a deeper scope against more atoms at a shallower one.
+        ("source.js meta.function.js entity.name.function.js", "entity"),
+        ("source.js meta.function.js entity.name.function.js", "meta.function.js"),
+        ("source.js meta.function.js entity.name.function.js", "meta entity"),
+        ("source.js meta.function.js entity.name.function.js", "source.js meta.function.js"),
+        ("source.js meta.function.js entity.name.function.js",
+         "meta.function.js entity.name"),
+        # Ranking under a union and an exclusion: the best alternative counts.
+        ("source.js meta.function.js entity.name.function.js", "entity, meta.function.js"),
+        ("source.js meta.function.js entity.name.function.js", "entity - comment"),
+        ("source.js meta.function.js entity.name.function.js", "comment, entity.name"),
+        # Whitespace is not an atom.
+        ("source.js string.quoted", "  string  "),
+        ("source.js string.quoted", "source.js   string"),
+    ]
     return {
         "scores": [
             {"scope": scope, "selector": selector,

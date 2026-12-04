@@ -118,6 +118,12 @@ table detector, which is `flatten_table_cell` in `build.rs` here and
 sublimehq/Packages#4651 upstream. Re-measure before reopening it: the gap is
 the engine's, not ours.
 
+What is left of fancy-regex's gap is the engine's own: profiled over the
+corpus, a parse spends its time in fancy-regex's VM, in `captures_from_pos`
+building captures — it has no way to fill an existing set, and syntect always
+asks for one — and in compiling the regex crate's automata on first use.
+Nothing in syntect's wrapper is worth taking out.
+
 The engines agree on every file of `make engines`, and
 `known_engine_differences.txt` is empty: Oniguruma's `\o` is rewritten to what
 fancy-regex reads, and fancy-regex's size limit is raised so `bat`'s `hosts`
