@@ -380,6 +380,15 @@ Recorded so they are not re-investigated.
   27 do. **Change 24 is ours and was made on our own evidence** — a trace of the
   replays on one file and ST's columns for it — rather than by picking up their
   chain.
+- **The rest of the #631 stack** (#646, #648, #649, #652, #653, #665, #667 –
+  #676, #678, #691, #692) was read for the files it names, and every one is
+  already right here. Their per-folder baselines — Batch File, ASP, C#, Rails,
+  JSP, LaTeX, HAML, Java, Markdown, Python, Bash, Zsh, D, Clojure — are all at
+  zero in `EXPECTED`. #674 and #678 fix upstream's `examples/syntest.rs`, which
+  `make conformance` does not run. #691's loop is
+  `can_parse_non_consuming_pop_with_multi_push_that_does_not_loop`, and #692's
+  Perl POD hang is the class #637's reproducer already covers; the Perl folder
+  runs whole inside the corpus budget.
 - **#702 — `as_latex_escaped` emits `(r, b, g)` and re-escapes its own
   backslashes.** A real bug, in our copy too, in a function nothing here calls:
   the editor has no LaTeX export and never will. It is already an open PR of
