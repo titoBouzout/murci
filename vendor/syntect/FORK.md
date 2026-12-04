@@ -172,8 +172,8 @@ these say, which is how a build broken for months reached the PR:
 1. Merge upstream's master into `next`, and run upstream's CI checks there.
    Then `git archive next src assets Cargo.toml Readme.md CHANGELOG.md
    DESIGN.md LICENSE.txt` from the clone, over `vendor/syntect`.
-2. Drop the `[dev-dependencies]` and `[[bench]]` sections from its
-   `Cargo.toml`. `assets/` is kept because upstream's own tests read it; this
+2. Drop the `[dev-dependencies]`, `[[example]]` and `[[bench]]` sections from
+   its `Cargo.toml`: they name files this copy does not carry. `assets/` is kept because upstream's own tests read it; this
    editor does not, and `default-syntaxes` is **off** here: the only thing it
    offers is `SyntaxSet::load_defaults_*`, which nothing calls.
 3. `make syntect-drift REF=next` prints no drift.
