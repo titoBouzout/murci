@@ -930,7 +930,9 @@ def reference_cases():
 
     A case whose syntax ST refuses to load reports `"missing"` rather than
     failing the run — that is an answer too, and the version-mismatch case is
-    there to produce it.
+    there to produce it. `make oracle` leaves the definitions already on record
+    as refused out of the package, since ST puts up a dialog for each; retake
+    `answers.json` with `ORACLE_REFUSED=1`, or those come back as missing.
     """
     with open(os.path.join(HERE, "reference", "cases.json")) as f:
         cases = json.load(f)
@@ -1198,7 +1200,24 @@ def run():
     guarded("push-pop-loop-input", push_pop_loop)
     run_tests("probes", sorted(sublime.find_resources("*.probe")))
     run_tests("residue", residue_files())
-    run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
+    run_tests("sweep", sorted(sublime.find_resources("syntax_test*")), done=leave)
+
+
+def leave(_results):
+    """Takes the package out of ST once the sweep, the last and longest job, is done.
+
+    Some of the reference audit's definitions are ones ST refuses, by design,
+    and ST says so in a dialog every time it loads them — at every start, for
+    as long as the package is installed. The reports are what a run is for, and
+    they are written by now; a few seconds' grace lets the jobs that answer on
+    a timer finish first.
+    """
+    def remove():
+        import shutil
+        write("finished", {"removed": HERE})
+        shutil.rmtree(HERE, ignore_errors=True)
+
+    sublime.set_timeout(remove, 5000)
 
 
 class MurciOracleCommand(sublime_plugin.WindowCommand):

@@ -383,7 +383,11 @@ oracle: ## copy the probe into Sublime Text and run it there
 	@# read. The Rust test reads the same files, so what ST is asked and what
 	@# this parser is asked are the same bytes.
 	install -d $(ORACLE_DIR)/reference
-	install -m 644 tools/sublime-oracle/probes/reference/* $(ORACLE_DIR)/reference/
+	@# Except the definitions ST is already on record as refusing, in
+	@# `answers.json`: it says so in a dialog each time it loads one, and left
+	@# out they read as not loaded, which is the same answer.
+	@# ORACLE_REFUSED=1 installs them too, to ask again.
+	install -m 644 $$(python3 -I tools/sublime-oracle/refused.py $(if $(ORACLE_REFUSED),--all) tools/sublime-oracle/probes/reference) $(ORACLE_DIR)/reference/
 	@# `probes/residue/` is upstream's own test files at the revision their
 	@# `testdata` is pinned to, copied byte for byte, so that ST can be asked
 	@# what *it* makes of the assertions this fork still fails there.
