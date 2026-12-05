@@ -295,6 +295,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "complete_after_chars" => (1.0, 8.0),
         "popup_code_width" => (20.0, 400.0),
         "answer_timeout_ms" => (0.0, 300_000.0),
+        "generated_line_length" => (0.0, 100_000.0),
         // And `language-tool.json`, the same way.
         "delay_ms" => (100.0, 60_000.0),
         "max_chars" => (500.0, 200_000.0),

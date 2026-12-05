@@ -9,6 +9,8 @@ pub mod ipc;
 pub mod languagetool;
 pub mod lsp;
 pub mod os;
+#[cfg(target_os = "linux")]
+pub mod scope;
 pub mod syntaxes;
 
 use std::sync::{Arc, OnceLock};

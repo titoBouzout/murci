@@ -10071,6 +10071,11 @@ impl AppState {
         let (Some(path), false) = (document.path.clone(), document.lsp_open) else {
             return;
         };
+        // Judged when it is announced and not after: a file already announced
+        // keeps its server, and one turned away is asked again at the next query.
+        if self.lsp_settings.is_generated(&document.text) {
+            return;
+        }
         // Decided here and kept: every later message about this document goes
         // to the server it was announced to, so a `didChange` can never arrive
         // at a server that never heard of the file.
@@ -10288,6 +10293,20 @@ impl AppState {
                 return;
             }
             self.set_status(format!("no language server for {}", language.name()));
+            return;
+        }
+        let own_file = self.docs.get(doc_id).filter(|doc| doc.path.is_some());
+        if own_file.is_some_and(|doc| self.lsp_settings.is_generated(&doc.text)) {
+            give_up(self, w);
+            if quiet {
+                return nothing_here(self);
+            }
+            if self.complain_at(view, pos, auto, w) {
+                return;
+            }
+            if !auto {
+                self.set_status("a generated file: not sent to the language server");
+            }
             return;
         }
         // Asking a server that was never installed can only ever fail, so the
@@ -29163,6 +29182,25 @@ fn main(el: DOMElement)
             &w,
         );
         assert!(state.win().status.starts_with("no file"));
+    }
+
+    /// A minified bundle is never handed to a server, and asking about it says
+    /// why; once it reads like code again, the next question announces it.
+    #[test]
+    fn a_generated_file_is_not_announced() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let bundle = "x".repeat(5_000);
+        state.docs[doc].text = Rope::from_str(&bundle);
+        state.notify_lsp_open(doc, &w);
+        assert!(!state.docs[doc].lsp_open);
+        state.apply(Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(1), auto: false }, &w);
+        assert!(state.asks.is_empty());
+        assert!(state.win().status.starts_with("a generated file"));
+
+        state.docs[doc].text = Rope::from_str("fn main() {}\n");
+        state.notify_lsp_open(doc, &w);
+        assert!(state.docs[doc].lsp_open);
     }
 
     /// A server that dies takes its idea of what is open with it, so the file

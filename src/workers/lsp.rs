@@ -2293,6 +2293,12 @@ fn ensure<'a>(
         }
         match command.spawn() {
             Ok(c) => {
+                // Before a word is said to it, so nothing it forks is left in
+                // our unit. Failing that, it runs where it is, as it always did.
+                #[cfg(target_os = "linux")]
+                if let Err(why) = super::scope::adopt(c.id(), &spec.command) {
+                    eprintln!("{}: not in a scope of its own: {why}", spec.command);
+                }
                 spec_command = spec.command.clone();
                 child = Some(c);
                 break;

@@ -95,6 +95,15 @@ pub struct Lsp {
     /// chord still opens it. What it turns off is the round trip on the
     /// opening bracket and on every comma after it.
     pub signature_while_typing: bool,
+    /// The average line length, in bytes, past which a file is taken for
+    /// machine-written — a minified bundle — and never sent to a server.
+    ///
+    /// Average, not longest: one data URI in a hand-written file is not a
+    /// reason to lose its server, and the average is the rope's two lengths,
+    /// with nothing scanned. A bundle is in the thousands; prose written a
+    /// paragraph to a line is in the hundreds. tsserver handed a 600 KB Vite
+    /// bundle grew past 7 GB and was killed by the kernel.
+    pub generated_line_length: usize,
     /// What to say to each language server, by the name it is started under —
     /// `rust-analyzer`, `pylsp`, `typescript-language-server`.
     ///
@@ -156,6 +165,7 @@ impl Default for Lsp {
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
+            generated_line_length: 1_000,
             servers: default_servers(),
         }
     }
@@ -230,7 +240,17 @@ impl Lsp {
         if self.answer_timeout_ms > 0 {
             self.answer_timeout_ms = self.answer_timeout_ms.clamp(1_000, 300_000);
         }
+        // Below a few hundred, prose written a paragraph to a line goes too.
+        if self.generated_line_length > 0 {
+            self.generated_line_length = self.generated_line_length.clamp(200, 100_000);
+        }
         self
+    }
+
+    /// Whether a file of this shape is one no server is to be told about.
+    pub fn is_generated(&self, text: &ropey::Rope) -> bool {
+        self.generated_line_length > 0
+            && text.len_bytes() / text.len_lines() > self.generated_line_length
     }
 }
 
@@ -247,6 +267,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_code_width", "How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
     ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
+    ("generated_line_length", "The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file."),
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 
@@ -260,12 +281,32 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("format_code", "How an Answer Is Laid Out"),
     ("answer_timeout_ms", "Waiting"),
     ("signature_while_typing", "Signatures"),
+    ("generated_line_length", "Files Not Sent"),
     ("servers", "The Servers"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shapes measured: a Vite bundle averages thousands of bytes a line,
+    /// notes written a paragraph to a line a few hundred, code under a hundred.
+    #[test]
+    fn a_file_is_generated_by_its_average_line() {
+        let config = Lsp::default();
+        let lines = |n: usize, len: usize| ropey::Rope::from_str(&format!("{}\n", "x".repeat(len)).repeat(n));
+        assert!(config.is_generated(&lines(4, 9_000)));
+        assert!(!config.is_generated(&lines(40, 405)));
+        assert!(!config.is_generated(&lines(300, 45)));
+        assert!(!config.is_generated(&ropey::Rope::new()));
+        // One huge line among many ordinary ones is a hand-written file still.
+        let mut code = "y".repeat(50_000);
+        code.push('\n');
+        code.push_str(&format!("{}\n", "x".repeat(45)).repeat(2_000));
+        assert!(!config.is_generated(&ropey::Rope::from_str(&code)));
+        let off = Lsp { generated_line_length: 0, ..Lsp::default() };
+        assert!(!off.is_generated(&lines(4, 9_000)));
+    }
 
     #[test]
     fn every_heading_names_an_entry() {
