@@ -563,6 +563,8 @@ with the commit that answers it:
   reproducers are `upstreams_reported_hangs_and_panics_stay_fixed` in
   Murci's tree.
 - **#575**, the public `once_cell`: gone, with #576.
+- **#468**, `css_for_theme_with_class_style` fallible with nothing to fail:
+  it returns a `String`.
 - **#509** is the definition's: Sublime's C reads `% + 10p` as a printf
   placeholder — flags ` +`, width `10`, conversion `p`.
 
