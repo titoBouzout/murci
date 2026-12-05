@@ -60,6 +60,15 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   of 4.3–4.8, and `make bench` peaks 1.8 MB lower; a line costs the same.
 - **Ours on top of #540:** `SyntaxReference::variables()`, the accessor its
   TODO asked for, in place of the public field it removed.
+- **#613** (dhardy): `Highlighter::theme`, the theme a highlighter was made
+  with. **#561** (h7kanna): `ThemeSet` is `Clone`. Ours on top: the public
+  API snapshot for #613.
+- **Ours, for #564:** a pattern the engine cannot compile, reached by a
+  search, is `ParsingError::RegexCompile` from `parse_line` rather than a
+  panic — a dump built with one engine and read with the other, or a
+  definition made in code. #564 itself is not merged: it threads an
+  `ignore_errors` flag through `ParseState::new` and every search of a
+  parser since rewritten, and its load-time half was already here.
 - **Ours, for #562:** a merge into a built set (`into_builder`,
   `add_from_folder`, `build`) unpacks only the syntaxes it changes or reads,
   links those again, and leaves every other one packed as it was. Each syntax
@@ -419,8 +428,7 @@ Recorded so they are not re-investigated.
 - **#720** is change 42, the lent region of `search_with_end`, and change 46's
   hash. **#719** is change 46. **#714** is `fancy-regex`, which this build does
   not use.
-  **#613, #561, #604, #611, #627, #576, #480, #185** are API for other
-  callers, and **#722, #558** README lines.
+  **#722** is a README line; the open PRs are under "What `next` carries".
 - **#704 — CVE-2019-16163.** Affects `onig ^5.0` as resolved by syntect 3.x and
   4.x. We resolve onig 6.5.3 / onig_sys 69.9.3. Not affected.
 - **#574 — merging two syntax sets panics.** The report adds syntaxes from
@@ -463,6 +471,13 @@ Recorded so they are not re-investigated.
   `can_parse_non_consuming_pop_with_multi_push_that_does_not_loop`, and #692's
   Perl POD hang is the class #637's reproducer already covers; the Perl folder
   runs whole inside the corpus budget.
+- **Open PRs read again, not taken:** #611 (line highlighting in
+  `ClassedHTMLGenerator`), whose author doubts it belongs in syntect and
+  whose alternative, #627, upstream closed; #604, a feature that adds a
+  dependency on a crate which itself depends on syntect and is used by no
+  code here; #576, whose `once_cell` is already gone; #480, a proof of
+  concept by its own account; #185, a 2018 rework of `syntest` that
+  `make syntest` has outgrown; #558, a README line.
 - **#702 — `as_latex_escaped` emits `(r, b, g)` and re-escapes its own
   backslashes.** A real bug, in our copy too, in a function nothing here calls:
   the editor has no LaTeX export and never will. It is already an open PR of
