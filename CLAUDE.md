@@ -734,7 +734,7 @@ beside the code is a second place to be wrong.
 **Ask Sublime Text first.** It is the only thing that says what a definition is
 *supposed* to produce, there is an installation on this machine, and
 `make oracle` puts a probe in it — `tools/sublime-oracle/` has the method, the
-three things that cost a run each, and what it has already settled. A change
+things that cost a run each, and what it has already settled. A change
 justified by a probe and a per-language number is one somebody else can check;
 one justified by reasoning about the documentation is not, and the documentation
 is silent on interaction order, which is most of what is left. Then, for what an

@@ -762,8 +762,9 @@ def selectors():
     that asks about the selector grammar rather than about a parse.
 
     The cases are the operators and their combinations — union by comma and by
-    pipe, conjunction, exclusion, grouping, and the precedence between them —
-    plus the real selector this started from.
+    pipe, conjunction, exclusion, grouping, the child operator `>`, and the
+    precedence between them — plus the real selector this started from, and
+    what Sublime Text makes of text that is not a selector.
     """
     cases = [
         # (scope string, selector)

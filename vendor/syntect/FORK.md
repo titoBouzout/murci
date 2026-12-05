@@ -196,6 +196,20 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     found by a scan. This editor's dump 3,184,258 → 2,948,154 bytes, the
     bundled ones 10% smaller, definitions load faster; a language's first
     colours about 0.2 ms more. A dump written before it does not load.
+  - `HighlightLines` and `ClassedHTMLGenerator` apply the corrections a
+    cross-line `fail` sends back, from the line the branch opened on; they
+    dropped them, and drew every line after a revised one from the reading
+    the parser had given up. `HighlightLines::highlight_line_final` hands a
+    line back only once nothing can change it (#617).
+  - Scope selectors read `>`, the child operator of build 4201 (#647), held
+    in the path as a scope named `>` so a theme dump loads as it did; a path
+    scores where it matches deepest; and a selector is read from the left,
+    stopping where Sublime Text stops on text that is not a selector. All of
+    it from the oracle's `selectors` job, whose answers are `SUBLIME_SCORES`.
+  - A pattern spelling surrogate code points loads with fancy-regex, and a
+    hidden syntax waits for the syntaxes extending it before its patterns are
+    compiled: KDL2 colours on both engines, with no warning (#607).
+  - `css_for_theme_with_class_style` returns a `String` (#468).
   - Tried and not taken, each measured flat on `make bench` (and the second
     on `make engines` too): the search cache filed by context with a vector
     per pattern; filed by compiled regex, so a rule shared by two contexts is
@@ -307,7 +321,7 @@ these say, which is how a build broken for months reached #705:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **24.3–26.3 / 16.0–17.3 / 8.8–9.1** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 3.0–3.6 ms and the run peaks at 23.1–25.1 MB |
+| `make bench` | **24.8–25.3 / 15.9 / 8.6** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 3.2 ms and the run peaks at 24.6 MB |
 | the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
