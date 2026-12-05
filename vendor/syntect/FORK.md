@@ -34,8 +34,10 @@ upstream is one thing fewer that `next` carries.
 The parser this editor relied on was a fork for most of its life, forty-seven
 changes long. All of them went upstream as #705 (merged as `debf887`), and the
 write-up of each — what it changed, the probe that settled it, the number it
-moved — is in this file's history: `git log -p -- vendor/syntect/FORK.md`. The
-comments and code still say "change 23" in places; that is where to look.
+moved — is in the last copy of this file that carried them, under headings
+`## 1.` to `## 47.`: `git show 20f5186^:vendor/syntect/FORK.md`. The comments
+and code, and this file, still say "change 23" in places; that is where to
+look.
 `SyntaxSet::forget_contexts` (#732) and `ParseState::is_equivalent_to` (#731),
 which the editor's colourer calls, are upstream too.
 So is caching each `escape`'s search for the line (#735): `next` had its own
@@ -262,7 +264,7 @@ The clone is `$UPSTREAM`, wherever it is on this machine — named as
 
 **Before pushing, run what upstream's CI runs — `.github/workflows/CI.yml`
 there is the list, and none of it runs here.** `make check` passes whatever
-these say, which is how a build broken for months reached the PR:
+these say, which is how a build broken for months reached #705:
 
 - **Every feature set, not only the one the editor builds.** This editor turns
   `yaml-load` on, so code that calls into `yaml_load` from outside it builds
@@ -427,7 +429,7 @@ Recorded so they are not re-investigated.
   zero-width `set` all parse here, every op inside its line. #709's include
   cycle and #564's unvalidated regexes did not, and are changes 44 and 45.
 - **Closed issues and unmerged PRs were read too.** Everything merged is
-  already here (upstream master is merged into the PR branch). #632 – #634 and
+  already here (upstream master is merged into `next`). #632 – #634 and
   #624 became #636, which is in. #547, #178, #104, #201, #529, #261 and #133
   were each run here and behave: a lone `\` regex is refused at load, both
   `with_prototype`s apply, an included context pops on a backreference, 100,000
@@ -493,9 +495,10 @@ Recorded so they are not re-investigated.
   the editor has no LaTeX export and never will. It is already an open PR of
   theirs, so carrying it early buys nobody anything. Left alone deliberately, not
   missed.
-- **#693** is a README line, and **#696 – #701** are the 6.0
-  rewrite. None is a colouring difference, and the rewrite is a refactor this
-  fork does not take.
+- **#693** is a README line. **#696 – #701**, the stacked 6.0 rewrite of
+  the branch and replay machinery, were closed unmerged on 2026-12-04; none was
+  a colouring difference. If something like it comes back, the tests #705
+  brought are the questions to re-ask of the new engine.
 - **#679, #680** are upstream's own test data. #680 pins Packages at `v4202`,
   deliberately before the C# v2 migration and the regex embed grammar, which is the
   version every number in that stack is measured against.
