@@ -813,8 +813,9 @@ def selectors():
     ]
     # The rest of matching, which a colour scheme leans on: what an atom
     # matches, how a path is read, and which of several matching selectors
-    # wins. Compared with syntect by `the_scheme_selectors_score_as_sublime_does`
-    # in Murci's tree: whether each matches, and in what order they rank.
+    # wins. Copied into syntect's `SUBLIME_SCORES` and compared there by
+    # `selectors_match_and_rank_as_sublime_text_does`: whether each matches, and
+    # in what order they rank.
     cases += [
         # An atom matches whole atoms from the start, never part of one.
         ("source.c++", "source.c"),
@@ -857,6 +858,60 @@ def selectors():
         # Whitespace is not an atom.
         ("source.js string.quoted", "  string  "),
         ("source.js string.quoted", "source.js   string"),
+    ]
+    # The child operator, `>`, from build 4201: the documentation's own three
+    # rows, then what it does not say — how it scores, which alignment counts
+    # when the first one found fails, a `>` with nothing on one side, `> >`
+    # spans, spacing, and how it sits with the other operators. syntect has no
+    # `>` yet (#647); these are what it will be written against.
+    php = "source.php meta.block.php keyword.control.php"
+    cases += [
+        (php, "source > keyword"),
+        (php, "meta.block > keyword"),
+        (php, "source.php > > keyword.control"),
+        (php, "meta.block keyword"),
+        (php, "source.php > meta.block > keyword"),
+        (php, "source.php > > > keyword"),
+        (php, "source.php > keyword.control"),
+        ("source.x meta.block.x string.x meta.block.x keyword.x", "meta.block > keyword"),
+        ("source.x meta.block.x string.x keyword.x", "meta.block > keyword"),
+        ("source.x meta.block.x string.x keyword.x", "meta.block > > keyword"),
+        ("source.x meta.block.x string.x keyword.x", "meta.block > > > keyword"),
+        (php, "> source"),
+        (php, "> meta.block"),
+        (php, "> > meta.block"),
+        (php, "keyword >"),
+        (php, "meta.block >"),
+        (php, ">"),
+        (php, "meta.block>keyword"),
+        (php, "meta.block >keyword"),
+        (php, "meta.block>> keyword"),
+        (php, "source > keyword, meta.block > keyword"),
+        (php, "meta.block > keyword - source"),
+        (php, "keyword - meta.block > keyword"),
+        (php, "keyword - source > keyword"),
+        (php, "source & meta.block > keyword"),
+        (php, "(meta.block > keyword) & source"),
+        (php, "(source.php > meta.block) keyword"),
+        # A `>` at either end, or alone: exactly that many scopes past the
+        # element, or at least that many?
+        ("a.x b.x c.x d.x", "b >"),
+        ("a.x b.x c.x d.x", "b > >"),
+        ("a.x b.x c.x d.x", "b > > >"),
+        ("a.x b.x c.x d.x", "c > >"),
+        ("a.x b.x c.x d.x", "> > c"),
+        ("a.x b.x c.x d.x", "> b > c"),
+        ("a.x b.x c.x d.x", "> c"),
+        ("a.x", ">"),
+        ("a.x", "> >"),
+        ("a.x b.x", "> >"),
+        ("a.x b.x c.x d.x", "> >"),
+        ("a.x b.x c.x d.x", ">"),
+        ("a.x b.x c.x d.x", "> > > > >"),
+        # Which alignment scores, where more than one is valid.
+        ("a.x b.x a.x b.x", "a > b"),
+        ("a.x b.x a.x b.x", "a b"),
+        ("a.x b.x c.x a.x b.x c.x", "a > b c"),
     ]
     return {
         "scores": [

@@ -533,6 +533,40 @@ question first — what share of the per-line cost is Oniguruma backtracking
 against `find_best_match` overhead — because that answer could make the whole
 step unnecessary.
 
+### Upstream's open issues `next` or master answers
+
+Checked against `next`, for when it is sent upstream — each can be closed
+with the commit that answers it:
+
+- **#36**, `&` and grouping in selectors: #705.
+- **#718**, parser bookkeeping a fifth of a line: each context's patterns
+  are walked once (change 42), the search cache hashes with one multiply
+  (#720), and a match's region is lent rather than copied.
+- **#562**, adding to a built set: a merge unpacks only what it changes.
+- **#481** and **#541**: on `next`, under "What `next` carries".
+- **#588**, `dep:` for optional dependencies: every one in `Cargo.toml`.
+- **#607**, KDL2 panicking a host at load: it loads and colours; its hidden
+  base `KDL2⁄-` names variables only its child defines, which is a warning,
+  and under fancy-regex one pattern spells surrogate code points, which that
+  engine cannot.
+- **#570**, TypeScript in Markdown: ```` ```ts ````, ```` ```typescript ````
+  and ```` ```tsx ```` embed it, in the bundled set and in `testdata`.
+- **#617**, a branch-aware easy API: `HighlightLines::highlight_line_final`,
+  and `HighlightLines` and `ClassedHTMLGenerator` no longer drop the
+  corrections a cross-line `fail` sends back.
+- **#509** is the definition's: Sublime's C reads `% + 10p` as a printf
+  placeholder — flags ` +`, width `10`, conversion `p`.
+
+- **#647**, the `>` child operator of build 4201: on `next`, written from
+  the oracle's `selectors` job — scoring, which alignment counts, a `>` at
+  either end or alone, spacing, the other operators — and those answers are
+  `SUBLIME_SCORES`. They also showed a path counts where it matches deepest,
+  which syntect had not done for any selector.
+
+One shape the job asked is still read differently, and is not about `>`: a
+group followed by a path, `(source.php > meta.block) keyword`, which Sublime
+Text scores as the group alone and syntect does not parse as a group.
+
 ### Closed: not features
 
 Recorded so they are not proposed again. None is a bug or a cost; each is
