@@ -178,6 +178,9 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     out of the nonewlines set, and since hidden bases compile late took every
     syntax extending HTML with it. This editor reads lines with newlines and
     never met it.
+  - A prefilter's readings are each parsed and read for literals once, not
+    again for the not-empty pass: a language's first colours sooner, HTML's
+    first line 6.6 -> 5.8 ms and C++'s 5.3 -> 4.4 on Oniguruma.
   - The prefilter agrees with Oniguruma ignoring case: `(?i)ss` matches `ß`
     there, and `ff`, `fi`, `fl` and `st` their ligatures, while
     `regex-syntax` folds one character to one, so a line holding only the
