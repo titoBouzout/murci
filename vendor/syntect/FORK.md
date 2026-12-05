@@ -2,8 +2,8 @@
 
 A copy of **`next`**, a branch in the upstream clone pushed to the fork:
 upstream's master (`8e5b9a7`, *not* a release) with open PRs merged into it as
-merge commits, so each keeps its author — today #724, #728, #609 and #540 — and commits of
-ours on top. Byte for byte, minus `examples/`,
+merge commits, so each keeps its author — the ones under "What `next` carries
+beyond master" — and commits of ours on top. Byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry. `make syntect-drift REF=next`
 prints no drift.
@@ -51,6 +51,10 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   error, not a panic.
 - **Ours on top:** #728 adds a field to `ParseState` that `is_equivalent_to`
   has to compare, and the public API snapshot #724 and #728 did not update.
+  Since each context unpacks when a parse first reaches it, bytes damaged
+  past the header fail mid-parse, so the walk of a context's patterns and a
+  push's meta scopes return that error too instead of unwrapping it;
+  `MatchIter` yields a `Result` for it.
 - **#609** (1456055067): yaml-rust2, criterion and pretty_assertions to newer
   majors. Its fancy-regex and onig bumps were older than `next`'s, which stay.
 - **#540** (CosmicHorrorDev): a syntax's `variables` are packed with its
@@ -83,8 +87,9 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   fancy-regex 0.21, public-api 0.53 asked to keep parameter names so the
   snapshot does not change. fancy-regex 0.21 parses 27–34% faster on upstream's
   parsing bench; yaml-rust2 0.10 to 0.13 load `testdata/Packages` in the same
-  time. wincode 0.6.2 and later load a dump about 15% slower than 0.6.1: that is
-  wincode's, measured and not yet looked into.
+  time. wincode 0.6.3 and 0.6.1 load a dump the same, inside the noise of two
+  interleaved runs of upstream's loading bench — what was once 15% went with
+  the packing that unpacks a context only when a parse reaches it.
 - **Ours:**
   - The search cache's map and the regions in it are kept on the `ParseState`
     from one line to the next instead of being allocated and freed on every
@@ -171,6 +176,11 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     unpacking 11% slower); `^`-anchored searches started at the next line
     start; an embed's escape as a shared regex; a contiguous Aho-Corasick NFA
     (half the prefilter memory, 3% slower than Teddy).
+  - Measured and not taken: trimming `pending_lines` to the oldest live
+    branch point. It holds every line of a stretch where some branch is
+    open, and such stretches can outlast the 128-line expiry, but over
+    `make engines`' whole corpus the longest is 366 lines and 19 KB — not
+    worth moving the indices the branch points and replays keep into it.
   - Measured and not taken, each too small for what it changes: copying the
     best match's region only for the winner (118,016 copies over 21,821 lines
     of `bat`'s samples, under 0.5% of the parse even if all but one per token
@@ -296,8 +306,8 @@ these say, which is how a build broken for months reached the PR:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **26.5–27.2 / 19.9–20.7 / 9.7–10.4** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 3.0–3.1 ms and the run peaks at 23.3–23.5 MB |
-| the build | 202 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
+| `make bench` | **24.3–26.3 / 16.0–17.3 / 8.8–9.1** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 3.0–3.6 ms and the run peaks at 23.1–25.1 MB |
+| the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
 second — which is what it always claimed to be and was not: `MURCI_CORPUS`
