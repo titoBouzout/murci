@@ -140,6 +140,20 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     default syntax 84 → 17 ms; the dump 8.5% bigger, for each context's
     length. This editor's highlight worker calls `materialize` once a pass's
     colours are sent. A dump written before this does not load.
+  - The prefilter agrees with Oniguruma ignoring case: `(?i)ss` matches `ß`
+    there, and `ff`, `fi`, `fl` and `st` their ligatures, while
+    `regex-syntax` folds one character to one, so a line holding only the
+    ligature was turned away. Where the engine folds that way and a pattern
+    turns `i` on, each literal is cut short of every pair and every
+    non-ASCII letter but `ſ` and the Kelvin sign (`unfolded`); fancy-regex
+    folds as `regex-syntax` does and keeps them. `make bench` the same.
+  - A clone of a `ParseState` goes on numbering its lines' searches where
+    the original was: a line paused there and finished in the clone was
+    filed under a number the clone would hand out again, and read back on a
+    later line as that line's answer.
+  - `into_builder` resolves a child added with `add` in the newline mode the
+    set was built in, rather than without newlines, and a syntax a merge
+    cannot unpack to link again is a warning instead of silence.
   - Measured and not taken: the synthetic pattern built on a `branch` match,
     never compiled, so removing it was flat; packed contexts as varints (dumps 11% smaller,
     unpacking 11% slower); `^`-anchored searches started at the next line
