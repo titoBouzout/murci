@@ -481,6 +481,9 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                     {
                         return;
                     }
+                    if let Some(cache) = docs.get(&doc) {
+                        syntaxes.materialize(&cache.uses);
+                    }
                 }
             }
             continue;

@@ -128,7 +128,20 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     holds 24.5 MB instead of 37.2, and unpacking all of them takes about a
     fifth less. A definition without `__start` is a parse error, not a
     panic. A dump written before this does not load.
-  - Measured and not taken: packed contexts as varints (dumps 11% smaller,
+  - A prefiltered search starts at the first of its literals, not where it
+    was asked: Oniguruma scans from every position when what comes before
+    the literal is unbounded — `(//+)?\n` cost 7× `(x)?\n`. Java's test file
+    25% faster a line, TypeScript's 20%. Free-spacing classes are read the
+    way Oniguruma reads them before a prefilter is extracted: `regex-syntax`
+    skipped whitespace and `#` inside them.
+  - A syntax unpacks each context when a parse first reaches it, and lets go
+    of its packed bytes once the last is, or when `materialize` asks: first
+    colours 6–64% sooner (TypeScript and jquery the most), opening every
+    default syntax 84 → 17 ms; the dump 8.5% bigger, for each context's
+    length. This editor's highlight worker calls `materialize` once a pass's
+    colours are sent. A dump written before this does not load.
+  - Measured and not taken: the synthetic pattern built on a `branch` match,
+    never compiled, so removing it was flat; packed contexts as varints (dumps 11% smaller,
     unpacking 11% slower); `^`-anchored searches started at the next line
     start; an embed's escape as a shared regex; a contiguous Aho-Corasick NFA
     (half the prefilter memory, 3% slower than Teddy).

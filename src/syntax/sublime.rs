@@ -597,6 +597,21 @@ impl Syntaxes {
             .collect()
     }
 
+    /// Unpack the rest of each definition named, and let go of its packed bytes.
+    ///
+    /// A parse unpacks a definition one context at a time, which is what puts
+    /// the first colours up sooner, and holds the packed ones decompressed
+    /// until the last is reached. Asked once a pass's colours are sent, so that
+    /// memory is traded back after the user has them; a definition already
+    /// unpacked whole costs a lock.
+    pub fn materialize(&self, indices: &[usize]) {
+        for &index in indices {
+            if let Err(e) = self.set.materialize(index) {
+                eprintln!("syntax {}: {e}", self.set.syntaxes()[index].name);
+            }
+        }
+    }
+
     /// Give back the contexts of every definition not named here.
     ///
     /// Nothing is lost: the dumped bytes stay, and the next parse with one of
