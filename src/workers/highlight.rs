@@ -7,8 +7,10 @@
 //! checkpoint below it and running forward — at most a stride of lines nobody
 //! can see, then the rows that are on screen.
 //!
-//! So an edit costs a stride plus a viewport no matter how long the file is,
-//! and scrolling costs the same. Nothing here is ever proportional to the
+//! So scrolling costs a stride plus a viewport no matter how long the file is,
+//! and an edit less: the last window is kept line by line with the state
+//! before each line, so a pass reads the edited lines and stops once its state
+//! is the one the line below was read from (`DocCache::reuse`). Nothing here is ever proportional to the
 //! document; the one exception is the *first* jump into a region no checkpoint
 //! covers yet, which has to run the machine down to it. That is inherent to a
 //! line-state machine — there is no way to know what line 40,000 is inside of
@@ -29,6 +31,7 @@ use crate::state::action::Action;
 use crate::state::document::DocId;
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
 use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, SyntaxRules, Span};
+use syntect::parsing::Scope;
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
 /// trivial amount of text, large enough that a long file's checkpoints stay a
@@ -246,6 +249,10 @@ struct Checkpoint {
     line: usize,
     state: ParseState,
     stack: ScopeStack,
+    /// How far the text has moved under the state since it was taken. The
+    /// parser numbers the lines a `fail` re-reads by its own count, which an
+    /// edit above leaves this far behind the document.
+    shift: isize,
 }
 
 impl Checkpoint {
@@ -255,8 +262,28 @@ impl Checkpoint {
             line: 0,
             state: ParseState::new(syntax),
             stack: ScopeStack::new(),
+            shift: 0,
         }
     }
+}
+
+/// One line of the last window coloured: the state before it and what it came
+/// to, so the next pass takes what an edit did not reach instead of reading it.
+struct Row {
+    before: Checkpoint,
+    /// The state is the one the text gives, rather than one an edit above moved
+    /// down, which holds only once a walk arrives there in the same state.
+    trusted: bool,
+    /// `None` when only the state before the line is known: the line was
+    /// edited, or a branch open past its end could still take it back.
+    line: Option<Shown>,
+}
+
+/// What one line came to. The spans index [`DocCache::shown_table`].
+struct Shown {
+    spans: Box<[Span]>,
+    prose: Box<[Prose]>,
+    colors: Box<[Colored]>,
 }
 
 /// What the worker remembers about one document between requests.
@@ -292,6 +319,13 @@ struct DocCache {
     /// Moves whenever checkpoints are thrown away, so a [`Walk`] that went on
     /// past them can tell that what it would lay next no longer follows on.
     generation: u64,
+    /// The window the last pass coloured, ascending by line, moved along with
+    /// every edit since. Bounded by the window, not the document.
+    shown: Vec<Row>,
+    /// The scope stacks `shown`'s spans index.
+    shown_table: Vec<Box<[Scope]>>,
+    /// The prose, skip and colour selectors `shown` was coloured with.
+    shown_with: [String; 3],
 }
 
 impl DocCache {
@@ -310,12 +344,16 @@ impl DocCache {
             candidates: Vec::new(),
             uses: Vec::new(),
             generation: 0,
+            shown: Vec::new(),
+            shown_table: Vec::new(),
+            shown_with: Default::default(),
         });
         if cache.syntax != syntax.name {
             cache.syntax = syntax.name.clone();
             cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
             cache.checkpoints = vec![Checkpoint::top(syntax)];
             cache.candidates.clear();
+            cache.shown.clear();
             cache.generation += 1;
             // And what it was read through before is not what it is read
             // through now. Kept, this document would go on holding Perl
@@ -355,12 +393,70 @@ impl DocCache {
             .filter_map(|mut at| {
                 if at.line > dirty.from {
                     at.line = dirty.moved(at.line)?;
+                    at.shift += dirty.delta;
                 }
                 Some(at)
             })
             .collect();
         candidates.dedup_by_key(|at| at.line);
         self.candidates = candidates;
+        // The state before the first edited line still holds; that line does not.
+        self.shown.retain_mut(|row| {
+            let at = row.before.line;
+            if at == dirty.from {
+                row.line = None;
+            } else if at > dirty.from {
+                let Some(now) = dirty.moved(at) else { return false };
+                row.before.line = now;
+                row.before.shift += dirty.delta;
+                row.trusted = false;
+            }
+            true
+        });
+    }
+
+    /// Where a walk towards `line` starts: the nearest checkpoint, or a line of
+    /// the last window nearer it whose state nothing has moved.
+    fn start(&self, line: usize) -> Checkpoint {
+        let resume = self.resume(line);
+        let row = self.shown[..self.shown.partition_point(|row| row.before.line <= line)]
+            .iter()
+            .rev()
+            .find(|row| row.trusted);
+        match row {
+            Some(row) if row.before.line > resume.line => row.before.clone(),
+            _ => resume.clone(),
+        }
+    }
+
+    /// The lines from `line` on that the last pass coloured and that will come
+    /// out the same: their text is untouched and the walk is in the state they
+    /// were read from. Taken out of `shown`, with the state after the last of
+    /// them, so the walk goes on from there.
+    fn reuse(
+        &mut self,
+        line: usize,
+        state: &ParseState,
+        stack: &ScopeStack,
+        last: usize,
+    ) -> Option<(Vec<Row>, Checkpoint)> {
+        let at = self.shown.partition_point(|row| row.before.line < line);
+        let row = self.shown.get(at).filter(|row| row.before.line == line)?;
+        if !row.trusted && !(row.before.stack == *stack && state.is_equivalent_to(&row.before.state)) {
+            return None;
+        }
+        let mut end = at;
+        while let [this, next, ..] = &self.shown[end..] {
+            if this.line.is_none() || next.before.line != this.before.line + 1 || this.before.line >= last {
+                break;
+            }
+            end += 1;
+        }
+        if end == at {
+            return None;
+        }
+        let after = self.shown[end].before.clone();
+        Some((self.shown.drain(at..end).collect(), after))
     }
 
     /// Whether the walk, about to read `line` from `state` and `stack`, has come
@@ -395,12 +491,13 @@ impl DocCache {
 
     /// Remember the state before `line`, unless a checkpoint there or later
     /// already does.
-    fn lay(&mut self, line: usize, state: &ParseState, stack: &ScopeStack) {
+    fn lay(&mut self, line: usize, state: &ParseState, stack: &ScopeStack, shift: isize) {
         if self.checkpoints.last().is_some_and(|last| last.line < line) {
             self.checkpoints.push(Checkpoint {
                 line,
                 state: state.clone(),
                 stack: stack.clone(),
+                shift,
             });
         }
     }
@@ -690,6 +787,13 @@ struct Walk {
     last: usize,
     state: ParseState,
     stack: ScopeStack,
+    /// The shift of the state the walk went on from. See [`Checkpoint::shift`].
+    shift: isize,
+    /// The window as this pass leaves it, to become [`DocCache::shown`].
+    rows: Vec<Row>,
+    /// Each stack of [`DocCache::shown_table`] as interned in `scopes`, once
+    /// a line reused needs it.
+    remap: Vec<Option<u32>>,
     lines: Vec<Box<[Span]>>,
     prose: Vec<Prose>,
     colors: Vec<Colored>,
@@ -761,14 +865,22 @@ fn highlight(
                 req.window.0.saturating_sub(MARGIN).min(line_count),
                 (req.window.1 + MARGIN).min(line_count),
             );
-            let resume = cache.resume(first);
+            let selectors = [&req.prose_scopes, &req.skip_scopes, &req.color_scopes];
+            if cache.shown_with.iter().zip(selectors).any(|(was, is)| was != is) {
+                cache.shown.clear();
+                cache.shown_with = selectors.map(String::clone);
+            }
+            let resume = cache.start(first);
             Box::new(Walk {
                 line: resume.line,
                 mid_line: false,
                 first,
                 last,
-                state: resume.state.clone(),
-                stack: resume.stack.clone(),
+                state: resume.state,
+                stack: resume.stack,
+                shift: resume.shift,
+                rows: Vec::new(),
+                remap: vec![None; cache.shown_table.len()],
                 lines: Vec::with_capacity(last.saturating_sub(first)),
                 prose: Vec::new(),
                 colors: Vec::new(),
@@ -795,6 +907,9 @@ fn highlight(
         last,
         state,
         stack,
+        shift,
+        rows,
+        remap,
         lines,
         prose,
         colors,
@@ -810,23 +925,53 @@ fn highlight(
     while *next < last {
         let line = *next;
         // Asked once, when the line is begun rather than resumed.
-        if !std::mem::take(mid_line) {
+        let begun = !std::mem::take(mid_line);
+        if begun {
             // Back where the text was before the edit: everything below is
             // as it was, so a window further down starts from the
             // checkpoint nearest it instead of reading its way there.
             if cache.converge(line, state, stack) && line < first && buffered.is_empty() {
                 let resume = cache.resume(first);
                 if resume.line > line {
-                    (*next, *state, *stack) =
-                        (resume.line, resume.state.clone(), resume.stack.clone());
+                    (*next, *state, *stack, *shift) =
+                        (resume.line, resume.state.clone(), resume.stack.clone(), resume.shift);
                     continue;
                 }
             }
             // Laid down on the way past, so the next request resumes here.
             if cache.due(line, state) {
-                cache.lay(line, state, stack);
+                cache.lay(line, state, stack, *shift);
+            }
+            // Lines the last pass coloured and nothing has changed since, from
+            // a state no `fail` can take back: what they came to is what they
+            // would come to again.
+            if !state.is_speculative()
+                && let Some((run, after)) = cache.reuse(line, state, stack, last)
+            {
+                for mut row in run {
+                    let at = row.before.line;
+                    let Some(shown) = row.line.as_mut().filter(|_| at >= first) else { continue };
+                    for span in shown.spans.iter_mut() {
+                        let old = span.scope as usize;
+                        span.scope = *remap[old].get_or_insert_with(|| scopes.intern(&cache.shown_table[old]));
+                    }
+                    lines.push(shown.spans.clone());
+                    prose.extend(shown.prose.iter().map(|run| Prose { line: at, ..*run }));
+                    colors.extend(shown.colors.iter().map(|run| Colored { line: at, ..*run }));
+                    row.trusted = true;
+                    rows.push(row);
+                }
+                (*next, *state, *stack, *shift) = (after.line, after.state, after.stack, after.shift);
+                continue;
             }
         }
+        // The state before a line of the window, while no `fail` can take it back.
+        let before_line = (line >= first && begun && !state.is_speculative()).then(|| Checkpoint {
+            line,
+            state: state.clone(),
+            stack: stack.clone(),
+            shift: *shift,
+        });
         let slice = line_str(text.line(line), &mut owned);
         // Prose, colours and interned stacks are for the lines that end up in
         // the map and for no others: everything below the window is walked to
@@ -875,6 +1020,7 @@ fn highlight(
                 proser,
                 colorer,
                 first,
+                *shift,
             );
             // A checkpoint past a line that has just been re-read describes a
             // stack the parser no longer agrees with, and the next pass would
@@ -907,6 +1053,7 @@ fn highlight(
             &out.ops,
             &mut extras,
         );
+        let settled = before.is_none();
         match before {
             Some(stack) => buffered.push(Buffered {
                 line,
@@ -915,6 +1062,14 @@ fn highlight(
                 ops: out.ops,
             }),
             None => buffered.clear(),
+        }
+        if let Some(before) = before_line {
+            let shown = settled.then(|| Shown {
+                spans: spans.clone(),
+                prose: prose[prose.partition_point(|run| run.line < line)..].into(),
+                colors: colors[colors.partition_point(|run| run.line < line)..].into(),
+            });
+            rows.push(Row { before, trusted: true, line: shown });
         }
         if keep {
             lines.push(spans);
@@ -928,19 +1083,34 @@ fn highlight(
     }
     cache.used(own, &walk.unpacked_before, syntaxes);
     let Walk {
+        state,
+        stack,
+        shift,
+        mut rows,
         lines,
         prose,
         colors,
         scopes,
         ..
     } = *walk;
+    // The state after the window's last line, which is what reusing it needs.
+    if !state.is_speculative() {
+        rows.push(Row {
+            before: Checkpoint { line: last, state, stack, shift },
+            trusted: true,
+            line: None,
+        });
+    }
+    let stacks = scopes.into_table();
+    cache.shown = rows;
+    cache.shown_table = stacks.clone();
     Pass::Done(
         HighlightMap {
             first,
             lines,
             prose,
             colors,
-            stacks: scopes.into_table(),
+            stacks,
             ..Default::default()
         },
         Some(name),
@@ -990,11 +1160,12 @@ fn scope_at(
     let from = resume.line;
     let mut state = resume.state.clone();
     let mut stack = resume.stack.clone();
+    let shift = resume.shift;
     let mut owned = String::new();
 
     for n in from..line {
         if cache.due(n, &state) {
-            cache.lay(n, &state, &stack);
+            cache.lay(n, &state, &stack, shift);
         }
         let slice = line_str(text.line(n), &mut owned);
         if state.parse_line(slice, set).is_ok_and(|out| {
@@ -1117,13 +1288,14 @@ fn correct(
     proser: &mut Proser,
     colorer: &mut Colorer,
     first: usize,
+    shift: isize,
 ) -> Option<usize> {
-    // The parser counts from one, and its count is the document's line number:
-    // a checkpoint carries the state's own line number with it, so a pass that
-    // resumes at line 4096 resumes the counter there too.
+    // The parser counts from one, and its count is the document's line number
+    // less `shift`: a checkpoint carries the state's own count with it, and an
+    // edit above moves the document under it.
     let mut earliest = usize::MAX;
     for (at, ops) in replayed {
-        let Some(at) = at.checked_sub(1) else { continue };
+        let Some(at) = at.checked_sub(1).and_then(|at| at.checked_add_signed(shift)) else { continue };
         let Some(held) = buffered.iter_mut().find(|b| b.line == at) else {
             continue;
         };
@@ -2593,7 +2765,17 @@ mod tests {
     /// Colour `window` of `source` after `dirty`, the way the worker's loop
     /// does: the edits applied as the request arrives, then the passes.
     fn after_edit(worker: &mut Worker, source: &str, dirty: Dirty, window: (usize, usize)) -> HighlightMap {
-        let mut req = worker.request(source, Language::Rust, window);
+        after_edit_in(worker, Language::Rust, source, dirty, window)
+    }
+
+    pub(super) fn after_edit_in(
+        worker: &mut Worker,
+        language: Language,
+        source: &str,
+        dirty: Dirty,
+        window: (usize, usize),
+    ) -> HighlightMap {
+        let mut req = worker.request(source, language, window);
         req.version = 2;
         arrived(&mut worker.docs, &mut [], worker.doc, req.version, &req.text, &dirty);
         let mut walk = None;
@@ -2643,6 +2825,78 @@ mod tests {
         assert_eq!(kept, laid.len(), "only {kept} of {} checkpoints survived the edit", laid.len());
 
         let fresh = Worker::new().ask(&edited, Language::Rust, (2901, 2941), 0);
+        assert_eq!(named(&map), named(&fresh));
+    }
+
+    /// A line typed in the middle of the window reads that line and no other:
+    /// above it the state is unchanged, and below it the walk arrives in the
+    /// state the last pass read those lines from, so it takes what they came to.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_line_typed_in_the_window_rereads_only_that_line() {
+        if crate::syntax::sublime::without_sublimes_definitions(
+            "a_line_typed_in_the_window_rereads_only_that_line",
+        ) {
+            return;
+        }
+        let body: Vec<String> = (0..400).map(|n| format!("fn f{n}() {{ let x = {n}; }}\n")).collect();
+        let mut worker = Worker::new();
+        worker.ask(&body.concat(), Language::Rust, (100, 140), 0);
+        let before: Vec<(usize, ParseState)> = worker.docs[&worker.doc]
+            .shown
+            .iter()
+            .filter(|row| row.before.line > 120)
+            .map(|row| (row.before.line, row.before.state.clone()))
+            .collect();
+        assert!(before.len() > 50, "the window kept {} lines", before.len());
+
+        let mut edited = body.clone();
+        edited.insert(120, "// typed\n".to_string());
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(120, 0, 1);
+        let map = after_edit(&mut worker, &edited.concat(), dirty, (100, 140));
+
+        // The very same states one line down: a line read again would have
+        // been read by a parser one line further on, and say so.
+        let shown = &worker.docs[&worker.doc].shown;
+        let reused = before
+            .iter()
+            .filter(|(line, state)| shown.iter().any(|row| row.before.line == line + 1 && row.before.state == *state))
+            .count();
+        assert!(reused + 1 >= before.len(), "only {reused} of {} lines below the edit were reused", before.len());
+
+        let fresh = Worker::new().ask(&edited.concat(), Language::Rust, (100, 140), 0);
+        assert_eq!(map.first, fresh.first);
+        assert_eq!(named(&map), named(&fresh));
+    }
+
+    /// A `fail` read from a state an edit moved down names the lines it re-reads
+    /// by the parser's own count, which is behind the document by the lines the
+    /// edit added; the correction still lands on the lines it is for.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_correction_after_an_edit_above_lands_on_its_own_lines() {
+        if crate::syntax::sublime::without_sublimes_definitions(
+            "a_correction_after_an_edit_above_lands_on_its_own_lines",
+        ) {
+            return;
+        }
+        let body = format!("{}const f = (\n  a,\n  b\n) => a + b;\n", "let x = 1;\n".repeat(600));
+        let mut worker = Worker::new();
+        worker.ask(&body, Language::TypeScript, (595, 610), 0);
+
+        let edited = format!("{}{body}", "let y = 2;\n".repeat(5));
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(0, 0, 5);
+        let map = after_edit_in(&mut worker, Language::TypeScript, &edited, dirty, (600, 615));
+        for line in [606, 607] {
+            assert!(
+                has(&map, line, "meta.function.parameters"),
+                "line {line} kept the reading the parser gave up: {:?}",
+                runs(&map, line)
+            );
+        }
+        let fresh = Worker::new().ask(&edited, Language::TypeScript, (600, 615), 0);
         assert_eq!(named(&map), named(&fresh));
     }
 
@@ -2800,6 +3054,29 @@ pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
         let html = "<div class=\"box\" id=\"x\">\n<p>Some text here</p>\n<script>const x = 1;</script>\n</div>\n".repeat(400);
         let (lines, each) = timed(Language::Html, &html);
         println!("html:       {lines} lines, {each:.1} us/line");
+
+        // A keystroke in the middle of a window of the Rust file: the pass the
+        // editor waits on while somebody types.
+        let mut worker = Worker::new();
+        let window = (1500, 1560);
+        worker.ask(&rust, Language::Rust, window, 0);
+        let mut text: Vec<String> = rust.split_inclusive('\n').map(String::from).collect();
+        let times = 200;
+        let at = (1530..).find(|&at| text[at].len() > 8).unwrap();
+        let typed: Vec<String> = (0..times)
+            .map(|n| {
+                text[at].insert(4, if n % 2 == 0 { 'x' } else { 'y' });
+                text.concat()
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for source in &typed {
+            let mut dirty = Dirty::CLEAN;
+            dirty.edited(at, 0, 0);
+            super::tests::after_edit_in(&mut worker, Language::Rust, source, dirty, window);
+        }
+        let each = start.elapsed().as_secs_f64() * 1e6 / times as f64;
+        println!("keystroke:  {each:.1} us for a window of {} lines", window.1 - window.0 + 2 * MARGIN);
 
         // The process's high-water mark: the sets the workers loaded and all
         // they compiled. Linux says it; elsewhere the line is left out.
