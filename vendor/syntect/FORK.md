@@ -164,6 +164,15 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     dumps are inflated with `zlib-rs` instead of `miniz_oxide`: opening one
     takes about a third less, the dumps are 2% smaller. A dump written before
     this does not load.
+  - A pattern with an empty alternative is prefiltered on its other literals
+    for the searches that rule an empty match out — Rust's `\b(?x: |Box|…)\b`
+    went to the engine on every line. A prefilter of more than 64 literals is
+    cut shorter rather than dropped (case folding makes CSS's and HTML's
+    families that big), looking up a context builds its error only when it is
+    missing, and a line's ops start at the last line's length. `make bench`
+    27.1 / 18.0 / 10.0 → 21.5 / 16.3 / 8.5 µs per line, Rust / TypeScript /
+    HTML. And the prefilter reads `\<` and `\>` as Oniguruma does: literal
+    brackets, not word boundaries.
   - The prefilter agrees with Oniguruma ignoring case: `(?i)ss` matches `ß`
     there, and `ff`, `fi`, `fl` and `st` their ligatures, while
     `regex-syntax` folds one character to one, so a line holding only the
@@ -329,7 +338,7 @@ these say, which is how a build broken for months reached #705:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **24.8–25.3 / 15.9 / 8.6** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3 ms and the run peaks at 24.6 MB |
+| `make bench` | **21.5–21.6 / 16.1–16.5 / 8.4–8.5** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3 ms and the run peaks at 24.6 MB |
 | the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
