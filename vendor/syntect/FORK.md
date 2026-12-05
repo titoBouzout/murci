@@ -181,6 +181,10 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   - A prefilter's readings are each parsed and read for literals once, not
     again for the not-empty pass: a language's first colours sooner, HTML's
     first line 6.6 -> 5.8 ms and C++'s 5.3 -> 4.4 on Oniguruma.
+  - A pattern that ignores case is read for its literals with case kept,
+    and only the literals that survive are spelled out in every case: a
+    keyword list in `(?i)` was every spelling of every word, cut to 64 at
+    the end. HTML's first line 5.8 -> 3.5 ms on Oniguruma, as on master.
   - The prefilter agrees with Oniguruma ignoring case: `(?i)ss` matches `ß`
     there, and `ff`, `fi`, `fl` and `st` their ligatures, while
     `regex-syntax` folds one character to one, so a line holding only the
@@ -346,7 +350,7 @@ these say, which is how a build broken for months reached #705:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **21.5–21.6 / 16.1–16.5 / 8.4–8.5** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3 ms and the run peaks at 24.6 MB |
+| `make bench` | **20.3–20.7 / 15.3–15.5 / 7.7–7.9** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3 ms and the run peaks at 24.6 MB |
 | the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
