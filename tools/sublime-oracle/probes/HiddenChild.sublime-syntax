@@ -1,0 +1,9 @@
+%YAML 1.2
+---
+# Gives the hidden base the variable its rule needs.
+name: HiddenChild
+scope: source.hiddenchild
+file_extensions: [hiddenchild]
+extends: Packages/murci-oracle/HiddenBase.sublime-syntax
+variables:
+  letter: '[a-z]'

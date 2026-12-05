@@ -414,6 +414,8 @@ least once.
 | The parser answers as ST does on the reference's own rules | `tools/sublime-oracle/probes/reference/`, `answers.json` | Editing `answers.json` to make a case pass, which is the corpus rule (`EXPECTED`) applied to the only other record of what ST does. Retake it with `make oracle ORACLE_REFUSED=1` — the definitions ST refuses are left out otherwise — and say in the commit what moved |
 | A syntax that reached the set can be parsed at all | the refusal paths in `resolve_extends` | Leaving a child whose `extends` was refused without a `main`. Nothing in the shipped set can reach it and no test that loads the set would have noticed; the user's own `syntaxes/` folder reaches it with one file and two lines, and `ParseState::new` panics — change 33 |
 | A version 1 file gets version 1's answers | the `version` reads in `parser.rs`, `build_capture_ops`, `summed_push_clear`, `exec_escape` | Dropping a gate on a re-vendor. It fails in the direction nobody looks: the file gets version 2's *better* behaviour, no assertion anywhere fails, and the definition — written against ST, which does the older thing — is coloured to a contract its author never had. Three of the six were like that until the documentation's examples were run at both versions — changes 30, 31, 32 |
+| A correction starts at the line the branch opened on | `Held` and `take_corrections` in `parser.rs`; `Buffered` in `src/workers/highlight.rs` | Deciding whether to keep a line, and the state it was drawn from, *before* parsing it. The line a branch opens on is not speculative until it is parsed, and it is the first line `replayed` names: kept with the state after it, it is redrawn on top of itself. Every multi-line TypeScript arrow function put `source.ts` on the stack twice for the rest of the file, and nothing failed — `a_branch_that_resolves_on_a_later_line_recolours_the_ones_above` now counts the roots |
+| A selector path counts where it matches deepest | `ScopeStack::does_match` | Matching from the first scope down. The match is found either way, so nothing that asks *whether* a selector matches can tell; only the ranking moves, and a scheme rule for `source string` loses to the wrong rule inside an embedded language. `selectors_match_and_rank_as_sublime_text_does` has Sublime Text's scores for it |
 | A branch point's liveness is asked one way | `branch_point_is_live` | Asking it inline again. It was asked in six places, four of them wrong, and a `fail:` after certain pops silently did nothing — change 20 |
 
 ### Not ours, confirmed
@@ -545,15 +547,22 @@ with the commit that answers it:
 - **#562**, adding to a built set: a merge unpacks only what it changes.
 - **#481** and **#541**: on `next`, under "What `next` carries".
 - **#588**, `dep:` for optional dependencies: every one in `Cargo.toml`.
-- **#607**, KDL2 panicking a host at load: it loads and colours; its hidden
-  base `KDL2⁄-` names variables only its child defines, which is a warning,
-  and under fancy-regex one pattern spells surrogate code points, which that
-  engine cannot.
+- **#607**, KDL2 panicking a host at load: it loads and colours on both
+  engines, with no warning. Its hidden base names variables only its child
+  defines, and a hidden syntax now waits for its children before its
+  patterns are compiled; one pattern spells surrogate code points, which
+  fancy-regex now reads.
 - **#570**, TypeScript in Markdown: ```` ```ts ````, ```` ```typescript ````
   and ```` ```tsx ```` embed it, in the bundled set and in `testdata`.
 - **#617**, a branch-aware easy API: `HighlightLines::highlight_line_final`,
   and `HighlightLines` and `ClassedHTMLGenerator` no longer drop the
   corrections a cross-line `fail` sends back.
+- **#287**, fancy-regex refusing PHP's `(?# … )`, AsciiDoc's `{,3}` and an
+  ARM syntax's `\g<id>`: all three load and match on both engines.
+- **#460** and **#637**, a JavaScript hang and Perl's wrong output: their
+  reproducers are `upstreams_reported_hangs_and_panics_stay_fixed` in
+  Murci's tree.
+- **#575**, the public `once_cell`: gone, with #576.
 - **#509** is the definition's: Sublime's C reads `% + 10p` as a printf
   placeholder — flags ` +`, width `10`, conversion `p`.
 
@@ -562,10 +571,10 @@ with the commit that answers it:
   either end or alone, spacing, the other operators — and those answers are
   `SUBLIME_SCORES`. They also showed a path counts where it matches deepest,
   which syntect had not done for any selector.
-
-One shape the job asked is still read differently, and is not about `>`: a
-group followed by a path, `(source.php > meta.block) keyword`, which Sublime
-Text scores as the group alone and syntect does not parse as a group.
+  The same job asked what Sublime Text does with text that is not a
+  selector — `(source.php > meta.block) keyword` is the group alone — and
+  syntect reads it that way now: reading stops at the first thing that is
+  not an operator, and a group cut short matches nothing.
 
 ### Closed: not features
 

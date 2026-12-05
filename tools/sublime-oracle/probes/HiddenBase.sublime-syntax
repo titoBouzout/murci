@@ -1,0 +1,13 @@
+%YAML 1.2
+---
+# A base that is never meant to be used alone, KDL2's shape (#607): hidden, and
+# its rule names a variable only the syntax extending it defines, so on its own
+# the pattern is `(+)` and does not compile.
+name: HiddenBase
+scope: source.hiddenbase
+hidden: true
+contexts:
+  main:
+    - match: '({{letter}}+)'
+      captures:
+        1: keyword.foo.bar

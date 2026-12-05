@@ -5238,27 +5238,6 @@ contexts:
         ("YAML",               0),       // of 2,655
     ];
 
-    /// A `fail` that fires while a replay is running does not replay itself,
-    /// and the reading chosen last is the one that survives.
-    ///
-    /// `syntax_test_scope_C#7.cs:620` is a tuple *type* declared across four
-    /// lines. `parens` is a six-alternative branch point and the cascade does
-    /// reach the right one — `paren-tuple-type` never fails — but alternatives
-    /// 3 and 4 both used to replay *inside* alternative 2's replay, and when
-    /// the inner one finished the outer carried on and re-emitted its own
-    /// reading over the lines the inner had just corrected. Corrections are
-    /// keyed by line and the last one wins, so the abandoned alternative won:
-    /// the construct came out `meta.cast.cs meta.group.cs`.
-    ///
-    /// Sublime Text has `meta.sequence.tuple.cs` over all four lines — asked
-    /// rather than argued, `csharp_tuple_type` in `tools/sublime-oracle/`, and
-    /// the columns are in the probe's report. What pins it here is the corrected
-    /// reading, not the provisional one: `replayed` carries the lines a
-    /// cross-line `fail` rewrote, and reading `ops` alone would assert what the
-    /// parser had already abandoned.
-    ///
-    /// Fails without `ParseState::replay_pending`: the last correction for the
-    /// declaration line is alternative 2's, and `meta.cast.cs` is in it.
     /// Upstream's reported hangs and out-of-range ops, on the shipped set:
     /// every op of every line, corrections included, lands inside the line it
     /// is for (#721, #637, #707, #460).
@@ -5295,6 +5274,27 @@ contexts:
         }
     }
 
+    /// A `fail` that fires while a replay is running does not replay itself,
+    /// and the reading chosen last is the one that survives.
+    ///
+    /// `syntax_test_scope_C#7.cs:620` is a tuple *type* declared across four
+    /// lines. `parens` is a six-alternative branch point and the cascade does
+    /// reach the right one — `paren-tuple-type` never fails — but alternatives
+    /// 3 and 4 both used to replay *inside* alternative 2's replay, and when
+    /// the inner one finished the outer carried on and re-emitted its own
+    /// reading over the lines the inner had just corrected. Corrections are
+    /// keyed by line and the last one wins, so the abandoned alternative won:
+    /// the construct came out `meta.cast.cs meta.group.cs`.
+    ///
+    /// Sublime Text has `meta.sequence.tuple.cs` over all four lines — asked
+    /// rather than argued, `csharp_tuple_type` in `tools/sublime-oracle/`, and
+    /// the columns are in the probe's report. What pins it here is the corrected
+    /// reading, not the provisional one: `replayed` carries the lines a
+    /// cross-line `fail` rewrote, and reading `ops` alone would assert what the
+    /// parser had already abandoned.
+    ///
+    /// Fails without `ParseState::replay_pending`: the last correction for the
+    /// declaration line is alternative 2's, and `meta.cast.cs` is in it.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_fail_inside_a_replay_does_not_lose_the_reading_that_answered() {

@@ -913,6 +913,42 @@ def selectors():
         ("a.x b.x a.x b.x", "a b"),
         ("a.x b.x c.x a.x b.x c.x", "a > b c"),
     ]
+    # A group beside a path, which syntect reads as one unparseable path:
+    # `(source.php > meta.block) keyword` scored as the group alone. Is the
+    # path after a group dropped, read as a descendant, or a conjunction?
+    abc = "a.x b.x c.x"
+    cases += [
+        (abc, "(a) c"),
+        (abc, "(a) b"),
+        (abc, "(a) z"),
+        (abc, "(z) c"),
+        (abc, "(a b) c"),
+        (abc, "(b) a"),
+        (abc, "a (c)"),
+        (abc, "a (z)"),
+        (abc, "z (c)"),
+        (abc, "(a | z) c"),
+        (abc, "(a) (c)"),
+        (abc, "(a) c - b"),
+        (abc, "(a) - b"),
+        (abc, "(a)c"),
+        (abc, "(a) > b"),
+        (abc, "a"),
+        (abc, "c"),
+        (abc, "a c"),
+        # Whether reading starts again at an operator after what it stopped on.
+        (abc, "(a) z, c"),
+        (abc, "(a) z | c"),
+        (abc, "(a) z & c"),
+        (abc, "a (z), c"),
+        (abc, "c, (a) z"),
+        (abc, "(z) a, c"),
+        (abc, "((a) z) | c"),
+        (abc, "c & ((a) z)"),
+        (abc, "(a) c)"),
+        (abc, "(a"),
+        (abc, "a)"),
+    ]
     return {
         "scores": [
             {"scope": scope, "selector": selector,
