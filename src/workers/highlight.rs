@@ -684,9 +684,8 @@ enum Pass {
 struct Walk {
     /// The next line to read.
     line: usize,
-    /// Set while `line` is part-read — the parser paused inside it — and
-    /// holding what it started under while a `fail` could take it back.
-    mid_line: Option<Option<ScopeStack>>,
+    /// Set while `line` is part-read: the parser paused inside it.
+    mid_line: bool,
     first: usize,
     last: usize,
     state: ParseState,
@@ -765,7 +764,7 @@ fn highlight(
             let resume = cache.resume(first);
             Box::new(Walk {
                 line: resume.line,
-                mid_line: None,
+                mid_line: false,
                 first,
                 last,
                 state: resume.state.clone(),
@@ -810,29 +809,24 @@ fn highlight(
 
     while *next < last {
         let line = *next;
-        // What this line starts under, for as long as a `fail` can still take
-        // it back. See `Buffered`. Taken once, when the line is begun.
-        let was = match mid_line.take() {
-            Some(was) => was,
-            None => {
-                // Back where the text was before the edit: everything below is
-                // as it was, so a window further down starts from the
-                // checkpoint nearest it instead of reading its way there.
-                if cache.converge(line, state, stack) && line < first && buffered.is_empty() {
-                    let resume = cache.resume(first);
-                    if resume.line > line {
-                        (*next, *state, *stack) =
-                            (resume.line, resume.state.clone(), resume.stack.clone());
-                        continue;
-                    }
+        // Asked once, when the line is begun rather than resumed.
+        if !std::mem::take(mid_line) {
+            // Back where the text was before the edit: everything below is
+            // as it was, so a window further down starts from the
+            // checkpoint nearest it instead of reading its way there.
+            if cache.converge(line, state, stack) && line < first && buffered.is_empty() {
+                let resume = cache.resume(first);
+                if resume.line > line {
+                    (*next, *state, *stack) =
+                        (resume.line, resume.state.clone(), resume.stack.clone());
+                    continue;
                 }
-                // Laid down on the way past, so the next request resumes here.
-                if cache.due(line, state) {
-                    cache.lay(line, state, stack);
-                }
-                state.is_speculative().then(|| stack.clone())
             }
-        };
+            // Laid down on the way past, so the next request resumes here.
+            if cache.due(line, state) {
+                cache.lay(line, state, stack);
+            }
+        }
         let slice = line_str(text.line(line), &mut owned);
         // Prose, colours and interned stacks are for the lines that end up in
         // the map and for no others: everything below the window is walked to
@@ -848,7 +842,7 @@ fn highlight(
         let out = match state.parse_line_pausable(slice, set, out_of_time) {
             Ok(Some(out)) => out,
             Ok(None) => {
-                *mid_line = Some(was);
+                *mid_line = true;
                 walk.generation = cache.generation;
                 cache.used(own, &walk.unpacked_before, syntaxes);
                 return Pass::More(req, walk);
@@ -902,6 +896,10 @@ fn highlight(
                 out: &mut *colors,
             }),
         };
+        // What this line starts under, kept only while it can still be revised;
+        // asked after the parse, since the line a branch opens on is the first
+        // one a correction names. Once no branch is open, nothing reaches back.
+        let before = state.is_speculative().then(|| stack.clone());
         let spans = runs_of(
             keep.then_some(&mut *scopes),
             stack,
@@ -909,16 +907,14 @@ fn highlight(
             &out.ops,
             &mut extras,
         );
-        // Kept only while it can still be revised; once no branch is open the
-        // parser cannot reach back and neither can this.
-        match state.is_speculative() {
-            true => buffered.push(Buffered {
+        match before {
+            Some(stack) => buffered.push(Buffered {
                 line,
                 text: slice.to_string(),
-                stack: was.unwrap_or_else(|| stack.clone()),
+                stack,
                 ops: out.ops,
             }),
-            false => buffered.clear(),
+            None => buffered.clear(),
         }
         if keep {
             lines.push(spans);
@@ -1411,17 +1407,22 @@ fn highlight_segments(
         let mut buffered: Vec<Buffered> = Vec::new();
         for line in segment.start_line..segment.end_line.min(line_count) {
             let slice = line_str(text.line(line), &mut owned);
-            let was = state.is_speculative().then(|| stack.clone());
             let Ok(out) = state.parse_line(slice, set) else {
                 buffered.clear();
                 continue;
             };
-            for (at, ops) in &out.replayed {
-                let Some(at) = at.checked_sub(1) else { continue };
-                let Some(from) = buffered.iter().position(|b| b.line == at) else {
+            // The parser counts from one, from the segment's first line.
+            let mut earliest = None;
+            for (at, ops) in out.replayed {
+                let Some(at) = (segment.start_line + at).checked_sub(1) else {
                     continue;
                 };
-                buffered[from].ops = ops.clone();
+                if let Ok(held) = buffered.binary_search_by_key(&at, |b| b.line) {
+                    buffered[held].ops = ops;
+                    earliest = Some(earliest.map_or(held, |e: usize| e.min(held)));
+                }
+            }
+            if let Some(from) = earliest {
                 stack = buffered[from].stack.clone();
                 for held in &mut buffered[from..] {
                     held.stack = stack.clone();
@@ -1434,6 +1435,8 @@ fn highlight_segments(
                     );
                 }
             }
+            // Asked after the parse: see the window pass.
+            let before = state.is_speculative().then(|| stack.clone());
             // No swatches in a composed document: it is a hover reply or an
             // offer, and the colours in one are not text anybody can edit.
             lines[line] = runs_of(
@@ -1443,14 +1446,14 @@ fn highlight_segments(
                 &out.ops,
                 &mut Extras::default(),
             );
-            match state.is_speculative() {
-                true => buffered.push(Buffered {
+            match before {
+                Some(stack) => buffered.push(Buffered {
                     line,
                     text: slice.to_string(),
-                    stack: was.unwrap_or_else(|| stack.clone()),
+                    stack,
                     ops: out.ops,
                 }),
-                false => buffered.clear(),
+                None => buffered.clear(),
             }
         }
     }
@@ -2027,6 +2030,14 @@ mod tests {
             "the line that settled it lost the function: {:?}",
             runs(&map, 3)
         );
+        // The branch opens on line 0, which is the first line the correction
+        // names: redrawn from the stack after it, the file scope came twice.
+        for line in 0..4 {
+            for run in runs(&map, line) {
+                let roots = run.split(' ').filter(|scope| *scope == "source.ts").count();
+                assert_eq!(roots, 1, "line {line}: {run}");
+            }
+        }
     }
 
     /// The same, in CSS, where it is the difference between a page of colour
@@ -2197,6 +2208,41 @@ mod tests {
                 "the signature has no {wanted}: {:?}",
                 runs(&map, 0)
             );
+        }
+    }
+
+    /// A segment's parse counts its lines from its own first one, so a
+    /// correction is matched to the line it names there, not in the document.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_composed_segment_takes_corrections_for_its_own_lines() {
+        let source = "Adds two.\n\nconst f = (\n  a,\n  b\n) => a + b;\n";
+        let segments = vec![
+            Segment {
+                start_line: 0,
+                end_line: 2,
+                language: Language::Markdown,
+            },
+            Segment {
+                start_line: 2,
+                end_line: 6,
+                language: Language::TypeScript,
+            },
+        ];
+        let syntaxes = Syntaxes::load();
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments);
+        for line in [3, 4] {
+            assert!(
+                has(&map, line, "meta.function.parameters"),
+                "line {line} kept the reading the parser gave up: {:?}",
+                runs(&map, line)
+            );
+        }
+        for line in 2..6 {
+            for run in runs(&map, line) {
+                let roots = run.split(' ').filter(|scope| *scope == "source.ts").count();
+                assert_eq!(roots, 1, "line {line}: {run}");
+            }
         }
     }
 
