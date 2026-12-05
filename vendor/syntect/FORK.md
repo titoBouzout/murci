@@ -173,6 +173,11 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     27.1 / 18.0 / 10.0 → 21.5 / 16.3 / 8.5 µs per line, Rust / TypeScript /
     HTML. And the prefilter reads `\<` and `\>` as Oniguruma does: literal
     brackets, not word boundaries.
+  - A class repeated by `?`, `*`, `+` or `{` keeps its `\n` when lines have
+    none: `(?:[\t\n\f ]|$)*` is refused like `$*`, which kept the HTML family
+    out of the nonewlines set, and since hidden bases compile late took every
+    syntax extending HTML with it. This editor reads lines with newlines and
+    never met it.
   - The prefilter agrees with Oniguruma ignoring case: `(?i)ss` matches `ß`
     there, and `ff`, `fi`, `fl` and `st` their ligatures, while
     `regex-syntax` folds one character to one, so a line holding only the
