@@ -1193,8 +1193,10 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 
 /// How long a crash is remembered when counting how badly a server is doing.
 /// One crash an hour is a server that hit something odd and should come back;
-/// three inside a minute is a server that cannot survive what we hand it.
-const CRASH_WINDOW: Duration = Duration::from_secs(60);
+/// three inside ten minutes is a server that cannot survive what we hand it.
+/// Minutes, not seconds: a type-checker running out of memory takes that long
+/// to fill it, and a shorter window restarted it into the same wall forever.
+const CRASH_WINDOW: Duration = Duration::from_secs(10 * 60);
 const MAX_CRASHES: u32 = 3;
 
 /// Questions in a row a server may leave unanswered before it is treated as

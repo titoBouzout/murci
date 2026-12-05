@@ -32,7 +32,7 @@
       "args": [],
       "env": {},
       "initialization_options": {
-        "maxTsServerMemory": 8192
+        "maxTsServerMemory": 4096
       },
       "settings": null
     }

@@ -176,13 +176,15 @@ impl Default for Lsp {
 /// One, and it is here because the editor has been bitten by it: left to
 /// itself on a big enough project tsserver decides it may use all the memory
 /// there is and node aborts, which looks from out here like a server that
-/// crashes whenever the project gets interesting. Everything else starts with
+/// crashes whenever the project gets interesting. The ceiling stays well under
+/// the machine, though: past free memory the kernel kills, after swapping the
+/// desktop to a halt, before node ever reaches it. Everything else starts with
 /// nothing said about it, which is what "the server's defaults" means.
 fn default_servers() -> BTreeMap<String, Server> {
     BTreeMap::from([(
         "typescript-language-server".to_string(),
         Server {
-            initialization_options: serde_json::json!({ "maxTsServerMemory": 8192 }),
+            initialization_options: serde_json::json!({ "maxTsServerMemory": 4096 }),
             ..Server::default()
         },
     )])
