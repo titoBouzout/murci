@@ -151,9 +151,12 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a
     later line as that line's answer.
-  - `into_builder` resolves a child added with `add` in the newline mode the
-    set was built in, rather than without newlines, and a syntax a merge
-    cannot unpack to link again is a warning instead of silence.
+  - A `SyntaxDefinition` carries the newline mode it was loaded for
+    (`lines_include_newline`, a new public field), and `extends` makes a
+    child's patterns again for that mode. The builder kept one mode, set
+    only by `add_from_folder`, so a child given to `add` lost its `\n` to a
+    `$`. And a syntax a merge cannot unpack to link again is a warning
+    instead of silence.
   - Measured and not taken: the synthetic pattern built on a `branch` match,
     never compiled, so removing it was flat; packed contexts as varints (dumps 11% smaller,
     unpacking 11% slower); `^`-anchored searches started at the next line
