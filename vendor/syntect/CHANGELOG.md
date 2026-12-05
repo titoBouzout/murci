@@ -10,7 +10,7 @@
 - `SyntaxDefinition` struct: new `lines_include_newline` field, the newline mode it was loaded for, which `extends` makes a child's patterns again for
 - `ParsingError` enum: new `RegexCompile` variant, for a pattern the engine cannot compile reached by a search (as [#564] asked)
 - `MatchIter` yields `Result<(&Context, usize), ParsingError>`: a context that cannot be unpacked ends the walk with its error
-- The dump format changed: a syntax packs its patterns as written ([#541]) and each context's length, so a dump written by an earlier version does not load
+- The dump format changed: a syntax packs its patterns as written ([#541]), each context's length, and its packed contexts' length ahead of their compressed bytes, so a dump written by an earlier version does not load
 
 - `ParseState::parse_line` now returns `Result<ParseLineOutput, ParsingError>` instead of a bare `Vec` [#614]
 - `MatchOperation` enum: new `Branch`, `Fail` [#614], and `Embed` [#615] variants
@@ -78,6 +78,8 @@
 - A selector is read from the left as Sublime Text reads it: reading stops at the first thing that is not an operator where one is expected, and a group cut short matches nothing — `(a) b` is `(a)`, and `(a` matches no stack
 - A pattern that spells surrogate code points, which no text holds, loads with fancy-regex too: an item made only of them becomes `\p{Cs}`, and a range reaching into them stops at their edge ([#607])
 - A hidden syntax is loaded without compiling its patterns alone, as a child of `extends` is: a base naming variables only the syntax extending it defines loads, its child colours, and it is not warned about ([#607])
+- Add `SyntaxSet::from_uncompressed_static`, which reads a dump in static memory without copying its packed contexts; `load_defaults_newlines` and `load_defaults_nonewlines` use it
+- Dumps are compressed and read with flate2's `zlib-rs` backend instead of `miniz_oxide`: a syntax opens about a third faster and the bundled dumps are 2% smaller
 
 ### Dependencies
 

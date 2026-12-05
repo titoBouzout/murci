@@ -156,6 +156,14 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     default syntax 84 → 17 ms; the dump 8.5% bigger, for each context's
     length. This editor's highlight worker calls `materialize` once a pass's
     colours are sent. A dump written before this does not load.
+  - A set read from a dump in static memory borrows its packed contexts
+    (`SyntaxSet::from_uncompressed_static`) rather than copying them onto
+    the heap: this editor's set loads in 1.3 ms instead of 3.2, holding
+    2.4 MB less. Opening a syntax inflates into a buffer of the length the
+    dump records and cuts it there rather than copying the contexts out, and
+    dumps are inflated with `zlib-rs` instead of `miniz_oxide`: opening one
+    takes about a third less, the dumps are 2% smaller. A dump written before
+    this does not load.
   - The prefilter agrees with Oniguruma ignoring case: `(?i)ss` matches `ß`
     there, and `ff`, `fi`, `fl` and `st` their ligatures, while
     `regex-syntax` folds one character to one, so a line holding only the
@@ -321,7 +329,7 @@ these say, which is how a build broken for months reached #705:
 | the corpus | **0 of 618,175** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **3.2 s**, plus 15 s for the debug prefilter half, since Markdown's `table_cell` stopped backtracking (`flatten_table_cell` in `build.rs`) — it was 34 of the 38 s. Nothing is left out |
-| `make bench` | **24.8–25.3 / 15.9 / 8.6** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 3.2 ms and the run peaks at 24.6 MB |
+| `make bench` | **24.8–25.3 / 15.9 / 8.6** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3 ms and the run peaks at 24.6 MB |
 | the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a

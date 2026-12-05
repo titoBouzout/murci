@@ -72,10 +72,12 @@ pub(crate) fn plain_binary<T: Serialize>(o: &T) -> Vec<u8> {
     v
 }
 
-/// What [`dump_binary`] makes of the bytes [`plain_binary`] gave.
+/// A syntax's packed contexts compressed, behind their length, so that
+/// [`decompress`] makes a buffer of exactly that size and never grows one.
 #[cfg(feature = "dump-create")]
 pub(crate) fn compress(plain: &[u8]) -> Vec<u8> {
-    let mut compressed = Vec::new();
+    let len = u32::try_from(plain.len()).expect("packed contexts are under 4 GiB");
+    let mut compressed = len.to_le_bytes().to_vec();
     compress_to(plain, &mut compressed).expect("writing to a Vec cannot fail");
     compressed
 }
@@ -92,11 +94,20 @@ fn compress_to<W: Write>(plain: &[u8], output: W) -> Result<(), DumpError> {
     Ok(())
 }
 
-/// The bytes [`from_reader`] decompresses before it deserializes them.
+/// What [`compress`] made, decompressed.
 #[cfg(feature = "dump-load")]
 pub(crate) fn decompress(data: &[u8]) -> Result<Vec<u8>, DumpError> {
-    let mut plain = Vec::new();
-    std::io::Read::read_to_end(&mut ZlibDecoder::new(data), &mut plain)?;
+    let damaged = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+    let (len, stream) = data
+        .split_first_chunk::<4>()
+        .ok_or_else(|| damaged("no length"))?;
+    let len = u32::from_le_bytes(*len) as usize;
+    // Deflate expands at most 1032 to 1, so a damaged length cannot reserve more.
+    let mut plain = Vec::with_capacity(len.min(stream.len().saturating_mul(1032)));
+    std::io::Read::read_to_end(&mut ZlibDecoder::new(stream), &mut plain)?;
+    if plain.len() != len {
+        return Err(damaged("not the length it was packed with").into());
+    }
     Ok(plain)
 }
 
@@ -172,6 +183,14 @@ pub fn from_uncompressed_dump_file<T: DeserializeOwned, P: AsRef<Path>>(
 /// macro.
 #[cfg(feature = "dump-load")]
 pub fn from_uncompressed_data<T: DeserializeOwned>(v: &[u8]) -> Result<T, DumpError> {
+    from_uncompressed_borrowed(v)
+}
+
+/// [`from_uncompressed_data`] for a `T` that may borrow from `v`.
+#[cfg(feature = "dump-load")]
+pub(crate) fn from_uncompressed_borrowed<'a, T: serde::Deserialize<'a>>(
+    v: &'a [u8],
+) -> Result<T, DumpError> {
     // From the slice, which reads a byte buffer in one copy (#719).
     T::deserialize(serde_wincode::Deserializer::<_>::new(v))
         .map_err(|e| DumpError::Serialize(Box::new(e)))
@@ -239,16 +258,20 @@ impl SyntaxSet {
     pub fn load_defaults_nonewlines() -> SyntaxSet {
         #[cfg(feature = "metadata")]
         {
-            let mut ps: SyntaxSet =
-                from_uncompressed_data(include_bytes!("../assets/default_nonewlines.packdump"))
-                    .unwrap();
+            let mut ps: SyntaxSet = SyntaxSet::from_uncompressed_static(include_bytes!(
+                "../assets/default_nonewlines.packdump"
+            ))
+            .unwrap();
             let metadata = from_binary(include_bytes!("../assets/default_metadata.packdump"));
             ps.metadata = metadata;
             ps
         }
         #[cfg(not(feature = "metadata"))]
         {
-            from_uncompressed_data(include_bytes!("../assets/default_nonewlines.packdump")).unwrap()
+            SyntaxSet::from_uncompressed_static(include_bytes!(
+                "../assets/default_nonewlines.packdump"
+            ))
+            .unwrap()
         }
     }
 
@@ -261,16 +284,20 @@ impl SyntaxSet {
     pub fn load_defaults_newlines() -> SyntaxSet {
         #[cfg(feature = "metadata")]
         {
-            let mut ps: SyntaxSet =
-                from_uncompressed_data(include_bytes!("../assets/default_newlines.packdump"))
-                    .unwrap();
+            let mut ps: SyntaxSet = SyntaxSet::from_uncompressed_static(include_bytes!(
+                "../assets/default_newlines.packdump"
+            ))
+            .unwrap();
             let metadata = from_binary(include_bytes!("../assets/default_metadata.packdump"));
             ps.metadata = metadata;
             ps
         }
         #[cfg(not(feature = "metadata"))]
         {
-            from_uncompressed_data(include_bytes!("../assets/default_newlines.packdump")).unwrap()
+            SyntaxSet::from_uncompressed_static(include_bytes!(
+                "../assets/default_newlines.packdump"
+            ))
+            .unwrap()
         }
     }
 }

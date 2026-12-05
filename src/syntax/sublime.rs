@@ -227,7 +227,8 @@ impl Syntaxes {
     /// building a set beside it would read the temporary folder too.
     fn load_from(user: Option<&Path>) -> Syntaxes {
         let compiled = || -> SyntaxSet {
-            let mut set: SyntaxSet = syntect::dumps::from_uncompressed_data(COMPILED)
+            // Borrowed where it sits in the binary rather than copied onto the heap.
+            let mut set = SyntaxSet::from_uncompressed_static(COMPILED)
                 .expect("the compiled-in syntax set");
             set.set_metadata(
                 syntect::dumps::from_uncompressed_data(COMPILED_METADATA)
@@ -722,7 +723,7 @@ const MAX_DEPTH: usize = 8;
 /// layered on. For tests that need to ask what shipping looks like.
 #[cfg(test)]
 pub fn compiled_set() -> SyntaxSet {
-    syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
+    SyntaxSet::from_uncompressed_static(COMPILED).expect("the compiled-in syntax set")
 }
 
 /// Where a user drops `.sublime-syntax` files of their own. A language the
