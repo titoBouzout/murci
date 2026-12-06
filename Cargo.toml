@@ -105,7 +105,7 @@ syntect = { version = "5.3.0", default-features = false, features = [
     # already dropping it. `default-themes` below is a different feature, and
     # it *is* used (`ThemeSet::load_defaults`).
     "yaml-load",
-    "regex-onig",
+    "regex-ferroni",
     # `.tmTheme` is a plist, and it is the format every colour scheme on the
     # internet is written in — so this is what lets somebody drop one into
     # `syntaxes-colors/` instead of asking us to ship it.
@@ -183,7 +183,7 @@ winit = { path = "vendor/winit" }
 syntect = { version = "5.3.0", default-features = false, features = [
     "parsing",
     "yaml-load",
-    "regex-onig",
+    "regex-ferroni",
     "dump-create",
     # The `.tmPreferences` beside the definitions, read here and dumped with
     # them: see the `metadata` note above.

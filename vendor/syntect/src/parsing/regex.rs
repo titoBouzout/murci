@@ -1210,10 +1210,15 @@ impl Default for Region {
     }
 }
 
-// With both engines on, Oniguruma is the one searched with, and fancy-regex is
-// built for nothing: the `regex_impl` below says so.
-#[cfg(all(feature = "regex-fancy", feature = "regex-onig"))]
+// With more than one engine on, Oniguruma is the one searched with, then
+// Ferroni, and the others are built for nothing: the `regex_impl`s below say so.
+#[cfg(all(
+    feature = "regex-fancy",
+    any(feature = "regex-onig", feature = "regex-ferroni")
+))]
 use fancy_regex as _;
+#[cfg(all(feature = "regex-ferroni", feature = "regex-onig"))]
+use ferroni as _;
 
 #[cfg(feature = "regex-onig")]
 mod regex_impl {
@@ -1291,8 +1296,162 @@ mod regex_impl {
     }
 }
 
-// If both regex-fancy and regex-onig are requested, this condition makes regex-onig win.
-#[cfg(all(feature = "regex-fancy", not(feature = "regex-onig")))]
+// Oniguruma ported to Rust: the C library's own entry points, so a search
+// reads its subject and its range exactly as `regex-onig`'s does.
+#[cfg(all(feature = "regex-ferroni", not(feature = "regex-onig")))]
+mod regex_impl {
+    use ferroni::encodings::utf8::ONIG_ENCODING_UTF8;
+    use ferroni::oniguruma::{
+        OnigOptionType, OnigRegion, RegexType, ONIG_OPTION_CAPTURE_GROUP,
+        ONIG_OPTION_FIND_NOT_EMPTY, ONIG_OPTION_NONE,
+    };
+    use ferroni::regcomp::onig_new;
+    use ferroni::regexec::onig_search;
+    use ferroni::regsyntax::OnigSyntaxOniguruma;
+    use std::error::Error;
+    use std::fmt;
+
+    pub struct Regex {
+        regex: RegexType,
+    }
+
+    impl fmt::Debug for Regex {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Regex").finish_non_exhaustive()
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Region {
+        region: OnigRegion,
+    }
+
+    /// `(?i)ss` matches `ß`, as in Oniguruma: see `unfolded`.
+    pub const FOLDS_TO_SEVERAL: bool = true;
+
+    pub fn new_region() -> Region {
+        Region {
+            region: OnigRegion::new(),
+        }
+    }
+
+    impl Regex {
+        // `onig::Syntax::default()` is C's `OnigDefaultSyntax`, Oniguruma's own
+        // syntax, whatever its doc comment says: Ruby's has no variable-length look-behind.
+        fn compile(
+            regex_str: &str,
+            options: OnigOptionType,
+        ) -> Result<Regex, Box<dyn Error + Send + Sync + 'static>> {
+            match onig_new(
+                regex_str.as_bytes(),
+                options,
+                &ONIG_ENCODING_UTF8,
+                &OnigSyntaxOniguruma,
+            ) {
+                Ok(regex) => Ok(Regex { regex }),
+                Err(error) => Err(Box::new(error)),
+            }
+        }
+
+        pub fn new(regex_str: &str) -> Result<Regex, Box<dyn Error + Send + Sync + 'static>> {
+            Self::compile(regex_str, ONIG_OPTION_CAPTURE_GROUP)
+        }
+
+        pub fn new_find_not_empty(
+            regex_str: &str,
+        ) -> Result<Regex, Box<dyn Error + Send + Sync + 'static>> {
+            Self::compile(
+                regex_str,
+                ONIG_OPTION_CAPTURE_GROUP | ONIG_OPTION_FIND_NOT_EMPTY,
+            )
+        }
+
+        pub fn is_match(&self, text: &str) -> bool {
+            self.search(text, 0, text.len(), None)
+        }
+
+        /// A search that stops at a limit, as on catastrophic backtracking,
+        /// answers no match, as `regex-onig`'s does.
+        pub fn search(
+            &self,
+            text: &str,
+            begin: usize,
+            end: usize,
+            region: Option<&mut Region>,
+        ) -> bool {
+            match region {
+                None => {
+                    let (found, _) = onig_search(
+                        &self.regex,
+                        text.as_bytes(),
+                        text.len(),
+                        begin,
+                        end,
+                        None,
+                        ONIG_OPTION_NONE,
+                    );
+                    found >= 0
+                }
+                Some(region) => {
+                    let lent = std::mem::replace(&mut region.region, OnigRegion::new());
+                    let (found, back) = onig_search(
+                        &self.regex,
+                        text.as_bytes(),
+                        text.len(),
+                        begin,
+                        end,
+                        Some(lent),
+                        ONIG_OPTION_NONE,
+                    );
+                    if let Some(back) = back {
+                        region.region = back;
+                    }
+                    found >= 0
+                }
+            }
+        }
+    }
+
+    impl Region {
+        pub fn pos(&self, i: usize) -> Option<(usize, usize)> {
+            if i >= self.region.num_regs as usize {
+                return None;
+            }
+            let (beg, end) = (self.region.beg[i], self.region.end[i]);
+            if beg < 0 {
+                return None;
+            }
+            Some((beg as usize, end as usize))
+        }
+
+        fn used(&self) -> (&[i32], &[i32]) {
+            let n = self.region.num_regs.max(0) as usize;
+            (&self.region.beg[..n], &self.region.end[..n])
+        }
+    }
+
+    impl PartialEq for Region {
+        fn eq(&self, other: &Self) -> bool {
+            self.used() == other.used()
+        }
+    }
+
+    impl Eq for Region {}
+
+    impl fmt::Debug for Region {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let n = self.region.num_regs.max(0) as usize;
+            f.debug_list().entries((0..n).map(|i| self.pos(i))).finish()
+        }
+    }
+}
+
+// Oniguruma wins over both when more than one engine is requested, then Ferroni.
+#[cfg(all(
+    feature = "regex-fancy",
+    not(feature = "regex-onig"),
+    not(feature = "regex-ferroni")
+))]
 mod regex_impl {
     use std::error::Error;
 

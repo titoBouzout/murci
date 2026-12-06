@@ -1,11 +1,13 @@
 # vendor/syntect — upstream's master, plus the open PRs worth having
 
-A copy of **`next`**, a branch in the upstream clone pushed to the fork:
+A copy of **`ferroni`**, a local branch in the upstream clone: `next` with a
+third regex engine, Ferroni, which this editor builds with (see "Oniguruma,
+fancy-regex or Ferroni"). `next` itself is pushed to the fork:
 upstream's master (`8e5b9a7`, *not* a release) with open PRs merged into it as
 merge commits, so each keeps its author — the ones under "What `next` carries
 beyond master" — and commits of ours on top. Byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
-reference test data this copy does not carry. `make syntect-drift REF=next`
+reference test data this copy does not carry. `make syntect-drift REF=ferroni`
 prints no drift.
 
 Upstream is MIT, © Tristan Hume and contributors —
@@ -267,7 +269,18 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     parse time, peak memory and the slowest files on stderr. Not vendored
     here, like the rest of `examples/` and `testdata/`.
 
-## Oniguruma or fancy-regex
+## Oniguruma, fancy-regex or Ferroni
+
+**This editor builds with Ferroni** (`regex-ferroni`), Oniguruma ported to
+Rust, so no C library is in the regex path. It is on the `ferroni` branch only:
+`next`, and the PR it is, still carry Oniguruma and fancy-regex. It is given
+Oniguruma's own syntax, which is what `onig::Syntax::default()` resolves to,
+and it reads the same scope operations as Oniguruma on every file of the
+corpus. Switched over here: `make conformance` unchanged, every folder's count
+included, and its scopes half in 1.9 s; `make bench` 18.4–19.9 / 13.1–14.0 /
+7.1–7.5 µs per line (Rust / TypeScript / HTML) against Oniguruma's 21.6–23.8 /
+16.3–17.1 / 8.2–9.3 the same day, at the same peak memory.
+
 
 Oniguruma, measured by `make engines` and by this editor's own bench switched
 over, with regex compilation kept out of the timing. fancy-regex is slower per
