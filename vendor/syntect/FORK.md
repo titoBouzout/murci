@@ -109,6 +109,10 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     Sublime hands those to Oniguruma and reads them its way. Probed,
     `probes/IsolatedFlag.sublime-syntax`; seven patterns in `bat`'s Fortran
     (Modern) and Vue Component, and the engines now agree on every file.
+  - A `\xHH` above `\x7f` is the code point, as Sublime Text reads it:
+    `[\xFF]` matches `ÿ` and `\xC3\xA9` matches `Ã©`. Oniguruma reads a
+    byte, which alone never matches UTF-8 text — Batch File's `\xFF`
+    delimiter never did — and its master refuses it. Probed.
   - Free-spacing patterns lose their comments and indentation at load
     (#481): each run becomes one space, a pass of the same reader that
     scopes isolated flags. 12.6% of all pattern text; the dump here 2%

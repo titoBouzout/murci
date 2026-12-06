@@ -121,6 +121,7 @@ fn expand(
 fn finish(regex: String, lines_include_newline: bool) -> String {
     let regex = replace_posix_char_classes(regex);
     let regex = replace_octal_escapes(regex);
+    let regex = replace_byte_escapes(regex);
     let regex = replace_surrogates(regex);
     let regex = tidy_regex(regex);
     if lines_include_newline {
@@ -444,6 +445,51 @@ pub(crate) fn replace_octal_escapes(regex: String) -> String {
     }
     out.push_str(&regex[copied..]);
     out
+}
+
+/// A `\xHH` above `\x7f`, as the code point Sublime Text reads it as.
+///
+/// Asked of Sublime Text 4206 with a probe definition: `[\xFF]` matches `ÿ`,
+/// `[\x7f-\x9f]` matches U+0085, and `\xC3\xA9` matches `Ã©`, not `é`.
+/// Oniguruma reads such an escape as a byte, which alone no UTF-8 text holds and
+/// which its master refuses, as Ferroni does: Batch File's `\xFF` and Vue
+/// Component's `\x7f-\x9f` were lost to it. fancy-regex already reads the code point.
+pub(crate) fn replace_byte_escapes(regex: String) -> String {
+    if !regex.contains("\\x") {
+        return regex;
+    }
+    let bytes = regex.as_bytes();
+    let mut out = String::with_capacity(regex.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        match byte_escape(&bytes[at..]) {
+            Some(byte) if byte >= 0x80 => {
+                out.push_str(&regex[copied..at]);
+                out.push_str(&format!("\\x{{{byte:x}}}"));
+                at += 4;
+                copied = at;
+            }
+            // Some other escape, `\\` included, or one below `\x80`: skipped whole.
+            _ => at += 2,
+        }
+    }
+    out.push_str(&regex[copied..]);
+    out
+}
+
+/// The byte a `\xHH` at the start of `s` is written as: two digits, not `\x{…}`.
+fn byte_escape(s: &[u8]) -> Option<u8> {
+    match s {
+        [b'\\', b'x', high, low, ..] if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() => {
+            u8::from_str_radix(std::str::from_utf8(&s[2..4]).ok()?, 16).ok()
+        }
+        _ => None,
+    }
 }
 
 /// Surrogate code points, which no text holds, in a form both engines read.
@@ -851,6 +897,38 @@ mod tests {
                 assert_eq!(
                     regex.search(text, 0, text.len(), None, true),
                     matching.contains(&text),
+                    "{pattern} on {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_byte_escape_is_the_code_point_sublime_reads() {
+        for (pattern, rewritten, matching, not_matching) in [
+            (r"[\xFF]", r"[\x{ff}]", &["ÿ"][..], &["a", "\u{85}"][..]),
+            (
+                r"[\x7f-\x9f]",
+                r"[\x7f-\x{9f}]",
+                &["\u{7f}", "\u{85}", "\u{9f}"][..],
+                &["\u{a0}", "a"][..],
+            ),
+            (r"[^\xFF]", r"[^\x{ff}]", &["a"][..], &["ÿ"][..]),
+            (r"\xC3\xA9", r"\x{c3}\x{a9}", &["Ã©"][..], &["é"][..]),
+            (r"\\xFF", r"\\xFF", &["\\xFF"][..], &["ÿ"][..]),
+            (r"\x41\x{FF}", r"\x41\x{FF}", &["Aÿ"][..], &["A"][..]),
+        ] {
+            assert_eq!(replace_byte_escapes(pattern.into()), rewritten, "{pattern}");
+            let regex = Regex::new(rewritten.into());
+            for text in matching {
+                assert!(
+                    regex.search(text, 0, text.len(), None, true),
+                    "{pattern} on {text:?}"
+                );
+            }
+            for text in not_matching {
+                assert!(
+                    !regex.search(text, 0, text.len(), None, true),
                     "{pattern} on {text:?}"
                 );
             }
