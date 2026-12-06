@@ -366,7 +366,7 @@ these say, which is how a build broken for months reached #705:
 |---|---|
 | the corpus | **0 of 618,340** assertions fail, in one whole run. Every folder, all 212 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
-| `make conformance`, whole | **2.8 s**, plus 31 s for the debug prefilter half, 29 s of it Markdown's tests (2.1 s of 2.1 s in release). Nothing is left out |
+| `make conformance`, whole | **2.8 s**, plus 21 s for the debug prefilter half, which builds Ferroni and syntect unoptimised (2.1 s in release), on a balanced power profile. Nothing is left out |
 | `make bench` | **20.3–20.7 / 15.3–15.5 / 7.7–7.9** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3 ms and the run peaks at 24.6 MB |
 | the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
