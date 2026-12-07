@@ -3327,9 +3327,12 @@ impl Layout {
         };
         let line_count = doc.len_lines();
         let mut line = first_line;
+        // One buffer for every line on screen rather than a String each.
+        let mut raw = String::new();
         while line < line_count && layout.rows.len() < max_rows {
             let (start, end) = doc.line_range(line);
-            let raw: String = doc.text.slice(start..end).to_string();
+            raw.clear();
+            doc.text.slice(start..end).chunks().for_each(|chunk| raw.push_str(chunk));
             let (chars, cols, marks) = expand(&raw, tab_width, whitespace);
             let n = end - start;
             let ranges = match wrap {
@@ -3513,7 +3516,9 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
     if n == 0 || (cols[n] as usize) <= width {
         return vec![(0, n)];
     }
-    let chars: Vec<char> = raw.chars().collect();
+    // `i` only ever steps forward by one, so the chars are walked alongside it.
+    let mut chars = raw.chars();
+    let mut ch = chars.next();
     let mut rows = Vec::new();
     let mut start = 0usize;
     let mut last_break: Option<usize> = None;
@@ -3526,10 +3531,11 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
             last_break = None;
             continue;
         }
-        if matches!(chars.get(i), Some(' ') | Some('\t')) {
+        if matches!(ch, Some(' ' | '\t')) {
             last_break = Some(i + 1);
         }
         i += 1;
+        ch = chars.next();
     }
     rows.push((start, n));
     rows
