@@ -41,7 +41,7 @@ pub const HIGHLIGHTS: &str = "session/highlights.bin";
 
 /// Magic and version in one: a file laid out by a different build reads as
 /// "not ours" and is skipped rather than misparsed.
-const MAGIC: &[u8; 8] = b"TECOLOR1";
+const MAGIC: &[u8; 8] = b"TECOLOR2";
 
 /// The whole file. Read before the first frame, so it is what startup can
 /// afford, not what a disk can hold; an ordinary window is a few kilobytes.
@@ -132,20 +132,39 @@ fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved) {
     }
     let map = &saved.map;
     put(out, map.first as u64);
+    // Each scope is written once and a stack is a list of indices into those:
+    // a minified file's window holds tens of thousands of stacks made of a
+    // few hundred scopes.
+    let mut names: HashMap<Scope, u64> = HashMap::new();
+    let mut table: Vec<Scope> = Vec::new();
+    for scope in map.stacks.iter().flat_map(|stack| stack.iter()) {
+        names.entry(*scope).or_insert_with(|| {
+            table.push(*scope);
+            table.len() as u64 - 1
+        });
+    }
+    put(out, table.len() as u64);
+    for scope in &table {
+        put_bytes(out, scope.build_string().as_bytes());
+    }
     put(out, map.stacks.len() as u64);
     for stack in &map.stacks {
         put(out, stack.len() as u64);
         for scope in stack.iter() {
-            put_bytes(out, scope.build_string().as_bytes());
+            put(out, names[scope]);
         }
     }
+    // Spans are sorted and disjoint, so each is the gap since the last one and
+    // its length: small numbers, which is what a varint is for.
     put(out, map.lines.len() as u64);
     for line in &map.lines {
         put(out, line.len() as u64);
+        let mut end = 0;
         for span in line.iter() {
-            put(out, u64::from(span.start));
-            put(out, u64::from(span.end));
+            put(out, u64::from(span.start.saturating_sub(end)));
+            put(out, u64::from(span.end.saturating_sub(span.start)));
             put(out, u64::from(span.scope));
+            end = span.end;
         }
     }
 }
@@ -173,12 +192,17 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
     };
     let first = usize::try_from(r.varint()?).ok()?;
     let count = r.counted()?;
+    let mut table = Vec::with_capacity(count);
+    for _ in 0..count {
+        table.push(Scope::new(std::str::from_utf8(r.bytes_of()?).ok()?).ok()?);
+    }
+    let count = r.counted()?;
     let mut stacks = Vec::with_capacity(count);
     for _ in 0..count {
         let depth = r.counted()?;
         let mut stack = Vec::with_capacity(depth);
         for _ in 0..depth {
-            stack.push(Scope::new(std::str::from_utf8(r.bytes_of()?).ok()?).ok()?);
+            stack.push(*table.get(usize::try_from(r.varint()?).ok()?)?);
         }
         stacks.push(stack.into_boxed_slice());
     }
@@ -187,18 +211,17 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
     for _ in 0..count {
         let spans = r.counted()?;
         let mut line = Vec::with_capacity(spans);
+        let mut end = 0u32;
         for _ in 0..spans {
-            let span = Span {
-                start: u32::try_from(r.varint()?).ok()?,
-                end: u32::try_from(r.varint()?).ok()?,
-                scope: u32::try_from(r.varint()?).ok()?,
-            };
+            let start = end.checked_add(u32::try_from(r.varint()?).ok()?)?;
+            end = start.checked_add(u32::try_from(r.varint()?).ok()?)?;
+            let scope = u32::try_from(r.varint()?).ok()?;
             // An index past the table is a file that is not what it claims,
             // and painting it would index out of bounds.
-            if span.scope as usize >= stacks.len() {
+            if scope as usize >= stacks.len() {
                 return None;
             }
-            line.push(span);
+            line.push(Span { start, end, scope });
         }
         lines.push(line.into_boxed_slice());
     }
@@ -258,7 +281,7 @@ mod tests {
     #[test]
     fn nonsense_decodes_to_nothing_rather_than_panicking() {
         assert!(decode(b"").paths().is_empty());
-        assert!(decode(b"TECOLOR1\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff").paths().is_empty());
+        assert!(decode(b"TECOLOR2\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff").paths().is_empty());
         let mut store = Store::default();
         let mut bad = saved(1);
         bad.map.lines[0] = vec![Span { start: 0, end: 1, scope: 9 }].into_boxed_slice();
