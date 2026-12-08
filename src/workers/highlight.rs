@@ -705,7 +705,7 @@ struct Job {
 /// How many languages no open document uses stay unpacked, so closing a file
 /// and opening another of its kind does not pay the unpack again. A megabyte
 /// or two each.
-const KEPT_CLOSED: usize = 10;
+const KEPT_CLOSED: usize = 5;
 
 /// Hand back every definition no open document is read through, bar the
 /// `kept_closed` most recently closed.

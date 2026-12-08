@@ -491,7 +491,7 @@ impl Default for Settings {
             folding: true,
             gutter_diagnostics: true,
             syntax_colors: super::syntax_colors::DEFAULT.to_string(),
-            warm_syntaxes: ["JavaScript", "CSS", "HTML"].map(String::from).to_vec(),
+            warm_syntaxes: ["JavaScript", "CSS"].map(String::from).to_vec(),
             font: String::new(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
