@@ -79,12 +79,14 @@ pub enum Trigger {
     Click { button: Button, count: u8 },
 }
 
+#[derive(Clone)]
 pub struct Binding {
     pub modifiers: Modifiers,
     pub trigger: Trigger,
     pub command: Command,
 }
 
+#[derive(Clone)]
 pub struct Keymap {
     bindings: Vec<Binding>,
     /// Skips the event scan entirely when nothing binds the wheel.
@@ -115,11 +117,18 @@ impl Default for Keymap {
     /// Built-ins only. A failure here is a bug in our own JSON, so it is
     /// carried as an error rather than a panic — an editor that starts with no
     /// shortcuts still beats one that does not start.
+    /// Parsed once and copied: every load layers over it, and the JSON is the
+    /// binary's, so it cannot have changed since.
     fn default() -> Self {
-        Keymap::built(&[
-            (user::DEFAULT_KEYMAP, "built-in keymap"),
-            (user::DEFAULT_MOUSEMAP, "built-in mousemap"),
-        ])
+        static BUILT: std::sync::OnceLock<Keymap> = std::sync::OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                Keymap::built(&[
+                    (user::DEFAULT_KEYMAP, "built-in keymap"),
+                    (user::DEFAULT_MOUSEMAP, "built-in mousemap"),
+                ])
+            })
+            .clone()
     }
 }
 
@@ -148,13 +157,18 @@ impl Keymap {
     /// and only when the tree has the keyboard, so what it does not claim
     /// falls through to `keymap.json` and to the editor.
     pub fn tree() -> Keymap {
-        let mut keymap = Keymap::built(&[]);
-        keymap.rows_only = true;
-        keymap.extend_all(&[
-            (user::DEFAULT_KEYMAP_TREE, "built-in tree keymap"),
-            (user::DEFAULT_MOUSEMAP_TREE, "built-in tree mousemap"),
-        ]);
-        keymap
+        static BUILT: std::sync::OnceLock<Keymap> = std::sync::OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                let mut keymap = Keymap::built(&[]);
+                keymap.rows_only = true;
+                keymap.extend_all(&[
+                    (user::DEFAULT_KEYMAP_TREE, "built-in tree keymap"),
+                    (user::DEFAULT_MOUSEMAP_TREE, "built-in tree mousemap"),
+                ]);
+                keymap
+            })
+            .clone()
     }
 
     /// Built-ins, then the user folder's files layered on top. Two small reads

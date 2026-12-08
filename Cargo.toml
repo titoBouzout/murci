@@ -118,8 +118,8 @@ syntect = { version = "5.3.0", default-features = false, features = [
     # Not about size, which was the first guess and was wrong: the binary is
     # 29,569,744 bytes with the feature and 29,570,256 without, because the
     # `include_bytes!` sits inside functions nothing calls and the linker was
-    # already dropping it. `default-themes` below is a different feature, and
-    # it *is* used (`ThemeSet::load_defaults`).
+    # already dropping it. `default-themes` is a different feature, and is the
+    # build script's: it compiles `syntect`'s bundled schemes in.
     "yaml-load",
     "regex-ferroni",
     # `.tmTheme` is a plist, and it is the format every colour scheme on the
@@ -131,10 +131,6 @@ syntect = { version = "5.3.0", default-features = false, features = [
     # beside the syntax set, which is what lets Ctrl+/ answer for three hundred
     # languages instead of the twenty-one the `Language` enum has rows for.
     "metadata",
-    # `syntect`'s own bundled schemes, underneath the ones `build.rs` fetches:
-    # `base16-ocean`, `base16-mocha`, `base16-eighties` and `InspiredGitHub`
-    # are here and nowhere else. Five kilobytes.
-    "default-themes",
 ] }
 # The licences the third-party definitions ask to travel with are compressed
 # into the binary by `build.rs` and inflated here, once, by somebody who opened
@@ -198,8 +194,12 @@ syntect = { version = "5.3.0", default-features = false, features = [
     # them: see the `metadata` note above.
     "metadata",
     # The colour schemes are read here too, out of the same clone the
-    # definitions come from, and written as one dump beside the syntax set.
+    # definitions come from, and written one dump each beside the syntax set.
     "plist-load",
+    # `syntect`'s own bundled schemes, compiled in under the fetched ones:
+    # `base16-ocean`, `base16-mocha`, `base16-eighties` and `InspiredGitHub`
+    # are here and nowhere else.
+    "default-themes",
 ] }
 # The licences the third-party definitions ask to travel with, compressed once
 # here and left compressed in the binary until somebody opens them.

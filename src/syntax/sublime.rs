@@ -789,7 +789,12 @@ fn staged_without_cdata(dir: &Path) -> Option<std::path::PathBuf> {
     // One folder per process, deleted the moment the set is built. Named after
     // the process because two editors are two of these, and a leftover from a
     // process that was killed is not a folder to read files out of.
-    let at = std::env::temp_dir().join(format!("murci-tmpreferences-{}", std::process::id()));
+    // One per call: two loads in one process (tests in parallel) must not
+    // share it, or one deletes the folder the other is reading.
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let at = std::env::temp_dir()
+        .join(format!("murci-tmpreferences-{}-{call}", std::process::id()));
     let _ = crate::workers::delete::dir_all(&at);
     for (relative, rewritten) in &files {
         let target = at.join(relative);

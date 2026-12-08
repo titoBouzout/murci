@@ -312,27 +312,54 @@ fn main() {
         .expect("writing the syntax report");
 }
 
-/// The colour schemes, compiled in as one dump.
+/// The colour schemes, compiled in one dump each.
 ///
 /// A `.tmTheme` is a plist, and reading thirty of them is the sort of work
 /// that has no business happening while somebody waits for a window. So they
-/// are read here and written as a `ThemeSet` dump — `flate2` over `bincode`,
-/// the same shape the syntax set is carried in — and the editor decompresses
-/// it once, the first time somebody opens the scheme switcher.
+/// are read here, each written as its own `Theme` dump — `flate2` over
+/// `bincode` — and listed in `schemes.rs` by name. The editor decodes only the
+/// one it is colouring with; decoding all of them was most of what it did
+/// before its first frame.
 ///
-/// A folder with none in it is not an error: `syntect`'s own bundled schemes
-/// are still there, so a build with no network has something to colour code
-/// with.
+/// `syntect`'s own bundled schemes go in underneath, which is where
+/// `base16-ocean`, `base16-mocha`, `base16-eighties` and `InspiredGitHub` come
+/// from; where a name is in both, the fetched one is the copy somebody is still
+/// maintaining. Schemes whose colours are ANSI palette indices (`ansi`,
+/// `base16`, `base16-256`) are left out: written for a terminal's own sixteen
+/// colours, here they come out as text with no alpha, which nobody can see.
+///
+/// A folder with none in it is not an error: the bundled ones are still there,
+/// so a build with no network has something to colour code with.
 fn schemes(from: &Path, out: &Path, report: &mut Vec<String>) {
-    let mut set = syntect::highlighting::ThemeSet::new();
+    let mut set = syntect::highlighting::ThemeSet::load_defaults();
+    let mut fetched = syntect::highlighting::ThemeSet::new();
     if from.is_dir()
-        && let Err(e) = set.add_from_folder(from)
+        && let Err(e) = fetched.add_from_folder(from)
     {
         println!("cargo:warning=schemes: {e}");
     }
-    report.push(format!("schemes: {} compiled in", set.themes.len()));
-    syntect::dumps::dump_to_file(&set, out.join("schemes.themedump"))
-        .expect("writing the scheme dump");
+    set.themes.extend(fetched.themes);
+    let mut themes: Vec<(String, syntect::highlighting::Theme)> = set
+        .themes
+        .into_iter()
+        .filter(|(_, theme)| theme.settings.foreground.is_none_or(|c| c.a == 255))
+        .collect();
+    // In the order the switcher lists them, so listing is reading this table.
+    themes.sort_by_key(|(name, _)| name.to_lowercase());
+    report.push(format!("schemes: {} compiled in", themes.len()));
+
+    let dir = out.join("schemes");
+    std::fs::create_dir_all(&dir).expect("making the scheme folder");
+    let mut table = String::from("pub static SCHEMES: &[(&str, &[u8])] = &[\n");
+    for (at, (name, theme)) in themes.iter().enumerate() {
+        syntect::dumps::dump_to_file(theme, dir.join(format!("{at}.themedump")))
+            .expect("writing a scheme dump");
+        table.push_str(&format!(
+            "    ({name:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/schemes/{at}.themedump\"))),\n"
+        ));
+    }
+    table.push_str("];\n");
+    std::fs::write(out.join("schemes.rs"), table).expect("writing the scheme table");
 }
 
 /// The licences those schemes and definitions travel under, as one document.

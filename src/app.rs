@@ -91,7 +91,11 @@ impl App {
     /// needed the size out of it before there was a window at all, and reading
     /// the file a second time here would be one read of the disk per start for
     /// an answer already in hand.
-    pub fn new(cc: &eframe::CreationContext<'_>, session: Option<Session>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        session: Option<Session>,
+        args: Vec<std::path::PathBuf>,
+    ) -> Self {
         let (workers, inbox) = Workers::new();
         // A worker reply is only seen by a frame, so a worker reply has to be
         // able to cause one.
@@ -144,11 +148,6 @@ impl App {
             });
         });
 
-        let args: Vec<std::path::PathBuf> = std::env::args()
-            .skip(1)
-            .map(|arg| path_arg(&arg))
-            .filter(|p| p.exists())
-            .collect();
         let files: Vec<_> = args.iter().filter(|p| p.is_file()).cloned().collect();
         let named_folder = args.iter().any(|p| p.is_dir());
 
@@ -428,8 +427,6 @@ fn text_sizes(ctx: &egui::Context, state: &AppState, applied: &mut f32) {
     });
 }
 
-/// Push it only when it changes: setting a title is a round trip to the window
-/// manager, and it is the same string on all but a handful of frames.
 /// Make every list, menu and panel scroll the way this window's editors do.
 ///
 /// egui smooths a mouse wheel by design: one notch is spread over the next
@@ -535,7 +532,10 @@ fn pointer(ctx: &egui::Context, state: &AppState) {
     }
 }
 
-fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
+/// The root's title, pushed only when it changes: setting one is a round trip to
+/// the window manager. The other windows carry theirs in the builder they are
+/// shown with, which eframe compares every frame and sends when it moved.
+fn title(ctx: &egui::Context, state: &AppState, id: WindowId) {
     let title = window_title(state, id);
     let key = egui::Id::unique(("window-title", id.0));
     // A hash of what was sent, so a still frame does not copy the last title out.
@@ -547,7 +547,7 @@ fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: 
     };
     if ctx.data(|d| d.get_temp::<u64>(key)) != Some(hash) {
         ctx.data_mut(|d| d.insert_temp(key, hash));
-        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Title(title));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Title(title));
     }
 }
 
@@ -710,7 +710,7 @@ impl eframe::App for App {
         }
         claim_drop(&ctx, state, workers, root);
         pointer(&ctx, state);
-        title(&ctx, egui::ViewportId::ROOT, state, root);
+        title(&ctx, state, root);
         geometry(&ctx, state, workers, root);
 
         // The rest are viewports of this one — real OS windows that share every
@@ -792,7 +792,6 @@ impl eframe::App for App {
                 }
                 claim_drop(ctx, state, workers, id);
                 pointer(ctx, state);
-                title(ctx, viewport, state, id);
                 geometry(ctx, state, workers, id);
             });
         }

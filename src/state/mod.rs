@@ -9567,7 +9567,31 @@ impl AppState {
     fn shown(&self) -> HashMap<DocId, crate::workers::highlight::Priority> {
         use crate::workers::highlight::Priority;
         let mut shown = HashMap::new();
-        for win in &self.windows {
+        for (doc, priority) in self.showing() {
+            // The window being worked in outranks any other showing it too.
+            shown
+                .entry(doc)
+                .and_modify(|was| {
+                    if priority == Priority::Front {
+                        *was = priority;
+                    }
+                })
+                .or_insert(priority);
+        }
+        shown
+    }
+
+    /// Whether any window is showing `doc`: the question `shown` answers,
+    /// asked of one document without building the map.
+    fn is_shown(&self, doc: DocId) -> bool {
+        self.showing().any(|(on, _)| on == doc)
+    }
+
+    /// Each document on screen and the priority of the window showing it, once
+    /// per view showing it.
+    fn showing(&self) -> impl Iterator<Item = (DocId, crate::workers::highlight::Priority)> + '_ {
+        use crate::workers::highlight::Priority;
+        self.windows.iter().flat_map(move |win| {
             // A pending index that no tab has yet means this window is showing
             // nothing it will still be showing a moment from now.
             let on_show = match win.pending_active {
@@ -9578,23 +9602,12 @@ impl AppState {
                 true => Priority::Front,
                 false => Priority::Behind,
             };
-            for view in on_show
+            on_show
                 .into_iter()
                 .chain(win.popups.iter().map(|popup| popup.id))
                 .filter_map(|id| self.views.get(&id))
-            {
-                // The window being worked in outranks any other showing it too.
-                shown
-                    .entry(view.doc)
-                    .and_modify(|was| {
-                        if priority == Priority::Front {
-                            *was = priority;
-                        }
-                    })
-                    .or_insert(priority);
-            }
-        }
-        shown
+                .map(move |view| (view.doc, priority))
+        })
     }
 
     /// Tell the colourer what is on screen when that has changed since it was
@@ -9631,7 +9644,7 @@ impl AppState {
     /// puts, and either one says the map in hand cannot answer. Being drawn is
     /// what makes a document worth colouring, so being drawn is what asks.
     fn request_highlight(&mut self, doc: DocId, w: &Workers) {
-        if !self.shown().contains_key(&doc) {
+        if !self.is_shown(doc) {
             return;
         }
         // Resolved here rather than on the worker, because both halves of it
@@ -10101,7 +10114,7 @@ impl AppState {
     /// no memory until somebody looks at one (`sync_showing` does it then). A
     /// question about a file announces it regardless, through `notify_lsp_open`.
     fn announce_if_shown(&mut self, doc: DocId, w: &Workers) {
-        if self.shown().contains_key(&doc) {
+        if self.is_shown(doc) {
             self.notify_lsp_open(doc, w);
         }
     }

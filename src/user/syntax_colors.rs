@@ -241,11 +241,9 @@ fn key_of(name: &str, rev: u64) -> u64 {
     hasher.finish()
 }
 
-/// The schemes `build.rs` fetched, as one compressed dump.
-///
-/// `.tmTheme` files harvested out of the same clone the third-party
-/// definitions come from — around thirty of them, the ones `bat` curates.
-static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/schemes.themedump"));
+// `SCHEMES`: every scheme compiled in, by name, sorted as the switcher lists
+// them, each its own compressed dump (`build.rs`, `schemes`).
+include!(concat!(env!("OUT_DIR"), "/schemes.rs"));
 
 /// Every licence those schemes and definitions asked to travel with, as one
 /// gzipped document. Compressed in the binary and decompressed only in
@@ -253,51 +251,23 @@ static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/schemes.theme
 /// by somebody who asked to read it.
 static LICENCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licences.gz"));
 
-/// Every scheme compiled in, read once.
-///
-/// Two dumps, joined: the ones fetched above, and `syntect`'s own bundled
-/// schemes underneath them — which is where `base16-ocean`, `base16-mocha`,
-/// `base16-eighties` and `InspiredGitHub` come from, none of which `bat`
-/// carries. Decompressing them is a few milliseconds and this is asked
-/// whenever a window is dressed, so it is answered once and kept.
-fn set() -> &'static ThemeSet {
-    static SET: std::sync::OnceLock<ThemeSet> = std::sync::OnceLock::new();
-    SET.get_or_init(|| {
-        let mut set = ThemeSet::load_defaults();
-        let fetched: ThemeSet = syntect::dumps::from_binary(COMPILED);
-        // Ours on top: where a name is in both, the fetched one is the copy
-        // somebody is still maintaining.
-        set.themes.extend(fetched.themes);
-        set
-    })
-}
-
-/// The compiled-in set, by name. Themes whose colours are ANSI palette indices
-/// rather than colours (`ansi`, `base16`, `base16-256`) are not offered: they
-/// are written for a terminal that has its own sixteen colours, and here they
-/// come out as text with no alpha, which is text nobody can see.
+/// The compiled-in scheme of this name, decoded now: only the one in force is
+/// ever read, so startup pays for one scheme rather than every one there is.
 fn built_in(name: &str) -> Option<Theme> {
-    let theme = set().themes.get(name)?;
-    is_visible(theme).then(|| theme.clone())
-}
-
-fn is_visible(theme: &Theme) -> bool {
-    theme.settings.foreground.is_none_or(|c| c.a == 255)
+    let (_, bytes) = SCHEMES.iter().find(|(n, _)| *n == name)?;
+    Some(syntect::dumps::from_binary(bytes))
 }
 
 /// Every scheme there is, the built-ins first and then the user's, each sorted
 /// by name. One directory listing, and only when the switcher is opened.
 pub fn list() -> Vec<Entry> {
-    let mut out: Vec<Entry> = set()
-        .themes
+    let mut out: Vec<Entry> = SCHEMES
         .iter()
-        .filter(|(_, theme)| is_visible(theme))
         .map(|(name, _)| Entry {
-            caption: name.clone(),
-            name: name.clone(),
+            caption: name.to_string(),
+            name: name.to_string(),
         })
         .collect();
-    out.sort_by_key(|entry| entry.name.to_lowercase());
 
     let mut user: Vec<Entry> = user_schemes()
         .into_iter()

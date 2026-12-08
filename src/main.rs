@@ -30,13 +30,18 @@ fn main() -> eframe::Result<()> {
     //
     // Absolute paths only: the process on the other end has a working
     // directory of its own.
+    // Read once, and handed to `App::new` as they were typed: the sidebar shows
+    // a folder by the name it was given, symlink and all.
     let args: Vec<std::path::PathBuf> = std::env::args()
         .skip(1)
         .map(|arg| app::path_arg(&arg))
         .filter(|path| path.exists())
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
         .collect();
-    if workers::ipc::handoff(&args) {
+    let absolute: Vec<std::path::PathBuf> = args
+        .iter()
+        .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .collect();
+    if workers::ipc::handoff(&absolute) {
         return Ok(());
     }
 
@@ -109,7 +114,7 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "murci",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, session)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, session, args)))),
     );
 
     // A preference changed that is answered when a window is *made* — the
