@@ -2,7 +2,7 @@
 
 Three dependencies of ours, and one file each says why.
 
-- **`egui-winit`** — a *patch*: nine lines in one function, described below.
+- **`egui-winit`** — a *patch*: a few lines in one function, described below.
   Small enough that a description is the honest way to carry it.
 - **`winit`** — a *patch* too, and a bigger one: the Wayland backend gains the
   `wl_data_device` it never had, which is the whole of drag-and-drop on
@@ -292,7 +292,7 @@ before.
 
 # vendor/egui-winit
 
-A copy of the `egui-winit` crate with **one change, nine lines**, in one
+A copy of the `egui-winit` crate with **one change, a few lines**, in one
 function. Everything else is upstream byte for byte.
 
 `Cargo.toml` points at it with
@@ -407,7 +407,7 @@ cargo builds both and the patch does nothing.
          vendor/egui-winit/.cargo-ok
    ```
 
-3. Re-apply the patch above by hand — it is nine lines, and doing it by hand is
+3. Re-apply the patch above by hand — it is a few lines, and doing it by hand is
    how you find out that upstream has rewritten the function.
 
    ```sh

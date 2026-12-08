@@ -495,7 +495,7 @@ harder, end it — and the tests cannot catch that one.
    them are invisible when lost: the build succeeds, the tests pass, and Ctrl+V
    silently stops seeing a clipboard that holds files, or a drag on Wayland
    goes back to being refused and invisible, or a line of colouring quietly
-   costs twice what it should. `vendor/egui-winit` is upstream with nine lines
+   costs twice what it should. `vendor/egui-winit` is upstream with a few lines
    changed; `vendor/winit` is upstream with three modules added: the
    `wl_data_device` its Wayland backend never had — both directions — and
    `xdg-session-management-v1`, without which no window comes back where it
@@ -599,6 +599,8 @@ assets/           laid out as the user folder is, so a template and the file it
                   folder starts with
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
+  fonts/NotoEmoji-Regular.ttf   the last fallback for an emoji, compiled in
+                  with its licence beside it (`make emoji`, `workers/glyphs.rs`)
   desktop/        murci.{desktop,svg}: Linux desktop integration
 .syntaxes/        the build's input, **committed**, so a
                   clone builds the set with no network at all. `make syntaxes`
@@ -611,7 +613,7 @@ assets/           laid out as the user folder is, so a template and the file it
                   `make conformance`), and `extra*/`, the third-party
                   definitions, schemes and licences `bat` curates — each keyed
                   by the commit it came from
-vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
+vendor/           three dependencies of ours. `egui-winit` is a *patch* — a few
                   lines, so Ctrl+V is visible when the clipboard holds files
                   and no text. `winit` is a *patch* too — three modules. The
                   `wl_data_device` its Wayland backend never had: a file
@@ -633,8 +635,8 @@ vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
 
 The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to
 `<install>/user/shortcuts/keymap.json`, and the only files without a
-counterpart are the ones the user never gets — the icon font and the desktop
-entry, which is why they are off in folders of their own.
+counterpart are the ones the user never gets — the icon and emoji fonts and
+the desktop entry, which is why they are off in folders of their own.
 
 ## The user folder
 
