@@ -3,6 +3,7 @@ pub mod find;
 pub mod format;
 pub mod fs;
 pub mod git;
+pub mod glyphs;
 pub mod highlight;
 pub mod install;
 pub mod ipc;
@@ -30,6 +31,8 @@ pub struct Workers {
     pub lsp: lsp::LspHandle,
     /// Spelling and grammar, from a LanguageTool server the user runs.
     pub prose: languagetool::ProseHandle,
+    /// A font for a character nothing installed has.
+    pub glyphs: glyphs::GlyphsHandle,
     /// The other windows: who holds which file open, so no file is ever held
     /// by two of them.
     pub ipc: ipc::IpcHandle,
@@ -82,6 +85,7 @@ impl Workers {
             highlight: highlight::spawn(tx.clone()),
             lsp: lsp::spawn(tx.clone()),
             prose: languagetool::spawn(tx.clone()),
+            glyphs: glyphs::spawn(tx.clone()),
             ipc: ipc::spawn(tx.clone()),
             actions: tx,
             wake,
@@ -112,7 +116,7 @@ mod tests {
         workers.wakes(&ctx);
         // Settle: egui asks for repaints of its own over the first few frames.
         for _ in 0..8 {
-            let _ = ctx.run_ui(Default::default(), |_| {});
+            let _ = crate::testing::frame(&ctx, Default::default(), |_| {});
         }
         assert!(!ctx.has_requested_repaint(), "nothing is waiting to paint");
 

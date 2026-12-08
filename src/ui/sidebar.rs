@@ -28,7 +28,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         return actions;
     }
 
-    let id = egui::Id::new(("sidebar", state.win().id.0));
+    let id = egui::Id::unique(("sidebar", state.win().id.0));
     let panel = match state.settings().sidebar_side {
         Side::Left => egui::Panel::left(id),
         Side::Right => egui::Panel::right(id),

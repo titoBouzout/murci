@@ -54,7 +54,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             - i32::from(i.consume_key(Modifiers::NONE, Key::ArrowLeft))
     });
 
-    egui::Modal::new(egui::Id::new(("dialog", state.win().id.0)))
+    egui::Modal::new(egui::Id::unique(("dialog", state.win().id.0)))
         .frame(
             egui::Frame::NONE
                 .fill(theme.chrome)

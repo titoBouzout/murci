@@ -63,7 +63,7 @@ const PENDING: &str = "tooltip_copy";
 /// The copy a right-click asked for this frame, as the action it means. Called
 /// once, by [`super::render`].
 pub fn taken(ctx: &egui::Context) -> Option<Action> {
-    let id = egui::Id::new(PENDING);
+    let id = egui::Id::unique(PENDING);
     ctx.data_mut(|d| d.remove_temp::<String>(id))
         .map(Action::CopyText)
 }
@@ -110,6 +110,6 @@ fn body(ui: &mut egui::Ui, color: egui::Color32, size: f32, text: &str) {
     );
     if label.secondary_clicked() {
         ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new(PENDING), text.to_string()));
+            .data_mut(|d| d.insert_temp(egui::Id::unique(PENDING), text.to_string()));
     }
 }

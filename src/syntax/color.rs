@@ -185,10 +185,10 @@ pub fn format(rgba: [u8; 4], notation: Notation) -> Option<String> {
             // one way, and a stylesheet that uses them is already writing them
             // that way.
             let (h, args) = match kind {
-                Func::Lab => return Some(color.to_css_lab()),
-                Func::Lch => return Some(color.to_css_lch()),
-                Func::Oklab => return Some(color.to_css_oklab()),
-                Func::Oklch => return Some(color.to_css_oklch()),
+                Func::Lab => return Some(color.to_css_lab().to_string()),
+                Func::Lch => return Some(color.to_css_lch().to_string()),
+                Func::Oklab => return Some(color.to_css_oklab().to_string()),
+                Func::Oklch => return Some(color.to_css_oklch().to_string()),
                 Func::Rgb => (
                     "rgb",
                     match percent {

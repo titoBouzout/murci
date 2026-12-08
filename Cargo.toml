@@ -43,7 +43,7 @@ split-debuginfo = "unpacked"
 debug = 0
 
 [dependencies]
-crossbeam-channel = "0.5.16"
+crossbeam-channel = "0.5.17"
 # `glow` — OpenGL — rather than eframe's default renderer, which is `wgpu`,
 # and `default-features = false` so wgpu is not built at all. Measured on this
 # machine: the editor reached its first frame in 450 ms on wgpu and 105 ms on
@@ -59,35 +59,51 @@ crossbeam-channel = "0.5.16"
 # egui and never touches a render state, so this is a choice about which
 # backend paints egui's meshes and nothing else. `renderer` in `main.rs` names
 # it, since the feature only makes it available.
-eframe = { version = "0.35.0", default-features = false, features = [
+eframe = { version = "0.38.0", default-features = false, features = [
     "accesskit",
+    "clipboard",
     "default_fonts",
+    "links",
     "glow",
     "wayland",
     "x11",
 ] }
-egui = "0.35.0"
-ignore = "0.4.31"
-notify = "8.2.0"
-notify-debouncer-full = "0.7.0"
-rfd = "0.17.2"
+egui = "0.38.0"
+# A line laid out by grapheme, and how many columns each takes: an emoji
+# sequence is one place two columns wide (`tabs::editor::expand`). Both are
+# already in the tree under egui; the versions it resolves.
+unicode-segmentation = "1.13.3"
+unicode-width = { version = "0.2.3", default-features = false }
+# A font for a character nothing installed has, looked up in the system's
+# fonts by `workers::glyphs` — eframe's `system_fonts` asks the same question
+# from inside text layout, on the UI thread, and waits for the answer. It
+# also turns on epaint's `color_fonts`, which is what draws a colour emoji.
+egui_system_font_provider = "0.38.0"
+# The charmap of the bundled emoji font, asked by `workers::glyphs` before it
+# offers that font. The version epaint resolves, so it is one copy.
+skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
+ignore = "0.4.35"
+notify = "9.0.0"
+notify-debouncer-full = "0.8.0"
+rfd = "0.18.0"
 ropey = "1.6.1"
 # The hash behind every per-token lookup on the highlight worker: a scope stack
 # is a slice of `u64`s asked about once per token, three times a line, and
 # SipHash is built to resist an adversary who is not here. Already in the tree
 # — `regex-automata` and `wasm-bindgen` pull it in — so this is naming it, not
 # adding it.
-rustc-hash = "2.1.3"
+rustc-hash = "2.1.4"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 slotmap = "1.1.1"
 # The desktop's own trash, so a file deleted here is a file the file manager
 # can put back: the freedesktop.org spec on Linux and the BSDs, `NSFileManager`
 # on macOS, `IFileOperation` on Windows. `default-features = false` drops
-# `chrono`, which is only there to date the entries when listing what is in the
-# trash — we never list it. `coinit_apartmentthreaded` is the COM apartment the
-# Windows side needs and a no-op everywhere else.
-trash = { version = "5.2.6", default-features = false, features = ["coinit_apartmentthreaded"] }
+# `jiff`, which is only there to date the entries when listing what is in the
+# trash — we never list it. `freedesktop` is the Linux backend, which the crate
+# no longer builds without; `coinit_apartmentthreaded` is the COM apartment the
+# Windows side needs. Each is a no-op on the platforms it is not for.
+trash = { version = "5.4.0", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 syntect = { version = "5.3.0", default-features = false, features = [
     "parsing",
     # No `default-syntaxes`. It is the feature behind
@@ -123,17 +139,10 @@ syntect = { version = "5.3.0", default-features = false, features = [
 # The licences the third-party definitions ask to travel with are compressed
 # into the binary by `build.rs` and inflated here, once, by somebody who opened
 # Acknowledgements.
-flate2 = "1.0"
-ureq = { version = "3.3.0", default-features = false, features = ["rustls", "json", "gzip"] }
-csscolorparser = "0.8.3"
+flate2 = "1.1.11"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "json", "gzip"] }
+csscolorparser = "0.9.2"
 
-# The font layer egui already runs on, named here for one thing only: the test
-# in `src/ui/icon.rs` that asks the icon font whether it has each codepoint the
-# chrome draws. It is the ninth rule's answer to "does that icon look right" —
-# the font is asked, rather than a window being raised to look at it. Must stay
-# on the version egui resolves, so the font tested is the font drawn.
-[dev-dependencies]
-ab_glyph = "0.2.32"
 
 # The window layer eframe already runs on, named here for one thing only: the
 # `with_x11` / `with_wayland` extension traits, which eframe does not re-export.
@@ -141,14 +150,14 @@ ab_glyph = "0.2.32"
 # eframe resolves, or there would be two event loops in the binary.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = "0.30.13"
-wl-clipboard-rs = "0.9.3"
+wl-clipboard-rs = "0.9.5"
 # The D-Bus layer accesskit already runs on — nothing new is linked in by naming
 # it here. It is named for one thing: the desktop's "open this with…" chooser,
 # which is `org.freedesktop.portal.OpenURI.OpenFile`, and takes the file as an
 # open descriptor. A descriptor cannot be sent down a command line, so the one
 # call this needs cannot be made by running `gdbus`. Must stay on the version
 # eframe resolves, or two D-Bus stacks would be built.
-zbus = "5.18.0"
+zbus = "5.19.0"
 
 # One dependency is ours, by two lines: `egui-winit` swallows Ctrl+V and hands
 # the program nothing at all when the clipboard holds no *text* — which is what
@@ -194,4 +203,4 @@ syntect = { version = "5.3.0", default-features = false, features = [
 ] }
 # The licences the third-party definitions ask to travel with, compressed once
 # here and left compressed in the binary until somebody opens them.
-flate2 = "1.0"
+flate2 = "1.1.11"

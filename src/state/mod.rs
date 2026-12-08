@@ -531,6 +531,9 @@ pub struct AppState {
     /// asks again when the answer stops being about what the setting says.
     font_face: Option<(String, Option<std::sync::Arc<Vec<u8>>>)>,
     font_inflight: bool,
+    /// The fonts `workers::glyphs` found for characters nothing else had, in
+    /// the order found: the tail of every font chain, whatever the face.
+    glyph_fonts: Vec<egui::epaint::text::FontInsert>,
     pub metrics_errors: Vec<String>,
     pub colors_errors: Vec<String>,
     pub scheme_errors: Vec<String>,
@@ -1007,6 +1010,7 @@ impl Default for AppState {
             settings_unreadable: Vec::new(),
             font_face: None,
             font_inflight: false,
+            glyph_fonts: Vec::new(),
             metrics_errors: Vec::new(),
             colors_errors: Vec::new(),
             scheme_errors: Vec::new(),
@@ -3973,6 +3977,7 @@ impl AppState {
                     self.font_face = Some((name, data.map(std::sync::Arc::new)));
                 }
             }
+            Action::GlyphFont(font) => self.glyph_fonts.push(font),
             Action::DirListed { path, listing } => {
                 self.tree_cache.listed(path.clone(), listing);
                 // The disk moved while this listing was out: ask once more,
@@ -5316,6 +5321,12 @@ impl AppState {
         self.font_face
             .as_ref()
             .map(|(name, data)| (name.as_str(), data.as_deref().map(Vec::as_slice)))
+    }
+
+    /// The fonts found for characters nothing else could draw, in the order
+    /// they go at the end of the font chains.
+    pub fn glyph_fonts(&self) -> &[egui::epaint::text::FontInsert] {
+        &self.glyph_fonts
     }
 
     /// Ask for the font when what is in hand is not about the name the
@@ -16026,6 +16037,36 @@ fn char_class(c: char) -> u8 {
     }
 }
 
+/// How far either side of a caret a grapheme is looked for. A cluster is a
+/// handful of characters — a family emoji is eleven — so this bounds a step
+/// without ever cutting a real one; one longer is crossed in pieces.
+const GRAPHEME_REACH: usize = 64;
+
+/// The next place a caret can stand after `pos`, or before it: the far side
+/// of the grapheme beside it, so an emoji, a flag or a letter with its accent
+/// is one step and one Backspace, and a CRLF stays whole.
+fn grapheme_step(text: &Rope, pos: usize, forward: bool) -> usize {
+    use unicode_segmentation::GraphemeCursor;
+    let len = text.len_chars();
+    let pos = pos.min(len);
+    let lo = pos.saturating_sub(GRAPHEME_REACH);
+    let hi = (pos + GRAPHEME_REACH).min(len);
+    let window = text.slice(lo..hi).to_string();
+    let at = window.char_indices().nth(pos - lo).map_or(window.len(), |(byte, _)| byte);
+    // The window is handed over as the whole text, so the cursor never asks
+    // for more context and cannot fail.
+    let mut cursor = GraphemeCursor::new(at, window.len(), true);
+    let boundary = match forward {
+        true => cursor.next_boundary(&window, 0),
+        false => cursor.prev_boundary(&window, 0),
+    };
+    match boundary {
+        Ok(Some(byte)) => lo + window[..byte].chars().count(),
+        _ if forward => (pos + 1).min(len),
+        _ => pos.saturating_sub(1),
+    }
+}
+
 fn word_left(text: &Rope, mut pos: usize) -> usize {
     if pos == 0 {
         return 0;
@@ -16869,8 +16910,8 @@ fn resolve_motion(
     );
 
     let (to, goal) = match motion {
-        Motion::Left => (pos.saturating_sub(1), None),
-        Motion::Right => ((pos + 1).min(len), None),
+        Motion::Left => (grapheme_step(text, pos, false), None),
+        Motion::Right => (grapheme_step(text, pos, true), None),
         Motion::Up => vertical(-1, caret.goal_col),
         Motion::Down => vertical(1, caret.goal_col),
         Motion::PageUp(rows) => vertical(-(rows as isize), caret.goal_col),
@@ -18127,15 +18168,8 @@ fn build_edits(
                 let back = if only_spaces && col.is_multiple_of(tab_width) {
                     tab_width
                 } else {
-                    let mut n = 1;
-                    // Never split a CRLF pair.
-                    if cursor_before >= 2
-                        && text.char(cursor_before - 1) == '\n'
-                        && text.char(cursor_before - 2) == '\r'
-                    {
-                        n = 2;
-                    }
-                    n
+                    // A whole grapheme, which keeps a CRLF pair together too.
+                    cursor_before - grapheme_step(text, cursor_before, false)
                 };
                 let start = cursor_before - back.min(cursor_before);
                 (
@@ -18163,10 +18197,7 @@ fn build_edits(
                 if cursor_before >= len {
                     return None;
                 }
-                let mut end = cursor_before + 1;
-                if text.char(cursor_before) == '\r' && end < len && text.char(end) == '\n' {
-                    end += 1;
-                }
+                let end = grapheme_step(text, cursor_before, true);
                 (
                     vec![Edit {
                         start: cursor_before,
@@ -24671,7 +24702,7 @@ mod tests {
             ..Default::default()
         };
         let mut actions = Vec::new();
-        let out = ctx.run_ui(raw, |ui| {
+        let out = crate::testing::frame(&ctx, raw, |ui| {
             actions = crate::ui::render(state, ui);
         });
         let (mut carets, mut bars) = (Vec::new(), Vec::new());
@@ -25091,7 +25122,7 @@ mod tests {
                 ..Default::default()
             };
             let mut actions = Vec::new();
-            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
             actions
         };
 
@@ -25121,7 +25152,7 @@ mod tests {
         );
         frame(&state, Vec::new());
         let area = ctx
-            .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
+            .memory(|m| m.area_rect(egui::Id::unique(("popup", state.win().popups[0].id))))
             .expect("the popup was not drawn");
         state.apply(Action::CloseAllPopups, &workers);
         let (text_x0, row_y) = (area.left(), area.top() - 8.0);
@@ -28151,7 +28182,7 @@ fn main(el: DOMElement)
                 ..Default::default()
             };
             let mut actions = Vec::new();
-            let out = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            let out = crate::testing::frame(ctx, raw, |ui| actions = crate::ui::render(state, ui));
             for action in actions {
                 state.apply(action, &workers);
             }
@@ -28185,7 +28216,11 @@ fn main(el: DOMElement)
         // is no caret to blink there, so the process sleeps until the user
         // comes back to it.
         let ctx = egui::Context::default();
-        frame(&mut state, &ctx, 9.0, false);
+        // Three to settle: egui styles a button from its response the frame
+        // before, so a widget's first frame asks for one more to style it.
+        for _ in 0..3 {
+            frame(&mut state, &ctx, 9.0, false);
+        }
         let delay = frame(&mut state, &ctx, 9.0, false);
         assert_eq!(
             delay,
@@ -28210,7 +28245,7 @@ fn main(el: DOMElement)
             ..Default::default()
         };
         let mut actions = Vec::new();
-        let _ = ctx.run_ui(raw, |ui| {
+        let _ = crate::testing::frame(&ctx, raw, |ui| {
             actions = crate::ui::render(state, ui);
         });
         (actions, ctx)
@@ -28246,7 +28281,7 @@ fn main(el: DOMElement)
             "an idle frame did something"
         );
         let area = ctx
-            .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
+            .memory(|m| m.area_rect(egui::Id::unique(("popup", state.win().popups[0].id))))
             .expect("the popup was not drawn");
         assert!(area.width() > 100.0 && area.height() > 20.0, "{area:?}");
 
@@ -29296,12 +29331,12 @@ fn main(el: DOMElement)
                 ..Default::default()
             };
             let mut actions = Vec::new();
-            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            let _ = crate::testing::frame(ctx, raw, |ui| actions = crate::ui::render(state, ui));
             actions
         };
         frame(&state, &ctx, 0.0, Vec::new());
         let area = ctx
-            .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
+            .memory(|m| m.area_rect(egui::Id::unique(("popup", state.win().popups[0].id))))
             .expect("the popup was not drawn");
         let point = egui::Pos2::new(area.left() + 4.0, area.top() - 8.0);
         state.apply(Action::CloseAllPopups, &workers);
@@ -29349,7 +29384,7 @@ fn main(el: DOMElement)
                 ..Default::default()
             };
             let mut actions = Vec::new();
-            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            let _ = crate::testing::frame(ctx, raw, |ui| actions = crate::ui::render(state, ui));
             actions
         };
 
@@ -29460,7 +29495,7 @@ fn main(el: DOMElement)
                 ..Default::default()
             };
             let mut actions = Vec::new();
-            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            let _ = crate::testing::frame(ctx, raw, |ui| actions = crate::ui::render(state, ui));
             actions
         };
 
@@ -29491,7 +29526,7 @@ fn main(el: DOMElement)
             );
             frame(state, &ctx, 0.0, Vec::new());
             let area = ctx
-                .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
+                .memory(|m| m.area_rect(egui::Id::unique(("popup", state.win().popups[0].id))))
                 .expect("the popup was not drawn");
             state.apply(Action::CloseAllPopups, &workers);
             egui::Pos2::new(area.left() + 4.0, area.top() - 8.0)
@@ -30185,7 +30220,7 @@ fn main(el: DOMElement)
             });
             let actions = keymap.dispatch_for(state, &ctx, target);
             let left = ctx.input(|i| i.events.clone());
-            let _ = ctx.end_pass();
+            let _ = crate::testing::end_frame(&ctx);
             (actions, left)
         };
 
@@ -32854,5 +32889,49 @@ fn main(el: DOMElement)
         state.set_status("");
         state.seek(tab);
         assert_eq!(state.win().status, "", "no count while there are no marks");
+    }
+
+    /// An emoji is one step of the arrow keys, however many characters it is
+    /// made of, for every caret.
+    #[test]
+    fn the_arrows_step_over_a_whole_grapheme_at_every_caret() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let text = format!("{family}x\n🇫🇷y\n");
+        let (mut state, w, tab) = with_text(&text);
+        let second = text.chars().position(|c| c == '\n').unwrap() + 1;
+        let caret = |at: usize| Caret { anchor: at, cursor: at, goal_col: None, primary: false };
+        let mut carets = vec![caret(0), caret(second)];
+        carets[0].primary = true;
+        state.views.get_mut(&tab).unwrap().set_carets(carets);
+        let at = |state: &AppState| -> Vec<usize> {
+            state.views[&tab].carets().iter().map(|c| c.cursor).collect()
+        };
+
+        state.apply(Action::MoveCursor { tab, motion: Motion::Right, extend: false }, &w);
+        assert_eq!(at(&state), [5, second + 2]);
+        state.apply(Action::MoveCursor { tab, motion: Motion::Right, extend: false }, &w);
+        assert_eq!(at(&state), [6, second + 3]);
+        state.apply(Action::MoveCursor { tab, motion: Motion::Left, extend: false }, &w);
+        state.apply(Action::MoveCursor { tab, motion: Motion::Left, extend: false }, &w);
+        assert_eq!(at(&state), [0, second]);
+    }
+
+    /// Backspace and Delete take a whole emoji, at every caret, and the carets
+    /// after the first survive at the right offsets. A CRLF is still one.
+    #[test]
+    fn backspace_and_delete_take_a_whole_grapheme() {
+        let text = "a👍🏽b🇫🇷c\r\nd";
+        let (out, carets) = at_carets(text, &[(3, 3), (6, 6)], EditOp::Backspace);
+        assert_eq!(out, "abc\r\nd");
+        assert_eq!(carets, [(1, 1), (2, 2)]);
+
+        let (out, carets) = at_carets(text, &[(1, 1), (4, 4)], EditOp::Delete);
+        assert_eq!(out, "abc\r\nd");
+        assert_eq!(carets, [(1, 1), (2, 2)]);
+
+        let (out, _) = at_carets(text, &[(9, 9)], EditOp::Backspace);
+        assert_eq!(out, "a👍🏽b🇫🇷cd");
+        let (out, _) = at_carets(text, &[(7, 7)], EditOp::Delete);
+        assert_eq!(out, "a👍🏽b🇫🇷cd");
     }
 }

@@ -353,7 +353,7 @@ fn defaults(group: Group) -> &'static Value {
 /// wheel's conversion is: it is a fact about a widget on a screen, not about
 /// the editor, and it is worked out by the frame that draws it.
 fn key(win: u64, what: &str) -> Id {
-    Id::new(("settings-page", win, what))
+    Id::unique(("settings-page", win, what))
 }
 
 /// Every heading and where it starts, from the last frame that laid the page
@@ -540,7 +540,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // buttons in the same corner, and blank bar to drag it by. With the
     // desktop's decorations on it is the desktop's job and this is not drawn.
     if super::sidebar::window_buttons_shown(state) {
-        egui::Panel::top(Id::new(("settings-title", win)))
+        egui::Panel::top(Id::unique(("settings-title", win)))
             .exact_size(metrics.tabbar_height)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(theme.tabbar))
@@ -579,7 +579,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         state,
                         ui,
                         button(back),
-                        ui.id().with(("settings_corner", back as i32)),
+                        ui.scope_id().with(("settings_corner", back as i32)),
                         icon,
                         hint,
                     )
@@ -593,7 +593,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // same thing: a window with nowhere to grab cannot be moved.
                 let blank = egui::Rect::from_min_max(full.left_top(), button(2.0).left_bottom());
                 let response =
-                    ui.interact(blank, ui.id().with("settings_drag"), egui::Sense::click_and_drag());
+                    ui.interact(blank, ui.scope_id().with("settings_drag"), egui::Sense::click_and_drag());
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     actions.push(Action::DragWindow(state.win().id));
                 }
@@ -614,7 +614,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // Save and Cancel at the trailing edge — the pair is read as one thing —
     // and Defaults at the other end, away from them, because it is not one of
     // the two answers to the question "am I done".
-    egui::Panel::bottom(Id::new(("settings-buttons", win)))
+    egui::Panel::bottom(Id::unique(("settings-buttons", win)))
         .frame(
             egui::Frame::NONE
                 .fill(theme.chrome)
@@ -687,7 +687,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let showing: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "showing")));
     let width = list_width(state, ui.ctx(), win);
     let values = live_values(state);
-    egui::Panel::left(Id::new(("settings-list", win)))
+    egui::Panel::left(Id::unique(("settings-list", win)))
         .exact_size(width)
         // Fixed, and no rule down its edge: the list has a colour of its own,
         // which is what divides it from the page — the same argument the
@@ -851,7 +851,7 @@ fn grip(ui: &egui::Ui, win: u64, width: f32, y: egui::Rangef) {
         egui::Rangef::new(rect.left() + width - grab, rect.left() + width + grab),
         y,
     );
-    let response = ui.interact(handle, Id::new(("settings-list-grip", win)), egui::Sense::drag());
+    let response = ui.interact(handle, Id::unique(("settings-list-grip", win)), egui::Sense::drag());
     if response.hovered() || response.dragged() {
         // Which way it can still go, so the cursor never points at a direction
         // the width is already at the end of.
@@ -1353,7 +1353,7 @@ fn widget(
             // Held in egui's memory while it is being typed in, and handed
             // over when the field is left or Enter is pressed: this is the one
             // setting whose every keystroke would cost a font atlas.
-            let id = ui.id().with("blur");
+            let id = ui.scope_id().with("blur");
             let live = value.as_str().unwrap_or_default().to_string();
             let mut text: String = ui
                 .ctx()
@@ -1388,7 +1388,7 @@ fn widget(
                 .map(|(_, caption)| *caption)
                 .unwrap_or(now);
             let mut picked = None;
-            egui::ComboBox::from_id_salt(ui.id().with("choice"))
+            egui::ComboBox::from_id_salt(ui.scope_id().with("choice"))
                 .selected_text(caption)
                 .show_ui(ui, |ui| {
                     for (value, caption) in *options {
@@ -1462,7 +1462,7 @@ fn widget(
 /// git. So it is held in egui's memory while it is being typed in, and what
 /// comes out of it drops the blank lines.
 fn lines(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
-    let id = ui.id().with("lines");
+    let id = ui.scope_id().with("lines");
     let live: Vec<String> = value
         .as_array()
         .map(|items| {
@@ -1539,7 +1539,7 @@ fn color(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
         .show(|ui| {
             let width = metrics.picker_width;
             ui.set_max_width(width);
-            picked = super::color::wheel(state, ui, ui.id().with("wheel"), width, rgba);
+            picked = super::color::wheel(state, ui, ui.scope_id().with("wheel"), width, rgba);
         });
     picked.map(|rgba| {
         Value::String(crate::user::colors::to_hex(

@@ -49,7 +49,7 @@ SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 
-.PHONY: help all build run check test bench profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
+.PHONY: help all build run check test bench profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -313,13 +313,33 @@ icons: ## re-fetch the icon font from Google Fonts
 	    '$(ICON_FONT_CSS)' | grep "format('truetype')" | grep -o 'https://[^)]*'); \
 	  test -n "$$url" || { echo "icon font: no truetype font in the stylesheet"; exit 1; }; \
 	  curl -fsSL -o $(ICON_FONT).new "$$url"
-	@if cmp -s $(ICON_FONT).new $(ICON_FONT); then \
-	  rm -f $(ICON_FONT).new; \
-	  echo "icon font: already up to date"; \
-	else \
-	  mv $(ICON_FONT).new $(ICON_FONT); \
-	  echo "icon font: updated — rebuild and commit $(ICON_FONT)"; \
-	fi
+	@$(call take_font,$(ICON_FONT),icon font)
+
+# The emoji font, the last place a character with no other font is looked for
+# (`src/workers/glyphs.rs`), from Google Fonts like the icons: the static
+# instance at the default weight, whole, because it is asked for any emoji.
+# Its licence travels beside it in `assets/fonts/`.
+EMOJI_FONT ?= assets/fonts/NotoEmoji-Regular.ttf
+EMOJI_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Noto+Emoji:wght@400
+
+emoji: ## re-fetch the fallback emoji font from Google Fonts
+	@url=$$(curl -fsSL -H 'User-Agent: Mozilla/4.0' '$(EMOJI_FONT_CSS)' \
+	    | grep "format('truetype')" | grep -o 'https://[^)]*'); \
+	  test -n "$$url" || { echo "emoji font: no truetype font in the stylesheet"; exit 1; }; \
+	  curl -fsSL -o $(EMOJI_FONT).new "$$url"
+	@$(call take_font,$(EMOJI_FONT),emoji font)
+
+# A fetched font replaces the committed one only when it differs: $(1) the
+# file, $(2) what to call it.
+define take_font
+if cmp -s $(1).new $(1); then \
+  rm -f $(1).new; \
+  echo "$(2): already up to date"; \
+else \
+  mv $(1).new $(1); \
+  echo "$(2): updated — rebuild and commit $(1)"; \
+fi
+endef
 
 install: ## build and install into INSTALL_DIR, plus a desktop entry
 install: install-bin install-desktop

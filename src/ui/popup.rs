@@ -224,7 +224,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // for a moment because the pointer is over it, and ringing it for that puts
     // a mark on the screen about nothing the reader is deciding.
     let border = theme.border;
-    egui::Area::new(Id::new(("popup", popup.id)))
+    egui::Area::new(Id::unique(("popup", popup.id)))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .constrain_to(screen)
@@ -467,7 +467,7 @@ fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2, grip_width: f32) -> Vec
     );
     let response = ui.interact(
         grip,
-        Id::new(("popup_grip", popup.id)),
+        Id::unique(("popup_grip", popup.id)),
         egui::Sense::drag(),
     );
     if response.hovered() || response.dragged() {

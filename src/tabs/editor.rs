@@ -195,8 +195,34 @@ fn named(ch: char) -> Option<String> {
     hidden.then(|| format!("<0x{:04x}>", ch as u32))
 }
 
+/// A grapheme drawn on its own at its column, rather than as part of the run
+/// it is in: one that is two columns wide (an emoji, a CJK ideograph), or that
+/// is several characters (an emoji sequence, a letter and its accent) and has
+/// to reach the shaper whole to come out as one glyph. Centred in its columns,
+/// so a glyph whose advance is not a whole number of them moves nothing after it.
+struct Cluster {
+    col: u32,
+    width: u32,
+    text: String,
+}
+
+/// Stands in `chars` for the columns a [`Cluster`] covers: not a blank, so
+/// the line still starts where it starts, and drawn as one by the text pass.
+const CLUSTERED: char = '\u{fffc}';
+
+/// A line as the screen lays it out. `chars` has one entry per display column;
+/// `cols` has the display column of every character of the line, plus one
+/// past the end, so `cols[n]` is the width of the line.
+struct Expanded {
+    chars: Vec<char>,
+    cols: Vec<u32>,
+    marks: Vec<Mark>,
+    /// Sorted by column, and empty for a line with no wide or combined
+    /// graphemes — which is most of them, and every ASCII one.
+    clusters: Vec<Cluster>,
+}
+
 /// Expand tabs for display and record the display column of every character.
-/// `cols` has one extra entry so `cols[n]` is the column just past the line.
 ///
 /// A character with no glyph is expanded too — to the width of the name it will
 /// be drawn under — so everything downstream that measures in columns, from the
@@ -204,38 +230,129 @@ fn named(ch: char) -> Option<String> {
 /// starts. That is why naming them is not a preference: making it one would
 /// mean two layouts of the same line.
 ///
+/// A grapheme of several characters is one place: every character after its
+/// first shares the first's column, which is how hit testing, wrapping and the
+/// caret motions recognise the inside of one (`cols[i] == cols[i - 1]`). An
+/// emoji or an ideograph is two columns, as a terminal draws it.
+///
 /// `whitespace` only adds marks; it never moves a column. So the callers that
 /// want columns and nothing else pass `false` and get exactly the layout the
 /// screen is using.
-fn expand(line: &str, tab_width: usize, whitespace: bool) -> (Vec<char>, Vec<u32>, Vec<Mark>) {
-    let mut out = Vec::with_capacity(line.len());
-    let mut cols = Vec::with_capacity(line.len() + 1);
-    let mut marks: Vec<Mark> = Vec::new();
-    for ch in line.chars() {
-        cols.push(out.len() as u32);
-        let col = out.len() as u32;
-        if ch == '\t' {
-            let pad = tab_width - (out.len() % tab_width);
-            if whitespace {
-                marks.push(Mark { col, text: ARROW.to_string(), kind: MarkKind::Blank });
+fn expand(line: &str, tab_width: usize, whitespace: bool) -> Expanded {
+    let mut out = Expanded {
+        chars: Vec::with_capacity(line.len()),
+        cols: Vec::with_capacity(line.len() + 1),
+        marks: Vec::new(),
+        clusters: Vec::new(),
+    };
+    // Below U+0300 — ASCII, Latin-1, the Latin extensions, IPA, the modifier
+    // letters — every character is one column and nothing joins it to the
+    // next, so between two of them there is always a grapheme boundary (a
+    // CRLF aside, which is laid out the same either way). Only the stretches
+    // around the others are segmented: most of the cost here, and none of it
+    // on a line of code or of European prose.
+    let bytes = line.as_bytes();
+    // The lead byte of a character below U+0300 is under 0x80 or 0xC2..=0xCB.
+    let plain = |b: u8| b < 0x80 || (0xc2..=0xcb).contains(&b);
+    let after = |i: usize| i + if bytes[i] < 0x80 { 1 } else { 2 };
+    let mut at = 0;
+    while at < line.len() {
+        let Some(found) = bytes[at..].iter().position(|&b| b >= 0xcc) else {
+            line[at..].chars().for_each(|ch| one(&mut out, ch, tab_width, whitespace));
+            break;
+        };
+        // From the character before it, which may be the start of its
+        // grapheme (a letter and its accent), to a plain character followed
+        // by another, which ends one for certain.
+        let found = at + found;
+        let from = match found > at {
+            true => line.floor_char_boundary(found - 1),
+            false => found,
+        };
+        let mut end = found;
+        loop {
+            let Some(next) = bytes[end..].iter().position(|&b| plain(b)) else {
+                end = line.len();
+                break;
+            };
+            end = after(end + next);
+            if bytes.get(end).is_none_or(|&b| plain(b)) {
+                break;
             }
-            out.extend(std::iter::repeat_n(' ', pad));
-        } else if ch == '\r' || ch == '\n' {
-            // Terminators are never drawn.
-        } else if ch == ' ' {
-            if whitespace {
-                dot(&mut marks, col);
-            }
-            out.push(' ');
-        } else if let Some(name) = named(ch) {
-            out.extend(std::iter::repeat_n(' ', name.chars().count()));
-            marks.push(Mark { col, text: name, kind: MarkKind::Named });
-        } else {
-            out.push(ch);
         }
+        line[at..from].chars().for_each(|ch| one(&mut out, ch, tab_width, whitespace));
+        graphemes(&mut out, &line[from..end], tab_width, whitespace);
+        at = end;
     }
-    cols.push(out.len() as u32);
-    (out, cols, marks)
+    out.cols.push(out.chars.len() as u32);
+    out
+}
+
+/// A stretch of a line that starts and ends at grapheme boundaries, laid out
+/// one grapheme at a time.
+fn graphemes(out: &mut Expanded, stretch: &str, tab_width: usize, whitespace: bool) {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+    for grapheme in stretch.graphemes(true) {
+        let mut chars = grapheme.chars();
+        let Some(first) = chars.next() else { continue };
+        let single = chars.next().is_none();
+        let width = match single {
+            true => first.width().unwrap_or(0),
+            false => grapheme.width(),
+        } as u32;
+        // A joiner that is not holding an emoji together, a tab, a line
+        // ending: each is its own place, and the first two are named.
+        let apart = if single {
+            width < 2
+        } else {
+            grapheme.chars().any(|c| c == '\t' || c == '\r' || c == '\n')
+                || (width < 2 && grapheme.chars().any(|c| named(c).is_some()))
+        };
+        if apart {
+            grapheme.chars().for_each(|ch| one(out, ch, tab_width, whitespace));
+            continue;
+        }
+        let col = out.chars.len() as u32;
+        let width = width.max(1);
+        out.cols.extend(std::iter::repeat_n(col, grapheme.chars().count()));
+        out.chars.extend(std::iter::repeat_n(CLUSTERED, width as usize));
+        out.clusters.push(Cluster { col, width, text: grapheme.to_string() });
+    }
+}
+
+/// One character at the end of the line, in a column of its own (or a tab's,
+/// or a name's).
+fn one(out: &mut Expanded, ch: char, tab_width: usize, whitespace: bool) {
+    let col = out.chars.len() as u32;
+    out.cols.push(col);
+    if ch == '\t' {
+        let pad = tab_width - (out.chars.len() % tab_width);
+        if whitespace {
+            out.marks.push(Mark { col, text: ARROW.to_string(), kind: MarkKind::Blank });
+        }
+        out.chars.extend(std::iter::repeat_n(' ', pad));
+    } else if ch == '\r' || ch == '\n' {
+        // Terminators are never drawn.
+    } else if ch == ' ' {
+        if whitespace {
+            dot(&mut out.marks, col);
+        }
+        out.chars.push(' ');
+    } else if let Some(name) = named(ch) {
+        out.chars.extend(std::iter::repeat_n(' ', name.chars().count()));
+        out.marks.push(Mark { col, text: name, kind: MarkKind::Named });
+    } else {
+        out.chars.push(ch);
+    }
+}
+
+/// The start of the grapheme offset `i` is inside, or `i` itself at a start.
+fn grapheme_start(cols: &[u32], mut i: usize) -> usize {
+    while i > 0 && i < cols.len() && cols[i] == cols[i - 1] {
+        i -= 1;
+    }
+    i
 }
 
 /// One more dot, joined to the run of them already there when it touches it.
@@ -1023,6 +1140,14 @@ fn draw(
         // at all in a file. Found by binary search, so a row pays for its own.
         let strong = doc.emphasis_on(line.line);
         let chars = &line.chars;
+        // The columns as the text pass draws them: a grapheme drawn on its own
+        // is a blank in the run around it.
+        let run_text = |a: usize, b: usize| -> String {
+            chars[a..b.min(chars.len())]
+                .iter()
+                .map(|&c| if c == CLUSTERED { ' ' } else { c })
+                .collect()
+        };
         let emit = |from: usize, to: usize, color: Color32, painter: &egui::Painter| {
             let from = from.clamp(row_start, row_end);
             let to = to.clamp(row_start, row_end);
@@ -1030,18 +1155,25 @@ fn draw(
             if b <= a || a >= chars.len() {
                 return;
             }
-            let text: String = chars[a..b.min(chars.len())].iter().collect();
-            if text.trim().is_empty() {
-                return;
+            let text = run_text(a, b);
+            if !text.trim().is_empty() {
+                let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y + lead);
+                painter.text(at, Align2::LEFT_TOP, text, font.clone(), color);
             }
-            let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y + lead);
-            painter.text(
-                at,
-                Align2::LEFT_TOP,
-                text,
-                font.clone(),
-                color,
-            );
+            // Each in the middle of its columns, in the run's colour — which a
+            // colour emoji keeps its own colours through.
+            let clusters = &line.clusters;
+            let first = clusters.partition_point(|c| (c.col as usize) < a);
+            for cluster in clusters[first..].iter().take_while(|c| (c.col as usize) < b) {
+                let mid = cluster.col as f32 + cluster.width as f32 / 2.0 - base;
+                painter.text(
+                    Pos2::new(m.text_x0 + mid * char_w, y + lead),
+                    Align2::CENTER_TOP,
+                    &cluster.text,
+                    font.clone(),
+                    color,
+                );
+            }
             // Bold, without a bold font: the same glyphs a hair to the right,
             // which is what a monospace layout can afford — a real bold face
             // would be a different advance width, and every column here is
@@ -1055,7 +1187,7 @@ fn draw(
                 if b2 <= a2 || a2 >= chars.len() {
                     continue;
                 }
-                let over: String = chars[a2..b2.min(chars.len())].iter().collect();
+                let over = run_text(a2, b2);
                 painter.text(
                     Pos2::new(
                         m.text_x0 + (a2 as f32 - base) * char_w + 0.4,
@@ -1619,7 +1751,7 @@ fn draw(
             doc.version,
             has_keyboard,
         );
-        let elapsed = caret::phase(ui, ui.id().with(("caret_beat", tab)), beat, t);
+        let elapsed = caret::phase(ui, ui.scope_id().with(("caret_beat", tab)), beat, t);
         let blink_ms = if has_keyboard {
             state.settings().caret_blink_ms
         } else {
@@ -1805,7 +1937,7 @@ fn draw(
         );
         let handle = ui.interact(
             grip,
-            ui.id().with(("minimap_grip", tab)),
+            ui.scope_id().with(("minimap_grip", tab)),
             egui::Sense::click_and_drag(),
         );
         if handle.hovered() || handle.dragged() {
@@ -2536,7 +2668,7 @@ fn report_here(state: &crate::state::AppState, ui: &egui::Ui, tab: TabId) -> boo
         .filter(|r| r.view == tab)
         .and_then(|r| {
             ui.ctx()
-                .memory(|mem| mem.area_rect(egui::Id::new(("report", r.view, r.at))))
+                .memory(|mem| mem.area_rect(egui::Id::unique(("report", r.view, r.at))))
         })
         .zip(ui.ctx().pointer_latest_pos())
         .map(|(rect, pos)| rect.contains(pos))
@@ -2618,7 +2750,7 @@ fn hover_watch(
     let over_popup = ui.ctx().pointer_latest_pos().is_some_and(|pos| {
         state.popup_chain(tab).iter().any(|p| {
             ui.ctx()
-                .memory(|mem| mem.area_rect(egui::Id::new(("popup", p.id))))
+                .memory(|mem| mem.area_rect(egui::Id::unique(("popup", p.id))))
                 .is_some_and(|rect| rect.contains(pos))
         })
     });
@@ -3052,6 +3184,8 @@ struct LineLayout {
     /// Sorted by column, and usually empty: what this line has that the text
     /// pass will not draw.
     marks: Vec<Mark>,
+    /// Sorted by column: the graphemes the text pass draws one at a time.
+    clusters: Vec<Cluster>,
     /// The last line of the block folded away under this one, when this line
     /// heads a fold. What the gutter's arrow and the mark at the end of the
     /// text are drawn from — read off the folds once, here, rather than looked
@@ -3333,7 +3467,7 @@ impl Layout {
             let (start, end) = doc.line_range(line);
             raw.clear();
             doc.text.slice(start..end).chunks().for_each(|chunk| raw.push_str(chunk));
-            let (chars, cols, marks) = expand(&raw, tab_width, whitespace);
+            let Expanded { chars, cols, marks, clusters } = expand(&raw, tab_width, whitespace);
             let n = end - start;
             let ranges = match wrap {
                 Some(width) => wrap_rows(&raw, &cols, n, width.max(1)),
@@ -3354,6 +3488,7 @@ impl Layout {
                 chars,
                 cols,
                 marks,
+                clusters,
                 folded: folds.fold_at(line),
             });
             for range in ranges.into_iter().skip(skip) {
@@ -3432,7 +3567,7 @@ impl Layout {
                 }
             }
         };
-        line.start + idx.clamp(row_start, row_end)
+        line.start + grapheme_start(cols, idx.clamp(row_start, row_end))
     }
 
     /// Character index under a point, or `None` when the point is not over a
@@ -3463,10 +3598,10 @@ impl Layout {
         if col >= line.cols[row_end.min(n)] {
             return None;
         }
-        // `char_at` rounds to the nearest boundary, which past the middle of
-        // the last character is the position after it; the pointer is over the
-        // character itself.
-        Some(self.char_at(m, pos).min(line.start + row_end.saturating_sub(1)))
+        // The character whose cells hold that column: the last to start at or
+        // before it, taken back to the start of its grapheme.
+        let at = line.cols[..=n].partition_point(|&c| c <= col).saturating_sub(1);
+        Some(line.start + grapheme_start(&line.cols, at.clamp(row_start, row_end.saturating_sub(1))))
     }
 
     /// Where a character sits across a given row. Only ever asked about a
@@ -3526,9 +3661,19 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
     while i < n {
         if (cols[i + 1] - cols[start]) as usize > width && i > start {
             let cut = last_break.filter(|b| *b > start && *b <= i).unwrap_or(i);
+            // Never inside a grapheme: before it, or after it when it is wider
+            // than the row on its own.
+            let cut = match grapheme_start(cols, cut) {
+                inside if inside > start => inside,
+                _ => (cut + 1..=n).find(|&b| b == n || cols[b] > cols[b - 1]).unwrap_or(n),
+            };
             rows.push((start, cut));
             start = cut;
             last_break = None;
+            while i < cut {
+                i += 1;
+                ch = chars.next();
+            }
             continue;
         }
         if matches!(ch, Some(' ' | '\t')) {
@@ -3805,7 +3950,7 @@ pub fn wrap_ranges(
 ) -> Vec<(usize, usize)> {
     let (start, end) = doc.line_range(line);
     let raw: String = doc.text.slice(start..end).to_string();
-    let (_, cols, _) = expand(&raw, tab_width, false);
+    let cols = expand(&raw, tab_width, false).cols;
     wrap_rows(&raw, &cols, end - start, width.max(1))
 }
 
@@ -4494,7 +4639,7 @@ fn glide(
     (dx, dy): (f32, f32),
     (max_x, max_y): (f32, f32),
 ) -> Option<Action> {
-    let id = ui.id().with(("scroll_glide", tab));
+    let id = ui.scope_id().with(("scroll_glide", tab));
     let here = Vec2::new(view.scroll_x, view.scroll_y);
     let mut glide = ui
         .data(|d| d.get_temp::<Glide>(id))
@@ -5008,7 +5153,7 @@ mod tests {
     #[test]
     fn an_invisible_character_is_as_wide_as_its_name() {
         for whitespace in [false, true] {
-            let (chars, cols, marks) = expand("a\u{200e}b", 4, whitespace);
+            let Expanded { chars, cols, marks, .. } = expand("a\u{200e}b", 4, whitespace);
             // `a`, eight blanks where `<0x200e>` goes, `b`.
             assert_eq!(chars.len(), 10);
             assert_eq!(cols, vec![0, 1, 9, 10]);
@@ -5030,9 +5175,9 @@ mod tests {
     /// mark rather than one each, and none of it moves a column.
     #[test]
     fn whitespace_is_marked_on_request_and_costs_no_columns() {
-        let (_, plain, marks) = expand("\tif   x", 4, false);
+        let Expanded { cols: plain, marks, .. } = expand("\tif   x", 4, false);
         assert!(marks.is_empty());
-        let (_, shown, marks) = expand("\tif   x", 4, true);
+        let Expanded { cols: shown, marks, .. } = expand("\tif   x", 4, true);
         assert_eq!(plain, shown);
         let text: Vec<&str> = marks.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(text, ["\u{2192}", "\u{00b7}\u{00b7}\u{00b7}"]);
@@ -5048,7 +5193,7 @@ mod tests {
     fn a_blank_line_borrows_the_indentation_around_it() {
         let mut layout = Layout { lines: Vec::new(), rows: Vec::new(), ends: false };
         for (line, text) in ["a", "    b", "", "        c", "", "d"].iter().enumerate() {
-            let (chars, cols, marks) = expand(text, 4, false);
+            let Expanded { chars, cols, marks, clusters } = expand(text, 4, false);
             layout.lines.push(LineLayout {
                 line,
                 start: line * 20,
@@ -5056,6 +5201,7 @@ mod tests {
                 chars,
                 cols,
                 marks,
+                clusters,
                 folded: None,
             });
         }
@@ -5369,6 +5515,7 @@ cccc"),
                 chars: "abcd".chars().collect(),
                 cols: vec![0, 1, 2, 3, 4],
                 marks: Vec::new(),
+                clusters: Vec::new(),
                 folded: None,
             });
             layout.rows.push(VisualRow {
@@ -5409,7 +5556,7 @@ cccc"),
     fn wrapping_breaks_on_words_and_loses_nothing() {
         let check = |text: &str, width: usize| -> Vec<String> {
             let chars: Vec<char> = text.chars().collect();
-            let (_, cols, _) = expand(text, 4, false);
+            let cols = expand(text, 4, false).cols;
             let rows = wrap_rows(text, &cols, chars.len(), width);
             // Contiguous, in order, covering the line.
             assert_eq!(rows.first().unwrap().0, 0);
@@ -5438,7 +5585,7 @@ cccc"),
     fn clicks_on_a_wrapped_row_land_in_the_right_half() {
         let m = metrics(0, 0.0);
         let text = "the quick brown fox";
-        let (chars, cols, _) = expand(text, 4, false);
+        let Expanded { chars, cols, .. } = expand(text, 4, false);
         let rows = wrap_rows(text, &cols, chars.len(), 10);
         let layout = Layout {
             lines: vec![LineLayout {
@@ -5448,6 +5595,7 @@ cccc"),
                 chars,
                 cols,
                 marks: Vec::new(),
+                clusters: Vec::new(),
                 folded: None,
             }],
             rows: rows
@@ -5477,7 +5625,7 @@ cccc"),
     fn nothing_is_under_the_pointer_past_the_end_of_a_line() {
         let m = metrics(0, 0.0);
         let text = "the quick brown fox";
-        let (chars, cols, _) = expand(text, 4, false);
+        let Expanded { chars, cols, .. } = expand(text, 4, false);
         let n = chars.len();
         let layout = Layout {
             lines: vec![LineLayout {
@@ -5487,6 +5635,7 @@ cccc"),
                 chars,
                 cols,
                 marks: Vec::new(),
+                clusters: Vec::new(),
                 folded: None,
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
@@ -5808,5 +5957,143 @@ cccc"),
         // Nothing wider than the window means no bar at all.
         let short = flat_layout(0, 3);
         assert!(HRail::layout(&m, 40.0, m.rect.right(), 0.0, view_cols, &short).is_none());
+    }
+
+    /// The line laid out by grapheme: what a terminal would draw two columns
+    /// wide is two, a sequence of characters that is one picture is one
+    /// place, and every character inside it shares the column it starts at.
+    #[test]
+    fn an_emoji_sequence_is_one_place_two_columns_wide() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let line = format!("a{family}b");
+        let Expanded { chars, cols, marks, clusters } = expand(&line, 4, false);
+        // `a`, the five characters of the family at column 1, `b` after it.
+        assert_eq!(cols, [0, 1, 1, 1, 1, 1, 3, 4]);
+        assert_eq!(chars.len(), 4);
+        assert!(marks.is_empty(), "a joiner holding an emoji together is not named");
+        assert_eq!(clusters.len(), 1);
+        assert_eq!((clusters[0].col, clusters[0].width, clusters[0].text.as_str()), (1, 2, family));
+
+        for (text, width) in [
+            ("🫠", 2),             // one wide character
+            ("👍🏽", 2),           // a skin tone
+            ("🇫🇷", 2),           // a flag
+            ("❤\u{fe0f}", 2),      // emoji presentation
+            ("日", 2),             // an ideograph
+            ("e\u{301}", 1),       // a letter and its accent
+        ] {
+            let laid = expand(text, 4, false);
+            assert_eq!(laid.cols.last(), Some(&width), "{text:?}");
+            assert_eq!(laid.clusters.len(), 1, "{text:?}");
+            assert!(laid.cols[..text.chars().count()].iter().all(|&c| c == 0), "{text:?}");
+        }
+    }
+
+    /// A joiner between two letters is not an emoji: it stays a character of
+    /// its own and is named, as every invisible character is.
+    #[test]
+    fn a_joiner_that_joins_nothing_is_still_named() {
+        let Expanded { cols, marks, clusters, .. } = expand("a\u{200d}b", 4, false);
+        assert!(clusters.is_empty());
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].text, "<0x200d>");
+        assert_eq!(cols, [0, 1, 9, 10]);
+    }
+
+    /// The fast path and the slow one agree: an ASCII line comes out as it
+    /// would by grapheme, with nothing set aside to draw on its own.
+    #[test]
+    fn an_ascii_line_is_laid_out_as_it_always_was() {
+        let text = "\tfn main() {  let x = 1; }";
+        let fast = expand(text, 4, true);
+        assert!(fast.clusters.is_empty());
+        let mut slow = Expanded { chars: Vec::new(), cols: Vec::new(), marks: Vec::new(), clusters: Vec::new() };
+        for ch in text.chars() {
+            one(&mut slow, ch, 4, true);
+        }
+        slow.cols.push(slow.chars.len() as u32);
+        assert_eq!((fast.chars, fast.cols), (slow.chars, slow.cols));
+    }
+
+    /// A click anywhere on an emoji lands before or after the whole of it,
+    /// never between its characters.
+    #[test]
+    fn a_click_never_lands_inside_a_grapheme() {
+        let m = metrics(0, 0.0);
+        let text = "a👨\u{200d}👩\u{200d}👧b";
+        let Expanded { chars, cols, marks, clusters } = expand(text, 4, false);
+        let n = text.chars().count();
+        let layout = Layout {
+            lines: vec![LineLayout {
+                line: 0,
+                start: 100,
+                end: 100 + n,
+                chars,
+                cols,
+                marks,
+                clusters,
+                folded: None,
+            }],
+            rows: vec![VisualRow { line: 0, range: (0, n) }],
+            ends: false,
+        };
+        let y = m.rect.top() + m.row_h * 0.5;
+        let boundaries = [100, 101, 106, 107];
+        for tenth in 0..=45 {
+            let x = m.text_x0 + tenth as f32 / 10.0 * m.char_w;
+            let at = layout.char_at(&m, Pos2::new(x, y));
+            assert!(boundaries.contains(&at), "{at} at column {}", tenth as f32 / 10.0);
+            if let Some(under) = layout.char_under(&m, Pos2::new(x, y)) {
+                assert!(boundaries.contains(&under), "{under} under column {}", tenth as f32 / 10.0);
+            }
+        }
+        // Over either half of the emoji is over the emoji.
+        let over = |col: f32| layout.char_under(&m, Pos2::new(m.text_x0 + col * m.char_w, y));
+        assert_eq!((over(1.2), over(2.8)), (Some(101), Some(101)));
+    }
+
+    /// Wrapping never breaks a grapheme across two rows — not where it would
+    /// have fallen, and not on a row too narrow to hold it.
+    #[test]
+    fn wrapping_never_splits_a_grapheme() {
+        let text = "ab👨\u{200d}👩\u{200d}👧cd🇫🇷";
+        let cols = expand(text, 4, false).cols;
+        let n = text.chars().count();
+        let inside = |b: usize| b > 0 && b < n && cols[b] == cols[b - 1];
+        for width in 1..=8 {
+            let rows = wrap_rows(text, &cols, n, width);
+            assert_eq!(rows.first().unwrap().0, 0);
+            assert_eq!(rows.last().unwrap().1, n);
+            for pair in rows.windows(2) {
+                assert_eq!(pair[0].1, pair[1].0);
+                assert!(pair[0].1 > pair[0].0, "an empty row at width {width}");
+                assert!(!inside(pair[0].1), "cut inside a grapheme at width {width}: {rows:?}");
+            }
+        }
+    }
+
+    /// Segmenting only around the characters that need it lays a line out
+    /// exactly as segmenting all of it would.
+    #[test]
+    fn segmenting_by_stretches_is_segmenting_the_line() {
+        for line in [
+            "plain ascii\twith a tab",
+            "café naïve — déjà vu",
+            "e\u{301}x a\u{200d}b",
+            " \u{301}é\u{301}",
+            "👨\u{200d}👩\u{200d}👧🇫🇷🇩🇪x👍🏽",
+            "日本語\tテキスト",
+            "\u{600}1 ok",
+            "ab\r\n",
+            "🫠",
+        ] {
+            let fast = expand(line, 4, true);
+            let mut whole = Expanded { chars: Vec::new(), cols: Vec::new(), marks: Vec::new(), clusters: Vec::new() };
+            graphemes(&mut whole, line, 4, true);
+            whole.cols.push(whole.chars.len() as u32);
+            assert_eq!((&fast.chars, &fast.cols), (&whole.chars, &whole.cols), "{line:?}");
+            let text = |e: &Expanded| e.clusters.iter().map(|c| (c.col, c.text.clone())).collect::<Vec<_>>();
+            assert_eq!(text(&fast), text(&whole), "{line:?}");
+        }
     }
 }

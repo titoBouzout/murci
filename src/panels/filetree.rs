@@ -238,9 +238,9 @@ impl Panel for FileTreePanel {
         //
         // One block for both kinds, because they are one question asked twice
         // over: which row, and how much moving the list is worth.
-        let offset_id = ui.id().with("tree-offset");
-        let settle_id = ui.id().with("tree-settle");
-        let since_id = ui.id().with("tree-tint-since");
+        let offset_id = ui.scope_id().with("tree-offset");
+        let settle_id = ui.scope_id().with("tree-settle");
+        let since_id = ui.scope_id().with("tree-tint-since");
         // Where the list ended last frame, and what it still owes to come to
         // rest on a row — both worked out at the end of the frame below, where
         // the scroll area has said where it actually went.
@@ -363,7 +363,7 @@ impl Panel for FileTreePanel {
             });
             if !typed.is_empty() {
                 let now = ui.input(|i| i.time);
-                let word_id = ui.id().with("tree-typed");
+                let word_id = ui.scope_id().with("tree-typed");
                 let typed = typed.to_lowercase();
                 let was: Option<(String, f64)> = ui.ctx().data(|d| d.get_temp(word_id));
                 let word = was
@@ -404,8 +404,8 @@ impl Panel for FileTreePanel {
         // rather than in `AppState`, because it is a gesture in progress and
         // not something the editor knows. It lives exactly as long as the
         // pointer is down.
-        let drag_id = ui.id().with("root-drag");
-        let scroll_id = ui.id().with("root-drag-scroll");
+        let drag_id = ui.scope_id().with("root-drag");
+        let scroll_id = ui.scope_id().with("root-drag-scroll");
         let mut drag: Option<RootDrag> = ui.ctx().data(|d| d.get_temp(drag_id));
         // And what any row's drag is carrying, for as long as it lasts. Kept
         // beside the root drag rather than folded into it because the two are
@@ -414,7 +414,7 @@ impl Panel for FileTreePanel {
         // Which of them it is is not known until the pointer says so, so both
         // are alive at once and each answers for the half of the screen it is
         // about.
-        let carry_id = ui.id().with("tree-carry");
+        let carry_id = ui.scope_id().with("tree-carry");
         let mut carry: Option<Carry> = ui.ctx().data(|d| d.get_temp(carry_id));
         // Dragging against an edge scrolls the list, and the scroll it asked
         // for last frame is what this frame's area starts at — the offset can
@@ -504,7 +504,7 @@ impl Panel for FileTreePanel {
                 // pointer onto a row it is not over and the indentation of
                 // everything under it reads as jumping about.
                 let shown = ui.ctx().animate_value_with_time(
-                    ui.id().with(("tree-slot", row.root, &row.entry.path)),
+                    ui.scope_id().with(("tree-slot", row.root, &row.entry.path)),
                     index as f32,
                     if state.settings().tree_animation { 0.12 } else { 0.0 },
                 );
@@ -557,7 +557,7 @@ impl Panel for FileTreePanel {
         // Where the list ended up, for the next frame's follow to measure
         // against, and how far it can go — egui's own two numbers for that, so
         // the end of the list here is the end it will enforce.
-        let ended = out.state.offset.y;
+        let ended = out.state.clamped_offset().y;
         let room = (out.content_size.y - out.inner_rect.height()).max(0.0);
         // And what it owes from there. Only once it has stopped moving: the
         // distance to the nearest row is measured against where the list came
@@ -603,7 +603,7 @@ impl Panel for FileTreePanel {
             out.inner_rect.max,
         );
         if blank.height() > 0.0 {
-            let response = ui.interact(blank, ui.id().with("tree-blank"), Sense::click());
+            let response = ui.interact(blank, ui.scope_id().with("tree-blank"), Sense::click());
             if response.double_clicked() {
                 actions.extend(
                     crate::keymap::command::Command::AddFolder.to_action_for(state, &Target::None),
@@ -786,7 +786,7 @@ impl Panel for FileTreePanel {
                     // cannot be dragged until it has been scrolled.
                     let response = ui.interact(
                         rect,
-                        ui.id().with(("tree-sticky", row.root, &row.entry.path)),
+                        ui.scope_id().with(("tree-sticky", row.root, &row.entry.path)),
                         Sense::click_and_drag(),
                     );
                     if response.drag_started()

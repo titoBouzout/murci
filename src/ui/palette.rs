@@ -114,7 +114,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     // it lines up with are the ones already on screen.
     let pos = Pos2::new(over.center().x - width * 0.5, over.top());
 
-    egui::Area::new(Id::new(("palette", state.win().id.0)))
+    egui::Area::new(Id::unique(("palette", state.win().id.0)))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .constrain_to(screen)
@@ -200,7 +200,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     let content_h =
                         (matches.len() as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
                     let (at, drawn_for) =
-                        (ui.id().with("palette_scroll"), ui.id().with("palette_pick"));
+                        (ui.scope_id().with("palette_scroll"), ui.scope_id().with("palette_pick"));
                     // Named rather than left to the running count of widgets
                     // above it: that count changes the moment "nothing by that
                     // name" is drawn, and a scroll area whose id moves is a
@@ -327,7 +327,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     // Where the list is now, for the next frame to measure a
                     // moved pick against, and the pick it was drawn for.
                     ui.data_mut(|d| {
-                        d.insert_temp(at, out.state.offset.y);
+                        d.insert_temp(at, out.state.clamped_offset().y);
                         d.insert_temp(drawn_for, pick);
                     });
                 });
@@ -338,7 +338,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     if ui.ctx().input(|i| i.pointer.any_pressed()) {
         let inside = ui
             .ctx()
-            .memory(|mem| mem.area_rect(Id::new(("palette", state.win().id.0))))
+            .memory(|mem| mem.area_rect(Id::unique(("palette", state.win().id.0))))
             .zip(ui.ctx().pointer_latest_pos())
             .map(|(rect, pos)| rect.contains(pos))
             .unwrap_or(false);
@@ -372,10 +372,10 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx.run_ui(raw, |frame| {
+        let _ = crate::testing::frame(ctx, raw, |frame| {
             crate::ui::palette::ui(state, frame, frame.max_rect());
         });
-        ctx.memory(|m| m.area_rect(Id::new(("palette", state.win().id.0))))
+        ctx.memory(|m| m.area_rect(Id::unique(("palette", state.win().id.0))))
             .expect("the palette was drawn")
             .height()
     }
@@ -444,7 +444,7 @@ mod tests {
         // the selection colour, and only rows inside the viewport are built.
         let picked = |ctx: &egui::Context, state: &AppState| -> bool {
             let fill = state.theme().selection;
-            let out = ctx.run_ui(raw(), |frame| {
+            let out = crate::testing::frame(ctx, raw(), |frame| {
                 crate::ui::palette::ui(state, frame, frame.max_rect());
             });
             out.shapes.iter().any(|clipped| {

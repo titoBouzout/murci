@@ -78,7 +78,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
         state,
         ui,
         close,
-        ui.id().with(("shelf-close", view)),
+        ui.scope_id().with(("shelf-close", view)),
         super::icon::CLOSE,
         "put this away",
     );

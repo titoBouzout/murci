@@ -64,7 +64,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
     // *conversion* is what is remembered, under the colour it is a conversion
     // of: it stands while the document still says that colour, and a value
     // that arrives from anywhere else is converted afresh.
-    let response = egui::Area::new(egui::Id::new(("picker", pick.view)))
+    let response = egui::Area::new(egui::Id::unique(("picker", pick.view)))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .constrain_to(screen)
@@ -136,7 +136,7 @@ fn grip(ui: &egui::Ui, width: f32, size: f32) -> Vec<Action> {
         Pos2::new(frame.right() - size * 2.0, frame.bottom() - size * 2.0),
         Pos2::new(frame.right() + size * 0.5, frame.bottom() + size * 0.5),
     );
-    let response = ui.interact(corner, ui.id().with("picker_corner"), egui::Sense::drag());
+    let response = ui.interact(corner, ui.scope_id().with("picker_corner"), egui::Sense::drag());
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
     }
@@ -158,7 +158,7 @@ fn grip(ui: &egui::Ui, width: f32, size: f32) -> Vec<Action> {
         Pos2::new(frame.right() - size * 0.5, frame.top()),
         Pos2::new(frame.right() + size * 0.5, corner.top()),
     );
-    let response = ui.interact(edge, ui.id().with("picker_grip"), egui::Sense::drag());
+    let response = ui.interact(edge, ui.scope_id().with("picker_grip"), egui::Sense::drag());
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -249,7 +249,7 @@ pub fn wheel(
 
 /// Where this picker's conversion to HSV is kept, and what it is about.
 fn memory(pick: &ColorPick) -> egui::Id {
-    egui::Id::new(("picker_hsv", pick.view))
+    egui::Id::unique(("picker_hsv", pick.view))
 }
 
 /// The colour in hand, as hue, saturation and value.

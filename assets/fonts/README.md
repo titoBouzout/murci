@@ -39,11 +39,14 @@ saved. It rebuilds the glyph atlas, which is the most expensive thing the text
 layer does, so it happens on that one frame and not on any of the frames after
 it.
 
-## Colour emoji
+## Emoji, and characters your font does not have
 
-They will not be in colour. The editor draws text by rasterising each glyph to
-a coverage mask and tinting it, which is what makes a colour scheme able to
-recolour anything on screen — and a colour emoji font (`COLR`, `CBDT`, `sbix`)
-carries its own colours in layers or in bitmaps that such a mask has nowhere to
-put. A monochrome emoji font works and is what ships; a colour one will render
-as its outlines, or not at all.
+A character none of the fonts above can draw is looked up among the fonts
+installed on this machine, off to one side so typing never waits for it, and
+the first one that has it is used from then on. An emoji the machine has no
+font for comes from the Noto Emoji that ships with the editor, in one colour.
+
+So emoji are **in colour when the system has a colour emoji font** — Noto
+Color Emoji, Twemoji, Apple Color Emoji, Segoe UI Emoji — and in the colour of
+the text around them otherwise. On Fedora that font is
+`google-noto-color-emoji-fonts`.

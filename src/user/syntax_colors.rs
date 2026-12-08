@@ -393,6 +393,9 @@ pub fn acknowledgements() -> String {
     {
         out.push_str(&text);
     }
+    // The emoji font is compiled in too, and its licence asks to travel with it.
+    out.push_str("\n\n# Noto Emoji\n\n");
+    out.push_str(crate::workers::glyphs::EMOJI_LICENCE);
     out
 }
 

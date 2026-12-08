@@ -43,7 +43,7 @@ fn dropped(state: &AppState, ctx: &egui::Context) -> Vec<Action> {
         i.raw
             .dropped_files
             .iter()
-            .filter_map(|f| f.path.clone())
+            .map(|f| f.path().to_path_buf())
             .collect()
     });
     // A drop of *ours*, come back to us the long way round. On Wayland a tab
@@ -81,7 +81,7 @@ fn drop_hint(state: &AppState, ui: &egui::Ui) {
     let rect = ui.ctx().content_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new(("drop-hint", state.win().id.0)),
+        egui::Id::unique(("drop-hint", state.win().id.0)),
     ));
     painter.rect_filled(rect, 0.0, state.theme().accent.gamma_multiply(0.08));
     painter.rect_stroke(
@@ -111,7 +111,7 @@ fn carried_hint(state: &AppState, ui: &egui::Ui) {
     let rect = ui.ctx().content_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new(("carried-drop-hint", state.win().id.0)),
+        egui::Id::unique(("carried-drop-hint", state.win().id.0)),
     ));
     painter.rect_filled(rect, 0.0, state.theme().accent.gamma_multiply(0.08));
     painter.rect_stroke(
@@ -252,7 +252,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let metrics = &theme.metrics;
     let win = state.win().id.0;
 
-    egui::Panel::bottom(egui::Id::new(("statusbar", win)))
+    egui::Panel::bottom(egui::Id::unique(("statusbar", win)))
         .exact_size(metrics.statusbar_height)
         // No line above it. The status line is already a band of its own
         // colour against the page, which is what says where the text stops;
@@ -307,7 +307,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         true => user::theme::Edges { top: 0.0, left: 0.0, ..metrics.tabbar_padding },
         false => metrics.tabbar_padding,
     };
-    egui::Panel::top(egui::Id::new(("tabbar", win)))
+    egui::Panel::top(egui::Id::unique(("tabbar", win)))
         .exact_size(metrics.tabbar_height)
         // egui draws a hairline of its own at a panel's edge, with the *parent*
         // painter — outside the frame, so it lands past the bar's own bottom
@@ -337,7 +337,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // with no shelf pays one lookup a frame and the document keeps every pixel
     // it has.
     if let Some(view) = shelf::of_active(state) {
-        egui::Panel::top(egui::Id::new(("shelf", win)))
+        egui::Panel::top(egui::Id::unique(("shelf", win)))
             .exact_size(shelf::height(state, view))
             // No hairline. The band is its own colour against the page, which
             // is what says where the text stops; egui's separator is drawn
@@ -432,7 +432,7 @@ pub fn carried_layer(
 ) -> egui::Painter {
     ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new(("carried", window.0)),
+        egui::Id::unique(("carried", window.0)),
     ))
 }
 
@@ -520,7 +520,7 @@ pub struct Ghost {
 /// data, which every viewport shares, because the window that records it is
 /// never the window that draws it.
 fn ghost_id() -> egui::Id {
-    egui::Id::new("carried-ghost")
+    egui::Id::unique("carried-ghost")
 }
 
 /// Draw what the pointer is carrying, wherever the pointer has taken it: into
@@ -554,7 +554,7 @@ pub fn carried<T>(
 
     let layer = egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new(("carried-record", window.0)),
+        egui::Id::unique(("carried-record", window.0)),
     );
     let mut painter = ctx.layer_painter(layer);
     painter.set_opacity(CARRIED_OPACITY);
@@ -733,7 +733,7 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     for (index, (handle, direction, cursor)) in handles.into_iter().enumerate() {
         let response = ui.interact(
             handle,
-            egui::Id::new(("window-edge", id.0, index)),
+            egui::Id::unique(("window-edge", id.0, index)),
             egui::Sense::drag(),
         );
         if response.hovered() || response.dragged() {

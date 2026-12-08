@@ -858,6 +858,9 @@ pub enum Action {
     /// typo. Carries the name it is the answer *for*, so a reply about a name
     /// the user has since typed past is dropped rather than installed.
     FontRead { name: String, data: Option<Vec<u8>> },
+    /// A font for characters nothing installed could draw, found by
+    /// `workers::glyphs`. Kept for the process, in the order found.
+    GlyphFont(egui::epaint::text::FontInsert),
     /// The text is a `Rope` and not a `String` on purpose: building one is
     /// O(n) — a tenth of a second for a fifty megabyte file — and the UI
     /// thread is the one place that must never pay it. The worker reads the

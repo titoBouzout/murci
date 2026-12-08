@@ -667,15 +667,19 @@ mod tests {
         // `return` belongs *inside* the branch that pushed the event, which is
         // the whole change — upstream returns whether or not it pushed one.
         let paste = vendored
-            .split_once("is_paste_command(self.egui_input.modifiers, active_key)")
+            .split_once("is_paste_command(self.modifiers, active_key)")
             .expect("the paste branch has been rewritten upstream")
             .1;
         let branch = &paste[..paste.find("\n                }").unwrap_or(paste.len())];
+        let returns_after = |push: &str| {
+            branch
+                .split_once(push)
+                .is_some_and(|(_, after)| after.trim_start().starts_with("return;"))
+        };
         assert!(
-            branch.contains("events.push(egui::Event::Paste(contents));")
-                && branch
-                    .split_once("events.push(egui::Event::Paste(contents));")
-                    .is_some_and(|(_, after)| after.trim_start().starts_with("return;")),
+            returns_after("events.push(egui::Event::Paste(contents));")
+                && returns_after(".push(egui::Event::PasteImage(std::sync::Arc::new(image)));")
+                && !branch.trim_end().ends_with("return;"),
             "the patch is not in force: Ctrl+V is swallowed when the clipboard \
              holds no text — see vendor/PATCH.md"
         );
@@ -810,6 +814,7 @@ mod tests {
             unit: egui::MouseWheelUnit::Line,
             delta: egui::vec2(0.0, 1.0),
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
             modifiers,
         };
         let ctrl = Modifiers {
@@ -819,13 +824,15 @@ mod tests {
         };
 
         let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::ModifiersChanged(ctrl));
         input.events.push(wheel(ctrl));
-        input.modifiers = ctrl;
         let mut actions = Vec::new();
         let mut leftover = 0;
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::testing::frame(&ctx, input, |ui| {
             actions = keymap.dispatch(&state, ui.ctx());
-            leftover = ui.ctx().input(|i| i.events.len());
+            leftover = ui.ctx().input(|i| {
+                i.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })).count()
+            });
         });
         assert!(matches!(actions.as_slice(), [Action::AdjustZoom(d)] if *d > 0.0));
         assert_eq!(leftover, 0, "the wheel event should have been consumed");
@@ -835,9 +842,11 @@ mod tests {
         input.events.push(wheel(Modifiers::NONE));
         let mut actions = Vec::new();
         let mut leftover = 0;
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::testing::frame(&ctx, input, |ui| {
             actions = keymap.dispatch(&state, ui.ctx());
-            leftover = ui.ctx().input(|i| i.events.len());
+            leftover = ui.ctx().input(|i| {
+                i.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })).count()
+            });
         });
         assert!(actions.is_empty());
         assert_eq!(leftover, 1);
@@ -855,7 +864,8 @@ mod tests {
             alt: true,
             ..Modifiers::NONE
         };
-        let mut input = egui::RawInput { modifiers: alt, ..Default::default() };
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::ModifiersChanged(alt));
         input.events.push(egui::Event::Key {
             key: Key::W,
             physical_key: None,
@@ -867,7 +877,7 @@ mod tests {
 
         let mut actions = Vec::new();
         let mut leftover = Vec::new();
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::testing::frame(&ctx, input, |ui| {
             actions = keymap.dispatch(&state, ui.ctx());
             leftover = ui.ctx().input(|i| i.events.clone());
         });
@@ -896,7 +906,8 @@ mod tests {
             shift: true,
             ..Modifiers::COMMAND
         };
-        let mut input = egui::RawInput { modifiers: ctrl_shift, ..Default::default() };
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::ModifiersChanged(ctrl_shift));
         input.events.push(egui::Event::Key {
             key: Key::O,
             physical_key: None,
@@ -906,7 +917,7 @@ mod tests {
         });
 
         let mut actions = Vec::new();
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::testing::frame(&ctx, input, |ui| {
             actions = keymap.dispatch(&state, ui.ctx());
         });
         assert!(matches!(actions.as_slice(), [Action::AddFolderDialog]));

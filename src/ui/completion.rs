@@ -63,7 +63,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
     // what the keyboard just did, while the stored offset is last frame's —
     // and the wheel leads on every other frame, so scrolling to a name wider
     // than the box widens the box instead of painting the name past its edge.
-    let base = Id::new(("completion", state.win().id.0));
+    let base = Id::unique(("completion", state.win().id.0));
     let at = base.with("scroll");
     let drawn_for = base.with("pick");
     let pick = (session.selected, session.shown.len());
@@ -295,7 +295,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                         }
                     });
                     ui.ctx().data_mut(|d| {
-                        d.insert_temp(at, out.state.offset.y);
+                        d.insert_temp(at, out.state.clamped_offset().y);
                         d.insert_temp(drawn_for, pick);
                     });
                 });

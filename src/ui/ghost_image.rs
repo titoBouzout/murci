@@ -108,7 +108,7 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
         // ghost tessellated with a different answer than the tab it came out
         // of is the drawing changing at the window's edge.
         ctx.tessellation_options(|options| *options),
-        ctx.fonts(|fonts| fonts.font_image_size()),
+        ctx.fonts(|fonts| fonts.font_image_resolution()),
         Vec::new(),
     );
     let primitives = tessellator.tessellate_shapes(ghost.shapes.clone());
@@ -252,13 +252,13 @@ fn weigh(vertices: &[egui::epaint::Vertex; 3], weights: [f32; 3]) -> egui::Color
 /// a glyph samples the one white pixel egui puts there for the purpose, and a
 /// glyph is drawn at the size its atlas entry was rendered at.
 fn sample(atlas: &egui::ColorImage, uv: [f32; 2]) -> egui::Color32 {
-    let [width, height] = atlas.size;
+    let [width, height] = atlas.resolution();
     if width == 0 || height == 0 {
         return egui::Color32::WHITE;
     }
     let x = ((uv[0] * width as f32) as usize).min(width - 1);
     let y = ((uv[1] * height as f32) as usize).min(height - 1);
-    atlas.pixels[y * width + x]
+    atlas.pixels()[y * width + x]
 }
 
 /// Two premultiplied channels multiplied, which in these colours is a
@@ -294,7 +294,7 @@ mod tests {
         let ctx = egui::Context::default();
         // Fonts only exist after a pass, and every glyph and every solid fill
         // is sampled out of the atlas they build.
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::testing::frame(&ctx, Default::default(), |_| {});
         let ghost = Ghost {
             at: None,
             size,
@@ -303,6 +303,7 @@ mod tests {
             shapes: vec![egui::epaint::ClippedShape {
                 clip_rect: egui::Rect::EVERYTHING,
                 shape,
+                transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
             }],
             payload: crate::ui::GhostPayload {
                 what: crate::ui::Carrying::Paths(Vec::new()),
@@ -361,7 +362,7 @@ mod tests {
     fn zoom_makes_the_picture_bigger_and_the_buffer_scale_is_not_told()  {
         let ctx = egui::Context::default();
         ctx.set_zoom_factor(2.0);
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::testing::frame(&ctx, Default::default(), |_| {});
         let ghost = Ghost {
             at: None,
             size: egui::vec2(30.0, 10.0),
@@ -390,7 +391,7 @@ mod tests {
     #[test]
     fn an_absurdly_large_ghost_is_refused() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::testing::frame(&ctx, Default::default(), |_| {});
         let ghost = Ghost {
             at: None,
             size: egui::vec2(100_000.0, 10.0),

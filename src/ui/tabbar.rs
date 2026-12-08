@@ -228,7 +228,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     //
     // Off the exact slots, not the animated ones, so a tab still sliding into
     // place is revealed where it is going rather than where it is.
-    let revealed = ui.id().with(("tab_revealed", state.win().id));
+    let revealed = ui.scope_id().with(("tab_revealed", state.win().id));
     let active_id = active.and_then(|index| state.win().tabs.get(index)).map(|tab| tab.id);
     if ui.data(|d| d.get_temp::<Option<TabId>>(revealed)) != Some(active_id) {
         ui.data_mut(|d| d.insert_temp(revealed, active_id));
@@ -300,7 +300,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // state: `animate_value_with_time` keyed by the tab's own id, so a tab
         // closing takes its animation with it.
         let x = ui.ctx().animate_value_with_time(
-            ui.id().with(("tab_slot", tab.id)),
+            ui.scope_id().with(("tab_slot", tab.id)),
             slots[index],
             SLIDE,
         ) - scroll
@@ -309,13 +309,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         let response = ui.interact(
             rect.intersect(strip),
-            ui.id().with(("tab", tab.id)),
+            ui.scope_id().with(("tab", tab.id)),
             Sense::click_and_drag(),
         );
 
         // A dragged tab is held where it was picked up, so the pointer stays on
         // the same part of it however far it travels.
-        let grab_id = ui.id().with(("tab_grab", tab.id));
+        let grab_id = ui.scope_id().with(("tab_grab", tab.id));
         if response.drag_started()
             && let Some(pos) = response.interact_pointer_pos() {
                 ui.data_mut(|d| d.insert_temp(grab_id, pos.x - rect.left()));
@@ -355,7 +355,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // slides back to when the pointer brings it home.
                 if !detached {
                     ui.ctx().animate_value_with_time(
-                        ui.id().with(("tab_slot", tab.id)),
+                        ui.scope_id().with(("tab_slot", tab.id)),
                         rect.left() + scroll - strip.left(),
                         0.0,
                     );
@@ -527,7 +527,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         Pos2::new(tail, full.top() + h),
     );
     if blank.width() > 0.0 {
-        let response = ui.interact(blank, ui.id().with("tabbar_blank"), Sense::click_and_drag());
+        let response = ui.interact(blank, ui.scope_id().with("tabbar_blank"), Sense::click_and_drag());
         // The left button only: the right one opens the menu below, and a
         // right-press that wandered a pixel would otherwise hand the window to
         // the compositor to drag while the menu was coming up.
@@ -561,7 +561,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             (left, "tabbar_scroll_left", super::icon::CHEVRON_LEFT, "Scroll tabs left", -2.0),
             (right, "tabbar_scroll_right", super::icon::CHEVRON_RIGHT, "Scroll tabs right", 2.0),
         ] {
-            if super::button::icon_at(state, ui, rect, ui.id().with(id), glyph, tip).clicked() {
+            if super::button::icon_at(state, ui, rect, ui.scope_id().with(id), glyph, tip).clicked() {
                 actions.extend(crate::keymap::Command::ScrollTabs(by).to_action(state));
             }
         }
@@ -579,7 +579,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             state,
             ui,
             rect,
-            ui.id().with("tabbar_settings"),
+            ui.scope_id().with("tabbar_settings"),
             super::icon::SETTINGS,
             "Settings",
         )
@@ -592,7 +592,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             state,
             ui,
             rect,
-            ui.id().with("tabbar_folders"),
+            ui.scope_id().with("tabbar_folders"),
             super::icon::FOLDERS,
             "Folders",
             |ui| actions.extend(super::sidebar::folders_menu(state, ui)),
@@ -634,7 +634,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 Action::CloseWindow(state.win().id),
             ),
         ] {
-            if super::button::icon_at(state, ui, rect, ui.id().with(id), icon, tip).clicked() {
+            if super::button::icon_at(state, ui, rect, ui.scope_id().with(id), icon, tip).clicked() {
                 actions.push(action);
             }
         }

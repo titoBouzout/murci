@@ -355,10 +355,11 @@ handles the paste event as it always did.
 ## The patch
 
 In `vendor/egui-winit/src/lib.rs`, in `State::on_keyboard_input`, marked with a
-`MURCI PATCH:` comment. As a diff against upstream 0.35.0:
+`MURCI PATCH:` comment. As a diff against upstream 0.38.0, which has learnt to
+paste an image when there is no text:
 
 ```diff
-                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
+                 } else if is_paste_command(self.modifiers, active_key) {
 +                    // MURCI PATCH: … (see the comment in the file)
                      if let Some(contents) = self.clipboard.get() {
                          let contents = contents.replace("\r\n", "\n");
@@ -366,13 +367,17 @@ In `vendor/egui-winit/src/lib.rs`, in `State::on_keyboard_input`, marked with a
                              self.egui_input.events.push(egui::Event::Paste(contents));
 +                            return;
                          }
+                     } else if let Some(image) = self.clipboard.get_image() {
+                         …
+                             .push(egui::Event::PasteImage(std::sync::Arc::new(image)));
++                        return;
                      }
 -                    return;
                  }
 ```
 
-Three edits: move the `return` inside the `if !contents.is_empty()`, delete the
-outer one, add the comment.
+A `return` after each event that is pushed, the outer one deleted, and the
+comment: the chord falls through only when neither text nor an image was there.
 
 ## Updating to a new egui version
 

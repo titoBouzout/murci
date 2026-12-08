@@ -73,7 +73,7 @@ pub fn show(
     // life of the session. A measurement of some *other* mark is no
     // measurement at all — the box is as tall as the sentence in it — so it is
     // remembered with what it was measured from.
-    let aim_id = egui::Id::new("report_aim");
+    let aim_id = egui::Id::unique("report_aim");
     let aim: Option<Vec2> = ui
         .ctx()
         .data(|d| d.get_temp::<(crate::state::tab::TabId, usize, Vec2)>(aim_id))
@@ -110,7 +110,7 @@ pub fn show(
     }
 
     let mut first_button: Option<Rect> = None;
-    let response = egui::Area::new(egui::Id::new(("report", view, at)))
+    let response = egui::Area::new(egui::Id::unique(("report", view, at)))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .constrain_to(screen)
@@ -450,7 +450,7 @@ fn disabling(correction: &Correction) -> String {
 /// the menu itself, and the click that would otherwise close the report out
 /// from under it.
 fn scopes_menu_id(view: crate::state::tab::TabId, at: usize) -> egui::Id {
-    egui::Id::new(("report_scopes", view, at))
+    egui::Id::unique(("report_scopes", view, at))
 }
 
 /// "Disable Scope", which asks *which* scope.

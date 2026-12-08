@@ -90,3 +90,24 @@ pub fn temp_path(name: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     temp_root().join(format!("{n}-{name}"))
 }
+
+/// One frame of `ctx`, as the backend would run it, minus the GPU.
+///
+/// egui asserts the frame's texture changes were uploaded before they are
+/// dropped; no test here has a GPU to upload them to, so they are let go.
+pub fn frame(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    ui: impl FnMut(&mut egui::Ui),
+) -> egui::FullOutput {
+    let mut out = ctx.run_ui(raw, ui);
+    out.textures_delta.clear();
+    out
+}
+
+/// The same for a frame a test drove by hand with `begin_pass`.
+pub fn end_frame(ctx: &egui::Context) -> egui::FullOutput {
+    let mut out = ctx.end_pass();
+    out.textures_delta.clear();
+    out
+}

@@ -41,8 +41,8 @@ It defaults to `~/.local/opt/murci`; name your own in an untracked `local.mk`
   the link step** rather than falling back — deliberately, because the memory
   figures that file records are measured with it. Drop that `rustflags` line
   if you would rather use the default linker.
-- **A C compiler.** `ring`, the cryptography under `ureq`'s TLS, builds its C
-  and assembly from source. The regex engine does not: it is Ferroni,
+- **A C compiler.** `aws-lc-rs`, the cryptography under `ureq`'s TLS, builds
+  its C and assembly from source. The regex engine does not: it is Ferroni,
   Oniguruma ported to Rust. Nothing needs development headers: winit dlopens Wayland,
   X11 and xkbcommon at *runtime* (`wayland-dlopen`, `x11-dlopen`), so a
   desktop that runs anything else already has them.

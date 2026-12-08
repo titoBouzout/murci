@@ -99,6 +99,9 @@ fn main() -> eframe::Result<()> {
         // its first frame, spent enumerating every graphics device on the
         // machine before a window could be shown. `Cargo.toml` says the rest.
         renderer: eframe::Renderer::Glow,
+        // Its own lookup waits on the UI thread; `workers::glyphs` asks
+        // instead. See `App::new`.
+        system_font_fallback: false,
         viewport,
         event_loop_builder: display_server(settings.display_server.as_deref()),
         ..Default::default()

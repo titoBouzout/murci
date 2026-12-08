@@ -37,8 +37,10 @@ pub struct App {
     inbox: Receiver<Action>,
     /// Last zoom pushed into egui, so we only push it when it changes.
     applied_zoom: f32,
-    /// The font name the atlas was built from, for the same reason.
-    applied_font: String,
+    /// The font name the atlas was built from, and how many of the fonts
+    /// found for missing characters it holds (a list that only grows), for
+    /// the same reason.
+    applied_fonts: (String, usize),
     /// The colours egui's own frames — menus, tooltips, the shadow under a
     /// popup — were last dressed in, as the key that says which scheme and
     /// when it was read. Windows may wear different ones, so this is per
@@ -98,7 +100,10 @@ impl App {
         state.theme().apply(&cc.egui_ctx);
         // Before anything is drawn: it rebuilds the font atlas, and every
         // glyph in the chrome comes out of it.
-        ui::icon::install(&cc.egui_ctx, None);
+        ui::icon::install(&cc.egui_ctx, None, &[]);
+        // What egui asks when no font has a character: answered by a worker,
+        // never by the frame (`workers::glyphs`).
+        cc.egui_ctx.set_font_providers(vec![workers.glyphs.provider()]);
 
         let mut app = App {
             #[cfg(target_os = "linux")]
@@ -107,7 +112,7 @@ impl App {
             workers,
             inbox,
             applied_zoom: 1.0,
-            applied_font: String::new(),
+            applied_fonts: (String::new(), 0),
             applied_scheme: (0, 0),
             applied_ui_font: 0.0,
             wayland: on_wayland(cc),
@@ -306,7 +311,7 @@ const SETTINGS_SIZE: [f32; 2] = [880.0, 640.0];
 /// under the user's hand. `None` where the platform does not say how big the
 /// screen is, and then the window manager places it.
 fn centered(ctx: &egui::Context, id: WindowId, size: [f32; 2]) -> Option<[f32; 2]> {
-    let key = egui::Id::new(("centered", id.0));
+    let key = egui::Id::unique(("centered", id.0));
     if let Some(at) = ctx.data(|d| d.get_temp::<[f32; 2]>(key)) {
         return Some(at);
     }
@@ -488,7 +493,7 @@ fn scrolling(ctx: &egui::Context, state: &AppState) {
 /// another. It reads the events of this frame, which is a handful.
 fn pointer(ctx: &egui::Context, state: &AppState) {
     let hold = state.settings().pointer_hide_ms;
-    let key = egui::Id::new(("pointer-hidden-since", ctx.viewport_id()));
+    let key = egui::Id::unique(("pointer-hidden-since", ctx.viewport_id()));
     if hold == 0 {
         ctx.data_mut(|d| d.remove::<f64>(key));
         return;
@@ -531,7 +536,7 @@ fn pointer(ctx: &egui::Context, state: &AppState) {
 
 fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
     let title = window_title(state, id);
-    let key = egui::Id::new(("window-title", id.0));
+    let key = egui::Id::unique(("window-title", id.0));
     let last: Option<String> = ctx.data(|d| d.get_temp(key));
     if last.as_deref() != Some(title.as_str()) {
         ctx.data_mut(|d| d.insert_temp(key, title.clone()));
@@ -623,7 +628,7 @@ impl eframe::App for App {
             workers,
             inbox,
             applied_zoom,
-            applied_font,
+            applied_fonts,
             applied_scheme,
             applied_ui_font,
             wayland,
@@ -884,12 +889,15 @@ impl eframe::App for App {
         // and look up. Until one has arrived there is nothing to install and
         // the built-in font stands, which is also what a name nothing answers
         // to leaves in place.
+        // A font found for a character nothing had is the same rebuild, and
+        // the found ones go to the end of every chain whatever the face is.
         state.sync_font(workers);
+        let found = state.glyph_fonts();
         if let Some((name, bytes)) = state.font_face()
-            && name != *applied_font
+            && (name != applied_fonts.0 || found.len() != applied_fonts.1)
         {
-            *applied_font = name.to_string();
-            ui::icon::install(&ctx, bytes.map(|bytes| (name, bytes)));
+            *applied_fonts = (name.to_string(), found.len());
+            ui::icon::install(&ctx, bytes.map(|bytes| (name, bytes)), found);
         }
 
         // Dragging blank tab bar moves the window: there is no title bar to
@@ -1322,7 +1330,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx.run_ui(raw, |ui| {
+        let _ = crate::testing::frame(&ctx, raw, |ui| {
             let ctx = ui.ctx().clone();
             geometry(&ctx, &mut state, &workers, id);
         });

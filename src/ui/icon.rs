@@ -43,7 +43,9 @@ const FONT: &[u8] = include_bytes!("../../assets/fonts/MaterialSymbolsOutlined-F
 const NAME: &str = "material-symbols";
 
 /// Build the font set: the user's font first when they named one, then the
-/// built-in ones, then the icon font as the last place either family looks.
+/// built-in ones, then the icon font, then `found` — the fonts
+/// `workers::glyphs` found for characters none of the others had, each in the
+/// family that asked for it, in the order found.
 ///
 /// Called at startup and again when `settings.json` names a different font.
 /// Not per frame and not per settings reload that changed nothing else — it
@@ -56,7 +58,11 @@ const NAME: &str = "material-symbols";
 /// fix the typo. The read is the fs worker's (`FsRequest::ReadFont`), because
 /// this runs on the frame the setting changed and the first rule has no
 /// exception for a small read.
-pub fn install(ctx: &egui::Context, face: Option<(&str, &[u8])>) {
+pub fn install(
+    ctx: &egui::Context,
+    face: Option<(&str, &[u8])>,
+    found: &[egui::epaint::text::FontInsert],
+) {
     let mut fonts = egui::FontDefinitions::default();
 
     // Ahead of the defaults, in both families: a font asked for by name is
@@ -91,6 +97,15 @@ pub fn install(ctx: &egui::Context, face: Option<(&str, &[u8])>) {
             .entry(family)
             .or_default()
             .push(NAME.to_string());
+    }
+    for font in found {
+        fonts.font_data.insert(font.name.clone(), std::sync::Arc::new(font.data.clone()));
+        for family in &font.families {
+            let chain = fonts.families.entry(family.family.clone()).or_default();
+            if !chain.contains(&font.name) {
+                chain.push(font.name.clone());
+            }
+        }
     }
     ctx.set_fonts(fonts);
 }
@@ -527,18 +542,14 @@ mod tests {
     /// glyph" is "did not land on zero".
     #[test]
     fn every_icon_is_a_glyph_the_font_has() {
-        use ab_glyph::Font;
-        let font = ab_glyph::FontRef::try_from_slice(super::FONT).expect("the icon font parses");
+        use skrifa::MetadataProvider as _;
+        let font = skrifa::FontRef::new(super::FONT).expect("the icon font parses");
+        let charmap = font.charmap();
         let has = |icon: &str, what: &str| {
             let mut chars = icon.chars();
             let ch = chars.next().expect("an icon is one character");
             assert!(chars.next().is_none(), "{what} is one character");
-            assert_ne!(
-                font.glyph_id(ch).0,
-                0,
-                "{what} ({:04x}) is not in the font",
-                ch as u32
-            );
+            assert!(charmap.map(ch).is_some(), "{what} ({:04x}) is not in the font", ch as u32);
         };
         for (icon, name) in [
             (super::CLOSE, "CLOSE"),
@@ -587,12 +598,30 @@ mod tests {
     /// long before anybody worked out why.
     #[test]
     fn the_hollow_icons_are_hollow() {
-        use ab_glyph::{Font, ScaleFont};
-        let font = ab_glyph::FontRef::try_from_slice(super::FONT).expect("the icon font parses");
-        // Big enough that "the middle" is unambiguously inside the shape rather
-        // than a stroke's worth of antialiasing.
+        // Drawn by egui itself, into its own atlas: the glyph tested is the
+        // glyph on screen. Big enough that "the middle" is unambiguously inside
+        // the shape rather than a stroke's worth of antialiasing.
         const SIZE: f32 = 48.0;
-        let scaled = font.as_scaled(SIZE);
+        let ctx = egui::Context::default();
+        super::install(&ctx, None, &[]);
+        crate::testing::frame(&ctx, Default::default(), |_| {});
+        // The middle of the glyph's cell in the atlas, as coverage.
+        let middle = |icon: &str, name: &str| -> u8 {
+            let (uv, atlas) = ctx.fonts_mut(|fonts| {
+                let galley = fonts.layout_no_wrap(
+                    icon.to_string(),
+                    egui::FontId::proportional(SIZE),
+                    egui::Color32::WHITE,
+                );
+                (galley.rows[0].glyphs[0].uv_rect, fonts.image())
+            });
+            assert!(!uv.is_nothing(), "{name} drew nothing");
+            let [x0, y0] = uv.min.map(usize::from);
+            let [x1, y1] = uv.max.map(usize::from);
+            atlas.pixels()[(y0 + y1) / 2 * atlas.resolution()[0] + (x0 + x1) / 2].a()
+        };
+        // A solid one is solid there, or this is not looking at the glyph.
+        assert!(middle(super::FOLDER, "FOLDER") >= 128, "the atlas is read in the wrong place");
         for (icon, name) in [
             (super::MAXIMIZE, "MAXIMIZE"),
             (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
@@ -602,19 +631,8 @@ mod tests {
             (super::PROGRESS, "PROGRESS"),
         ] {
             let ch = icon.chars().next().expect("an icon is one character");
-            let glyph = font.glyph_id(ch).with_scale(SIZE);
-            let outline = scaled.outline_glyph(glyph).expect("the glyph has an outline");
-            let bounds = outline.px_bounds();
-            let (w, h) = (bounds.width() as usize, bounds.height() as usize);
-            let mut coverage = vec![0f32; w * h];
-            outline.draw(|x, y, c| {
-                let (x, y) = (x as usize, y as usize);
-                if x < w && y < h {
-                    coverage[y * w + x] = c;
-                }
-            });
             assert!(
-                coverage[(h / 2) * w + w / 2] < 0.5,
+                middle(icon, name) < 128,
                 "{name} ({:04x}) is filled in the middle: it draws as a solid block",
                 ch as u32
             );
@@ -685,5 +703,27 @@ mod tests {
             );
         }
     }
-}
 
+    /// A font found for a missing character goes at the end of the family
+    /// that asked for it and of no other, after the icons, so it can only ever
+    /// answer for what nothing before it has.
+    #[test]
+    fn a_found_font_ends_the_chain_that_asked_for_it() {
+        use egui::epaint::text::{FontData, FontInsert, FontPriority, InsertFontFamily};
+        let ctx = egui::Context::default();
+        let found = FontInsert::new(
+            "noto-emoji",
+            FontData::from_static(crate::workers::glyphs::EMOJI),
+            vec![InsertFontFamily { family: egui::FontFamily::Monospace, priority: FontPriority::Lowest }],
+        );
+        super::install(&ctx, None, &[found]);
+        crate::testing::frame(&ctx, Default::default(), |_| {});
+        let families = ctx.fonts(|f| f.definitions().families.clone());
+        let mono = &families[&egui::FontFamily::Monospace];
+        assert_eq!(mono[mono.len() - 2..], [super::NAME.to_string(), "noto-emoji".to_string()]);
+        assert!(!families[&egui::FontFamily::Proportional].contains(&"noto-emoji".to_string()));
+        // And it draws: an emoji laid out in that family has a glyph, not a box.
+        let has = ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::monospace(14.0), '🫠'));
+        assert!(has);
+    }
+}
