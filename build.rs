@@ -327,6 +327,9 @@ fn main() {
 /// maintaining. Schemes whose colours are ANSI palette indices (`ansi`,
 /// `base16`, `base16-256`) are left out: written for a terminal's own sixteen
 /// colours, here they come out as text with no alpha, which nobody can see.
+/// They say so with an alpha of 0 (an index) or 1 (the terminal's default) —
+/// not any alpha short of opaque, which also caught gruvbox's half-faded
+/// foreground and hid both of its schemes.
 ///
 /// A folder with none in it is not an error: the bundled ones are still there,
 /// so a build with no network has something to colour code with.
@@ -342,7 +345,7 @@ fn schemes(from: &Path, out: &Path, report: &mut Vec<String>) {
     let mut themes: Vec<(String, syntect::highlighting::Theme)> = set
         .themes
         .into_iter()
-        .filter(|(_, theme)| theme.settings.foreground.is_none_or(|c| c.a == 255))
+        .filter(|(_, theme)| theme.settings.foreground.is_none_or(|c| c.a > 1))
         .collect();
     // In the order the switcher lists them, so listing is reading this table.
     themes.sort_by_key(|(name, _)| name.to_lowercase());

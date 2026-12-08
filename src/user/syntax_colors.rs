@@ -143,6 +143,11 @@ impl SyntaxColors {
                 Err(err) => errors.push(format!("{}: {err}", path.display())),
             }
         }
+        // Already decoded by the first window, which is dressed in it before
+        // the settings are read.
+        if name == DEFAULT {
+            return (SyntaxColors { key: key_of(name, rev), ..SyntaxColors::default() }, errors);
+        }
         match built_in(name) {
             Some(theme) => (SyntaxColors::from_theme(name.to_string(), theme, rev), errors),
             None => {
@@ -173,16 +178,6 @@ impl SyntaxColors {
         }
     }
 
-    /// The scheme's rules, prepared for matching.
-    ///
-    /// Built once and handed to [`SyntaxColors::colors_of`] as many times as
-    /// there are documents to re-colour: it is a property of the scheme, not
-    /// of the text, and a scheme swapped with fifty files open would otherwise
-    /// prepare the same seventy selectors fifty times.
-    pub fn highlighter(&self) -> Highlighter<'_> {
-        Highlighter::new(&self.theme)
-    }
-
     /// What each of these stacks comes to, and `None` for a stack this scheme
     /// says nothing about.
     ///
@@ -191,21 +186,29 @@ impl SyntaxColors {
     /// `colors.json`, which is the colour of ordinary text in the document and
     /// in the chrome alike. A scheme colours the code it recognises and
     /// nothing else; it is not a second opinion about what a window is.
-    pub fn colors_of(
-        &self,
-        highlighter: &Highlighter,
-        stacks: &[Box<[Scope]>],
-    ) -> Vec<Option<Color32>> {
+    ///
+    /// Through `memo`, because every map that arrives — one a keystroke — is
+    /// mostly the stacks the last one had, and matching them against the
+    /// scheme's selectors again was a sixth of the frame loop's time.
+    pub fn palette(&self, memo: &mut StackColors, stacks: &[Box<[Scope]>]) -> Vec<Option<Color32>> {
+        if memo.key != Some(self.key) || memo.colors.len() > StackColors::MAX {
+            memo.colors.clear();
+            memo.key = Some(self.key);
+        }
+        // Prepared only when a stack is new: on most maps none is.
+        let mut highlighter: Option<Highlighter> = None;
         stacks
             .iter()
-            .map(|stack| of_stack(highlighter, stack))
+            .map(|stack| match memo.colors.get(&**stack) {
+                Some(color) => *color,
+                None => {
+                    let highlighter = highlighter.get_or_insert_with(|| Highlighter::new(&self.theme));
+                    let color = of_stack(highlighter, stack);
+                    memo.colors.insert(stack.clone(), color);
+                    color
+                }
+            })
             .collect()
-    }
-
-    /// The same, for a caller with one table to colour and no reason to hold
-    /// the rules afterwards.
-    pub fn palette(&self, stacks: &[Box<[Scope]>]) -> Vec<Option<Color32>> {
-        self.colors_of(&self.highlighter(), stacks)
     }
 
     /// The colour of a scope the interface named — see [`NAMED`]. `None` for a
@@ -214,6 +217,20 @@ impl SyntaxColors {
     pub fn of_named(&self, scope: &str) -> Option<Color32> {
         self.named.get(scope).copied().flatten()
     }
+}
+
+/// What the scheme in force has said about each scope stack it was asked about,
+/// kept for the scheme it was worked out under (`key`) and dropped when that moves.
+#[derive(Default)]
+pub struct StackColors {
+    key: Option<u64>,
+    colors: HashMap<Box<[Scope]>, Option<Color32>>,
+}
+
+impl StackColors {
+    /// Past this many stacks the memo starts again rather than growing with
+    /// every construct a long session has ever coloured.
+    const MAX: usize = 1 << 14;
 }
 
 /// What a scheme says about this stack, and nothing if it says nothing.
@@ -449,7 +466,7 @@ mod tests {
             stack("source.diff markup.inserted.diff"),
             stack("source.diff markup.deleted.diff"),
         ];
-        let painted = colors.palette(&stacks);
+        let painted = colors.palette(&mut StackColors::default(), &stacks);
         let added = painted[1].expect("an added line is coloured");
         let gone = painted[2].expect("a removed line is coloured");
         // The line neither of them is on: this scheme says nothing about
@@ -477,7 +494,7 @@ mod tests {
         for entry in list() {
             let (colors, errors) = SyntaxColors::load(&entry.name, 0);
             assert!(errors.is_empty(), "{}: {errors:?}", entry.name);
-            let painted = colors.palette(&code);
+            let painted = colors.palette(&mut StackColors::default(), &code);
             // A scheme has to colour *something*, or picking it does nothing
             // at all and the palette is offering an empty answer.
             assert!(

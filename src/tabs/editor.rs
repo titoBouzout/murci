@@ -691,7 +691,9 @@ fn draw(
     let view_cols = cols_of(&map, &bar);
     let wrap = wraps.then_some(view_cols as usize);
     if let Some(rail) = map.as_mut() {
-        rail.window = map_window(rail, doc, folds, tab_width, wrap, here);
+        let mut wraps = MapWraps::take(ui.ctx(), tab, (doc.version, wrap.unwrap_or(0), tab_width));
+        rail.window = map_window(rail, doc, folds, tab_width, wrap, here, &mut wraps);
+        wraps.keep(ui.ctx(), tab);
     }
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
@@ -3949,10 +3951,38 @@ pub fn wrap_ranges(
     width: usize,
     line: usize,
 ) -> Vec<(usize, usize)> {
-    let (start, end) = doc.line_range(line);
-    let raw: String = doc.text.slice(start..end).to_string();
+    // One descent of the rope for the line, where `line_range` is two more.
+    let Some(whole) = doc.text.get_line(line) else {
+        return vec![(0, 0)];
+    };
+    let n = crate::state::document::content_len(whole);
+    let slice = whole.slice(..n);
+    if fits_plainly(slice, tab_width, width.max(1)) {
+        return vec![(0, n)];
+    }
+    let raw: String = slice.to_string();
     let cols = expand(&raw, tab_width, false).cols;
-    wrap_rows(&raw, &cols, end - start, width.max(1))
+    wrap_rows(&raw, &cols, n, width.max(1))
+}
+
+/// Whether a line is one row without laying it out: printable ASCII is a column
+/// a character and a tab at most `tab_width`, so when that bound fits the row
+/// so does the line. Most lines of code are this, and `expand` is not cheap.
+fn fits_plainly(line: ropey::RopeSlice, tab_width: usize, width: usize) -> bool {
+    let mut cols = 0;
+    for chunk in line.chunks() {
+        for byte in chunk.bytes() {
+            cols += match byte {
+                b'\t' => tab_width,
+                0x20..=0x7e => 1,
+                _ => return false,
+            };
+            if cols > width {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Which of those rows a character offset is on. The same tie as
@@ -4078,13 +4108,70 @@ struct MapRow {
     row: usize,
     of: usize,
     range: (usize, usize),
+    /// Where the row's line starts in the document, found once when the
+    /// window is walked rather than looked up again by everything that draws.
+    start: usize,
 }
 
 impl MapRow {
     /// The characters this row holds, as document offsets.
-    fn span(&self, doc: &Document, folds: &Folds) -> (usize, usize) {
-        let start = doc.line_range(folds.to_doc(self.line)).0;
-        (start + self.range.0, start + self.range.1)
+    fn span(&self) -> (usize, usize) {
+        (self.start + self.range.0, self.start + self.range.1)
+    }
+}
+
+/// The lines of a document one after another in one direction, each with
+/// where it starts and how long it is before its terminator. A step is O(1)
+/// where `line_range` is a descent of the rope, and the minimap asks about
+/// every line it shows on every frame.
+struct LineWalk<'a> {
+    text: &'a ropey::Rope,
+    lines: ropey::iter::Lines<'a>,
+    /// The line the next step yields.
+    line: usize,
+    /// Walking down, where that line starts; walking up, where the line
+    /// after it starts.
+    at: usize,
+    down: bool,
+}
+
+impl<'a> LineWalk<'a> {
+    fn new(text: &'a ropey::Rope, down: bool) -> LineWalk<'a> {
+        // Pointed nowhere: the first question seeks.
+        LineWalk { text, lines: text.lines_at(0), line: usize::MAX, at: 0, down }
+    }
+
+    /// Where `line` starts and how many characters it holds. Cheap when it is
+    /// the next line in this walk's direction; anything else seeks.
+    fn at(&mut self, line: usize) -> (usize, usize) {
+        if line != self.line {
+            let from = if self.down { line } else { line + 1 };
+            self.lines = self.text.lines_at(from);
+            self.at = self.text.line_to_char(from);
+            self.line = line;
+        }
+        let slice = match self.down {
+            true => self.lines.next(),
+            false => self.lines.prev(),
+        };
+        let Some(slice) = slice else {
+            return (self.text.len_chars(), 0);
+        };
+        let len = slice.len_chars();
+        let start = match self.down {
+            true => {
+                let start = self.at;
+                self.at += len;
+                self.line = line + 1;
+                start
+            }
+            false => {
+                self.at -= len;
+                self.line = line.wrapping_sub(1);
+                self.at
+            }
+        };
+        (start, crate::state::document::content_len(slice))
     }
 }
 
@@ -4095,26 +4182,69 @@ struct MapWindow {
     rows: Vec<MapRow>,
 }
 
-/// The rows of one visible line: its wrapped rows, or the whole line.
+/// The rows of one visible line: its wrapped rows, or the whole line, and
+/// where the line starts.
 fn rows_of_line(
     doc: &Document,
     folds: &Folds,
     tab_width: usize,
     wrap: Option<usize>,
     visible: usize,
-) -> Vec<(usize, usize)> {
+    walk: &mut LineWalk,
+    wraps: &mut MapWraps,
+) -> (usize, Vec<(usize, usize)>) {
     let line = folds.to_doc(visible);
-    let (start, end) = doc.line_range(line);
+    let (start, len) = walk.at(line);
     let rows = match wrap {
-        Some(width) => wrap_ranges(doc, tab_width, width.max(1), line),
+        Some(width) => wraps.rows(line, || wrap_ranges(doc, tab_width, width.max(1), line)),
         None => Vec::new(),
     };
-    if rows.is_empty() { vec![(0, end - start)] } else { rows }
+    (start, if rows.is_empty() { vec![(0, len)] } else { rows })
+}
+
+/// The wrapped rows of the lines the minimap showed last frame, so a frame
+/// that shows them again — a still one, or a scroll — does not lay out its few
+/// hundred lines again. Tied to what a wrap is made of: the text's version,
+/// the width and the tab width; anything else and it starts empty.
+#[derive(Clone, Default)]
+struct MapWraps {
+    key: (u64, usize, usize),
+    last: std::collections::HashMap<usize, Vec<(usize, usize)>>,
+    now: std::collections::HashMap<usize, Vec<(usize, usize)>>,
+}
+
+impl MapWraps {
+    /// This view's, out of egui's memory, for the text and width at hand.
+    fn take(ctx: &egui::Context, tab: TabId, key: (u64, usize, usize)) -> MapWraps {
+        let id = egui::Id::unique(("minimap-wraps", tab.0));
+        let wraps: Option<MapWraps> = ctx.data_mut(|d| d.remove_temp(id));
+        match wraps {
+            Some(wraps) if wraps.key == key => MapWraps { key, last: wraps.now, now: Default::default() },
+            _ => MapWraps { key, ..Default::default() },
+        }
+    }
+
+    /// Back into egui's memory, holding only what this frame asked for: it is
+    /// bounded by the rows the strip shows.
+    fn keep(self, ctx: &egui::Context, tab: TabId) {
+        let id = egui::Id::unique(("minimap-wraps", tab.0));
+        ctx.data_mut(|d| d.insert_temp(id, self));
+    }
+
+    fn rows(&mut self, line: usize, wrap: impl FnOnce() -> Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+        let rows = match self.last.remove(&line) {
+            Some(rows) => rows,
+            None => wrap(),
+        };
+        self.now.insert(line, rows.clone());
+        rows
+    }
 }
 
 /// The rows under the strip, hung off the thumb: the row at the top of the
 /// screen is drawn at the top of the thumb, and the rest are walked up and
 /// down from it until the strip is full. Costs the rows the strip shows.
+#[allow(clippy::too_many_arguments)]
 fn map_window(
     rail: &Rail,
     doc: &Document,
@@ -4122,39 +4252,42 @@ fn map_window(
     tab_width: usize,
     wrap: Option<usize>,
     (scroll_y, scroll_row): (f32, usize),
+    wraps: &mut MapWraps,
 ) -> MapWindow {
     let lines = folds.visible_lines(doc.len_lines());
     if lines == 0 {
         return MapWindow::default();
     }
-    let rows_of = |visible: usize| rows_of_line(doc, folds, tab_width, wrap, visible);
+    let mut rows_of =
+        |visible: usize, walk: &mut LineWalk| rows_of_line(doc, folds, tab_width, wrap, visible, walk, wraps);
+    let (mut up, mut down) = (LineWalk::new(&doc.text, false), LineWalk::new(&doc.text, true));
     let anchor = (scroll_y.max(0.0).floor() as usize).min(lines - 1);
-    let anchor_rows = rows_of(anchor);
+    let (anchor_start, anchor_rows) = rows_of(anchor, &mut down);
     let anchor_row = scroll_row.min(anchor_rows.len() - 1);
     let anchor_y = rail.thumb.top() - scroll_y.max(0.0).fract() * rail.row;
     let above = ((anchor_y - rail.rect.top()) / rail.row).ceil().max(0.0) as usize;
     let below = ((rail.rect.bottom() - anchor_y) / rail.row).ceil().max(0.0) as usize;
 
     let mut rows = Vec::with_capacity(above + below);
-    let (mut line, mut row, mut ranges) = (anchor, anchor_row, anchor_rows.clone());
+    let (mut line, mut row, mut start, mut ranges) = (anchor, anchor_row, anchor_start, anchor_rows.clone());
     while rows.len() < above {
         if row == 0 {
             if line == 0 {
                 break;
             }
             line -= 1;
-            ranges = rows_of(line);
+            (start, ranges) = rows_of(line, &mut up);
             row = ranges.len();
         }
         row -= 1;
-        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row] });
+        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row], start });
     }
     rows.reverse();
     let top = anchor_y - rows.len() as f32 * rail.row;
 
-    let (mut line, mut row, mut ranges) = (anchor, anchor_row, anchor_rows);
+    let (mut line, mut row, mut start, mut ranges) = (anchor, anchor_row, anchor_start, anchor_rows);
     for _ in 0..below {
-        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row] });
+        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row], start });
         row += 1;
         if row == ranges.len() {
             line += 1;
@@ -4162,7 +4295,7 @@ fn map_window(
                 break;
             }
             row = 0;
-            ranges = rows_of(line);
+            (start, ranges) = rows_of(line, &mut down);
         }
     }
     MapWindow { top, rows }
@@ -4427,7 +4560,7 @@ fn draw_match_marks(
     if rail.minimap {
         for (i, row) in rail.window.rows.iter().enumerate() {
             let y = rail.window.top + i as f32 * rail.row;
-            mark(row.span(doc, folds), y, rail.row.max(1.0));
+            mark(row.span(), y, rail.row.max(1.0));
         }
         return;
     }
@@ -4493,7 +4626,7 @@ fn draw_minimap(
     // The band under the caret's rows, beneath the text as it is in the editor.
     if current_line {
         for (i, map_row) in rail.window.rows.iter().enumerate() {
-            let (row_start, row_end) = map_row.span(doc, folds);
+            let (row_start, row_end) = map_row.span();
             let last_row = map_row.row + 1 == map_row.of;
             if carets_touching(carets, row_start, row_end).any(|caret| {
                 caret.cursor >= row_start && (caret.cursor < row_end || last_row && caret.cursor == row_end)
@@ -4596,7 +4729,7 @@ fn map_image<'a>(
             continue;
         }
         let line = folds.to_doc(map_row.line);
-        let (row_start, row_end) = map_row.span(doc, folds);
+        let (row_start, row_end) = map_row.span();
         let end = row_end.min(row_start + MAP_MAX_CHARS);
         let spans = spans(line);
         let offset = map_row.range.0;
@@ -5482,7 +5615,7 @@ mod tests {
             let tail = line_position(doc, &none, 4, Some(10), (0.0, tail_row(doc, &none, 4, 10, screen as usize, 0.0)));
             let scale = Scale::lines(at, screen, tail, tail).wrapped(doc, &none, 4, 10, cap);
             let mut rail = Rail::layout(&m, scale, 1, Some(120.0), 0.0).unwrap();
-            rail.window = map_window(&rail, doc, &none, 4, Some(10), here);
+            rail.window = map_window(&rail, doc, &none, 4, Some(10), here, &mut MapWraps::default());
             rail
         };
 
@@ -5508,6 +5641,18 @@ mod tests {
         assert!(rail.window.top + rail.window.rows.len() as f32 * rail.row >= rail.rect.bottom());
     }
 
+    /// A short line of plain text is one row whatever the layout would say,
+    /// and the shortcut never says one row where the layout would say two.
+    #[test]
+    fn a_line_that_plainly_fits_is_one_row_and_only_then() {
+        for (text, width) in [("let x = 1;", 10), ("\tx", 5), ("\tx", 4), ("caf\u{e9} au lait", 8), ("a b c d e", 4)] {
+            let doc = crate::state::document::Document::new(None, ropey::Rope::from_str(text));
+            let raw = text.to_string();
+            let laid_out = wrap_rows(&raw, &expand(&raw, 4, false).cols, raw.chars().count(), width);
+            assert_eq!(wrap_ranges(&doc, 4, width, 0), laid_out, "{text:?} at {width}");
+        }
+    }
+
     /// The map's texture puts each character one texel across, a tab to its
     /// stop and a blank left blank, with each row's last pixel left empty —
     /// and its key moves with the text, so an edit is never shown late.
@@ -5519,7 +5664,7 @@ mod tests {
             (0..2)
                 .map(|line| {
                     let (start, end) = doc.line_range(line);
-                    MapRow { line, row: 0, of: 1, range: (0, end - start) }
+                    MapRow { line, row: 0, of: 1, range: (0, end - start), start }
                 })
                 .collect()
         };

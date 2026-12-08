@@ -932,17 +932,7 @@ impl Document {
             return (e, e);
         }
         let start = self.text.line_to_char(line);
-        let slice = self.text.line(line);
-        let mut end = start + slice.len_chars();
-        // Trim the line terminator.
-        let mut chars = slice.chars_at(slice.len_chars());
-        if let Some('\n') = chars.prev() {
-            end -= 1;
-            if let Some('\r') = chars.prev() {
-                end -= 1;
-            }
-        }
-        (start, end)
+        (start, start + content_len(self.text.line(line)))
     }
 
     /// The emphasised runs on one line, as a contiguous slice: they are sorted
@@ -1210,6 +1200,19 @@ impl Document {
         self.touched.edited(line, now, now as isize - was as isize);
     }
 
+}
+
+/// How many characters of a line come before its terminator.
+pub fn content_len(line: ropey::RopeSlice) -> usize {
+    let mut len = line.len_chars();
+    let mut chars = line.chars_at(len);
+    if let Some('\n') = chars.prev() {
+        len -= 1;
+        if let Some('\r') = chars.prev() {
+            len -= 1;
+        }
+    }
+    len
 }
 
 #[cfg(test)]

@@ -470,6 +470,9 @@ pub struct AppState {
     /// And what *code* is coloured with, which is a different question and so
     /// a different field: nothing that draws the window can reach it.
     pub syntax: SyntaxColors,
+    /// What `syntax` has said about each scope stack, so a map that arrives is
+    /// coloured by lookup rather than by matching the scheme again.
+    stack_colors: crate::user::syntax_colors::StackColors,
 
     /// What the keyboard's modifiers were when this frame's input was read,
     /// set once a pass before anything is drawn or applied. A handful of
@@ -1068,6 +1071,7 @@ impl Default for AppState {
             shown_told: HashMap::new(),
             theme: Theme::default(),
             syntax: SyntaxColors::default(),
+            stack_colors: Default::default(),
             settings_touched: None,
             metrics_known: crate::user::theme::Metrics::default(),
             metrics_touched: None,
@@ -5273,43 +5277,22 @@ impl AppState {
     /// lines, and a viewport's worth of lines holds a few dozen distinct
     /// stacks.
     fn repaint_highlights(&mut self) {
-        let palettes = self.palettes();
         // The columns that are here were worked out from the scheme as it was
         // before this read, whatever it says now.
         for doc in self.docs.values_mut() {
             if let Some(map) = doc.highlights.get_mut() {
                 map.forget_palettes();
-            }
-        }
-        // A scheme at a time, and its rules prepared once for every document
-        // it has to re-colour rather than once per document.
-        for (key, syntax) in &palettes {
-            let highlighter = syntax.highlighter();
-            for doc in self.docs.values_mut() {
-                if let Some(map) = doc.highlights.get_mut() {
-                    map.resolve(*key, |stacks| syntax.colors_of(&highlighter, stacks));
-                }
+                map.resolve(self.syntax.key, |stacks| self.syntax.palette(&mut self.stack_colors, stacks));
             }
         }
     }
 
     /// The same for one document, on the frame its map arrives.
     fn paint_highlights(&mut self, doc: DocId) {
-        let palettes = self.palettes();
         let Some(map) = self.docs.get_mut(doc).and_then(|d| d.highlights.get_mut()) else {
             return;
         };
-        for (key, syntax) in &palettes {
-            map.resolve(*key, |stacks| syntax.palette(stacks));
-        }
-    }
-
-    /// The syntax colours in use, as the one-entry list `repaint_highlights`
-    /// and `paint_highlights` walk. One scheme for the editor, keyed by the
-    /// revision it was read at so a map coloured under the old one is known to
-    /// be stale.
-    fn palettes(&self) -> Vec<(u64, SyntaxColors)> {
-        vec![(self.syntax.key, self.syntax.clone())]
+        map.resolve(self.syntax.key, |stacks| self.syntax.palette(&mut self.stack_colors, stacks));
     }
 
     /// The file has been read (or read again): this is what the editor is.

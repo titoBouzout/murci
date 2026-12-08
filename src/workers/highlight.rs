@@ -2604,7 +2604,7 @@ mod tests {
         }
         use crate::user::syntax_colors::SyntaxColors;
         let map = map_of("let s = \"x\"; // why\n", Language::Rust, (0, 1));
-        let colors = SyntaxColors::default().palette(&map.stacks);
+        let colors = SyntaxColors::default().palette(&mut Default::default(), &map.stacks);
         assert_eq!(colors.len(), map.stacks.len());
 
         let color_of = |term: &str| {
@@ -2960,7 +2960,7 @@ mod tests {
             let second = t.elapsed().as_secs_f64() * 1000.0;
             let colors = crate::user::syntax_colors::SyntaxColors::default();
             let t = Instant::now();
-            let painted = colors.palette(&map.stacks);
+            let painted = colors.palette(&mut Default::default(), &map.stacks);
             let resolve = t.elapsed().as_secs_f64() * 1000.0;
             let used: std::collections::BTreeSet<u32> = map
                 .lines
