@@ -728,6 +728,12 @@ impl Document {
         }
     }
 
+    /// Whether the colourer has answered for this document yet: colours kept
+    /// from the last run are drawn before it has, and do not stop it being asked.
+    pub fn colourer_answered(&self) -> bool {
+        self.syntax.is_some() || !self.segments.is_empty()
+    }
+
     /// Whether closing this would lose anything: work typed here, or a file
     /// that has gone from disk and lives only in this buffer now.
     pub fn is_dirty(&self) -> bool {

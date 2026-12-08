@@ -742,7 +742,8 @@ fn draw(
             .highlights
             .get()
             .is_some_and(|map| map.covers(first, last))
-            && !doc.highlights.is_stale(doc.version);
+            && !doc.highlights.is_stale(doc.version)
+            && doc.colourer_answered();
         if !answers && !doc.highlights.inflight {
             actions.push(Action::HighlightWindow {
                 doc: view.doc,

@@ -5317,9 +5317,9 @@ impl AppState {
     /// Draw the colours kept from the last run for this file, if they were made
     /// from exactly this text by exactly this set (see `user::highlights`).
     ///
-    /// Marked stale all the same: they are only the spans, and the colourer's
-    /// answer — syntax, comment rules, prose, swatches — is still asked for
-    /// and replaces them.
+    /// Current, since they are exact for this text, and so kept again on exit
+    /// if the colourer has not answered by then. It is asked all the same
+    /// (`Document::colourer_answered`), and its answer replaces them.
     fn adopt_saved_highlights(&mut self, doc: DocId) {
         let Some(syntaxes) = self.syntaxes_identity else {
             return;
@@ -5341,7 +5341,6 @@ impl AppState {
             return;
         }
         document.highlights.accept(document.version, saved.map);
-        document.highlights.stale();
         self.paint_highlights(doc);
     }
 
@@ -22219,7 +22218,9 @@ mod tests {
         state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(5) }, &w);
         let version = state.docs[doc].version;
         assert!(state.docs[doc].highlights.get().is_some(), "the file that waited for the set");
-        assert!(state.docs[doc].highlights.is_stale(version), "still asks the colourer");
+        assert!(!state.docs[doc].highlights.is_stale(version), "exact for this text");
+        assert!(!state.docs[doc].colourer_answered(), "and the colourer is still asked");
+        assert_eq!(state.highlights().paths(), std::slice::from_ref(&same), "kept again if it has not answered by exit");
 
         let other = load(&mut state, &edited);
         assert!(state.docs[other].highlights.get().is_none(), "the file changed since");
@@ -22232,7 +22233,7 @@ mod tests {
             Action::Highlights { doc, version, syntax: Some("Rust".into()), rules: None, map: map() },
             &w,
         );
-        assert!(!state.docs[doc].highlights.is_stale(version), "the colourer's answer replaces them");
+        assert!(state.docs[doc].colourer_answered(), "the colourer's answer replaces them");
         let kept = state.highlights();
         assert_eq!(kept.paths(), &[same], "only an answer about the file's own text is kept");
     }
@@ -33159,4 +33160,3 @@ fn main(el: DOMElement)
         assert_eq!(out, "a👍🏽b🇫🇷cd");
     }
 }
-
