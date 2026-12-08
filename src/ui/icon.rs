@@ -60,7 +60,7 @@ const NAME: &str = "material-symbols";
 /// exception for a small read.
 pub fn install(
     ctx: &egui::Context,
-    face: Option<(&str, &[u8])>,
+    face: Option<(&str, &std::sync::Arc<Vec<u8>>)>,
     found: &[egui::epaint::text::FontInsert],
 ) {
     let mut fonts = egui::FontDefinitions::default();
@@ -70,11 +70,9 @@ pub fn install(
     // through to the fonts that ship with the editor.
     if let Some((name, bytes)) = face {
         let name = name.to_string();
-        // A copy of the file, which egui requires: `FontData` owns its bytes
-        // and there is no borrowing constructor. It is paid when the face
-        // changes and never per frame — the same moment the glyph atlas is
-        // rebuilt, which costs far more than the memcpy.
-        let data = egui::FontData::from_owned(bytes.to_vec());
+        // The bytes the state holds, shared rather than copied: a large face
+        // would otherwise sit in memory twice for as long as it is in use.
+        let data = egui::FontData::from_blob(bytes.clone(), 0);
         fonts
             .font_data
             .insert(name.clone(), std::sync::Arc::new(data));

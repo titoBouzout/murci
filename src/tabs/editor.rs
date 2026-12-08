@@ -1804,6 +1804,7 @@ fn draw(
     if let Some(rail) = &map {
         draw_minimap(
             &full_painter,
+            tab,
             theme,
             rail,
             doc,
@@ -4071,6 +4072,7 @@ fn from_rows(starts: &[f32], rows: f32) -> f32 {
 
 /// One row of the minimap: a visible line, which of its wrapped rows, how many
 /// it has, and the characters of the line that row holds.
+#[derive(Hash)]
 struct MapRow {
     line: usize,
     row: usize,
@@ -4450,14 +4452,19 @@ fn draw_scrollbar(painter: &egui::Painter, theme: &Theme, rail: &Rail) {
     );
 }
 
-/// Paint the minimap: one row per row of the screen, wrapped as the text is,
-/// one rect per run of non-blank same-styled characters. Never more rows than the strip has pixels for, and
-/// never more than `MAP_MAX_CHARS` of any one line.
+/// Paint the minimap: one row per row of the screen, wrapped as the text is.
+/// Never more rows than the strip has pixels for, and never more than
+/// `MAP_MAX_CHARS` of any one line.
+///
+/// The text is one texture, drawn again only when what it shows moved
+/// (`map_key`): as rectangles it was thousands of shapes tessellated on every
+/// frame of typing or scrolling, measured at nearly two milliseconds.
 // Ten, for the same reason `paint_row` has eight: every one is something the
 // caller holds already and the map needs to draw a line.
 #[allow(clippy::too_many_arguments)]
 fn draw_minimap(
     painter: &egui::Painter,
+    tab: TabId,
     theme: &Theme,
     rail: &Rail,
     doc: &Document,
@@ -4471,11 +4478,6 @@ fn draw_minimap(
     palette: Option<&[Option<Color32>]>,
 ) {
     painter.rect_filled(rail.rect, 0.0, theme.bg);
-    // The strip is the same colour as the document, so something has to divide
-    // them, and it is the same thing that divides the gutter from the text: a
-    // shadow, falling the other way — leftwards, out of the map onto the text
-    // it is drawn over. Only that edge; the other three are the window's, and
-    // there is nothing on the far side of them to be told apart from.
     crate::ui::shadow_x(
         painter,
         rail.rect.left(),
@@ -4484,77 +4486,138 @@ fn draw_minimap(
     );
 
     let x0 = rail.rect.left() + 2.0;
-    // Columns the strip is worth. Past them a line is simply cut: a minimap is
-    // a shape, and the shape of a line wider than the strip is "long".
     let col_w = theme.metrics.minimap_column;
     let cols = (((rail.rect.width() - 2.0) / col_w).floor().max(1.0) as usize)
         .min(MAP_MAX_CHARS);
-    let highlights = doc.highlights.get();
 
-    for (i, map_row) in rail.window.rows.iter().enumerate() {
-        let y = rail.window.top + i as f32 * rail.row;
+    // The band under the caret's rows, beneath the text as it is in the editor.
+    if current_line {
+        for (i, map_row) in rail.window.rows.iter().enumerate() {
+            let (row_start, row_end) = map_row.span(doc, folds);
+            let last_row = map_row.row + 1 == map_row.of;
+            if carets_touching(carets, row_start, row_end).any(|caret| {
+                caret.cursor >= row_start && (caret.cursor < row_end || last_row && caret.cursor == row_end)
+            }) {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(rail.rect.left() + 1.0, rail.window.top + i as f32 * rail.row),
+                        Vec2::new(rail.rect.width() - 2.0, rail.row),
+                    ),
+                    0.0,
+                    theme.current_line,
+                );
+            }
+        }
+    }
+
+    let ppp = painter.ctx().pixels_per_point();
+    let grid = MapGrid { cols, row_px: rail.row * ppp, ink_px: (rail.row - 1.0) * ppp };
+    let height = (rail.window.rows.len() as f32 * grid.row_px).round() as usize;
+    if !rail.window.rows.is_empty() && height > 0 {
+        let highlights = doc.highlights.get();
+        let spans = |line: usize| highlights.map(|h| h.line(line)).unwrap_or(&[]);
+        let key = map_key(doc, folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid);
+        let texture = map_texture(painter.ctx(), tab, key, || {
+            map_image(doc, folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid, height)
+        });
+        // On whole pixels, or nearest sampling would move a row's edge by one
+        // as the map scrolls.
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        painter.with_clip_rect(rail.rect.intersect(painter.clip_rect())).image(
+            texture,
+            Rect::from_min_size(
+                Pos2::new(snap(x0), snap(rail.window.top)),
+                Vec2::new(cols as f32 * col_w, height as f32 / ppp),
+            ),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    painter.rect_filled(rail.thumb, 0.0, theme.accent.gamma_multiply(MAP_VIEWPORT));
+}
+
+/// How the map's text is laid out in texels: one per column across, and down
+/// each row its share of the strip's physical pixels, the last of them left
+/// blank so the rows read as lines.
+struct MapGrid {
+    cols: usize,
+    row_px: f32,
+    ink_px: f32,
+}
+
+/// Everything the map's texture is drawn from, hashed. A texture whose key
+/// matches is the picture these inputs make, so nothing on screen is stale.
+#[allow(clippy::too_many_arguments)]
+fn map_key<'a>(
+    doc: &Document,
+    folds: &Folds,
+    rows: &[MapRow],
+    spans: &impl Fn(usize) -> &'a [crate::syntax::Span],
+    palette: Option<&[Option<Color32>]>,
+    text: Color32,
+    tab_width: usize,
+    grid: &MapGrid,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    (doc.version, tab_width, grid.cols, grid.row_px.to_bits(), grid.ink_px.to_bits()).hash(&mut hasher);
+    (text, palette).hash(&mut hasher);
+    rows.hash(&mut hasher);
+    for row in rows {
+        // The line a row reads is the fold's answer, so it is hashed too.
+        let line = folds.to_doc(row.line);
+        line.hash(&mut hasher);
+        spans(line).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The map's text as an image: each non-blank character one texel wide in its
+/// colour, dimmed, and blank where the text is.
+#[allow(clippy::too_many_arguments)]
+fn map_image<'a>(
+    doc: &Document,
+    folds: &Folds,
+    rows: &[MapRow],
+    spans: &impl Fn(usize) -> &'a [crate::syntax::Span],
+    palette: Option<&[Option<Color32>]>,
+    text: Color32,
+    tab_width: usize,
+    grid: &MapGrid,
+    height: usize,
+) -> egui::ColorImage {
+    let mut image = egui::ColorImage::filled([grid.cols, height], Color32::TRANSPARENT);
+    let mut texels: Vec<Color32> = Vec::with_capacity(grid.cols);
+    for (i, map_row) in rows.iter().enumerate() {
+        let y0 = (i as f32 * grid.row_px).round() as usize;
+        let y1 = ((i as f32 * grid.row_px + grid.ink_px).round() as usize).min(height);
+        if y1 <= y0 {
+            continue;
+        }
         let line = folds.to_doc(map_row.line);
         let (row_start, row_end) = map_row.span(doc, folds);
-        // The caret's row, banded here as it is in the text — the minimap is a
-        // map, and a map that does not say where you are is half of one. A
-        // caret at the end of a wrapped row is drawn at the start of the next.
-        let last_row = map_row.row + 1 == map_row.of;
-        if current_line
-            && carets_touching(carets, row_start, row_end).any(|caret| {
-                caret.cursor >= row_start && (caret.cursor < row_end || last_row && caret.cursor == row_end)
-            })
-        {
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(rail.rect.left() + 1.0, y),
-                    Vec2::new(rail.rect.width() - 2.0, rail.row),
-                ),
-                0.0,
-                theme.current_line,
-            );
-        }
         let end = row_end.min(row_start + MAP_MAX_CHARS);
-        let raw = doc.text.slice(row_start..end);
-        let spans = highlights.map(|h| h.line(line)).unwrap_or(&[]);
-        // Spans count from the start of the line, and this row may be a later
-        // part of it.
+        let spans = spans(line);
         let offset = map_row.range.0;
 
+        texels.clear();
+        texels.resize(grid.cols, Color32::TRANSPARENT);
         let mut span_at = 0usize;
         let mut col = 0usize;
-        let mut run: Option<(usize, egui::Color32)> = None;
-        let flush = |run: Option<(usize, egui::Color32)>, col: usize| {
-            let Some((start, color)) = run else { return };
-            if col <= start {
-                return;
-            }
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(x0 + start as f32 * col_w, y),
-                    Vec2::new((col - start) as f32 * col_w, rail.row - 1.0),
-                ),
-                0.0,
-                color,
-            );
-        };
-
-        for (i, ch) in raw.chars().enumerate() {
+        for (i, ch) in doc.text.slice(row_start..end).chars().enumerate() {
             let i = i + offset;
-            if col >= cols {
+            if col >= grid.cols {
                 break;
             }
             if ch == '\t' {
-                flush(run.take(), col);
                 col += tab_width - (col % tab_width);
                 continue;
             }
             if ch.is_whitespace() {
-                flush(run.take(), col);
                 col += 1;
                 continue;
             }
-            // Spans are ordered and disjoint, so a cursor over them costs one
-            // step per span, not a search per character.
             while span_at < spans.len() && (spans[span_at].end as usize) <= i {
                 span_at += 1;
             }
@@ -4562,55 +4625,62 @@ fn draw_minimap(
                 Some(span) if (span.start as usize) <= i => Some(span.scope),
                 _ => None,
             };
-            let color = scope
+            texels[col] = scope
                 .and_then(|scope| palette?.get(scope as usize).copied().flatten())
-                .unwrap_or(theme.text)
+                .unwrap_or(text)
                 .gamma_multiply(MAP_DIM);
-            match run {
-                Some((_, current)) if current == color => {}
-                _ => {
-                    flush(run.take(), col);
-                    run = Some((col, color));
-                }
-            }
             col += 1;
         }
-        flush(run.take(), col.min(cols));
+        for y in y0..y1 {
+            image.pixels_mut()[y * grid.cols..(y + 1) * grid.cols].copy_from_slice(&texels);
+        }
     }
-
-    // The viewport, over the diagram: the accent, faintly. The pane marks the
-    // part of the file you are in, which is exactly what the accent is for
-    // everywhere else — the tab in force, the picked row — so it is a shade of
-    // that rather than a colour of its own, and it moves when the accent does.
-    //
-    // `gamma_multiply` on a `Color32` scales the alpha with the channels, so
-    // this is the accent at a quarter of its opacity: findable at a glance, and
-    // the shape of the map still legible underneath it, which is the whole
-    // point of drawing a pane over a diagram instead of a block.
-    painter.rect_filled(rail.thumb, 0.0, theme.accent.gamma_multiply(MAP_VIEWPORT));
+    image
 }
 
-/// How far the wheel still has to take this view, while it is on its way.
-///
-/// Smooth scrolling is a *distance left to travel* and a frame-by-frame walk
-/// through it, kept in egui's transient memory rather than in the view — like
-/// the rail's grab offset, it is a property of the gesture and not of the
-/// document. `scroll_y` stays exactly what is on screen at every frame, so
-/// nothing derived from it can be a frame out of date.
-///
-/// A distance rather than a destination because of wrapping: what a wheel
-/// notch is worth is three *rows*, and where three rows from here lands is a
-/// question about the lines in between. So each frame asks for a step of that
-/// distance and works out where it will land — with `step_rows`, which is what
-/// the state will use to apply it — and the next frame checks the view is
-/// where this glide left it.
-///
-/// It ends by itself whenever anything else moves the view — a caret to
-/// follow, the rail, a jump — because the position it left behind is no longer
-/// the one on screen, and a glide that no longer describes this view is
-/// dropped rather than fought with. Reaching either end of the document ends
-/// it too: the step lands where the view already is, and there is nothing left
-/// for another frame to draw.
+/// The textures of the maps drawn lately, one per view, in egui's memory.
+#[derive(Clone, Default)]
+struct MapTextures(std::collections::HashMap<TabId, (u64, f64, egui::TextureHandle)>);
+
+/// How long a view's map texture outlives its last frame on screen, in
+/// seconds: long enough that switching tabs back does not redraw it.
+const MAP_TEXTURE_KEPT: f64 = 2.0;
+
+/// The texture for `tab`'s map under `key`, redrawn by `image` only when the
+/// key moved. Textures of views not drawn for a while are let go here too.
+fn map_texture(
+    ctx: &egui::Context,
+    tab: TabId,
+    key: u64,
+    image: impl FnOnce() -> egui::ColorImage,
+) -> egui::TextureId {
+    let id = egui::Id::unique("minimap-textures");
+    let now = ctx.input(|i| i.time);
+    // Taken out and put back: allocating a texture locks the context, which
+    // `data_mut` is already holding.
+    let mut maps: MapTextures = ctx.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
+    maps.0.retain(|_, (_, used, _)| now - *used < MAP_TEXTURE_KEPT);
+    let options = egui::TextureOptions::NEAREST;
+    let texture = match maps.0.get_mut(&tab) {
+        Some((was, used, texture)) => {
+            if *was != key {
+                texture.set(image(), options);
+                *was = key;
+            }
+            *used = now;
+            texture.id()
+        }
+        None => {
+            let texture = ctx.load_texture(format!("minimap-{}", tab.0), image(), options);
+            let at = texture.id();
+            maps.0.insert(tab, (key, now, texture));
+            at
+        }
+    };
+    ctx.data_mut(|d| d.insert_temp(id, maps));
+    texture
+}
+
 #[derive(Clone, Copy)]
 struct Glide {
     /// Columns and rows still to travel.
@@ -5438,6 +5508,39 @@ mod tests {
         assert!(rail.window.top + rail.window.rows.len() as f32 * rail.row >= rail.rect.bottom());
     }
 
+    /// The map's texture puts each character one texel across, a tab to its
+    /// stop and a blank left blank, with each row's last pixel left empty —
+    /// and its key moves with the text, so an edit is never shown late.
+    #[test]
+    fn the_minimap_image_is_the_text_and_follows_it() {
+        let none = Folds::default();
+        let mut doc = crate::state::document::Document::new(None, ropey::Rope::from_str("ab c\n\tx\n"));
+        let rows = |doc: &crate::state::document::Document| -> Vec<MapRow> {
+            (0..2)
+                .map(|line| {
+                    let (start, end) = doc.line_range(line);
+                    MapRow { line, row: 0, of: 1, range: (0, end - start) }
+                })
+                .collect()
+        };
+        let grid = MapGrid { cols: 8, row_px: 2.0, ink_px: 1.0 };
+        let text = Color32::WHITE;
+        let ink = text.gamma_multiply(MAP_DIM);
+        let no_spans = |_: usize| -> &[crate::syntax::Span] { &[] };
+        let image = map_image(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid, 4);
+        let row = |y: usize| image.pixels()[y * 8..(y + 1) * 8].to_vec();
+        let t = Color32::TRANSPARENT;
+        assert_eq!(row(0), [ink, ink, t, ink, t, t, t, t]);
+        assert_eq!(row(1), [t; 8], "the gap between rows");
+        assert_eq!(row(2), [t, t, t, t, ink, t, t, t], "a tab goes to its stop");
+
+        let before = map_key(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid);
+        assert_eq!(before, map_key(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid));
+        doc.text.insert(0, "z");
+        doc.version += 1;
+        assert_ne!(before, map_key(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid));
+    }
+
     /// A wrapped view scrolls by the row, not by the line: three rows into a
     /// document of two-row lines is the second row of the second line, and the
     /// walk back arrives where it started.
@@ -6097,3 +6200,5 @@ cccc"),
         }
     }
 }
+
+

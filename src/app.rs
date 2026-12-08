@@ -134,13 +134,14 @@ impl App {
 
         // Then the folder itself, on a thread of its own: it creates any
         // template that is missing, and nothing else — a file that is there is
-        // the user's. Reloaded afterwards, because a template written just now
-        // is a file nothing has read yet.
+        // the user's. Only what it wrote is read again: a template written just
+        // now is a file nothing has read, and every other file was read above.
         let tx = app.workers.actions.clone();
         std::thread::spawn(move || {
-            if crate::user::ensure().is_ok() {
-                let _ = tx.send(Action::ReloadSettings);
-            }
+            let _ = tx.send(match crate::user::create_missing() {
+                Ok(created) => Action::UserFilesCreated(created),
+                Err(err) => Action::Error(err),
+            });
         });
 
         let args: Vec<std::path::PathBuf> = std::env::args()
@@ -537,9 +538,15 @@ fn pointer(ctx: &egui::Context, state: &AppState) {
 fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
     let title = window_title(state, id);
     let key = egui::Id::unique(("window-title", id.0));
-    let last: Option<String> = ctx.data(|d| d.get_temp(key));
-    if last.as_deref() != Some(title.as_str()) {
-        ctx.data_mut(|d| d.insert_temp(key, title.clone()));
+    // A hash of what was sent, so a still frame does not copy the last title out.
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        title.hash(&mut hasher);
+        hasher.finish()
+    };
+    if ctx.data(|d| d.get_temp::<u64>(key)) != Some(hash) {
+        ctx.data_mut(|d| d.insert_temp(key, hash));
         ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Title(title));
     }
 }

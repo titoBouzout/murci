@@ -1962,6 +1962,20 @@ impl AppState {
                 // the user folder is armed.
                 self.sync_user_watches(w);
             }
+            Action::UserFilesCreated(paths) => {
+                // On a first start the folders were not there when the user
+                // watches were declared, so those watches failed: install them.
+                if !paths.is_empty() {
+                    w.fs.rewatch();
+                }
+                let mut kinds: Vec<crate::user::UserFile> =
+                    paths.iter().filter_map(|path| crate::user::user_file(path)).collect();
+                kinds.sort();
+                kinds.dedup();
+                for kind in kinds {
+                    self.reload_user_file(kind, w);
+                }
+            }
             Action::OpenSettings => self.open_settings(),
             Action::SetSetting { group, name, value } => self.set_setting(group, name, value, w),
             Action::ResetSettings { group } => self.reset_settings(group, w),
@@ -4103,7 +4117,7 @@ impl AppState {
                 }
                 self.settle_pending_active();
                 self.request_highlight(doc, w);
-                self.notify_lsp_open(doc, w);
+                self.announce_if_shown(doc, w);
                 // An open file follows disk whether or not the sidebar shows
                 // its folder, so its directory joins the watch set.
                 self.sync_doc_watches(w);
@@ -5015,7 +5029,7 @@ impl AppState {
                 }
                 if reopen {
                     for id in lost {
-                        self.notify_lsp_open(id, w);
+                        self.announce_if_shown(id, w);
                     }
                 }
             }
@@ -5317,10 +5331,10 @@ impl AppState {
     ///
     /// The name is what it is the answer *for*, which is how the frame loop
     /// knows whether the atlas it built is still the one the settings ask for.
-    pub fn font_face(&self) -> Option<(&str, Option<&[u8]>)> {
+    pub fn font_face(&self) -> Option<(&str, Option<&std::sync::Arc<Vec<u8>>>)> {
         self.font_face
             .as_ref()
-            .map(|(name, data)| (name.as_str(), data.as_deref().map(Vec::as_slice)))
+            .map(|(name, data)| (name.as_str(), data.as_ref()))
     }
 
     /// The fonts found for characters nothing else could draw, in the order
@@ -9591,7 +9605,14 @@ impl AppState {
         let shown = self.shown();
         if shown != self.shown_told {
             w.highlight.showing(shown.clone());
+            // A document coming on screen is the moment its server hears of it;
+            // one already announced returns at once.
+            let arrived: Vec<DocId> =
+                shown.keys().copied().filter(|doc| !self.shown_told.contains_key(doc)).collect();
             self.shown_told = shown;
+            for doc in arrived {
+                self.notify_lsp_open(doc, w);
+            }
         }
     }
 
@@ -10070,9 +10091,19 @@ impl AppState {
                 doc.lsp_open = false;
                 doc.lsp_root = None;
             }
-            self.notify_lsp_open(id, w);
+            self.announce_if_shown(id, w);
         }
         self.sync_lsp_roots(w);
+    }
+
+    /// Announce a document that has become worth a server's attention, which
+    /// is being on screen: a session's hidden tabs start no server and cost it
+    /// no memory until somebody looks at one (`sync_showing` does it then). A
+    /// question about a file announces it regardless, through `notify_lsp_open`.
+    fn announce_if_shown(&mut self, doc: DocId, w: &Workers) {
+        if self.shown().contains_key(&doc) {
+            self.notify_lsp_open(doc, w);
+        }
     }
 
     fn notify_lsp_open(&mut self, doc: DocId, w: &Workers) {
@@ -12056,7 +12087,7 @@ impl AppState {
                 }
                 w.ipc.claim(path.clone());
                 self.request_highlight(doc, w);
-                self.notify_lsp_open(doc, w);
+                self.announce_if_shown(doc, w);
                 self.ask_git(&path, w);
             }
         }
@@ -12243,7 +12274,7 @@ impl AppState {
             w.ipc.claim(new.clone());
 
             self.request_highlight(*id, w);
-            self.notify_lsp_open(*id, w);
+            self.announce_if_shown(*id, w);
         }
 
         // Everything else the editor files under a path. A stale key here is
@@ -12822,7 +12853,7 @@ impl AppState {
             if let Some(doc) = self.docs.get_mut(id) {
                 doc.lsp_open = false;
             }
-            self.notify_lsp_open(id, w);
+            self.announce_if_shown(id, w);
         }
     }
 
@@ -14646,25 +14677,28 @@ impl AppState {
     /// what a label is made of is what says whether it moved.
     pub fn sync_tab_labels(&mut self) {
         use std::hash::{Hash, Hasher};
-        let mut wanted: Vec<(WindowId, u64, Vec<std::path::PathBuf>)> = Vec::new();
+        // Hashed where they lie: a still frame — nearly all of them — copies no
+        // path, and only a window whose key moved collects its paths.
+        let mut wanted: Vec<(WindowId, u64)> = Vec::new();
         for win in self.windows.iter() {
-            let paths: Vec<std::path::PathBuf> = win
-                .tabs
-                .iter()
-                .filter_map(|tab| self.doc_of(tab.id)?.path.clone())
-                .collect();
             let mut hasher = rustc_hash::FxHasher::default();
-            paths.hash(&mut hasher);
+            for tab in &win.tabs {
+                if let Some(path) = self.doc_of(tab.id).and_then(|doc| doc.path.as_deref()) {
+                    path.hash(&mut hasher);
+                }
+            }
             let key = hasher.finish();
             if win.labels_from != key {
-                wanted.push((win.id, key, paths));
+                wanted.push((win.id, key));
             }
         }
-        for (id, key, paths) in wanted {
+        for (id, key) in wanted {
             let Some(win) = self.win_by(id) else { continue };
-            let labels: std::collections::HashMap<std::path::PathBuf, String> = paths
+            let labels: std::collections::HashMap<std::path::PathBuf, String> = win
+                .tabs
                 .iter()
-                .map(|path| (path.clone(), self.tab_label_now(win, path)))
+                .filter_map(|tab| self.doc_of(tab.id)?.path.as_deref())
+                .map(|path| (path.to_path_buf(), self.tab_label_now(win, path)))
                 .collect();
             if let Some(win) = self.win_by_mut(id) {
                 win.labels = labels;
@@ -28999,12 +29033,41 @@ fn main(el: DOMElement)
             },
             &w,
         );
+        // Behind the offer it is not on screen, so it waits to be looked at
+        // rather than starting a server for a tab nobody is reading.
+        assert!(!state.docs[state.views[&tab].doc].lsp_open);
+        assert!(state.docs[doc].text.to_string().contains("starting the server"));
+        assert!(!state.lsp.contains_key(&Language::Rust));
+        let back = state.win().tabs.iter().position(|t| t.id == tab).unwrap();
+        state.apply(Action::SelectTab(back), &w);
+        state.sync_showing(&w);
         assert!(
             state.docs[state.views[&tab].doc].lsp_open,
             "the document is open with the server again"
         );
-        assert!(state.docs[doc].text.to_string().contains("starting the server"));
-        assert!(!state.lsp.contains_key(&Language::Rust));
+    }
+
+    /// A file behind another tab starts no server: it is announced the frame
+    /// it comes on screen, which is what keeps a restored session of twenty
+    /// tabs from starting a server for every language in it.
+    #[test]
+    fn a_hidden_file_is_announced_when_it_is_shown() {
+        let (mut state, w, behind) = with_a_file();
+        let hidden = state.views[&behind].doc;
+        let front = state.docs.insert(Document::new(
+            Some(crate::testing::temp_path("in-front.rs")),
+            Rope::from_str("fn main() {}\n"),
+        ));
+        state.open_doc_tab(front);
+        state.announce_if_shown(hidden, &w);
+        state.announce_if_shown(front, &w);
+        assert!(!state.docs[hidden].lsp_open, "a tab nobody is looking at was announced");
+        assert!(state.docs[front].lsp_open);
+
+        let at = state.win().tabs.iter().position(|t| t.id == behind).unwrap();
+        state.apply(Action::SelectTab(at), &w);
+        state.sync_showing(&w);
+        assert!(state.docs[hidden].lsp_open, "brought forward and still unannounced");
     }
 
     /// Diagnostics are an opinion about a version of the text, and the one
@@ -32792,7 +32855,10 @@ fn main(el: DOMElement)
             Action::FontRead { name: "Fancy-Bold.ttf".into(), data: Some(vec![4, 5]) },
             &w,
         );
-        assert_eq!(state.font_face(), Some(("Fancy-Bold.ttf", Some(&[4u8, 5][..]))));
+        assert_eq!(
+            state.font_face().map(|(name, data)| (name, data.map(|d| d.as_slice()))),
+            Some(("Fancy-Bold.ttf", Some(&[4u8, 5][..])))
+        );
         // And nothing is asked again for an answer that is still about the
         // name that stands.
         state.sync_font(&w);

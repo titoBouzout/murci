@@ -29,7 +29,7 @@ use syntect::parsing::Scope;
 /// turned out to hold. The colour comes later, from the syntax colours the
 /// *window* is wearing — two windows may be wearing two of them, and there is
 /// one map per document.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Hash)]
 pub struct Span {
     pub start: u32,
     pub end: u32,

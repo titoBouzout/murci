@@ -129,6 +129,9 @@ pub enum Action {
     ToggleWordWrap,
     /// Re-read settings, keymap, mousemap and menus from the user folder.
     ReloadSettings,
+    /// Templates the startup wrote into the user folder because they were
+    /// missing: each is re-read on its own, and an empty list reads nothing.
+    UserFilesCreated(Vec<std::path::PathBuf>),
     /// Show the settings window — one of it, raised if it is already up. A
     /// window with no tabs, no sidebar and no status line: the four files the
     /// editor keeps about itself, laid out as a page.

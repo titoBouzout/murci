@@ -652,11 +652,20 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
 /// Create the folder and any missing template file, then hand back the folder.
 /// Existing files are never rewritten — this is the user's copy.
 pub fn ensure() -> Result<PathBuf, String> {
+    let dir = dir().ok_or("no config directory")?;
+    ensure_in(&dir)?;
+    Ok(dir)
+}
+
+/// The same, answering with the files it wrote: on every start but the first
+/// that is none, and nothing has to be read again.
+pub fn create_missing() -> Result<Vec<PathBuf>, String> {
     ensure_in(&dir().ok_or("no config directory")?)
 }
 
-fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
+fn ensure_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut created = Vec::new();
     for (name, template) in TEMPLATES.iter().chain(DATA_FILES) {
         let path = dir.join(name);
         if !path.exists() {
@@ -666,9 +675,10 @@ fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             }
             std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
+            created.push(path);
         }
     }
-    Ok(dir.to_path_buf())
+    Ok(created)
 }
 
 /// Put every template back the way it ships, overwriting what is there.
