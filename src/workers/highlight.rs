@@ -212,6 +212,9 @@ enum Message {
     /// Every document on screen, and where. Sent when it changes; a document
     /// not in it is not on screen, and its work waits until it is.
     Showing(HashMap<DocId, Priority>),
+    /// The syntaxes to keep ready whether or not anything open is in them, by
+    /// name (`warm_syntaxes` in `editor.json`).
+    Keep(Vec<String>),
 }
 
 impl HighlightHandle {
@@ -230,6 +233,27 @@ impl HighlightHandle {
     }
     pub fn showing(&self, shown: HashMap<DocId, Priority>) {
         let _ = self.tx.send(Message::Showing(shown));
+    }
+    pub fn keep(&self, names: Vec<String>) {
+        let _ = self.tx.send(Message::Keep(names));
+    }
+}
+
+/// The syntaxes kept ready: what was asked for by name, what those names came
+/// to in the set at hand, and which of them still wait to be warmed.
+#[derive(Default)]
+struct Kept {
+    names: Vec<String>,
+    indices: Vec<usize>,
+    cold: Vec<usize>,
+}
+
+impl Kept {
+    /// Resolve the names against `syntaxes`, and queue every one of them to be
+    /// warmed: asked again after the set is rebuilt, and when the names change.
+    fn resolve(&mut self, syntaxes: &Syntaxes) {
+        self.indices = self.names.iter().filter_map(|name| syntaxes.index_by_name(name)).collect();
+        self.cold = self.indices.clone();
     }
 }
 
@@ -527,6 +551,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     let mut docs: HashMap<DocId, DocCache> = HashMap::new();
     // Languages no open document uses, most recently closed first; see `forget_unused`.
     let mut recently_closed: Vec<usize> = Vec::new();
+    // Warmed only while nothing on screen is waiting for colours, one at a time.
+    let mut kept = Kept::default();
     // What the set can colour with, said once as soon as it is known: this is
     // the only thread the set lives on, and the status bar's menu has to be
     // able to offer what is actually there rather than the twenty names the
@@ -550,7 +576,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
         // Block only when there is nothing to do, and work only once the
         // channel has run dry, so no choice is ever made with a message still
         // unread.
-        let runnable = jobs.iter().any(|job| shown.contains_key(&job.req.doc));
+        let runnable = jobs.iter().any(|job| shown.contains_key(&job.req.doc)) || !kept.cold.is_empty();
         let msg = match runnable {
             false => match rx.recv() {
                 Ok(msg) => Some(msg),
@@ -564,6 +590,10 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
         };
         let Some(msg) = msg else {
             let Some(Job { req, walk }) = next_job(&mut jobs, &shown) else {
+                // Nothing on screen waiting: the time to warm what is kept.
+                if let Some(index) = kept.cold.pop() {
+                    syntaxes.warm(&[index]);
+                }
                 continue;
             };
             let (doc, version) = (req.doc, req.version);
@@ -602,12 +632,14 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 // Here rather than on a timer, because this is the only moment
                 // the answer can change, and it is a moment the user is
                 // already waiting on nothing.
-                forget_unused(&mut syntaxes, &docs, &closed, &mut recently_closed, KEPT_CLOSED);
+                forget_unused(&mut syntaxes, &docs, &closed, &mut recently_closed, KEPT_CLOSED, &kept.indices);
             }
             Message::Reload => {
                 syntaxes = Syntaxes::load();
                 docs.clear();
                 recently_closed.clear();
+                // A rebuilt set has its own indices, and nothing warm in it.
+                kept.resolve(&syntaxes);
                 // Every checkpoint was produced by a syntax that may no longer
                 // exist, every walk's state included. What was *asked for* is
                 // kept: it says which lines of which document are wanted, which
@@ -629,6 +661,12 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
             }
             Message::Showing(now) => shown = now,
+            Message::Keep(names) => {
+                kept.names = names;
+                kept.resolve(&syntaxes);
+                // One no longer named is a language like any other again.
+                forget_unused(&mut syntaxes, &docs, &[], &mut recently_closed, KEPT_CLOSED, &kept.indices);
+            }
             Message::Scope(req) => {
                 arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
                 let (doc, version, view, at, ask) =
@@ -688,6 +726,7 @@ fn forget_unused(
     closed: &[usize],
     recently_closed: &mut Vec<usize>,
     kept_closed: usize,
+    pinned: &[usize],
 ) -> usize {
     let in_use: Vec<usize> = docs
         .values()
@@ -697,7 +736,11 @@ fn forget_unused(
     recently_closed.splice(0..0, closed.iter().copied());
     recently_closed.retain(|index| !in_use.contains(index));
     recently_closed.truncate(kept_closed);
-    let keep: Vec<usize> = in_use.into_iter().chain(recently_closed.iter().copied()).collect();
+    let keep: Vec<usize> = in_use
+        .into_iter()
+        .chain(recently_closed.iter().copied())
+        .chain(pinned.iter().copied())
+        .collect();
     syntaxes.forget_all_but(&keep)
 }
 
@@ -2029,6 +2072,30 @@ mod tests {
     /// the set to give up everything no remaining document is read through —
     /// and, just as load-bearing, to keep what one still is, whether that is
     /// its own language or one embedded in it.
+    /// A syntax kept ready is warmed with nothing open in it, and closing
+    /// every document does not give it back; a name nothing answers to is
+    /// passed over rather than kept as something.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_kept_syntax_is_warm_and_stays() {
+        if crate::syntax::sublime::without_sublimes_definitions("a_kept_syntax_is_warm_and_stays") {
+            return;
+        }
+        let mut syntaxes = Syntaxes::load();
+        let mut kept = Kept { names: vec!["JavaScript".into(), "No Such Syntax".into()], ..Default::default() };
+        kept.resolve(&syntaxes);
+        assert_eq!(kept.indices.len(), 1, "the unknown name is not kept");
+        let js = kept.indices[0];
+        assert!(!syntaxes.materialized()[js]);
+        syntaxes.warm(&kept.cold);
+        assert!(syntaxes.materialized()[js]);
+        let docs: HashMap<DocId, DocCache> = HashMap::new();
+        forget_unused(&mut syntaxes, &docs, &[js], &mut Vec::new(), 0, &kept.indices);
+        assert!(syntaxes.materialized()[js], "a kept syntax was given back");
+        forget_unused(&mut syntaxes, &docs, &[], &mut Vec::new(), 0, &[]);
+        assert!(!syntaxes.materialized()[js], "an unkept one is not held");
+    }
+
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_language_nobody_has_open_is_given_back() {
@@ -2091,16 +2158,16 @@ mod tests {
 
         // Nothing goes while both are open.
         let mut recent = Vec::new();
-        assert_eq!(forget_unused(&mut syntaxes, &docs, &[], &mut recent, 0), 0);
+        assert_eq!(forget_unused(&mut syntaxes, &docs, &[], &mut recent, 0, &[]), 0);
 
         // Rust closes with room kept for it: nothing goes.
         let rust_uses = docs[&rust].uses.clone();
         docs.remove(&rust);
-        assert_eq!(forget_unused(&mut syntaxes, &docs, &rust_uses, &mut recent, KEPT_CLOSED), 0);
+        assert_eq!(forget_unused(&mut syntaxes, &docs, &rust_uses, &mut recent, KEPT_CLOSED, &[]), 0);
         assert_eq!(recent, rust_uses.iter().copied().filter(|at| !embedded.contains(at)).collect::<Vec<_>>());
 
         // With no room, Rust goes, and everything the page reads through stays.
-        assert!(forget_unused(&mut syntaxes, &docs, &[], &mut recent, 0) > 0);
+        assert!(forget_unused(&mut syntaxes, &docs, &[], &mut recent, 0, &[]) > 0);
         assert!(recent.is_empty());
         for index in &embedded {
             assert!(
@@ -2154,7 +2221,7 @@ mod tests {
             was.iter().any(|index| !now.contains(index)),
             "it is Plain Text now and still filed under {was:?}"
         );
-        forget_unused(&mut syntaxes, &docs, &[], &mut Vec::new(), 0);
+        forget_unused(&mut syntaxes, &docs, &[], &mut Vec::new(), 0, &[]);
         for index in was.iter().filter(|at| !now.contains(at) && !embedded.contains(at)) {
             assert!(
                 !syntaxes.materialized()[*index],

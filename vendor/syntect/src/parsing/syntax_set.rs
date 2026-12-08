@@ -892,6 +892,32 @@ impl SyntaxSet {
         }
     }
 
+    /// Unpack a syntax whole, as [`materialize`](Self::materialize) does,
+    /// and compile every match pattern in it, so the first file parsed with it
+    /// waits for neither.
+    ///
+    /// Compiling is most of what a language's first lines cost: patterns are
+    /// compiled as a parse first tries them, which spreads the cost over the
+    /// first lines of every file in a language not seen yet. This pays it up
+    /// front, from another thread if need be, for a syntax a caller knows is
+    /// coming. Escape patterns are left to their first `embed`. An index past
+    /// the end does nothing.
+    pub fn warm(&self, index: usize) -> Result<(), ParsingError> {
+        let Some(syntax) = self.syntaxes.get(index) else {
+            return Ok(());
+        };
+        for context in syntax.contexts()? {
+            for pattern in &context.patterns {
+                if let Pattern::Match(pattern) = pattern {
+                    pattern
+                        .regex
+                        .compile_for(!matches!(pattern.operation, MatchOperation::None));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn first_line_cache(&self) -> &FirstLineCache {
         self.first_line_cache
             .get_or_init(|| FirstLineCache::new(self.syntaxes()))
@@ -5508,6 +5534,31 @@ contexts:
 
         assert_eq!(parse(&set, 0, "one one\n"), before);
         assert!(set.is_materialized(0));
+    }
+
+    #[test]
+    fn a_warmed_syntax_has_every_pattern_compiled_and_parses_the_same() {
+        let cold = parse(&two_syntax_set(), 0, "one one\n");
+        let set = two_syntax_set();
+        set.warm(0).unwrap();
+        assert!(set.is_materialized(0));
+        assert!(
+            !set.is_materialized(1),
+            "only the syntax warmed is unpacked"
+        );
+        for context in set.syntaxes()[0].contexts().unwrap() {
+            for pattern in &context.patterns {
+                if let Pattern::Match(pattern) = pattern {
+                    assert!(
+                        pattern.regex.is_compiled(),
+                        "{:?}",
+                        pattern.regex.regex_str()
+                    );
+                }
+            }
+        }
+        assert_eq!(parse(&set, 0, "one one\n"), cold);
+        set.warm(99).unwrap();
     }
 
     #[test]

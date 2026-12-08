@@ -691,7 +691,7 @@ fn draw(
     let view_cols = cols_of(&map, &bar);
     let wrap = wraps.then_some(view_cols as usize);
     if let Some(rail) = map.as_mut() {
-        rail.window = MapMemory::window(ui.ctx(), tab, rail, doc, folds, tab_width, wrap, here);
+        rail.window = MapMemory::window(ui.ctx(), tab, rail, (view.doc, doc), folds, tab_width, wrap, here);
     }
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
@@ -1631,12 +1631,7 @@ fn draw(
             // one block, not one per row it takes.
             if fold_w > 0.0 && row.range.0 == 0 {
                 let folded = entry.folded.is_some();
-                let arrow = folded
-                    || crate::state::fold::foldable(
-                        &doc.text,
-                        state.tab_width(doc),
-                        entry.line,
-                    );
+                let arrow = folded || layout.foldable(row.line, &doc.text, state.tab_width(doc));
                 if arrow {
                     let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + row_h * 0.5);
                     let on_it = fold_hover == Some(entry.line);
@@ -2005,11 +2000,7 @@ fn draw(
                 // Only where there is an arrow to hit. Elsewhere in the column
                 // the press belongs to the gutter, which selects the line.
                 let has = entry.folded.is_some()
-                    || crate::state::fold::foldable(
-                        &doc.text,
-                        state.tab_width(doc),
-                        entry.line,
-                    );
+                    || layout.foldable(row.line, &doc.text, state.tab_width(doc));
                 has.then_some(entry.start)
             })
             .flatten();
@@ -3192,6 +3183,9 @@ struct LineLayout {
     /// text are drawn from — read off the folds once, here, rather than looked
     /// up again by each of them.
     folded: Option<usize>,
+    /// Its indentation, `None` when blank: what says whether a block starts
+    /// here, read off the text already in hand (`Layout::foldable`).
+    indent: Option<u32>,
 }
 
 struct VisualRow {
@@ -3462,14 +3456,20 @@ impl Layout {
         };
         let line_count = doc.len_lines();
         let mut line = first_line;
-        // One buffer for every line on screen rather than a String each.
+        // One buffer for every line on screen rather than a String each, and
+        // one walk down the rope rather than a descent per line.
         let mut raw = String::new();
+        let mut walk = LineWalk::new(&doc.text, true);
         while line < line_count && layout.rows.len() < max_rows {
-            let (start, end) = doc.line_range(line);
+            let (start, n, whole) = walk.at(line);
+            let end = start + n;
             raw.clear();
-            doc.text.slice(start..end).chunks().for_each(|chunk| raw.push_str(chunk));
+            whole.chunks().for_each(|chunk| raw.push_str(chunk));
+            // Its terminator off, which the line walked to holds.
+            let cut = raw.char_indices().nth(n).map_or(raw.len(), |(at, _)| at);
+            raw.truncate(cut);
+            let indent = crate::state::fold::indent_of(raw.chars(), tab_width);
             let Expanded { chars, cols, marks, clusters } = expand(&raw, tab_width, whitespace);
-            let n = end - start;
             let ranges = match wrap {
                 Some(width) => wrap_rows(&raw, &cols, n, width.max(1)),
                 None => vec![(0, n)],
@@ -3491,6 +3491,7 @@ impl Layout {
                 marks,
                 clusters,
                 folded: folds.fold_at(line),
+                indent,
             });
             for range in ranges.into_iter().skip(skip) {
                 if layout.rows.len() >= max_rows {
@@ -3508,6 +3509,28 @@ impl Layout {
                 row.range.1 == last.end - last.start
             });
         layout
+    }
+
+    /// Whether a block starts on the line at `index`: `fold::foldable`,
+    /// answered from the lines laid out below it, and from the rope only when
+    /// the question runs past them — the last rows, or a fold in the way.
+    fn foldable(&self, index: usize, text: &ropey::Rope, tab_width: usize) -> bool {
+        let entry = &self.lines[index];
+        let Some(own) = entry.indent else {
+            return false;
+        };
+        for (want, next) in (entry.line + 1..).zip(&self.lines[index + 1..]) {
+            if want > entry.line + crate::state::fold::HEAD_GAP {
+                return false;
+            }
+            if next.line != want {
+                break;
+            }
+            if let Some(col) = next.indent {
+                return col > own;
+            }
+        }
+        crate::state::fold::foldable(text, tab_width, entry.line)
     }
 
     /// Widest laid-out line, in display columns. What is on screen is all we
@@ -4195,8 +4218,9 @@ struct MapWindow {
     rows: Vec<MapRow>,
 }
 
-/// The rows of one visible line: its wrapped rows, or the whole line, with
-/// where the line starts and the hash of its text.
+/// The rows of one visible line into `ranges` — its wrapped rows, or the
+/// whole line — and where the line starts and the hash of its text.
+#[allow(clippy::too_many_arguments)]
 fn rows_of_line(
     doc: &Document,
     folds: &Folds,
@@ -4205,16 +4229,22 @@ fn rows_of_line(
     visible: usize,
     walk: &mut LineWalk,
     wraps: &mut MapMemory,
-) -> (usize, u64, Vec<(usize, usize)>) {
+    ranges: &mut Vec<(usize, usize)>,
+) -> (usize, u64) {
     let line = folds.to_doc(visible);
     let (start, len, whole) = walk.at(line);
     // Sliced only to be hashed: cutting a slice is a descent of its own.
     let text = wraps.hash(visible, || text_hash(whole.slice(..len)));
-    let rows = match wrap {
-        Some(width) => wraps.rows(text, || wrap_ranges(doc, tab_width, width.max(1), line)),
-        None => Vec::new(),
-    };
-    (start, text, if rows.is_empty() { vec![(0, len)] } else { rows })
+    // Into the caller's buffer: unwrapped, a line is one range, and a list
+    // allocated for it on every line of every frame was the walk's own cost.
+    ranges.clear();
+    if let Some(width) = wrap {
+        ranges.extend(wraps.rows(text, || wrap_ranges(doc, tab_width, width.max(1), line)));
+    }
+    if ranges.is_empty() {
+        ranges.push((0, len));
+    }
+    (start, text)
 }
 
 /// What the minimap worked out last frame, kept for the next.
@@ -4239,7 +4269,9 @@ struct MapMemory {
 }
 
 /// The inputs of a walk that are plain numbers; the folds are compared beside.
-type Walked = (u64, (u32, usize), [u32; 6], Option<usize>, usize);
+/// The document is named as well as versioned: two documents merged into one
+/// leave a view looking at another document, whose version may be the same.
+type Walked = (crate::state::document::DocId, u64, (u32, usize), [u32; 6], Option<usize>, usize);
 
 /// Every view's, in egui's memory, with when each was last drawn: one let go
 /// once its view has been off screen for `MAP_TEXTURE_KEPT`, like its texture.
@@ -4255,13 +4287,14 @@ impl MapMemory {
         ctx: &egui::Context,
         tab: TabId,
         rail: &Rail,
-        doc: &Document,
+        (doc_id, doc): (crate::state::document::DocId, &Document),
         folds: &Folds,
         tab_width: usize,
         wrap: Option<usize>,
         here: (f32, usize),
     ) -> MapWindow {
         let walked: Walked = (
+            doc_id,
             doc.version,
             (here.0.to_bits(), here.1),
             [
@@ -4289,9 +4322,23 @@ impl MapMemory {
             };
             memory.now.clear();
             memory.widths = widths;
-            memory.prior = match &memory.walked {
-                Some((was, at)) if was.0 == doc.version && at == folds => std::mem::take(&mut memory.window.rows),
-                _ => Vec::new(),
+            // What of the last walk still holds: all of it over the same text,
+            // and after an edit the rows above it — when no fold is in the way,
+            // since a fold moves under an edit and its version with it.
+            let still = match &memory.walked {
+                Some((was, at)) if was.0 == doc_id && was.1 == doc.version && at == folds => Some(usize::MAX),
+                Some((was, at)) if was.0 == doc_id && at.is_empty() && folds.is_empty() => {
+                    doc.changed_since(was.1)
+                }
+                _ => None,
+            };
+            memory.prior = match still {
+                Some(above) => {
+                    let mut rows = std::mem::take(&mut memory.window.rows);
+                    rows.retain(|row| row.line < above);
+                    rows
+                }
+                None => Vec::new(),
             };
             memory.window = map_window(rail, doc, folds, tab_width, wrap, here, memory);
             memory.walked = Some((walked, folds.clone()));
@@ -4342,11 +4389,13 @@ fn map_window(
     if lines == 0 {
         return MapWindow::default();
     }
-    let mut rows_of =
-        |visible: usize, walk: &mut LineWalk| rows_of_line(doc, folds, tab_width, wrap, visible, walk, wraps);
+    let mut rows_of = |visible: usize, walk: &mut LineWalk, ranges: &mut Vec<(usize, usize)>| {
+        rows_of_line(doc, folds, tab_width, wrap, visible, walk, wraps, ranges)
+    };
     let (mut up, mut down) = (LineWalk::new(&doc.text, false), LineWalk::new(&doc.text, true));
     let anchor = (scroll_y.max(0.0).floor() as usize).min(lines - 1);
-    let (anchor_start, anchor_text, anchor_rows) = rows_of(anchor, &mut down);
+    let mut anchor_rows = Vec::new();
+    let (anchor_start, anchor_text) = rows_of(anchor, &mut down, &mut anchor_rows);
     let anchor_row = scroll_row.min(anchor_rows.len() - 1);
     let anchor_y = rail.thumb.top() - scroll_y.max(0.0).fract() * rail.row;
     let above = ((anchor_y - rail.rect.top()) / rail.row).ceil().max(0.0) as usize;
@@ -4361,7 +4410,7 @@ fn map_window(
                 break;
             }
             line -= 1;
-            (start, text, ranges) = rows_of(line, &mut up);
+            (start, text) = rows_of(line, &mut up, &mut ranges);
             row = ranges.len();
         }
         row -= 1;
@@ -4381,7 +4430,7 @@ fn map_window(
                 break;
             }
             row = 0;
-            (start, text, ranges) = rows_of(line, &mut down);
+            (start, text) = rows_of(line, &mut down, &mut ranges);
         }
     }
     MapWindow { top, rows }
@@ -5557,6 +5606,7 @@ mod tests {
                 marks,
                 clusters,
                 folded: None,
+                indent: None,
             });
         }
         // The blank between 4 and 8 takes the narrower of the two; the one
@@ -5853,6 +5903,29 @@ mod tests {
         assert_eq!(redrawn.texels[..8], [ink, ink, ink, t, ink, t, t, t], "an edit is drawn, not copied");
     }
 
+    /// The fold arrow read off the screen's own lines says what asking the
+    /// rope says, wherever the screen starts and however many rows it has —
+    /// including the last rows, where the answer lies below what was laid out.
+    #[test]
+    fn the_layouts_fold_arrow_agrees_with_the_rope() {
+        let text = "fn a() {\n\n\n    one\n}\nx\n\tif y {\n\t\tz\n\n\n\n\n\n\t\tw\n\t}\n  \nend";
+        let doc = crate::state::document::Document::new(None, ropey::Rope::from_str(text));
+        let none = Folds::default();
+        for first in 0..doc.len_lines() {
+            for rows in 1..8 {
+                let layout = Layout::visible(&doc, &none, 4, first, 0, rows, None, false);
+                for (index, entry) in layout.lines.iter().enumerate() {
+                    assert_eq!(
+                        layout.foldable(index, &doc.text, 4),
+                        crate::state::fold::foldable(&doc.text, 4, entry.line),
+                        "line {} from {first}, {rows} rows",
+                        entry.line
+                    );
+                }
+            }
+        }
+    }
+
     /// A minimap row is keyed by its own line's text: an edit to another line
     /// leaves it alone, so a keystroke redraws the rows it touched and no
     /// others — and an edit to it does move it.
@@ -5862,7 +5935,8 @@ mod tests {
         let hashes = |doc: &crate::state::document::Document| -> Vec<u64> {
             let mut walk = LineWalk::new(&doc.text, true);
             let mut memory = MapMemory::default();
-            (0..3).map(|line| rows_of_line(doc, &none, 4, None, line, &mut walk, &mut memory).1).collect()
+            let mut ranges = Vec::new();
+            (0..3).map(|line| rows_of_line(doc, &none, 4, None, line, &mut walk, &mut memory, &mut ranges).1).collect()
         };
         let mut doc = crate::state::document::Document::new(None, ropey::Rope::from_str("one\ntwo\nthree\n"));
         let before = hashes(&doc);
@@ -5954,6 +6028,7 @@ cccc"),
                 marks: Vec::new(),
                 clusters: Vec::new(),
                 folded: None,
+                indent: None,
             });
             layout.rows.push(VisualRow {
                 line: i,
@@ -6034,6 +6109,7 @@ cccc"),
                 marks: Vec::new(),
                 clusters: Vec::new(),
                 folded: None,
+                indent: None,
             }],
             rows: rows
                 .into_iter()
@@ -6074,6 +6150,7 @@ cccc"),
                 marks: Vec::new(),
                 clusters: Vec::new(),
                 folded: None,
+                indent: None,
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
             ends: false,
@@ -6470,6 +6547,7 @@ cccc"),
                 marks,
                 clusters,
                 folded: None,
+                indent: None,
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
             ends: false,

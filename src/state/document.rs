@@ -608,6 +608,11 @@ pub struct Document {
     /// last matched the disk. What `trim_trailing_whitespace_on_save` reads, so
     /// that saving costs what was typed rather than what the file holds.
     pub touched: Touched,
+    /// The first line each of the last few versions changed, newest last —
+    /// what lets something drawn at an older version keep what lies above the
+    /// edit (`changed_since`). Only `apply_edit` writes it, so a version made
+    /// any other way is a gap, and a gap is the answer "all of it".
+    changes: std::collections::VecDeque<(u64, usize)>,
     /// What this file ends its lines with — detected when it is read, changed
     /// from the status bar, and what a newline typed into it inserts.
     pub line_ending: LineEnding,
@@ -694,6 +699,7 @@ impl Document {
             rules: Vec::new(),
             bands: Vec::new(),
             touched: Touched::All,
+            changes: Default::default(),
             line_ending,
             indent_tabs,
             read_only: false,
@@ -923,6 +929,27 @@ impl Document {
     /// never a scan.
     pub fn line_of(&self, char_idx: usize) -> usize {
         self.text.char_to_line(char_idx.min(self.len_chars()))
+    }
+
+    /// The first line any edit since `version` changed: everything above it is
+    /// the text it was then, at the same line numbers. `usize::MAX` when
+    /// nothing has changed, and `None` when the record does not reach back
+    /// that far or the text changed some way other than an edit — which is
+    /// the answer "assume all of it".
+    pub fn changed_since(&self, version: u64) -> Option<usize> {
+        let mut from = usize::MAX;
+        let mut want = self.version;
+        for &(at, line) in self.changes.iter().rev() {
+            if want == version {
+                break;
+            }
+            if at != want {
+                return None;
+            }
+            from = from.min(line);
+            want -= 1;
+        }
+        (want == version).then_some(from)
     }
 
     /// Character range of a line, excluding its trailing newline.
@@ -1193,6 +1220,10 @@ impl Document {
         }
 
         self.version += 1;
+        self.changes.push_back((self.version, line));
+        if self.changes.len() > CHANGES_KEPT {
+            self.changes.pop_front();
+        }
         self.lsp_dirty = true;
         let was = edit.removed.matches('\n').count();
         let now = edit.inserted.matches('\n').count();
@@ -1201,6 +1232,10 @@ impl Document {
     }
 
 }
+
+/// How many versions `Document::changed_since` can see back: a frame's worth
+/// of typing and then some, since what reads it asks every frame.
+const CHANGES_KEPT: usize = 64;
 
 /// How many characters of a line come before its terminator.
 pub fn content_len(line: ropey::RopeSlice) -> usize {
@@ -1217,6 +1252,29 @@ pub fn content_len(line: ropey::RopeSlice) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    /// What changed since a version is the first line any edit since then
+    /// touched; nothing changed is the end of the text; and a version made by
+    /// anything but an edit is a gap nothing is promised across.
+    #[test]
+    fn the_first_changed_line_since_a_version() {
+        let mut d = Document::new(None, Rope::from_str("a\nb\nc\nd\n"));
+        let start = d.version;
+        assert_eq!(d.changed_since(start), Some(usize::MAX));
+        let at = |d: &Document, line: usize| d.line_range(line).0;
+        d.apply_edit(&Edit { start: at(&d, 2), removed: String::new(), inserted: "x".into() });
+        d.apply_edit(&Edit { start: at(&d, 1), removed: String::new(), inserted: "y".into() });
+        assert_eq!(d.changed_since(start), Some(1));
+        assert_eq!(d.changed_since(start + 1), Some(1));
+        assert_eq!(d.changed_since(d.version), Some(usize::MAX));
+        // A version bumped some other way, as a reload does.
+        d.version += 1;
+        d.apply_edit(&Edit { start: at(&d, 3), removed: String::new(), inserted: "z".into() });
+        assert_eq!(d.changed_since(d.version - 1), Some(3));
+        assert_eq!(d.changed_since(start), None);
+        assert_eq!(d.changed_since(d.version - 2), None);
+    }
+
 
     /// The two numbers the status bar shows are counted where the list is
     /// built, not where they are drawn: the bar used to walk every complaint

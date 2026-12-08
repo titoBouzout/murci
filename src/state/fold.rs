@@ -70,7 +70,7 @@ use super::document::Edit;
 /// the height of the window — and both the arrow and the fold behind it ask it
 /// through the same constant, so they cannot come to different answers about
 /// whether a block starts here.
-const HEAD_GAP: usize = 4;
+pub const HEAD_GAP: usize = 4;
 
 /// How much of a line is read to measure its indentation. A line indented past
 /// this is one nothing sensible can be said about, and reading all of a
@@ -88,9 +88,15 @@ fn indent(text: &Rope, line: usize, tab_width: usize) -> Option<u32> {
     if line >= text.len_lines() {
         return None;
     }
+    indent_of(text.line(line).chars(), tab_width)
+}
+
+/// The same, for a line already in hand: what the editor has laid out for the
+/// screen answers it without asking the rope again.
+pub fn indent_of(line: impl Iterator<Item = char>, tab_width: usize) -> Option<u32> {
     let tab = tab_width.max(1) as u32;
     let mut col = 0u32;
-    for ch in text.line(line).chars().take(INDENT_SCAN) {
+    for ch in line.take(INDENT_SCAN) {
         match ch {
             ' ' => col += 1,
             '\t' => col += tab - col % tab,

@@ -797,6 +797,8 @@ pub struct AppState {
     /// The worker's copy, kept to notice when [`AppState::shown`] moves away
     /// from it (`sync_showing`).
     shown_told: HashMap<DocId, crate::workers::highlight::Priority>,
+    /// What the colourer was last told to keep ready (`sync_warm`).
+    warm_told: Vec<String>,
     /// When the preferences last moved away from that, if they have.
     settings_touched: Option<std::time::Instant>,
     /// The same for `theme.json`. Geometry is not usually something the editor
@@ -1069,6 +1071,7 @@ impl Default for AppState {
             settings: Settings::default(),
             settings_known: Settings::default(),
             shown_told: HashMap::new(),
+            warm_told: Vec::new(),
             theme: Theme::default(),
             syntax: SyntaxColors::default(),
             stack_colors: Default::default(),
@@ -9597,6 +9600,15 @@ impl AppState {
     /// last told: a tab brought forward goes first, and a walk through a tab
     /// put away waits for it to come back. Once a frame, bounded by the windows
     /// and their popups.
+    /// Tell the colourer which syntaxes to keep ready, when that has changed
+    /// since it was last told. Once a frame, and a comparison of a short list.
+    pub fn sync_warm(&mut self, w: &Workers) {
+        if self.settings.warm_syntaxes != self.warm_told {
+            self.warm_told = self.settings.warm_syntaxes.clone();
+            w.highlight.keep(self.warm_told.clone());
+        }
+    }
+
     pub fn sync_showing(&mut self, w: &Workers) {
         let shown = self.shown();
         if shown != self.shown_told {
@@ -32997,3 +33009,4 @@ fn main(el: DOMElement)
         assert_eq!(out, "a👍🏽b🇫🇷cd");
     }
 }
+

@@ -613,6 +613,24 @@ impl Syntaxes {
         }
     }
 
+    /// Unpack each definition named and compile every pattern in it, so the
+    /// first file in one of them is coloured without waiting for either. A
+    /// megabyte or two each, held until it is given back.
+    pub fn warm(&self, indices: &[usize]) {
+        for &index in indices {
+            if let Err(e) = self.set.warm(index) {
+                eprintln!("syntax {}: {e}", self.set.syntaxes()[index].name);
+            }
+        }
+    }
+
+    /// The definition a lookup by this name answers with, as `resolve` would
+    /// find it: the tiers in order, and the first of a tier.
+    pub fn index_by_name(&self, name: &str) -> Option<usize> {
+        let found = self.first(|syntax| syntax.name == name)?;
+        Some(self.index_of(&found))
+    }
+
     /// Give back the contexts of every definition not named here.
     ///
     /// Nothing is lost: the dumped bytes stay, and the next parse with one of

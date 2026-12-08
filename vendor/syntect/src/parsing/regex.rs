@@ -1138,6 +1138,23 @@ impl Regex {
             .as_deref()
     }
 
+    /// Compile now what a search with `allow_empty` compiles on its first
+    /// use — the prefilter and the engine's program — so that first search
+    /// does not pay for it. A pattern that does not compile stays as it was,
+    /// for the search to report.
+    pub fn compile_for(&self, allow_empty: bool) {
+        self.prefilter();
+        if allow_empty || self.regex_not_empty().is_none() {
+            self.engine();
+        }
+    }
+
+    /// Whether either of the engine's programs has been compiled.
+    #[cfg(test)]
+    pub(crate) fn is_compiled(&self) -> bool {
+        self.inner.regex.get().is_some() || self.inner.regex_not_empty.get().is_some()
+    }
+
     /// The compiled regex, or `None` where the engine cannot compile it.
     fn engine(&self) -> Option<&regex_impl::Regex> {
         self.inner

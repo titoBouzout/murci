@@ -876,8 +876,10 @@ impl eframe::App for App {
         if let Some(left) = state.sync_settings(workers) {
             ctx.request_repaint_after(left);
         }
-        // And what is on screen, for the colourer to put first.
+        // And what is on screen, for the colourer to put first, and what it
+        // is to keep ready besides.
         state.sync_showing(workers);
+        state.sync_warm(workers);
 
         // Zoom is the one piece of state egui owns rather than us; push it
         // across only when it actually moved (it rebuilds the font atlas).

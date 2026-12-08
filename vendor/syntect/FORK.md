@@ -268,6 +268,11 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     diffed against `testdata/known_engine_differences.txt`, with load time,
     parse time, peak memory and the slowest files on stderr. Not vendored
     here, like the rest of `examples/` and `testdata/`.
+  - `SyntaxSet::warm` and `Regex::compile_for`: a syntax unpacked whole and
+    every match pattern compiled ahead of use, from another thread. Compiling
+    is most of what a language's first lines cost — a cold JavaScript window
+    9 ms, warm 1.5, of which unpacking alone (`materialize`) saved 1 — and this
+    editor warms the syntaxes `warm_syntaxes` names while its colourer is idle.
 
 ## Oniguruma, fancy-regex or Ferroni
 
