@@ -4649,9 +4649,9 @@ fn draw_minimap(
     if !rail.window.rows.is_empty() && height > 0 {
         let highlights = doc.highlights.get();
         let spans = |line: usize| highlights.map(|h| h.line(line)).unwrap_or(&[]);
-        let key = map_key(doc, folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid);
-        let texture = map_texture(painter.ctx(), tab, key, || {
-            map_image(doc, folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid, height)
+        let keys = map_keys(doc, folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid);
+        let texture = map_texture(painter.ctx(), tab, &keys, &grid, height, |i, texels| {
+            map_row_texels(doc, folds, &rail.window.rows[i], &spans, palette, theme.text, tab_width, texels)
         });
         // On whole pixels, or nearest sampling would move a row's edge by one
         // as the map scrolls.
@@ -4679,37 +4679,16 @@ struct MapGrid {
     ink_px: f32,
 }
 
-/// Everything the map's texture is drawn from, hashed. A texture whose key
-/// matches is the picture these inputs make, so nothing on screen is stale.
-#[allow(clippy::too_many_arguments)]
-fn map_key<'a>(
-    doc: &Document,
-    folds: &Folds,
-    rows: &[MapRow],
-    spans: &impl Fn(usize) -> &'a [crate::syntax::Span],
-    palette: Option<&[Option<Color32>]>,
-    text: Color32,
-    tab_width: usize,
-    grid: &MapGrid,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = rustc_hash::FxHasher::default();
-    (doc.version, tab_width, grid.cols, grid.row_px.to_bits(), grid.ink_px.to_bits()).hash(&mut hasher);
-    (text, palette).hash(&mut hasher);
-    rows.hash(&mut hasher);
-    for row in rows {
-        // The line a row reads is the fold's answer, so it is hashed too.
-        let line = folds.to_doc(row.line);
-        line.hash(&mut hasher);
-        spans(line).hash(&mut hasher);
-    }
-    hasher.finish()
+/// Everything the map's texture is drawn from, hashed: once for what every
+/// row shares, and once per row. Two rows with one key are the same texels,
+/// which is what lets a scroll keep the rows it still shows.
+struct MapKeys {
+    whole: u64,
+    rows: Vec<u64>,
 }
 
-/// The map's text as an image: each non-blank character one texel wide in its
-/// colour, dimmed, and blank where the text is.
 #[allow(clippy::too_many_arguments)]
-fn map_image<'a>(
+fn map_keys<'a>(
     doc: &Document,
     folds: &Folds,
     rows: &[MapRow],
@@ -4718,95 +4697,180 @@ fn map_image<'a>(
     text: Color32,
     tab_width: usize,
     grid: &MapGrid,
-    height: usize,
-) -> egui::ColorImage {
-    let mut image = egui::ColorImage::filled([grid.cols, height], Color32::TRANSPARENT);
-    let mut texels: Vec<Color32> = Vec::with_capacity(grid.cols);
-    for (i, map_row) in rows.iter().enumerate() {
-        let y0 = (i as f32 * grid.row_px).round() as usize;
-        let y1 = ((i as f32 * grid.row_px + grid.ink_px).round() as usize).min(height);
-        if y1 <= y0 {
+) -> MapKeys {
+    use std::hash::{Hash, Hasher};
+    let mut shared = rustc_hash::FxHasher::default();
+    (doc.version, tab_width, grid.cols, grid.row_px.to_bits(), grid.ink_px.to_bits()).hash(&mut shared);
+    (text, palette).hash(&mut shared);
+    let shared = shared.finish();
+    let keys: Vec<u64> = rows
+        .iter()
+        .map(|row| {
+            let mut hasher = rustc_hash::FxHasher::default();
+            (shared, row).hash(&mut hasher);
+            // The line a row reads is the fold's answer, so it is hashed too.
+            let line = folds.to_doc(row.line);
+            line.hash(&mut hasher);
+            spans(line).hash(&mut hasher);
+            hasher.finish()
+        })
+        .collect();
+    let mut whole = rustc_hash::FxHasher::default();
+    (shared, &keys).hash(&mut whole);
+    MapKeys { whole: whole.finish(), rows: keys }
+}
+
+/// One row's texels: each non-blank character one texel wide in its colour,
+/// dimmed, and blank where the text is.
+#[allow(clippy::too_many_arguments)]
+fn map_row_texels<'a>(
+    doc: &Document,
+    folds: &Folds,
+    map_row: &MapRow,
+    spans: &impl Fn(usize) -> &'a [crate::syntax::Span],
+    palette: Option<&[Option<Color32>]>,
+    text: Color32,
+    tab_width: usize,
+    texels: &mut [Color32],
+) {
+    let line = folds.to_doc(map_row.line);
+    let (row_start, row_end) = map_row.span();
+    let end = row_end.min(row_start + MAP_MAX_CHARS);
+    let spans = spans(line);
+    let offset = map_row.range.0;
+    let mut span_at = 0usize;
+    let mut col = 0usize;
+    for (i, ch) in doc.text.slice(row_start..end).chars().enumerate() {
+        let i = i + offset;
+        if col >= texels.len() {
+            break;
+        }
+        if ch == '\t' {
+            col += tab_width - (col % tab_width);
             continue;
         }
-        let line = folds.to_doc(map_row.line);
-        let (row_start, row_end) = map_row.span();
-        let end = row_end.min(row_start + MAP_MAX_CHARS);
-        let spans = spans(line);
-        let offset = map_row.range.0;
-
-        texels.clear();
-        texels.resize(grid.cols, Color32::TRANSPARENT);
-        let mut span_at = 0usize;
-        let mut col = 0usize;
-        for (i, ch) in doc.text.slice(row_start..end).chars().enumerate() {
-            let i = i + offset;
-            if col >= grid.cols {
-                break;
-            }
-            if ch == '\t' {
-                col += tab_width - (col % tab_width);
-                continue;
-            }
-            if ch.is_whitespace() {
-                col += 1;
-                continue;
-            }
-            while span_at < spans.len() && (spans[span_at].end as usize) <= i {
-                span_at += 1;
-            }
-            let scope = match spans.get(span_at) {
-                Some(span) if (span.start as usize) <= i => Some(span.scope),
-                _ => None,
-            };
-            texels[col] = scope
-                .and_then(|scope| palette?.get(scope as usize).copied().flatten())
-                .unwrap_or(text)
-                .gamma_multiply(MAP_DIM);
+        if ch.is_whitespace() {
             col += 1;
+            continue;
         }
-        for y in y0..y1 {
-            image.pixels_mut()[y * grid.cols..(y + 1) * grid.cols].copy_from_slice(&texels);
+        while span_at < spans.len() && (spans[span_at].end as usize) <= i {
+            span_at += 1;
         }
+        let scope = match spans.get(span_at) {
+            Some(span) if (span.start as usize) <= i => Some(span.scope),
+            _ => None,
+        };
+        texels[col] = scope
+            .and_then(|scope| palette?.get(scope as usize).copied().flatten())
+            .unwrap_or(text)
+            .gamma_multiply(MAP_DIM);
+        col += 1;
     }
-    image
+}
+
+/// The texels of every row of a map, one line of them a row, under the keys
+/// they were drawn for.
+#[derive(Clone)]
+struct MapTexels {
+    keys: Vec<u64>,
+    cols: usize,
+    texels: Vec<Color32>,
+}
+
+impl MapTexels {
+    /// Each row's texels: copied from `last` where it drew a row with the same
+    /// key, drawn by `draw` otherwise.
+    fn build(
+        keys: &MapKeys,
+        cols: usize,
+        last: Option<&MapTexels>,
+        mut draw: impl FnMut(usize, &mut [Color32]),
+    ) -> MapTexels {
+        let last = last.filter(|last| last.cols == cols);
+        let mut found: rustc_hash::FxHashMap<u64, usize> = Default::default();
+        if let Some(last) = last {
+            for (at, key) in last.keys.iter().enumerate() {
+                found.entry(*key).or_insert(at);
+            }
+        }
+        let mut texels = vec![Color32::TRANSPARENT; keys.rows.len() * cols];
+        for (i, key) in keys.rows.iter().enumerate() {
+            let row = &mut texels[i * cols..(i + 1) * cols];
+            match last.zip(found.get(key)) {
+                Some((last, &at)) => row.copy_from_slice(&last.texels[at * cols..(at + 1) * cols]),
+                None => draw(i, row),
+            }
+        }
+        MapTexels { keys: keys.rows.clone(), cols, texels }
+    }
+
+    /// As an image: each row's texels down its share of the strip's pixels,
+    /// the last of them left blank so the rows read as lines.
+    fn image(&self, grid: &MapGrid, height: usize) -> egui::ColorImage {
+        let cols = self.cols;
+        let mut image = egui::ColorImage::filled([cols, height], Color32::TRANSPARENT);
+        for i in 0..self.keys.len() {
+            let y0 = (i as f32 * grid.row_px).round() as usize;
+            let y1 = ((i as f32 * grid.row_px + grid.ink_px).round() as usize).min(height);
+            for y in y0..y1.max(y0) {
+                image.pixels_mut()[y * cols..(y + 1) * cols]
+                    .copy_from_slice(&self.texels[i * cols..(i + 1) * cols]);
+            }
+        }
+        image
+    }
+}
+
+/// A view's map as drawn last: its texture, its texels, and when it was drawn.
+#[derive(Clone)]
+struct MapTexture {
+    whole: u64,
+    used: f64,
+    texels: MapTexels,
+    texture: egui::TextureHandle,
 }
 
 /// The textures of the maps drawn lately, one per view, in egui's memory.
 #[derive(Clone, Default)]
-struct MapTextures(std::collections::HashMap<TabId, (u64, f64, egui::TextureHandle)>);
+struct MapTextures(std::collections::HashMap<TabId, MapTexture>);
 
 /// How long a view's map texture outlives its last frame on screen, in
 /// seconds: long enough that switching tabs back does not redraw it.
 const MAP_TEXTURE_KEPT: f64 = 2.0;
 
-/// The texture for `tab`'s map under `key`, redrawn by `image` only when the
-/// key moved. Textures of views not drawn for a while are let go here too.
+/// The texture for `tab`'s map under `keys`, redrawn only when they moved and
+/// then only in the rows that did. Textures of views not drawn for a while are
+/// let go here too.
 fn map_texture(
     ctx: &egui::Context,
     tab: TabId,
-    key: u64,
-    image: impl FnOnce() -> egui::ColorImage,
+    keys: &MapKeys,
+    grid: &MapGrid,
+    height: usize,
+    draw: impl FnMut(usize, &mut [Color32]),
 ) -> egui::TextureId {
     let id = egui::Id::unique("minimap-textures");
     let now = ctx.input(|i| i.time);
     // Taken out and put back: allocating a texture locks the context, which
     // `data_mut` is already holding.
     let mut maps: MapTextures = ctx.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
-    maps.0.retain(|_, (_, used, _)| now - *used < MAP_TEXTURE_KEPT);
+    maps.0.retain(|_, map| now - map.used < MAP_TEXTURE_KEPT);
     let options = egui::TextureOptions::NEAREST;
     let texture = match maps.0.get_mut(&tab) {
-        Some((was, used, texture)) => {
-            if *was != key {
-                texture.set(image(), options);
-                *was = key;
+        Some(map) => {
+            if map.whole != keys.whole {
+                map.texels = MapTexels::build(keys, grid.cols, Some(&map.texels), draw);
+                map.texture.set(map.texels.image(grid, height), options);
+                map.whole = keys.whole;
             }
-            *used = now;
-            texture.id()
+            map.used = now;
+            map.texture.id()
         }
         None => {
-            let texture = ctx.load_texture(format!("minimap-{}", tab.0), image(), options);
+            let texels = MapTexels::build(keys, grid.cols, None, draw);
+            let texture = ctx.load_texture(format!("minimap-{}", tab.0), texels.image(grid, height), options);
             let at = texture.id();
-            maps.0.insert(tab, (key, now, texture));
+            maps.0.insert(tab, MapTexture { whole: keys.whole, used: now, texels, texture });
             at
         }
     };
@@ -5672,18 +5736,33 @@ mod tests {
         let text = Color32::WHITE;
         let ink = text.gamma_multiply(MAP_DIM);
         let no_spans = |_: usize| -> &[crate::syntax::Span] { &[] };
-        let image = map_image(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid, 4);
+        let draw = |doc: &crate::state::document::Document, rows: &[MapRow], last: Option<&MapTexels>| {
+            let keys = map_keys(doc, &none, rows, &no_spans, None, text, 4, &grid);
+            let texels = MapTexels::build(&keys, 8, last, |i, out| {
+                map_row_texels(doc, &none, &rows[i], &no_spans, None, text, 4, out)
+            });
+            (keys, texels)
+        };
+        let (before, texels) = draw(&doc, &rows(&doc), None);
+        let image = texels.image(&grid, 4);
         let row = |y: usize| image.pixels()[y * 8..(y + 1) * 8].to_vec();
         let t = Color32::TRANSPARENT;
         assert_eq!(row(0), [ink, ink, t, ink, t, t, t, t]);
         assert_eq!(row(1), [t; 8], "the gap between rows");
         assert_eq!(row(2), [t, t, t, t, ink, t, t, t], "a tab goes to its stop");
 
-        let before = map_key(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid);
-        assert_eq!(before, map_key(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid));
+        // Scrolled by a row: the row still shown is the same key, and its
+        // texels are the ones drawn for it, wherever it now sits.
+        let (down, moved) = draw(&doc, &rows(&doc)[1..], Some(&texels));
+        assert_eq!(down.rows[0], before.rows[1]);
+        assert_eq!(moved.texels[..8], texels.texels[8..16]);
+
+        assert_eq!(before.whole, draw(&doc, &rows(&doc), None).0.whole);
         doc.text.insert(0, "z");
         doc.version += 1;
-        assert_ne!(before, map_key(&doc, &none, &rows(&doc), &no_spans, None, text, 4, &grid));
+        let (after, redrawn) = draw(&doc, &rows(&doc), Some(&texels));
+        assert_ne!(before.whole, after.whole);
+        assert_eq!(redrawn.texels[..8], [ink, ink, ink, t, ink, t, t, t], "an edit is drawn, not copied");
     }
 
     /// A wrapped view scrolls by the row, not by the line: three rows into a
