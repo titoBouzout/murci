@@ -218,6 +218,9 @@ pub enum Action {
     /// The editor's memory of where it was in files that are *not* open. Read
     /// once, at start; boxed for the same reason.
     RestorePlaces(Box<crate::user::places::Places>),
+    /// The colours the files that were open were last drawn in. Read once, at
+    /// start, and boxed for the same reason.
+    RestoreHighlights(Box<crate::user::highlights::Store>),
     /// And its memory of how the files that *are* open got that way, from the
     /// fs worker — asked for by the first undo that finds an empty stack, and
     /// boxed for the same reason as the other two.
@@ -517,8 +520,11 @@ pub enum Action {
     SetSyntaxTabWidth { syntax: String, width: Option<usize> },
     /// What the highlight worker can colour with, by name and by where the
     /// definition came from. Sent once when the set is built and again whenever
-    /// it is rebuilt.
-    SyntaxesListed(Vec<crate::syntax::sublime::SyntaxName>),
+    /// it is rebuilt, with what identifies the set (`Syntaxes::identity`).
+    SyntaxesListed {
+        names: Vec<crate::syntax::sublime::SyntaxName>,
+        identity: Option<u64>,
+    },
 
     // ---- editor ----------------------------------------------------------
     Edit { tab: TabId, op: EditOp },

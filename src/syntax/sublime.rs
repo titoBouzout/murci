@@ -199,6 +199,9 @@ pub struct Syntaxes {
     /// Where the user's own definitions start. Equal to the length when there
     /// are none, which is the ordinary install.
     user_from: usize,
+    /// What says two sets colour alike, for colours kept across a restart:
+    /// see [`Syntaxes::identity`].
+    identity: Option<u64>,
 }
 
 impl Syntaxes {
@@ -242,7 +245,7 @@ impl Syntaxes {
             .map(|user| user.join("syntaxes"))
             .filter(|dir| has_definitions(dir))
         else {
-            return Syntaxes { set, user_from };
+            return Syntaxes { set, user_from, identity: identity(None) };
         };
 
         let mut builder = set.into_builder();
@@ -281,7 +284,15 @@ impl Syntaxes {
         if let Some(at) = staged.as_deref() {
             let _ = crate::workers::delete::dir_all(at);
         }
-        Syntaxes { set, user_from }
+        Syntaxes { set, user_from, identity: identity(Some(dir.as_path())) }
+    }
+
+    /// Whether colours this set produced can stand for colours it would
+    /// produce now: the same binary, which compiled in the definitions and the
+    /// engine that reads them, and the same files in the user's folder. `None`
+    /// when the binary cannot be looked at, and then nothing kept is trusted.
+    pub fn identity(&self) -> Option<u64> {
+        self.identity
     }
 
     /// Every syntax the editor can colour with, by name and by where it came
@@ -758,6 +769,38 @@ pub fn user_syntaxes_dir() -> Option<std::path::PathBuf> {
 /// walk of the folder. A symlinked directory is not followed: `file_type` on a
 /// directory entry describes the link itself, so a folder pointed at its own
 /// parent cannot make this loop.
+/// The binary's size and modification time, and the same for every definition
+/// in the user's folder — a stat each, on the colourer's thread, beside the
+/// read of every one of those files that building the set already did.
+fn identity(user: Option<&Path>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    fn stamp(meta: &std::fs::Metadata, hasher: &mut impl Hasher) -> Option<()> {
+        meta.len().hash(hasher);
+        meta.modified().ok()?.hash(hasher);
+        Some(())
+    }
+    fn folder(dir: &Path, hasher: &mut impl Hasher) -> Option<()> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).ok()?.collect::<Result<_, _>>().ok()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let meta = entry.metadata().ok()?;
+            path.hash(hasher);
+            match meta.is_dir() {
+                true => folder(&path, hasher)?,
+                false => stamp(&meta, hasher)?,
+            }
+        }
+        Some(())
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    stamp(&std::env::current_exe().ok()?.metadata().ok()?, &mut hasher)?;
+    if let Some(dir) = user {
+        folder(dir, &mut hasher)?;
+    }
+    Some(hasher.finish())
+}
+
 fn has_definitions(dir: &std::path::Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;

@@ -135,6 +135,11 @@ impl App {
         let places = crate::user::places::Places::load();
         app.state
             .apply(Action::RestorePlaces(Box::new(places)), &app.workers);
+        // And the colours the files that were open were drawn in, for the same
+        // reason: a restored tab read before this would come up plain.
+        let highlights = crate::user::highlights::Store::load();
+        app.state
+            .apply(Action::RestoreHighlights(Box::new(highlights)), &app.workers);
 
         // Then the folder itself, on a thread of its own: it creates any
         // template that is missing, and nothing else — a file that is there is
@@ -1106,6 +1111,10 @@ impl eframe::App for App {
         // else — there is nothing here the user typed.
         if let Err(err) = self.state.places().save() {
             eprintln!("places: {err}");
+        }
+        // And the colours on screen, so the next start does not draw them plain.
+        if let Err(err) = self.state.highlights().save() {
+            eprintln!("highlights: {err}");
         }
         // And how the files got that way — the ones open and the ones closed
         // along the way — so the first Ctrl+Z in the morning takes back last

@@ -22,6 +22,7 @@
 pub mod colors;
 pub mod find;
 pub mod folders;
+pub mod highlights;
 pub mod format;
 pub mod git;
 pub mod jsonc;
@@ -539,6 +540,12 @@ pub fn places_path() -> Option<PathBuf> {
 /// somebody presses undo.
 pub fn undo_path() -> Option<PathBuf> {
     dir().map(|d| d.join(undo::UNDO))
+}
+
+/// And the colours those files were last drawn in, so a restored tab is not
+/// plain text for its first frames. A cache like the other two.
+pub fn highlights_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(highlights::HIGHLIGHTS))
 }
 
 /// Which of the editor's own files a path is, when it is one of them.

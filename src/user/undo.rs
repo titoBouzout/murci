@@ -495,7 +495,7 @@ fn decode_carets(r: &mut Reader<'_>) -> Option<Vec<Caret>> {
 
 /// LEB128, little end first. Every number written here is a length, an offset
 /// or a caret position, and almost all of them are small.
-fn put(out: &mut Vec<u8>, mut value: u64) {
+pub(super) fn put(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let byte = (value & 0x7f) as u8;
         value >>= 7;
@@ -507,7 +507,7 @@ fn put(out: &mut Vec<u8>, mut value: u64) {
     }
 }
 
-fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(super) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     put(out, bytes.len() as u64);
     out.extend_from_slice(bytes);
 }
@@ -515,22 +515,25 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 /// A position in the block. Every read is checked, so a corrupt length can
 /// only end the parse — never index past the end, never allocate on a number
 /// the file made up.
-struct Reader<'a> {
+pub(super) struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Reader<'a> {
+    pub(super) fn new(bytes: &'a [u8], at: usize) -> Reader<'a> {
+        Reader { bytes, at }
+    }
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let end = self.at.checked_add(n)?;
         let slice = self.bytes.get(self.at..end)?;
         self.at = end;
         Some(slice)
     }
-    fn u8(&mut self) -> Option<u8> {
+    pub(super) fn u8(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
     }
-    fn varint(&mut self) -> Option<u64> {
+    pub(super) fn varint(&mut self) -> Option<u64> {
         let mut value = 0u64;
         for shift in (0..64).step_by(7) {
             let byte = self.u8()?;
@@ -541,13 +544,13 @@ impl<'a> Reader<'a> {
         }
         None
     }
-    fn bytes_of(&mut self) -> Option<&'a [u8]> {
+    pub(super) fn bytes_of(&mut self) -> Option<&'a [u8]> {
         let len = self.varint()? as usize;
         self.take(len)
     }
     /// A count, capped at what the bytes left could possibly hold: the reserve
     /// that follows must never believe a number the file made up.
-    fn counted(&mut self) -> Option<usize> {
+    pub(super) fn counted(&mut self) -> Option<usize> {
         let count = self.varint()? as usize;
         (count <= self.bytes.len() - self.at.min(self.bytes.len())).then_some(count)
     }
