@@ -691,9 +691,7 @@ fn draw(
     let view_cols = cols_of(&map, &bar);
     let wrap = wraps.then_some(view_cols as usize);
     if let Some(rail) = map.as_mut() {
-        let mut wraps = MapWraps::take(ui.ctx(), tab, (doc.version, wrap.unwrap_or(0), tab_width));
-        rail.window = map_window(rail, doc, folds, tab_width, wrap, here, &mut wraps);
-        wraps.keep(ui.ctx(), tab);
+        rail.window = MapMemory::window(ui.ctx(), tab, rail, doc, folds, tab_width, wrap, here);
     }
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
@@ -4102,7 +4100,7 @@ fn from_rows(starts: &[f32], rows: f32) -> f32 {
 
 /// One row of the minimap: a visible line, which of its wrapped rows, how many
 /// it has, and the characters of the line that row holds.
-#[derive(Hash)]
+#[derive(Clone)]
 struct MapRow {
     line: usize,
     row: usize,
@@ -4111,6 +4109,9 @@ struct MapRow {
     /// Where the row's line starts in the document, found once when the
     /// window is walked rather than looked up again by everything that draws.
     start: usize,
+    /// A hash of the line's text, taken on the same walk: what the row draws
+    /// is a function of it, so an edit elsewhere leaves the row's key alone.
+    text: u64,
 }
 
 impl MapRow {
@@ -4141,9 +4142,10 @@ impl<'a> LineWalk<'a> {
         LineWalk { text, lines: text.lines_at(0), line: usize::MAX, at: 0, down }
     }
 
-    /// Where `line` starts and how many characters it holds. Cheap when it is
-    /// the next line in this walk's direction; anything else seeks.
-    fn at(&mut self, line: usize) -> (usize, usize) {
+    /// Where `line` starts, how many characters it holds before its
+    /// terminator, and the line whole. Cheap when it is the next line in this
+    /// walk's direction; anything else seeks.
+    fn at(&mut self, line: usize) -> (usize, usize, ropey::RopeSlice<'a>) {
         if line != self.line {
             let from = if self.down { line } else { line + 1 };
             self.lines = self.text.lines_at(from);
@@ -4155,7 +4157,7 @@ impl<'a> LineWalk<'a> {
             false => self.lines.prev(),
         };
         let Some(slice) = slice else {
-            return (self.text.len_chars(), 0);
+            return (self.text.len_chars(), 0, self.text.slice(0..0));
         };
         let len = slice.len_chars();
         let start = match self.down {
@@ -4171,19 +4173,30 @@ impl<'a> LineWalk<'a> {
                 self.at
             }
         };
-        (start, crate::state::document::content_len(slice))
+        (start, crate::state::document::content_len(slice), slice)
     }
 }
 
+/// A hash of a stretch of text. Chunked as the rope happens to hold it, so the
+/// same text can hash two ways — which costs a cache a miss, never a wrong hit.
+fn text_hash(text: ropey::RopeSlice) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    for chunk in text.chunks() {
+        chunk.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// The rows the minimap draws, top to bottom, and the y of the first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MapWindow {
     top: f32,
     rows: Vec<MapRow>,
 }
 
-/// The rows of one visible line: its wrapped rows, or the whole line, and
-/// where the line starts.
+/// The rows of one visible line: its wrapped rows, or the whole line, with
+/// where the line starts and the hash of its text.
 fn rows_of_line(
     doc: &Document,
     folds: &Folds,
@@ -4191,52 +4204,123 @@ fn rows_of_line(
     wrap: Option<usize>,
     visible: usize,
     walk: &mut LineWalk,
-    wraps: &mut MapWraps,
-) -> (usize, Vec<(usize, usize)>) {
+    wraps: &mut MapMemory,
+) -> (usize, u64, Vec<(usize, usize)>) {
     let line = folds.to_doc(visible);
-    let (start, len) = walk.at(line);
+    let (start, len, whole) = walk.at(line);
+    // Sliced only to be hashed: cutting a slice is a descent of its own.
+    let text = wraps.hash(visible, || text_hash(whole.slice(..len)));
     let rows = match wrap {
-        Some(width) => wraps.rows(line, || wrap_ranges(doc, tab_width, width.max(1), line)),
+        Some(width) => wraps.rows(text, || wrap_ranges(doc, tab_width, width.max(1), line)),
         None => Vec::new(),
     };
-    (start, if rows.is_empty() { vec![(0, len)] } else { rows })
+    (start, text, if rows.is_empty() { vec![(0, len)] } else { rows })
 }
 
-/// The wrapped rows of the lines the minimap showed last frame, so a frame
-/// that shows them again — a still one, or a scroll — does not lay out its few
-/// hundred lines again. Tied to what a wrap is made of: the text's version,
-/// the width and the tab width; anything else and it starts empty.
+/// What the minimap worked out last frame, kept for the next.
+///
+/// The window of rows whole, while everything it was made from holds — the
+/// text's version, the scroll, the strip, the folds, the wrap and tab widths
+/// (`Walked`) — so a still frame walks nothing. And the wrapped rows of each
+/// line by the hash of its text, so a frame that walks again — a scroll, a
+/// keystroke — lays out only the lines it has not seen; those are tied to the
+/// rest of what a wrap is made of, the width and the tab width.
 #[derive(Clone, Default)]
-struct MapWraps {
-    key: (u64, usize, usize),
-    last: std::collections::HashMap<usize, Vec<(usize, usize)>>,
-    now: std::collections::HashMap<usize, Vec<(usize, usize)>>,
+struct MapMemory {
+    walked: Option<(Walked, Folds)>,
+    window: MapWindow,
+    widths: (usize, usize),
+    last: rustc_hash::FxHashMap<u64, Vec<(usize, usize)>>,
+    now: rustc_hash::FxHashMap<u64, Vec<(usize, usize)>>,
+    /// Last walk's rows while a new one runs, when the text and the folds are
+    /// the ones they were walked over: their hashes still hold, so a scroll
+    /// hashes only the lines it brings in.
+    prior: Vec<MapRow>,
 }
 
-impl MapWraps {
-    /// This view's, out of egui's memory, for the text and width at hand.
-    fn take(ctx: &egui::Context, tab: TabId, key: (u64, usize, usize)) -> MapWraps {
-        let id = egui::Id::unique(("minimap-wraps", tab.0));
-        let wraps: Option<MapWraps> = ctx.data_mut(|d| d.remove_temp(id));
-        match wraps {
-            Some(wraps) if wraps.key == key => MapWraps { key, last: wraps.now, now: Default::default() },
-            _ => MapWraps { key, ..Default::default() },
+/// The inputs of a walk that are plain numbers; the folds are compared beside.
+type Walked = (u64, (u32, usize), [u32; 6], Option<usize>, usize);
+
+/// Every view's, in egui's memory, with when each was last drawn: one let go
+/// once its view has been off screen for `MAP_TEXTURE_KEPT`, like its texture.
+#[derive(Clone, Default)]
+struct MapMemories(std::collections::HashMap<TabId, (f64, MapMemory)>);
+
+impl MapMemory {
+
+    /// The rows for this rail, from last frame when nothing they were made of
+    /// has moved, walked again otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn window(
+        ctx: &egui::Context,
+        tab: TabId,
+        rail: &Rail,
+        doc: &Document,
+        folds: &Folds,
+        tab_width: usize,
+        wrap: Option<usize>,
+        here: (f32, usize),
+    ) -> MapWindow {
+        let walked: Walked = (
+            doc.version,
+            (here.0.to_bits(), here.1),
+            [
+                rail.rect.min.x.to_bits(),
+                rail.rect.min.y.to_bits(),
+                rail.rect.max.x.to_bits(),
+                rail.rect.max.y.to_bits(),
+                rail.thumb.top().to_bits(),
+                rail.row.to_bits(),
+            ],
+            wrap,
+            tab_width,
+        );
+        let id = egui::Id::unique("minimap-memories");
+        let now = ctx.input(|i| i.time);
+        let mut memories: MapMemories = ctx.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
+        memories.0.retain(|_, (used, _)| now - *used < MAP_TEXTURE_KEPT);
+        let (used, memory) = memories.0.entry(tab).or_default();
+        *used = now;
+        if !memory.walked.as_ref().is_some_and(|(was, at)| *was == walked && at == folds) {
+            let widths = (wrap.unwrap_or(0), tab_width);
+            memory.last = match memory.widths == widths {
+                true => std::mem::take(&mut memory.now),
+                false => Default::default(),
+            };
+            memory.now.clear();
+            memory.widths = widths;
+            memory.prior = match &memory.walked {
+                Some((was, at)) if was.0 == doc.version && at == folds => std::mem::take(&mut memory.window.rows),
+                _ => Vec::new(),
+            };
+            memory.window = map_window(rail, doc, folds, tab_width, wrap, here, memory);
+            memory.walked = Some((walked, folds.clone()));
+            memory.prior = Vec::new();
+        }
+        let window = memory.window.clone();
+        ctx.data_mut(|d| d.insert_temp(id, memories));
+        window
+    }
+
+    /// The hash of a visible line's text, from the last walk when it had the
+    /// line, otherwise worked out by `text`. The rows are in line order, so a
+    /// lookup is a binary search.
+    fn hash(&self, visible: usize, text: impl FnOnce() -> u64) -> u64 {
+        match self.prior.binary_search_by_key(&visible, |row| row.line) {
+            Ok(at) => self.prior[at].text,
+            Err(_) => text(),
         }
     }
 
-    /// Back into egui's memory, holding only what this frame asked for: it is
-    /// bounded by the rows the strip shows.
-    fn keep(self, ctx: &egui::Context, tab: TabId) {
-        let id = egui::Id::unique(("minimap-wraps", tab.0));
-        ctx.data_mut(|d| d.insert_temp(id, self));
-    }
-
-    fn rows(&mut self, line: usize, wrap: impl FnOnce() -> Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-        let rows = match self.last.remove(&line) {
+    /// A line's wrapped rows, laid out only when last frame did not have them.
+    /// Bounded by the lines the strip shows: what this walk did not ask for
+    /// is gone by the next.
+    fn rows(&mut self, text: u64, wrap: impl FnOnce() -> Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+        let rows = match self.last.remove(&text).or_else(|| self.now.get(&text).cloned()) {
             Some(rows) => rows,
             None => wrap(),
         };
-        self.now.insert(line, rows.clone());
+        self.now.insert(text, rows.clone());
         rows
     }
 }
@@ -4252,7 +4336,7 @@ fn map_window(
     tab_width: usize,
     wrap: Option<usize>,
     (scroll_y, scroll_row): (f32, usize),
-    wraps: &mut MapWraps,
+    wraps: &mut MapMemory,
 ) -> MapWindow {
     let lines = folds.visible_lines(doc.len_lines());
     if lines == 0 {
@@ -4262,32 +4346,34 @@ fn map_window(
         |visible: usize, walk: &mut LineWalk| rows_of_line(doc, folds, tab_width, wrap, visible, walk, wraps);
     let (mut up, mut down) = (LineWalk::new(&doc.text, false), LineWalk::new(&doc.text, true));
     let anchor = (scroll_y.max(0.0).floor() as usize).min(lines - 1);
-    let (anchor_start, anchor_rows) = rows_of(anchor, &mut down);
+    let (anchor_start, anchor_text, anchor_rows) = rows_of(anchor, &mut down);
     let anchor_row = scroll_row.min(anchor_rows.len() - 1);
     let anchor_y = rail.thumb.top() - scroll_y.max(0.0).fract() * rail.row;
     let above = ((anchor_y - rail.rect.top()) / rail.row).ceil().max(0.0) as usize;
     let below = ((rail.rect.bottom() - anchor_y) / rail.row).ceil().max(0.0) as usize;
 
     let mut rows = Vec::with_capacity(above + below);
-    let (mut line, mut row, mut start, mut ranges) = (anchor, anchor_row, anchor_start, anchor_rows.clone());
+    let (mut line, mut row, mut start, mut text, mut ranges) =
+        (anchor, anchor_row, anchor_start, anchor_text, anchor_rows.clone());
     while rows.len() < above {
         if row == 0 {
             if line == 0 {
                 break;
             }
             line -= 1;
-            (start, ranges) = rows_of(line, &mut up);
+            (start, text, ranges) = rows_of(line, &mut up);
             row = ranges.len();
         }
         row -= 1;
-        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row], start });
+        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row], start, text });
     }
     rows.reverse();
     let top = anchor_y - rows.len() as f32 * rail.row;
 
-    let (mut line, mut row, mut start, mut ranges) = (anchor, anchor_row, anchor_start, anchor_rows);
+    let (mut line, mut row, mut start, mut text, mut ranges) =
+        (anchor, anchor_row, anchor_start, anchor_text, anchor_rows);
     for _ in 0..below {
-        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row], start });
+        rows.push(MapRow { line, row, of: ranges.len(), range: ranges[row], start, text });
         row += 1;
         if row == ranges.len() {
             line += 1;
@@ -4295,7 +4381,7 @@ fn map_window(
                 break;
             }
             row = 0;
-            (start, ranges) = rows_of(line, &mut down);
+            (start, text, ranges) = rows_of(line, &mut down);
         }
     }
     MapWindow { top, rows }
@@ -4649,7 +4735,7 @@ fn draw_minimap(
     if !rail.window.rows.is_empty() && height > 0 {
         let highlights = doc.highlights.get();
         let spans = |line: usize| highlights.map(|h| h.line(line)).unwrap_or(&[]);
-        let keys = map_keys(doc, folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid);
+        let keys = map_keys(folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid);
         let texture = map_texture(painter.ctx(), tab, &keys, &grid, height, |i, texels| {
             map_row_texels(doc, folds, &rail.window.rows[i], &spans, palette, theme.text, tab_width, texels)
         });
@@ -4689,7 +4775,6 @@ struct MapKeys {
 
 #[allow(clippy::too_many_arguments)]
 fn map_keys<'a>(
-    doc: &Document,
     folds: &Folds,
     rows: &[MapRow],
     spans: &impl Fn(usize) -> &'a [crate::syntax::Span],
@@ -4699,15 +4784,17 @@ fn map_keys<'a>(
     grid: &MapGrid,
 ) -> MapKeys {
     use std::hash::{Hash, Hasher};
+    // Not the text's version: each row hashes its own line, so a keystroke
+    // redraws the rows it changed and copies the rest.
     let mut shared = rustc_hash::FxHasher::default();
-    (doc.version, tab_width, grid.cols, grid.row_px.to_bits(), grid.ink_px.to_bits()).hash(&mut shared);
+    (tab_width, grid.cols, grid.row_px.to_bits(), grid.ink_px.to_bits()).hash(&mut shared);
     (text, palette).hash(&mut shared);
     let shared = shared.finish();
     let keys: Vec<u64> = rows
         .iter()
         .map(|row| {
             let mut hasher = rustc_hash::FxHasher::default();
-            (shared, row).hash(&mut hasher);
+            (shared, row.text, row.range).hash(&mut hasher);
             // The line a row reads is the fold's answer, so it is hashed too.
             let line = folds.to_doc(row.line);
             line.hash(&mut hasher);
@@ -5679,7 +5766,7 @@ mod tests {
             let tail = line_position(doc, &none, 4, Some(10), (0.0, tail_row(doc, &none, 4, 10, screen as usize, 0.0)));
             let scale = Scale::lines(at, screen, tail, tail).wrapped(doc, &none, 4, 10, cap);
             let mut rail = Rail::layout(&m, scale, 1, Some(120.0), 0.0).unwrap();
-            rail.window = map_window(&rail, doc, &none, 4, Some(10), here, &mut MapWraps::default());
+            rail.window = map_window(&rail, doc, &none, 4, Some(10), here, &mut MapMemory::default());
             rail
         };
 
@@ -5728,7 +5815,8 @@ mod tests {
             (0..2)
                 .map(|line| {
                     let (start, end) = doc.line_range(line);
-                    MapRow { line, row: 0, of: 1, range: (0, end - start), start }
+                    let text = text_hash(doc.text.slice(start..end));
+                    MapRow { line, row: 0, of: 1, range: (0, end - start), start, text }
                 })
                 .collect()
         };
@@ -5737,7 +5825,7 @@ mod tests {
         let ink = text.gamma_multiply(MAP_DIM);
         let no_spans = |_: usize| -> &[crate::syntax::Span] { &[] };
         let draw = |doc: &crate::state::document::Document, rows: &[MapRow], last: Option<&MapTexels>| {
-            let keys = map_keys(doc, &none, rows, &no_spans, None, text, 4, &grid);
+            let keys = map_keys(&none, rows, &no_spans, None, text, 4, &grid);
             let texels = MapTexels::build(&keys, 8, last, |i, out| {
                 map_row_texels(doc, &none, &rows[i], &no_spans, None, text, 4, out)
             });
@@ -5763,6 +5851,28 @@ mod tests {
         let (after, redrawn) = draw(&doc, &rows(&doc), Some(&texels));
         assert_ne!(before.whole, after.whole);
         assert_eq!(redrawn.texels[..8], [ink, ink, ink, t, ink, t, t, t], "an edit is drawn, not copied");
+    }
+
+    /// A minimap row is keyed by its own line's text: an edit to another line
+    /// leaves it alone, so a keystroke redraws the rows it touched and no
+    /// others — and an edit to it does move it.
+    #[test]
+    fn a_map_row_key_follows_its_own_line() {
+        let none = Folds::default();
+        let hashes = |doc: &crate::state::document::Document| -> Vec<u64> {
+            let mut walk = LineWalk::new(&doc.text, true);
+            let mut memory = MapMemory::default();
+            (0..3).map(|line| rows_of_line(doc, &none, 4, None, line, &mut walk, &mut memory).1).collect()
+        };
+        let mut doc = crate::state::document::Document::new(None, ropey::Rope::from_str("one\ntwo\nthree\n"));
+        let before = hashes(&doc);
+        let at = doc.line_range(1).1;
+        doc.text.insert(at, "!");
+        doc.version += 1;
+        let after = hashes(&doc);
+        assert_eq!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        assert_eq!(before[2], after[2]);
     }
 
     /// A wrapped view scrolls by the row, not by the line: three rows into a
