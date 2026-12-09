@@ -493,10 +493,7 @@ impl LanguageTool {
     /// Compared without regard to case, like every other list here: a person
     /// types these, and "markdown" is what they mean.
     pub fn checks_syntax(&self, syntax: Option<&str>) -> bool {
-        let Some(syntax) = syntax else {
-            return true;
-        };
-        self.syntaxes.iter().any(|s| s.trim().eq_ignore_ascii_case(syntax.trim()))
+        syntax.is_none_or(|syntax| names_syntax(&self.syntaxes, syntax))
     }
 
     /// Stop checking files of this syntax, or start again: the one entry
@@ -572,6 +569,13 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("username", "A Premium Server"),
     ("delay_ms", "When a Check Goes Out"),
 ];
+
+
+/// Whether `syntax` is one of `list`, the way `syntaxes` in this file names
+/// them: by name, ignoring case and surrounding space.
+pub fn names_syntax(list: &[String], syntax: &str) -> bool {
+    list.iter().any(|s| s.trim().eq_ignore_ascii_case(syntax.trim()))
+}
 
 #[cfg(test)]
 mod tests {

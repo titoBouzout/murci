@@ -2301,7 +2301,10 @@ impl AppState {
             }
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::RestorePlaces(places) => self.places = *places,
-            Action::RestoreHighlights(store) => self.saved_highlights = *store,
+            Action::RestoreHighlights(store) => {
+                self.saved_highlights = *store;
+                self.adopt_saved_highlights();
+            }
             Action::UndoHistoryLoaded(store) => {
                 self.undo_read = true;
                 // Under what this session already knows: a tab closed an hour
@@ -3017,16 +3020,7 @@ impl AppState {
             Action::SyntaxesListed { names, identity } => {
                 self.syntax_names = names;
                 self.syntaxes_identity = identity;
-                // A file read before the set was: its kept colours waited for this.
-                let waiting: Vec<DocId> = self
-                    .saved_highlights
-                    .paths()
-                    .iter()
-                    .filter_map(|path| self.doc_by_path(path))
-                    .collect();
-                for doc in waiting {
-                    self.adopt_saved_highlights(doc);
-                }
+                self.adopt_saved_highlights();
             }
 
             // ---- editor --------------------------------------------------
@@ -4145,8 +4139,10 @@ impl AppState {
                     // once that window has the tabs to count.
                 }
                 self.settle_pending_active();
-                self.adopt_saved_highlights(doc);
-                self.request_highlight(doc, w);
+                // Not asked for colours here: the view has not laid out, so
+                // all it could ask for is the top of the file. Its first frame
+                // asks for what it shows.
+                self.adopt_saved_highlight(doc);
                 self.announce_if_shown(doc, w);
                 // An open file follows disk whether or not the sidebar shows
                 // its folder, so its directory joins the watch set.
@@ -4769,26 +4765,8 @@ impl AppState {
                 map,
             } => {
                 let mut redispatch = false;
-                let prose = self.language_tool.clone();
                 if let Some(document) = self.docs.get_mut(doc) {
                     if syntax.is_some() {
-                        // The pass that just came back was asked for while the
-                        // document's syntax was whatever it was before this
-                        // reply — so a file that turns out to be checked was
-                        // coloured without the prose runs, and one that turns
-                        // out not to be was coloured with them. Either way the
-                        // window has to be read again, once, with the right
-                        // answer; it happens on the frame a syntax *changes*,
-                        // which is the frame a file opens and nowhere else.
-                        if document.syntax != syntax
-                            && prose.enabled
-                            && prose.checks_syntax(document.syntax.as_deref())
-                                != prose.checks_syntax(syntax.as_deref())
-                        {
-                            document.dirty.everything_from(document.highlight_window.0);
-                            document.prose_sent = None;
-                            document.highlights.dirty = true;
-                        }
                         document.syntax = syntax;
                         // Together, always: the rules are the ones filed under
                         // the scope of *that* syntax, and a document holding one
@@ -4815,6 +4793,22 @@ impl AppState {
                     // arrived, so the check rides on the colours rather than
                     // parsing the window a second time.
                     self.request_corrections(doc, w);
+                }
+            }
+            Action::SyntaxNamed { doc, syntax, rules, walking } => {
+                let mut redispatch = false;
+                if let Some(document) = self.docs.get_mut(doc) {
+                    document.syntax = Some(syntax);
+                    document.syntax_rules = Some(rules);
+                    // Nothing to follow: this was the answer, and the request
+                    // is done with.
+                    if !walking {
+                        document.highlights.inflight = false;
+                        redispatch = std::mem::take(&mut document.highlights.dirty);
+                    }
+                }
+                if redispatch {
+                    self.request_highlight(doc, w);
                 }
             }
             Action::MoveRoot { path, to } => {
@@ -5313,18 +5307,47 @@ impl AppState {
         }
     }
 
-    /// The same for one document, on the frame its map arrives.
-    /// Draw the colours kept from the last run for this file, if they were made
-    /// from exactly this text by exactly this set (see `user::highlights`).
+    /// Where the colourer looks for swatches. A document is one rope in as
+    /// many windows as have it open, and the map is the document's — so the
+    /// swatches are looked for when *any* window is showing them, and each
+    /// window paints its own answer. The selector itself is the file's rather
+    /// than this window's: it says what a colour is in a language, which is not
+    /// a thing two windows can hold different opinions about (see
+    /// `Settings::color_scopes`).
+    fn color_scopes(&self) -> String {
+        match self.settings.color_preview {
+            true => self.settings.color_scopes.clone(),
+            false => String::new(),
+        }
+    }
+
+    /// Draw the colours kept from the last run for every open file that has
+    /// some. Called whenever one of the three things it needs arrives — the
+    /// kept colours, the set's identity, the file — since nothing orders them.
+    fn adopt_saved_highlights(&mut self) {
+        let waiting: Vec<DocId> = self
+            .saved_highlights
+            .paths()
+            .iter()
+            .filter_map(|path| self.doc_by_path(path))
+            .collect();
+        for doc in waiting {
+            self.adopt_saved_highlight(doc);
+        }
+    }
+
+    /// The kept colours for one file, if they were made from exactly this text
+    /// by exactly this set (see `user::highlights`).
     ///
     /// Current, since they are exact for this text, and so kept again on exit
     /// if the colourer has not answered by then. It is asked all the same
-    /// (`Document::colourer_answered`), and its answer replaces them.
-    fn adopt_saved_highlights(&mut self, doc: DocId) {
+    /// (`Document::colourer_answered`), and told it need not hurry.
+    fn adopt_saved_highlight(&mut self, doc: DocId) {
         let Some(syntaxes) = self.syntaxes_identity else {
             return;
         };
         let choice = self.syntax_choice_for(doc);
+        let color_scopes = self.color_scopes();
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -5336,64 +5359,65 @@ impl AppState {
             && !document.is_dirty()
             && document.segments.is_empty()
             && document.highlights.get().is_none()
-            && saved.choice.as_deref() == choice.as_deref();
+            && saved.choice.as_deref() == choice.as_deref()
+            && saved.color_scopes == color_scopes;
         if !fits {
             return;
         }
-        // Ask for where they are: the view has not laid out yet, and an answer
-        // for the top of the file would replace them with nothing on screen.
-        document.highlight_window = (saved.map.first, saved.map.first + saved.map.lines.len());
-        // A request already out asked for the top; go again once it is back.
-        if document.highlights.inflight {
-            document.highlights.dirty = true;
-        }
-        document.highlights.accept(document.version, saved.map);
+        let mut map = saved.map;
+        // What each swatch says is read back out of the text it is over.
+        map.colors = saved
+            .swatches
+            .iter()
+            .filter(|(line, ..)| *line < document.text.len_lines())
+            .filter_map(|&(line, start, end)| {
+                let text = document.text.line(line);
+                let (from, to) = (start as usize, (end as usize).min(text.len_chars()));
+                let value = crate::syntax::color::parse(&text.slice(from.min(to)..to).to_string())?;
+                Some(crate::syntax::Colored { line, start, end, value })
+            })
+            .collect();
+        document.highlights.accept(document.version, map);
         self.paint_highlights(doc);
     }
 
-    /// The colours worth keeping for the next run: every file whose colourer's
-    /// answer is about the text it holds and that text is its file's, the ones
-    /// on screen first so the file's ceiling spares them.
-    pub fn highlights(&self) -> crate::user::highlights::Store {
-        let mut store = crate::user::highlights::Store::default();
-        let Some(syntaxes) = self.syntaxes_identity else {
-            return store;
-        };
-        let shown: Vec<DocId> = self.showing().map(|(doc, _)| doc).collect();
-        let rest = self.docs.keys().filter(|doc| !shown.contains(doc));
-        for doc in shown.iter().copied().chain(rest) {
-            let Some(document) = self.docs.get(doc) else {
-                continue;
-            };
-            let (Some(path), Some(mark), Some(map)) =
-                (document.path.as_ref(), document.disk, document.highlights.get())
-            else {
-                continue;
-            };
-            if document.is_dirty()
-                || !document.segments.is_empty()
-                || document.highlights.is_stale(document.version)
-            {
-                continue;
+    /// The colours worth keeping for the next run, encoded: every file whose
+    /// map is about the text it holds and that text is its file's, the ones on
+    /// screen first so the file's ceiling spares them. `None` when that is
+    /// what was read at start, so nothing needs writing.
+    pub fn highlights_to_write(&self) -> Option<Vec<u8>> {
+        use crate::user::highlights::{Saved, encode};
+        let syntaxes = self.syntaxes_identity?;
+        let color_scopes = self.color_scopes();
+        let mut order: Vec<DocId> = Vec::new();
+        for doc in self.showing().map(|(doc, _)| doc).chain(self.docs.keys()) {
+            if !order.contains(&doc) {
+                order.push(doc);
             }
-            store.insert(
-                path.clone(),
-                crate::user::highlights::Saved {
-                    mark,
-                    syntaxes,
-                    choice: self.syntax_choice_for(doc).map(|choice| choice.to_string()),
-                    map: crate::syntax::HighlightMap {
-                        first: map.first,
-                        lines: map.lines.clone(),
-                        stacks: map.stacks.clone(),
-                        ..crate::syntax::HighlightMap::default()
-                    },
-                },
-            );
         }
-        store
+        let bytes = encode(order.into_iter().filter_map(|doc| {
+            let document = self.docs.get(doc)?;
+            let map = document.highlights.get()?;
+            let kept = !document.is_dirty()
+                && document.segments.is_empty()
+                && !document.highlights.is_stale(document.version);
+            kept.then_some(())?;
+            Some((
+                document.path.as_deref()?,
+                Saved {
+                    mark: document.disk?,
+                    syntaxes,
+                    choice: self.syntax_choice_for(doc),
+                    color_scopes: color_scopes.clone(),
+                    swatches: map.colors.iter().map(|c| (c.line, c.start, c.end)).collect(),
+                    map,
+                },
+            ))
+        }));
+        (!self.saved_highlights.was_read_from(&bytes)).then_some(bytes)
     }
 
+    /// The same for one document, on the frame its map arrives.
     fn paint_highlights(&mut self, doc: DocId) {
         let Some(map) = self.docs.get_mut(doc).and_then(|d| d.highlights.get_mut()) else {
             return;
@@ -9701,8 +9725,14 @@ impl AppState {
 
     /// Tell the colourer which syntaxes to keep ready, when that has changed
     /// since it was last told. Once a frame, and a comparison of a short list.
+    ///
+    /// Not while a file is being read or one on screen has no colours from the
+    /// colourer yet: a warm cannot be cut short, and at startup the files
+    /// being restored are what the thread is for.
     pub fn sync_warm(&mut self, w: &Workers) {
-        if self.settings.warm_syntaxes != self.warm_told {
+        let settled = self.opening.is_empty()
+            && self.showing().all(|(doc, _)| self.docs.get(doc).is_none_or(|d| d.colourer_answered()));
+        if settled && self.settings.warm_syntaxes != self.warm_told {
             self.warm_told = self.settings.warm_syntaxes.clone();
             w.highlight.keep(self.warm_told.clone());
         }
@@ -9749,28 +9779,15 @@ impl AppState {
         // live here: what somebody said about this one file beats what they
         // said about its extension, and the worker only obeys the answer.
         let chosen = self.syntax_choice_for(doc);
-        let prose = self.language_tool.clone();
         // Which files are checked at all is the syntax's answer, and the
-        // syntax is the one that actually coloured this document — not the
-        // extension, which a person may have overruled from the status bar. A
-        // document nothing has coloured yet has no syntax to give and is asked
-        // for; the reply names one, and from the next pass this is exact.
-        let enabled = prose.enabled
-            && prose.checks_syntax(
-                self.docs.get(doc).and_then(|d| d.syntax.as_deref()),
-            );
+        // colourer is the one that knows the syntax — on a document's first
+        // request this side does not yet — so the list goes with the scopes.
+        let prose = &self.language_tool;
+        let enabled = prose.enabled;
         let prose_scopes = prose.scopes.clone();
         let skip_scopes = prose.skip_scopes.clone();
-        // A document is one rope in as many windows as have it open, and the
-        // map is the document's — so the swatches are looked for when *any*
-        // window is showing them, and each window paints its own answer. The
-        // selector itself is the file's rather than this window's: it says
-        // what a colour is in a language, which is not a thing two windows can
-        // hold different opinions about (see `Settings::color_scopes`).
-        let color_scopes = match self.settings.color_preview {
-            true => self.settings.color_scopes.clone(),
-            false => String::new(),
-        };
+        let prose_syntaxes = prose.syntaxes.clone();
+        let color_scopes = self.color_scopes();
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -9780,6 +9797,10 @@ impl AppState {
         }
         document.highlights.inflight = true;
         let dirty = std::mem::replace(&mut document.dirty, Dirty::CLEAN);
+        let (first, last) = document.highlight_window;
+        let drawn = !document.colourer_answered()
+            && !document.highlights.is_stale(document.version)
+            && document.highlights.get().is_some_and(|map| map.covers(first, last));
         w.highlight.request(HighlightRequest {
             doc,
             version: document.version,
@@ -9800,6 +9821,8 @@ impl AppState {
                 true => skip_scopes,
                 false => String::new(),
             },
+            prose_syntaxes,
+            drawn,
             color_scopes,
         });
     }
@@ -22207,7 +22230,14 @@ mod tests {
             stacks: vec![vec![syntect::parsing::Scope::new("source.rust").unwrap()].into_boxed_slice()],
             ..crate::syntax::HighlightMap::default()
         };
-        let saved = |mark| Saved { mark, syntaxes: 5, choice: None, map: map() };
+        let saved = |mark| Saved {
+            mark,
+            syntaxes: 5,
+            choice: None,
+            color_scopes: AppState::default().color_scopes(),
+            swatches: Vec::new(),
+            map: map(),
+        };
         let mut store = Store::default();
         store.insert(same.clone(), saved(11));
         store.insert(edited.clone(), saved(99));
@@ -22227,8 +22257,8 @@ mod tests {
         assert!(state.docs[doc].highlights.get().is_some(), "the file that waited for the set");
         assert!(!state.docs[doc].highlights.is_stale(version), "exact for this text");
         assert!(!state.docs[doc].colourer_answered(), "and the colourer is still asked");
-        assert_eq!(state.docs[doc].highlight_window, (0, 1), "for the lines they cover");
-        assert_eq!(state.highlights().paths(), std::slice::from_ref(&same), "kept again if it has not answered by exit");
+        let kept = |state: &AppState| crate::user::highlights::decode(&state.highlights_to_write().unwrap()).paths().to_vec();
+        assert_eq!(kept(&state), std::slice::from_ref(&same), "kept again if it has not answered by exit");
 
         let other = load(&mut state, &edited);
         assert!(state.docs[other].highlights.get().is_none(), "the file changed since");
@@ -22237,13 +22267,57 @@ mod tests {
         let other = load(&mut state, &rebuilt);
         assert!(state.docs[other].highlights.get().is_none(), "another set made them");
 
+        // Named ahead of its walk: the colours on screen stay, and the frame
+        // stops asking.
+        state.apply(
+            Action::SyntaxNamed {
+                doc,
+                syntax: "Rust".into(),
+                rules: std::sync::Arc::new(crate::syntax::SyntaxRules::default()),
+                walking: true,
+            },
+            &w,
+        );
+        assert!(state.docs[doc].colourer_answered());
+        assert!(state.docs[doc].highlights.get().is_some_and(|m| m.lines.len() == 1));
         state.apply(
             Action::Highlights { doc, version, syntax: Some("Rust".into()), rules: None, map: map() },
             &w,
         );
-        assert!(state.docs[doc].colourer_answered(), "the colourer's answer replaces them");
-        let kept = state.highlights();
-        assert_eq!(kept.paths(), &[same], "only an answer about the file's own text is kept");
+        assert!(!state.docs[doc].highlights.is_stale(version), "the colourer's answer replaces them");
+        assert_eq!(kept(&state), [same], "only an answer about the file's own text is kept");
+    }
+
+    /// A kept swatch says what the text under it says, read again on adoption.
+    #[test]
+    fn kept_swatches_are_read_back_out_of_the_text() {
+        use crate::user::highlights::{Saved, Store};
+        let (w, _rx) = Workers::new();
+        let path = crate::testing::temp_root().join("murci-kept-swatches.css");
+        let mut state = AppState::default();
+        state.settings_mut().color_preview = true;
+        let mut store = Store::default();
+        store.insert(
+            path.clone(),
+            Saved {
+                mark: 11,
+                syntaxes: 5,
+                choice: None,
+                color_scopes: state.color_scopes(),
+                swatches: vec![(0, 3, 10), (7, 0, 4)],
+                map: crate::syntax::HighlightMap {
+                    lines: vec![Box::default()],
+                    ..crate::syntax::HighlightMap::default()
+                },
+            },
+        );
+        state.apply(Action::RestoreHighlights(Box::new(store)), &w);
+        state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(5) }, &w);
+        state.apply(Action::FileLoaded { path: path.clone(), text: "a: #ff0000;\n".into(), disk: Some(11) }, &w);
+        let doc = state.doc_by_path(&path).unwrap();
+        let colors = &state.docs[doc].highlights.get().unwrap().colors;
+        assert_eq!(colors.len(), 1, "a swatch past the end of the file is dropped");
+        assert_eq!((colors[0].start, colors[0].end, colors[0].value.rgba), (3, 10, [255, 0, 0, 255]));
     }
 
     /// Two tabs, two files, one read of `undo.bin`. The keystroke that asked

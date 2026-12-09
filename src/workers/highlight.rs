@@ -98,6 +98,18 @@ pub struct HighlightRequest {
     /// extra work at all.
     pub prose_scopes: String,
     pub skip_scopes: String,
+    /// The syntaxes whose prose is checked — `syntaxes` from
+    /// `language-tool.json`. Matched here, against the syntax this pass
+    /// resolves, because the state layer does not know it yet on a document's
+    /// first request, and guessing cost a second walk of the window.
+    pub prose_syntaxes: Vec<String>,
+    /// The state layer already draws exact colours and swatches for this
+    /// window — kept from the last run — and wants only the syntax's name and
+    /// rules now. They are
+    /// answered on arrival (`Action::SyntaxNamed`), and the walk, which only
+    /// adds prose, swatches and checkpoints, waits for a thread with nothing
+    /// on screen to do.
+    pub drawn: bool,
     /// Which scopes hold a colour worth drawing a swatch under —
     /// `color_scopes` from `settings.json`. Empty when no window in the
     /// program is showing swatches, and then nothing here does any extra work
@@ -689,6 +701,25 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             }
             Message::Request(req) => {
                 arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
+                if req.drawn && req.segments.is_empty() {
+                    let resolved = resolve(&syntaxes, &req);
+                    let rules = DocCache::of(&mut docs, req.doc, &syntaxes, resolved.syntax).rules.clone();
+                    let name = resolved.syntax.name.as_str();
+                    // The spans and the swatches would come out as the ones
+                    // drawn; a walk is worth its time only for the prose.
+                    let walking = !req.prose_scopes.is_empty()
+                        && crate::user::language_tool::names_syntax(&req.prose_syntaxes, name);
+                    let syntax = std::sync::Arc::from(name);
+                    if actions.send(Action::SyntaxNamed { doc: req.doc, syntax, rules, walking }).is_err() {
+                        return;
+                    }
+                    if !walking {
+                        // The checkpoints it would have laid are laid by the
+                        // first request that needs them.
+                        jobs.retain(|job| job.req.doc != req.doc);
+                        continue;
+                    }
+                }
                 queue(&mut jobs, Job { req, walk: None });
             }
         }
@@ -783,7 +814,8 @@ fn queue(jobs: &mut Vec<Job>, job: Job) {
 
 /// The job to give the thread next, or none while nothing waiting is on
 /// screen: the window the user is in before any other window, and among those
-/// the one that has waited longest.
+/// the one that has waited longest. A walk under colours already drawn
+/// (`HighlightRequest::drawn`) goes after every one that is not.
 ///
 /// A document nobody is showing waits, walk and all, and goes on from where
 /// it stopped when it is shown again: colours are for a view to draw, and a
@@ -791,10 +823,12 @@ fn queue(jobs: &mut Vec<Job>, job: Job) {
 /// needs. Passing one over cannot starve it either, because a slice is
 /// bounded and a document is only ever asked about once at a time.
 fn next_job(jobs: &mut Vec<Job>, shown: &HashMap<DocId, Priority>) -> Option<Job> {
-    let rank = |job: &Job| match shown.get(&job.req.doc) {
-        Some(Priority::Front) => Some(0),
-        Some(Priority::Behind) => Some(1),
-        None => None,
+    let rank = |job: &Job| {
+        let shown = match shown.get(&job.req.doc)? {
+            Priority::Front => 0,
+            Priority::Behind => 1,
+        };
+        Some(shown + 2 * usize::from(job.req.drawn))
     };
     let at = (0..jobs.len())
         .filter(|&at| rank(&jobs[at]).is_some())
@@ -852,6 +886,13 @@ struct Walk {
     generation: u64,
 }
 
+/// The syntax a document is read through. Enough of its first line to carry a
+/// shebang or a modeline, and never a whole line of minified anything.
+fn resolve<'s>(syntaxes: &'s Syntaxes, req: &HighlightRequest) -> Resolved<'s> {
+    let first_line: String = req.text.line(0).chars().take(256).collect();
+    syntaxes.resolve(req.syntax_choice.as_deref(), req.language, req.path.as_deref(), &first_line)
+}
+
 /// One pass of the colourer: the window `req` asks for, or as much of the way
 /// there as fits before `out_of_time` says so — asked between lines, after one
 /// at least, so every pass gets somewhere.
@@ -878,16 +919,13 @@ fn highlight(
         );
     }
 
-    // Enough of it to carry a shebang or a modeline, and never a whole line
-    // of minified anything.
-    let first_line: String = text.line(0).chars().take(256).collect();
-    let Resolved { set, syntax } = syntaxes.resolve(
-        req.syntax_choice.as_deref(),
-        req.language,
-        req.path.as_deref(),
-        &first_line,
-    );
+    let Resolved { set, syntax } = resolve(syntaxes, &req);
     let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
+    let mut req = req;
+    if !crate::user::language_tool::names_syntax(&req.prose_syntaxes, &name) {
+        req.prose_scopes.clear();
+        req.skip_scopes.clear();
+    }
     // Either side of the walk, so that what it had to unpack is filed under
     // this document and given back when the last document needing it goes.
     // See `DocCache::uses`.
@@ -1706,6 +1744,8 @@ mod queue_tests {
                 window: (0, 0),
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
+                prose_syntaxes: Vec::new(),
+                drawn: false,
                 color_scopes: String::new(),
                 segments: Vec::new(),
             }),
@@ -1752,6 +1792,19 @@ mod queue_tests {
         assert_eq!(next(&mut jobs, &shown), Some(id[1]));
         assert_eq!(next(&mut jobs, &shown), Some(id[3]));
         assert_eq!(next(&mut jobs, &shown), None);
+    }
+
+    /// A walk under colours already drawn is worth less than any that is not,
+    /// even one in a window behind: what it adds is prose and swatches.
+    #[test]
+    fn a_walk_under_colours_already_drawn_goes_last() {
+        let id = ids();
+        let mut drawn = job(id[0], 1);
+        drawn.req.drawn = true;
+        let mut jobs = vec![drawn, job(id[1], 1)];
+        let shown: HashMap<DocId, Priority> = [(id[0], Priority::Front), (id[1], Priority::Behind)].into();
+        assert_eq!(next(&mut jobs, &shown), Some(id[1]));
+        assert_eq!(next(&mut jobs, &shown), Some(id[0]));
     }
 
     /// A tab put away mid-walk waits with its walk, and takes it up again from
@@ -1910,6 +1963,8 @@ mod tests {
                 segments: Vec::new(),
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
+                prose_syntaxes: Vec::new(),
+                drawn: false,
                 color_scopes: self.color_scopes.clone(),
             })
         }
@@ -1932,6 +1987,8 @@ mod tests {
             arrived(&mut self.docs, &mut [], self.doc, req.version, &req.text, &dirty);
             req.prose_scopes = prose_scopes.to_string();
             req.skip_scopes = skip_scopes.to_string();
+            // Checked in whatever the source turns out to be.
+            req.prose_syntaxes = vec![resolve(&self.syntaxes, &req).syntax.name.clone()];
             // Capped, so a walk that never arrives fails the test instead of hanging it.
             let mut walk = None;
             for pass in 1..=64 {
@@ -2128,6 +2185,8 @@ mod tests {
                 segments: Vec::new(),
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
+                prose_syntaxes: Vec::new(),
+                drawn: false,
                 color_scopes: String::new(),
             });
             let mut walk = None;
@@ -2207,6 +2266,8 @@ mod tests {
             segments: Vec::new(),
             prose_scopes: String::new(),
             skip_scopes: String::new(),
+            prose_syntaxes: Vec::new(),
+            drawn: false,
             color_scopes: String::new(),
         });
         let mut walk = None;
@@ -2513,6 +2574,27 @@ mod tests {
         assert_eq!(run.line, 0);
         let text: String = source.chars().skip(run.start as usize).take((run.end - run.start) as usize).collect();
         assert_eq!(text, "// a sentence here");
+    }
+
+    /// The colourer decides which syntaxes' prose is looked for, since it is
+    /// the one that knows the syntax on a document's first request.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn prose_is_looked_for_only_in_a_syntax_that_is_checked() {
+        let source = "let x = 1; // a sentence here\n";
+        let mut worker = Worker::new();
+        let mut req = worker.request(source, Language::Rust, (0, 1));
+        arrived(&mut worker.docs, &mut [], worker.doc, req.version, &req.text, &Dirty::ALL);
+        req.prose_scopes = "comment".into();
+        req.prose_syntaxes = vec!["Markdown".into()];
+        let mut walk = None;
+        let map = loop {
+            match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice()) {
+                Pass::Done(map, ..) => break map,
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+            }
+        };
+        assert!(map.prose.is_empty(), "{:?}", map.prose);
     }
 
     /// `skip_scopes` wins over `scopes`, which is the whole of how a markdown

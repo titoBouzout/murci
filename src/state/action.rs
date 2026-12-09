@@ -951,6 +951,18 @@ pub enum Action {
         rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
         map: HighlightMap,
     },
+    /// The syntax a document is read through and what it says about comments,
+    /// ahead of its colours: for a request whose colours are already drawn
+    /// (`HighlightRequest::drawn`), whose walk waits for an idle thread.
+    SyntaxNamed {
+        doc: DocId,
+        syntax: std::sync::Arc<str>,
+        rules: std::sync::Arc<crate::syntax::SyntaxRules>,
+        /// Whether the walk follows with `Action::Highlights`. It does not when
+        /// it would add nothing to the colours drawn — no prose looked for in
+        /// this syntax, no swatches — and then this is the whole answer.
+        walking: bool,
+    },
     /// Put a sidebar root at another place in the list: what dragging one up
     /// or down the tree means. Nothing is listed again — the roots are a list
     /// of paths and this reorders it.

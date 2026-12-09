@@ -8,8 +8,10 @@
 //! one — what is kept here is only what to draw until then.
 //!
 //! **It is a cache, and it is written as one**, like [`super::places`]: a
-//! flat binary block with a ceiling, read once at start, and losing it costs a
-//! few frames of plain text.
+//! flat binary block with a ceiling, and losing it costs a few frames of plain
+//! text. Read on a thread of its own at start, so nothing waits on it — a file
+//! that opens before it arrives takes it when it does — and rewritten on exit
+//! only when what would be written is not what was read.
 //!
 //! **It is never shown for text it was not made from.** What a window of
 //! colours says depends on every line above it, on the syntax that read them
@@ -25,9 +27,11 @@
 //! - `choice`, the syntax named for the file from the status bar or by its
 //!   extension, which beats what the file would otherwise be read as.
 //!
-//! Only the spans and the scope stacks they index are kept. The prose runs and
-//! the colour swatches depend on settings that may have changed since, and
-//! they arrive with the colourer's own answer a moment later.
+//! - `color_scopes`, the selector the swatches were found under, since the
+//!   swatches are kept too — where they are, not what they say: the value is
+//!   read back out of the text when they are taken.
+//!
+//! The prose runs are not kept: they arrive with the colourer's own answer.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,29 +47,35 @@ pub const HIGHLIGHTS: &str = "session/highlights.bin";
 /// "not ours" and is skipped rather than misparsed.
 const MAGIC: &[u8; 8] = b"TECOLOR2";
 
-/// The whole file. Read before the first frame, so it is what startup can
-/// afford, not what a disk can hold; an ordinary window is a few kilobytes.
+/// The whole file, which the colourer's state for the files that were open
+/// has to fit in. An ordinary window is a few kilobytes; one of a minified
+/// bundle can be over a megabyte.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
-/// One file's colours, and what they were made from.
+/// One file's colours, and what they were made from. Owned when read, borrowed
+/// from the documents when written.
 #[derive(Debug)]
-pub struct Saved {
+pub struct Saved<M = HighlightMap> {
     pub mark: u64,
     pub syntaxes: u64,
-    pub choice: Option<String>,
-    pub map: HighlightMap,
+    pub choice: Option<std::sync::Arc<str>>,
+    pub color_scopes: String,
+    /// Line, and the columns a swatch spans on it, end exclusive.
+    pub swatches: Vec<(usize, u32, u32)>,
+    pub map: M,
 }
 
 #[derive(Debug, Default)]
 pub struct Store {
     at: HashMap<PathBuf, Saved>,
-    /// The order the entries are written in, which is the order the ceiling
-    /// spares them: what was on screen first.
+    /// The order they were read in, which is the order they were written in.
     order: Vec<PathBuf>,
+    /// What the bytes read hashed to, so an exit that would write them back
+    /// unchanged writes nothing.
+    read: Option<u64>,
 }
 
 impl Store {
-    /// Later inserts are the first to go when the file is full.
     pub fn insert(&mut self, path: PathBuf, saved: Saved) {
         if self.at.insert(path.clone(), saved).is_none() {
             self.order.push(path);
@@ -88,38 +98,56 @@ impl Store {
             return Store::default();
         };
         match std::fs::read(path) {
-            Ok(bytes) => decode(&bytes),
+            Ok(bytes) => Store { read: Some(hash(&bytes)), ..decode(&bytes) },
             Err(_) => Store::default(),
         }
     }
 
-    /// Written whole, through a temporary file, like the other caches.
-    pub fn save(&self) -> Result<(), String> {
-        let path = super::highlights_path().ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, self.encode()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(1024);
-        out.extend_from_slice(MAGIC);
-        for (path, saved) in self.order.iter().filter_map(|path| Some((path.to_str()?, self.at.get(path)?))) {
-            let at = out.len();
-            encode_one(&mut out, path, saved);
-            if out.len() > MAX_BYTES {
-                out.truncate(at);
-                break;
-            }
-        }
-        out
+    /// Whether these are the bytes this store was read from.
+    pub fn was_read_from(&self, bytes: &[u8]) -> bool {
+        self.read == Some(hash(bytes))
     }
 }
 
-fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved) {
+fn hash(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Written whole, through a temporary file, like the other caches.
+pub fn save(bytes: &[u8]) -> Result<(), String> {
+    let path = super::highlights_path().ok_or("no config directory")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The file, in the order given: whatever comes first is what the ceiling
+/// spares. An entry too big for what is left is left out and the rest still
+/// go in, so one minified bundle cannot cost every other tab its colours.
+pub fn encode<'a>(entries: impl IntoIterator<Item = (&'a Path, Saved<&'a HighlightMap>)>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1024);
+    out.extend_from_slice(MAGIC);
+    for (path, saved) in entries {
+        // Not written lossily: a mangled key could match a different file.
+        let Some(path) = path.to_str() else {
+            continue;
+        };
+        let at = out.len();
+        encode_one(&mut out, path, &saved);
+        if out.len() > MAX_BYTES {
+            out.truncate(at);
+        }
+    }
+    out
+}
+
+fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved<&HighlightMap>) {
     put_bytes(out, path.as_bytes());
     put(out, saved.mark);
     put(out, saved.syntaxes);
@@ -130,7 +158,16 @@ fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved) {
         }
         None => out.push(0),
     }
-    let map = &saved.map;
+    put_bytes(out, saved.color_scopes.as_bytes());
+    put(out, saved.swatches.len() as u64);
+    let mut line = 0;
+    for &(at, start, end) in &saved.swatches {
+        put(out, at.saturating_sub(line) as u64);
+        put(out, u64::from(start));
+        put(out, u64::from(end.saturating_sub(start)));
+        line = at;
+    }
+    let map = saved.map;
     put(out, map.first as u64);
     // Each scope is written once and a stack is a list of indices into those:
     // a minified file's window holds tens of thousands of stacks made of a
@@ -188,8 +225,18 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
     let syntaxes = r.varint()?;
     let choice = match r.u8()? {
         0 => None,
-        _ => Some(std::str::from_utf8(r.bytes_of()?).ok()?.to_string()),
+        _ => Some(std::sync::Arc::from(std::str::from_utf8(r.bytes_of()?).ok()?)),
     };
+    let color_scopes = std::str::from_utf8(r.bytes_of()?).ok()?.to_string();
+    let count = r.counted()?;
+    let mut swatches = Vec::with_capacity(count);
+    let mut line = 0usize;
+    for _ in 0..count {
+        line = line.checked_add(usize::try_from(r.varint()?).ok()?)?;
+        let start = u32::try_from(r.varint()?).ok()?;
+        let end = start.checked_add(u32::try_from(r.varint()?).ok()?)?;
+        swatches.push((line, start, end));
+    }
     let first = usize::try_from(r.varint()?).ok()?;
     let count = r.counted()?;
     let mut table = Vec::with_capacity(count);
@@ -226,7 +273,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
         lines.push(line.into_boxed_slice());
     }
     let map = HighlightMap { first, lines, stacks, ..HighlightMap::default() };
-    Some((path, Saved { mark, syntaxes, choice, map }))
+    Some((path, Saved { mark, syntaxes, choice, color_scopes, swatches, map }))
 }
 
 #[cfg(test)]
@@ -246,19 +293,34 @@ mod tests {
             mark,
             syntaxes: 7,
             choice: Some("Rust".into()),
+            color_scopes: "constant.other.color".into(),
+            swatches: vec![(40, 3, 10), (40, 12, 16), (52, 0, 4)],
             map: HighlightMap { first: 40, lines, stacks, ..HighlightMap::default() },
         }
     }
 
+    fn write(entries: &[(&str, &Saved)]) -> Vec<u8> {
+        encode(entries.iter().map(|(path, s)| {
+            let saved = Saved {
+                mark: s.mark,
+                syntaxes: s.syntaxes,
+                choice: s.choice.clone(),
+                color_scopes: s.color_scopes.clone(),
+                swatches: s.swatches.clone(),
+                map: &s.map,
+            };
+            (Path::new(*path), saved)
+        }))
+    }
+
     #[test]
     fn colours_come_back_exactly_as_they_went_in() {
-        let mut store = Store::default();
-        store.insert(PathBuf::from("/a.rs"), saved(1));
-        store.insert(PathBuf::from("/b.rs"), Saved { choice: None, ..saved(2) });
-        let mut back = decode(&store.encode());
+        let bytes = write(&[("/a.rs", &saved(1)), ("/b.rs", &Saved { choice: None, ..saved(2) })]);
+        let mut back = decode(&bytes);
         assert_eq!(back.paths(), &[PathBuf::from("/a.rs"), PathBuf::from("/b.rs")]);
         let a = back.take(Path::new("/a.rs")).unwrap();
         assert_eq!((a.mark, a.syntaxes, a.choice.as_deref()), (1, 7, Some("Rust")));
+        assert_eq!((a.color_scopes.as_str(), a.swatches.as_slice()), ("constant.other.color", saved(1).swatches.as_slice()));
         assert_eq!(a.map.first, 40);
         let spans = |map: &HighlightMap| map.line(40).iter().map(|s| (s.start, s.end, s.scope)).collect::<Vec<_>>();
         assert_eq!(spans(&a.map), spans(&saved(1).map));
@@ -270,10 +332,7 @@ mod tests {
 
     #[test]
     fn truncation_costs_the_tail_and_nothing_else() {
-        let mut store = Store::default();
-        store.insert(PathBuf::from("/a.rs"), saved(1));
-        store.insert(PathBuf::from("/b.rs"), saved(2));
-        let bytes = store.encode();
+        let bytes = write(&[("/a.rs", &saved(1)), ("/b.rs", &saved(2))]);
         let back = decode(&bytes[..bytes.len() - 3]);
         assert_eq!(back.paths(), &[PathBuf::from("/a.rs")]);
     }
@@ -282,10 +341,17 @@ mod tests {
     fn nonsense_decodes_to_nothing_rather_than_panicking() {
         assert!(decode(b"").paths().is_empty());
         assert!(decode(b"TECOLOR2\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff").paths().is_empty());
-        let mut store = Store::default();
         let mut bad = saved(1);
         bad.map.lines[0] = vec![Span { start: 0, end: 1, scope: 9 }].into_boxed_slice();
-        store.insert(PathBuf::from("/a.rs"), bad);
-        assert!(decode(&store.encode()).paths().is_empty());
+        assert!(decode(&write(&[("/a.rs", &bad)])).paths().is_empty());
+    }
+
+    /// One entry over the ceiling is left out, and the ones after it still fit.
+    #[test]
+    fn a_window_too_big_to_keep_costs_only_itself() {
+        let mut huge = saved(1);
+        huge.map.lines = vec![huge.map.lines[0].clone(); MAX_BYTES / 4];
+        let bytes = write(&[("/huge.js", &huge), ("/b.rs", &saved(2))]);
+        assert_eq!(decode(&bytes).paths(), &[PathBuf::from("/b.rs")]);
     }
 }
