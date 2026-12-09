@@ -5340,6 +5340,13 @@ impl AppState {
         if !fits {
             return;
         }
+        // Ask for where they are: the view has not laid out yet, and an answer
+        // for the top of the file would replace them with nothing on screen.
+        document.highlight_window = (saved.map.first, saved.map.first + saved.map.lines.len());
+        // A request already out asked for the top; go again once it is back.
+        if document.highlights.inflight {
+            document.highlights.dirty = true;
+        }
         document.highlights.accept(document.version, saved.map);
         self.paint_highlights(doc);
     }
@@ -22220,6 +22227,7 @@ mod tests {
         assert!(state.docs[doc].highlights.get().is_some(), "the file that waited for the set");
         assert!(!state.docs[doc].highlights.is_stale(version), "exact for this text");
         assert!(!state.docs[doc].colourer_answered(), "and the colourer is still asked");
+        assert_eq!(state.docs[doc].highlight_window, (0, 1), "for the lines they cover");
         assert_eq!(state.highlights().paths(), std::slice::from_ref(&same), "kept again if it has not answered by exit");
 
         let other = load(&mut state, &edited);
