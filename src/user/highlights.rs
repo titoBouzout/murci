@@ -45,7 +45,7 @@ pub const HIGHLIGHTS: &str = "session/highlights.bin";
 
 /// Magic and version in one: a file laid out by a different build reads as
 /// "not ours" and is skipped rather than misparsed.
-const MAGIC: &[u8; 8] = b"TECOLOR2";
+const MAGIC: &[u8; 8] = b"TECOLOR3";
 
 /// The whole file, which the colourer's state for the files that were open
 /// has to fit in. An ordinary window is a few kilobytes; one of a minified
@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn nonsense_decodes_to_nothing_rather_than_panicking() {
         assert!(decode(b"").paths().is_empty());
-        assert!(decode(b"TECOLOR2\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff").paths().is_empty());
+        assert!(decode(b"TECOLOR3\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff").paths().is_empty());
         let mut bad = saved(1);
         bad.map.lines[0] = vec![Span { start: 0, end: 1, scope: 9 }].into_boxed_slice();
         assert!(decode(&write(&[("/a.rs", &bad)])).paths().is_empty());
