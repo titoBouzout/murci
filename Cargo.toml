@@ -144,8 +144,10 @@ csscolorparser = "0.9.2"
 # `with_x11` / `with_wayland` extension traits, which eframe does not re-export.
 # `display_server` in `settings.json` picks one. Must stay on the version
 # eframe resolves, or there would be two event loops in the binary.
+# No default features: they add `sctk-adwaita`, the title bar winit draws itself
+# where the compositor draws none, and a font rasterizer for its caption.
 [target.'cfg(target_os = "linux")'.dependencies]
-winit = "0.30.13"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 wl-clipboard-rs = "0.9.5"
 # The D-Bus layer accesskit already runs on — nothing new is linked in by naming
 # it here. It is named for one thing: the desktop's "open this with…" chooser,

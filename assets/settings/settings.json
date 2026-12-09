@@ -26,7 +26,7 @@
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",
 
-  // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made.
+  // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. A compositor that draws no title bars (GNOME on Wayland) gets none either way. Changing it restarts the editor: what a window is made of is decided when it is made.
   "window_decorations": false,
 
   // Linux only: "wayland", "x11", or null for whatever the session runs. Both carry drag and drop now, so this is only for a compositor that misbehaves — "x11" on a Wayland session means XWayland, and XWayland's scaling. Changing it restarts the editor.
