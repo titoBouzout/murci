@@ -5,7 +5,7 @@
 # `make help` is the catalogue and it is generated from this file, so there is
 # one list and it cannot go stale: a target is documented by the `##` comment
 # on its own line, and `#>` starts a section. Nothing else — not the README,
-# not CLAUDE.md — repeats that list; both point here.
+# not AGENTS.md — repeats that list; both point here.
 #
 # **Everything here is non-interactive and bounded.** No target prompts, and
 # every one that could run long goes through `tools/budget.sh`, so a hang stops
@@ -241,7 +241,7 @@ syntax-if-touched: ## `make check` uses this: the syntax tests, only if touched
 # It is a *budget*, not a timeout to tune upwards. The corpus is 241 files and
 # 155,000 lines; on a release build that is under a minute, and the run that
 # went past half an hour was a parser pathology, not a slow machine. When this
-# fires, the rule is in CLAUDE.md: kill it, find out what is wrong, and do not
+# fires, the rule is in AGENTS.md: kill it, find out what is wrong, and do not
 # run the corpus again until you know.
 #
 # It runs whole: 37 s for the scopes and 87 s for the prefilter check, with

@@ -17,7 +17,7 @@
 //!
 //! - **Its buttons carry `Command`s**, not private code paths, so every one of
 //!   them is bindable to a chord and reachable from the palette exactly like
-//!   the menus are (see "everything is a command" in CLAUDE.md).
+//!   the menus are (see "everything is a command" in AGENTS.md).
 //! - **The shelf is state, keyed by the view** — `AppState.shelves` — so
 //!   raising one is synchronous, switching tabs and coming back finds it
 //!   unchanged, and there is one place that says what is on screen.

@@ -17,7 +17,7 @@ make install    # one portable folder -> INSTALL_DIR, plus a .desktop entry
 
 **`make help` is the list.** It is generated from the `Makefile`, so it is the
 only place the commands are written down and it cannot fall out of step with
-them — this file does not repeat it, and neither does `CLAUDE.md`.
+them — this file does not repeat it, and neither does `AGENTS.md`.
 
 Everything there is non-interactive and runs under a time budget, so a hang
 stops with a message naming the budget rather than holding the terminal. The
@@ -112,7 +112,7 @@ icon font — is other people's work under its own licence, listed in
 ## Where the rest is written down
 
 There is no design document. The rationale lives in comments at the code it
-explains, where it cannot drift out of step with it. [`CLAUDE.md`](CLAUDE.md)
+explains, where it cannot drift out of step with it. [`AGENTS.md`](AGENTS.md)
 has the rules that hold across the whole program — what may not block the UI
 thread, why there is never a single caret, why one file is never two buffers —
 and the layout of the tree.

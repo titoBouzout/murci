@@ -19,6 +19,6 @@ status=$?
 if [ "$status" -eq 124 ]; then
 	echo "*** $label exceeded ${budget}s and was stopped." >&2
 	echo "*** That is a hang until proven otherwise: find out what is wrong" >&2
-	echo "*** before raising the budget. See CLAUDE.md, 'the corpus has a budget'." >&2
+	echo "*** before raising the budget. See AGENTS.md, 'the corpus has a budget'." >&2
 fi
 exit $status

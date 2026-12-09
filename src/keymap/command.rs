@@ -555,7 +555,7 @@ pub enum Command {
     /// Run what the shelf under the tab bar is offering — the install it is
     /// showing the plan for, the fetch it has just finished. A command rather
     /// than a press on that button alone, so it is bindable and findable by
-    /// name like everything else (see "everything is a command" in CLAUDE.md).
+    /// name like everything else (see "everything is a command" in AGENTS.md).
     RunShelf,
     /// Stop what the shelf is waiting on, keeping what it has said so far.
     StopShelf,
