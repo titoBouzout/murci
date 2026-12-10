@@ -41,11 +41,13 @@ It defaults to `~/.local/opt/murci`; name your own in an untracked `local.mk`
   the link step** rather than falling back — deliberately, because the memory
   figures that file records are measured with it. Drop that `rustflags` line
   if you would rather use the default linker.
-- **A C compiler.** `aws-lc-rs`, the cryptography under `ureq`'s TLS, builds
-  its C and assembly from source. The regex engine does not: it is Ferroni,
+- **A C compiler.** `wayland-backend`, under winit, compiles a small C shim.
+  The regex engine does not need one: it is Ferroni,
   Oniguruma ported to Rust. Nothing needs development headers: winit dlopens Wayland,
   X11 and xkbcommon at *runtime* (`wayland-dlopen`, `x11-dlopen`), so a
   desktop that runs anything else already has them.
+- **`curl` at runtime**, for the prose checker only: it is how a check reaches
+  the LanguageTool server, and Linux, macOS and Windows all ship it.
 - **`clippy`**, for `make check` only (`rustup component add clippy`, or your
   distribution's `clippy` package).
 - **Network for crates.io**, once. Not for the syntax definitions: `.syntaxes/`

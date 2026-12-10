@@ -37,7 +37,7 @@ pub fn transform(text: &str, what: Transform) -> Option<String> {
 /// `encodeURIComponent`: everything but the unreserved set is a `%XX` per UTF-8
 /// byte. Deliberately *not* `encodeURI` — a component is the thing being put
 /// into a URL, so `/`, `?` and `&` are data here and have to survive as data.
-fn url_encode(text: &str) -> String {
+pub(crate) fn url_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {

@@ -14,12 +14,15 @@
 //! reached costs the squiggles and nothing else.
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{json, Value};
 
 use crate::state::action::Action;
+use crate::state::codec::url_encode;
 use crate::state::document::{Correction, DocId};
 use crate::user::language_tool::LanguageTool;
 
@@ -207,17 +210,53 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
         form.push(("enabledOnly".into(), "true".into()));
     }
 
-    let body: Value = ureq::post(config.check_url())
-        .config()
-        .timeout_global(Some(Duration::from_millis(config.timeout_ms)))
-        .build()
-        .send_form(form.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .map_err(|e| short_error(&e.to_string()))?
-        .body_mut()
-        .read_json()
-        .map_err(|e| e.to_string())?;
+    let body: String = form
+        .iter()
+        .map(|(name, value)| format!("{name}={}", url_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let answer = post(&config.check_url(), &body, config.timeout_ms)?;
+    let body: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
 
     Ok(convert(check, &text, &body))
+}
+
+/// A form POST through `curl`, which every desktop ships, rather than an HTTP
+/// stack and a TLS library linked in for one request. The body goes on stdin,
+/// so the text being checked never appears in an argument list.
+fn post(url: &str, body: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
+    let mut child = Command::new("curl")
+        .args(["--disable", "--silent", "--show-error", "--fail", "--compressed"])
+        .args(["--max-time", &format!("{:.3}", timeout_ms as f64 / 1000.0)])
+        .args(["--header", "Accept: application/json", "--data-binary", "@-"])
+        .args(["--url", url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => "curl not found".to_string(),
+            _ => err.to_string(),
+        })?;
+    // curl reads all of `@-` before it sends, so writing it whole first cannot
+    // deadlock against the answer filling stdout.
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(body.as_bytes()));
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        let said = said.trim();
+        // "curl: (7) Failed to connect…" is the part worth a status line.
+        let said = said
+            .strip_prefix("curl: ")
+            .and_then(|rest| rest.split_once(") "))
+            .map_or(said, |(_, message)| message);
+        return Err(short_error(said));
+    }
+    written.map_err(|e| e.to_string())?;
+    Ok(output.stdout)
 }
 
 /// The window as the server is given it: the prose it reads, and the markup
