@@ -823,9 +823,9 @@ Loading it is a few megabytes of `bincode` and there are two dozen such tests �
 measured, `cargo test` goes 16.6s to 11.7s. The bigger reason is that it gives
 the syntax work a *named* thing to run.
 
-- **`make syntax-tests` runs them**: `cargo test -- --ignored` minus the five
+- **`make syntax-tests` runs them**: `cargo test -- --ignored` minus the ones
   with targets of their own — two read upstream's corpus (`make conformance`),
-  two are benchmarks (`make bench`), one takes the clipboard
+  the benchmarks (`make bench`, `make bench-frame`), one takes the clipboard
   (`make clipboard`).
 - **`make check` runs them when they are relevant**, and says either way. It
   asks `git status` about `SYNTAX_SOURCES` in the Makefile — `build.rs`,

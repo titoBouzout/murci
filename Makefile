@@ -49,7 +49,7 @@ SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 
-.PHONY: help all build run check test bench profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test bench bench-frame profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -150,6 +150,10 @@ syntaxes: ## re-fetch Sublime's definitions, then rebuild
 bench: ## what a line of colouring costs, in microseconds
 	$(BUDGET) $(BENCH_BUDGET) "bench" $(CARGO) test --release -- --ignored --nocapture what_a_line_costs
 
+# What a frame of the editor costs on the UI thread, idle, scrolling and typing.
+bench-frame: ## what a frame of the editor costs, in microseconds
+	$(BUDGET) $(BENCH_BUDGET) "bench-frame" $(CARGO) test --release -- --ignored --nocapture what_a_frame_costs
+
 # Where that time goes: the same test, sampled by `perf`, with the report
 # written beside the samples. PROFILE names another test to sample instead.
 # Only the test binary is recorded, named by cargo itself rather than guessed:
@@ -212,13 +216,13 @@ syntect-drift: ## what code differs between vendor/syntect and the upstream clon
 # without anybody having to remember. Run it by hand for the same reason you
 # would run `cargo test`.
 #
-# The five skipped by name are the ones with a target of their own: two read
-# upstream's 8 MB corpus (`make conformance`), two are benchmarks
-# (`make bench`), and the last takes the user's clipboard (`make clipboard`).
+# The ones skipped by name have a target of their own: the two reading
+# upstream's 8 MB corpus (`make conformance`), the benchmarks (`make bench`,
+# `make bench-frame`), and the one taking the user's clipboard (`make clipboard`).
 syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
-	  --skip what_a_line_costs --skip how_long_does \
+	  --skip what_a_line_costs --skip what_a_frame_costs --skip how_long_does \
 	  --skip through_the_real_clipboard
 
 # Whatever the syntax tests are about. A change under any of these is a change
