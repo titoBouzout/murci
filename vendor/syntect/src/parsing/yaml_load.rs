@@ -41,6 +41,27 @@ pub enum ParseSyntaxError {
     /// A `{{variable}}` expands back to itself, directly or through other variables
     #[error("Variable '{0}' expands to itself")]
     VariableCycle(String),
+    /// A `clear_scopes` that is neither `true` nor a number of scopes above 0
+    #[error("clear_scopes must be true or a number of scopes above 0, not {0}")]
+    BadClearScopes(String),
+}
+
+/// What a `clear_scopes:` clears. Sublime Text refuses a definition whose
+/// `clear_scopes` is `0`, `false` or below 0, asked with a probe definition
+/// for each; `false` is not "clear nothing" there.
+fn clear_amount(value: &Yaml) -> Result<ClearAmount, ParseSyntaxError> {
+    match value {
+        Yaml::Boolean(true) => Ok(ClearAmount::All),
+        Yaml::Integer(n) if *n > 0 => usize::try_from(*n)
+            .map(ClearAmount::TopN)
+            .map_err(|_| ParseSyntaxError::BadClearScopes(n.to_string())),
+        Yaml::Integer(n) => Err(ParseSyntaxError::BadClearScopes(n.to_string())),
+        Yaml::Boolean(false) => Err(ParseSyntaxError::BadClearScopes("false".into())),
+        Yaml::Real(text) | Yaml::String(text) => {
+            Err(ParseSyntaxError::BadClearScopes(format!("{text:?}")))
+        }
+        _ => Err(ParseSyntaxError::TypeMismatch),
+    }
 }
 
 impl From<VariableCycle> for ParseSyntaxError {
@@ -289,12 +310,8 @@ impl SyntaxDefinition {
                 context.merge_mode = ContextMergeMode::Append;
                 is_special = true;
             }
-            if let Ok(true) = get_key(map, "clear_scopes", |x| x.as_bool()) {
-                context.clear_scopes = Some(ClearAmount::All);
-                is_special = true;
-            }
-            if let Ok(x) = get_key(map, "clear_scopes", |x| x.as_i64()) {
-                context.clear_scopes = Some(ClearAmount::TopN(x as usize));
+            if let Ok(value) = get_key(map, "clear_scopes", Some) {
+                context.clear_scopes = Some(clear_amount(value)?);
                 is_special = true;
             }
             if !is_special {
@@ -1393,6 +1410,28 @@ mod tests {
 
 
 
+
+    /// Sublime Text refuses `0`, `false` and `-1`, asked with a probe each;
+    /// `1.5` and `'1'` are not a count of scopes at all.
+    #[test]
+    fn clear_scopes_is_true_or_a_count_above_zero() {
+        let load = |value: &str| {
+            SyntaxDefinition::load_from_str(
+                &format!("name: C\nscope: source.c\ncontexts:\n  main:\n    - clear_scopes: {value}\n"),
+                true,
+                None,
+            )
+        };
+        for refused in ["0", "false", "-1", "1.5", "'1'"] {
+            assert!(
+                matches!(load(refused), Err(ParseSyntaxError::BadClearScopes(_))),
+                "clear_scopes: {refused} was taken"
+            );
+        }
+        let main = |value: &str| load(value).unwrap().contexts["main"].clear_scopes;
+        assert_eq!(main("true"), Some(ClearAmount::All));
+        assert_eq!(main("2"), Some(ClearAmount::TopN(2)));
+    }
 
     #[test]
     fn error_loading_syntax_with_unescaped_backslash() {
