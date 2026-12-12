@@ -731,11 +731,9 @@ mod tests {
     #[test]
     fn test_classed_html_generator_doesnt_panic() {
         let current_code = "{\n    \"headers\": [\"Number\", \"Title\"],\n    \"records\": [\n        [\"1\", \"Gutenberg\"],\n        [\"2\", \"Printing\"]\n    ],\n}\n";
-        let syntax_def = SyntaxDefinition::load_from_str(
-            include_str!("../testdata/JSON.sublime-syntax"),
-            None,
-        )
-        .unwrap();
+        let syntax_def =
+            SyntaxDefinition::load_from_str(include_str!("../testdata/JSON.sublime-syntax"), None)
+                .unwrap();
         let mut syntax_set_builder = SyntaxSetBuilder::new();
         syntax_set_builder.add(syntax_def);
         let syntax_set = syntax_set_builder.build();

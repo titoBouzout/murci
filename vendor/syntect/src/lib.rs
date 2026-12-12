@@ -25,12 +25,16 @@
 // parser, which cannot be built without an engine to search with (#291, #710).
 #[cfg(all(
     feature = "parsing",
-    not(any(feature = "regex-onig", feature = "regex-fancy", feature = "regex-ferroni"))
+    not(any(
+        feature = "regex-onig",
+        feature = "regex-fancy",
+        feature = "regex-ferroni"
+    ))
 ))]
 compile_error!(
     "syntect's parser needs a regex engine: enable `default-onig` or `regex-onig` \
      (Oniguruma, a C library), `default-fancy` or `regex-fancy` (pure Rust), or \
-     `regex-ferroni` (Oniguruma ported to Rust)"
+     `default-ferroni` or `regex-ferroni` (Oniguruma ported to Rust)"
 );
 
 #[cfg(test)]

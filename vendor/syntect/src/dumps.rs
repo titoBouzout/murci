@@ -347,9 +347,7 @@ mod tests {
         let bin1 = dump_binary(&ss1);
 
         let mut builder2 = SyntaxSetBuilder::new();
-        builder2
-            .add_from_folder("testdata/Packages")
-            .unwrap();
+        builder2.add_from_folder("testdata/Packages").unwrap();
         let ss2 = builder2.build();
         let bin2 = dump_binary(&ss2);
         // This is redundant, but assert_eq! can be really slow on a large

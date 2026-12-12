@@ -154,11 +154,7 @@ impl SyntaxDefinition {
         }
         let doc = &docs[0];
         let mut scope_repo = lock_global_scope_repo();
-        SyntaxDefinition::parse_top_level(
-            doc,
-            scope_repo.deref_mut(),
-            fallback_name,
-        )
+        SyntaxDefinition::parse_top_level(doc, scope_repo.deref_mut(), fallback_name)
     }
 
     fn parse_top_level(
@@ -791,8 +787,7 @@ pub(crate) fn re_resolve_all_regexes(
         for pattern in &mut context.patterns {
             if let Pattern::Match(ref mut match_pat) = pattern {
                 if let Some(raw) = match_pat.regex.as_written().map(Box::<str>::from) {
-                    let new_regex_str =
-                        re_resolve_regex(&raw, &mut variables, validated)?;
+                    let new_regex_str = re_resolve_regex(&raw, &mut variables, validated)?;
                     match_pat.regex = Regex::with_written(new_regex_str, Some(raw));
                 }
                 // Also re-resolve the escape regex for embed operations
@@ -944,11 +939,9 @@ mod tests {
 
     #[test]
     fn can_parse() {
-        let defn: SyntaxDefinition = SyntaxDefinition::load_from_str(
-            "name: C\nscope: source.c\ncontexts: {main: []}",
-            None,
-        )
-        .unwrap();
+        let defn: SyntaxDefinition =
+            SyntaxDefinition::load_from_str("name: C\nscope: source.c\ncontexts: {main: []}", None)
+                .unwrap();
         assert_eq!(defn.name, "C");
         assert_eq!(defn.scope, Scope::new("source.c").unwrap());
         let exts_empty: Vec<String> = Vec::new();
@@ -1366,7 +1359,9 @@ mod tests {
     fn clear_scopes_is_true_or_a_count_above_zero() {
         let load = |value: &str| {
             SyntaxDefinition::load_from_str(
-                &format!("name: C\nscope: source.c\ncontexts:\n  main:\n    - clear_scopes: {value}\n"),
+                &format!(
+                    "name: C\nscope: source.c\ncontexts:\n  main:\n    - clear_scopes: {value}\n"
+                ),
                 None,
             )
         };

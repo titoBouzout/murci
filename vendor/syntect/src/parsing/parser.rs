@@ -743,8 +743,7 @@ fn summed_push_clear(
 /// Whether the context a `push` or `set` fires from leaves nothing of its own
 /// on the trigger token's stack. See `trigger_clear`.
 fn fires_bare(is_set: bool, cur_context: &Context) -> bool {
-    cur_context.meta_scope.is_empty()
-        && (is_set || cur_context.meta_content_scope.is_empty())
+    cur_context.meta_scope.is_empty() && (is_set || cur_context.meta_content_scope.is_empty())
 }
 
 /// What a version 2 target's `clear_scopes` takes from the trigger token of
@@ -2150,14 +2149,12 @@ impl ParseState {
             let SearchCache {
                 entries, skipped, ..
             } = search_cache;
-            let filed = entries
-                .entry(pattern_key)
-                .or_insert_with(|| Filed {
-                    walk: 0,
-                    origin: 0,
-                    matched: false,
-                    region: Region::new(),
-                });
+            let filed = entries.entry(pattern_key).or_insert_with(|| Filed {
+                walk: 0,
+                origin: 0,
+                matched: false,
+                region: Region::new(),
+            });
             if !current(filed) {
                 filed.matched = self.search_or_skip(
                     regex,
@@ -3066,8 +3063,14 @@ impl ParseState {
     ) -> Result<(), ParsingError> {
         let file_level = self.file_level_meta_content(syntax_set)?;
         let (is_set, context_refs, set_pop_count, push_pop_count) = match match_op {
-            MatchOperation::Set { ctx_refs, pop_count } => (true, ctx_refs, (*pop_count).max(1), 0),
-            MatchOperation::Push { ctx_refs, pop_count } => (false, ctx_refs, 1, *pop_count),
+            MatchOperation::Set {
+                ctx_refs,
+                pop_count,
+            } => (true, ctx_refs, (*pop_count).max(1), 0),
+            MatchOperation::Push {
+                ctx_refs,
+                pop_count,
+            } => (false, ctx_refs, 1, *pop_count),
             _ => return Ok(()),
         };
         let targets = context_refs
@@ -3075,10 +3078,7 @@ impl ParseState {
             .map(|r| r.resolve(syntax_set))
             .collect::<Result<Vec<_>, _>>()?;
         let skipped = self.stack.last().map_or(0, |level| level.mcs_skipped);
-        let cur_mcs = cur_context
-            .meta_content_scope
-            .get(skipped..)
-            .unwrap_or(&[]);
+        let cur_mcs = cur_context.meta_content_scope.get(skipped..).unwrap_or(&[]);
         // The popped frames' `meta_scope` atoms a lookahead keeps off its trigger.
         let stack_len = self.stack.len();
         let mut hidden = 0;
@@ -3099,7 +3099,11 @@ impl ParseState {
                     ops.push((index, ScopeStackOp::Pop(cur_mcs.len())));
                 }
                 ops.push((index, ScopeStackOp::Clear(ClearAmount::TopN(hidden))));
-                ops.extend(cur_mcs.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+                ops.extend(
+                    cur_mcs
+                        .iter()
+                        .map(|scope| (index, ScopeStackOp::Push(*scope))),
+                );
             }
             if let Some(amount) = cleared {
                 ops.push((index, ScopeStackOp::Clear(amount)));
@@ -3135,7 +3139,11 @@ impl ParseState {
                 ops.push((index, ScopeStackOp::Pop(cur_mcs.len())));
             }
             ops.push((index, ScopeStackOp::Restore));
-            ops.extend(cur_mcs.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+            ops.extend(
+                cur_mcs
+                    .iter()
+                    .map(|scope| (index, ScopeStackOp::Push(*scope))),
+            );
         }
         if push_pop_count > 0 {
             self.lookahead_unwind_ops(push_pop_count, index, syntax_set, ops)?;
@@ -3155,7 +3163,11 @@ impl ParseState {
             if !cur_context.meta_scope.is_empty() {
                 ops.push((index, ScopeStackOp::Pop(cur_context.meta_scope.len())));
             }
-            ops.extend(file_level.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+            ops.extend(
+                file_level
+                    .iter()
+                    .map(|scope| (index, ScopeStackOp::Push(*scope))),
+            );
             if set_pop_count > 1 {
                 self.unwind_frames_below_top(set_pop_count, index, syntax_set, ops)?;
             }
@@ -3168,10 +3180,15 @@ impl ParseState {
             if let Some(clear_amount) = ctx.clear_scopes {
                 ops.push((index, ScopeStackOp::Clear(clear_amount)));
             }
-            ops.extend(ctx.meta_scope.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+            ops.extend(
+                ctx.meta_scope
+                    .iter()
+                    .map(|scope| (index, ScopeStackOp::Push(*scope))),
+            );
             // What the previous context's `embed_scope` replaces is not pushed:
             // see `mcs_replaced_by_embed_scope`.
-            let skipped = mcs_replaced_by_embed_scope(prev_embed_scope_replaces, &r.id()?, ctx, syntax_set);
+            let skipped =
+                mcs_replaced_by_embed_scope(prev_embed_scope_replaces, &r.id()?, ctx, syntax_set);
             ops.extend(
                 ctx.meta_content_scope
                     .iter()
@@ -6111,7 +6128,10 @@ contexts:
         assert_eq!(lines, [1, 2], "{replayed:?}");
         let fallback = Scope::new("a2.fallback").unwrap();
         assert!(
-            replayed[0].1.iter().any(|(_, op)| *op == ScopeStackOp::Push(fallback)),
+            replayed[0]
+                .1
+                .iter()
+                .any(|(_, op)| *op == ScopeStackOp::Push(fallback)),
             "line 1 comes back as the last reading, bp1's fallback: {replayed:?}"
         );
     }

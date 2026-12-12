@@ -491,11 +491,8 @@ pub struct SyntaxSetBuilder {
 fn load_syntax_file(p: &Path) -> Result<SyntaxDefinition, LoadingError> {
     let s = std::fs::read_to_string(p)?;
 
-    SyntaxDefinition::load_from_str(
-        &s,
-        p.file_stem().and_then(|x| x.to_str()),
-    )
-    .map_err(|e| LoadingError::ParseSyntax(e, format!("{}", p.display())))
+    SyntaxDefinition::load_from_str(&s, p.file_stem().and_then(|x| x.to_str()))
+        .map_err(|e| LoadingError::ParseSyntax(e, format!("{}", p.display())))
 }
 
 impl Clone for SyntaxSet {
@@ -1244,12 +1241,7 @@ impl Unpacked {
         let mut expanded = crate::parsing::rewrite::Expanded::new(&layout.head.variables);
         for index in 0..layout.head.lengths.len() {
             let (mut context, as_written) = layout.context(index)?;
-            remake_patterns(
-                &mut context,
-                as_written,
-                &mut expanded,
-                None,
-            )?;
+            remake_patterns(&mut context, as_written, &mut expanded, None)?;
             contexts.push(context);
         }
         Ok(Unpacked {
@@ -1416,7 +1408,8 @@ impl SyntaxSetBuilder {
             .map(|(index, _)| offset + index)
             .collect();
         self.syntaxes.retain(|syntax| !named(&syntax.name));
-        self.path_syntaxes.retain(|(_, index)| !gone.contains(index));
+        self.path_syntaxes
+            .retain(|(_, index)| !gone.contains(index));
         for (_, index) in &mut self.path_syntaxes {
             *index -= gone.iter().filter(|&&removed| removed < *index).count();
         }
@@ -1456,10 +1449,7 @@ impl SyntaxSetBuilder {
     ///
     /// `LoadingError::WalkDir` if the folder cannot be walked. A definition that does not load is skipped and named in [`warnings`](Self::warnings) instead.
     #[cfg(feature = "yaml-load")]
-    pub fn add_from_folder<P: AsRef<Path>>(
-        &mut self,
-        folder: P,
-    ) -> Result<(), LoadingError> {
+    pub fn add_from_folder<P: AsRef<Path>>(&mut self, folder: P) -> Result<(), LoadingError> {
         for entry in crate::utils::walk_dir(folder).sort_by(|a, b| a.file_name().cmp(b.file_name()))
         {
             let entry = entry.map_err(|e| LoadingError::WalkDir(Box::new(e)))?;
@@ -1726,10 +1716,8 @@ impl SyntaxSetBuilder {
             .zip(all_contexts)
             .zip(all_linked)
             .zip(before);
-        for (
-            syntax,
-            ((((variables, context_ids), contexts), linked), before),
-        ) in syntaxes.iter_mut().zip(packing)
+        for (syntax, ((((variables, context_ids), contexts), linked), before)) in
+            syntaxes.iter_mut().zip(packing)
         {
             let compressed = match before {
                 Some(Before::Packed(kept)) => {
@@ -1740,12 +1728,7 @@ impl SyntaxSetBuilder {
                 None => None,
             };
             syntax.links = linked.links;
-            let plain = LazyContexts::pack(
-                context_ids,
-                contexts,
-                variables,
-                linked.written,
-            );
+            let plain = LazyContexts::pack(context_ids, contexts, variables, linked.written);
             // A syntax this build did not change keeps the bytes it had, rather
             // than being compressed again: that was most of a merge.
             syntax.serialized_lazy_contexts = match compressed {
@@ -2544,16 +2527,24 @@ impl SyntaxSetBuilder {
                 scope,
                 ref sub_context,
                 ..
-            } => Self::find_other(sub_context, falls_back, all_context_ids, syntaxes, |syntax| {
-                syntax.scope == scope
-            }),
+            } => Self::find_other(
+                sub_context,
+                falls_back,
+                all_context_ids,
+                syntaxes,
+                |syntax| syntax.scope == scope,
+            ),
             File {
                 ref name,
                 ref sub_context,
                 ..
-            } => Self::find_other(sub_context, falls_back, all_context_ids, syntaxes, |syntax| {
-                &syntax.name == name
-            }),
+            } => Self::find_other(
+                sub_context,
+                falls_back,
+                all_context_ids,
+                syntaxes,
+                |syntax| &syntax.name == name,
+            ),
             Direct(_) => None,
         };
         if let Some(context_id) = linked_context_id {
@@ -3219,8 +3210,10 @@ contexts:
                 while let Some((_, op)) = ops.next_if(|(at, _)| *at <= index) {
                     stack.apply(op).unwrap();
                 }
-                let names: Vec<String> =
-                    stack.as_slice()[1..].iter().map(|s| s.build_string()).collect();
+                let names: Vec<String> = stack.as_slice()[1..]
+                    .iter()
+                    .map(|s| s.build_string())
+                    .collect();
                 out.push(names.join(" "));
             }
             for (_, op) in ops {
@@ -3276,7 +3269,15 @@ contexts:
         let ss = missing_syntax_set();
         assert_eq!(
             scopes_under(&ss, "Pz z\nz\n"),
-            ["kw.push", "text.plain", "text.plain", "text.plain", "text.plain", "text.plain", "text.plain"]
+            [
+                "kw.push",
+                "text.plain",
+                "text.plain",
+                "text.plain",
+                "text.plain",
+                "text.plain",
+                "text.plain"
+            ]
         );
         assert_eq!(scopes_under(&ss, "Sz\n")[1], "text.plain");
     }
@@ -3286,20 +3287,34 @@ contexts:
         let ss = missing_syntax_set();
         assert_eq!(
             scopes_under(&ss, "Ezz Yz\n"),
-            ["kw.embed", "text.plain", "text.plain", "text.plain", "kw.escape", "kw.z", ""]
+            [
+                "kw.embed",
+                "text.plain",
+                "text.plain",
+                "text.plain",
+                "kw.escape",
+                "kw.z",
+                ""
+            ]
         );
     }
 
     #[test]
     fn an_include_of_a_missing_syntax_is_skipped() {
         let ss = missing_syntax_set();
-        assert_eq!(scopes_under(&ss, "IzQz\n"), ["kw.include", "kw.incz", "", "kw.z", ""]);
+        assert_eq!(
+            scopes_under(&ss, "IzQz\n"),
+            ["kw.include", "kw.incz", "", "kw.z", ""]
+        );
     }
 
     #[test]
     fn a_built_set_always_has_plain_text() {
         let ss = missing_syntax_set();
-        assert_eq!(ss.find_syntax_plain_text().scope, Scope::new("text.plain").unwrap());
+        assert_eq!(
+            ss.find_syntax_plain_text().scope,
+            Scope::new("text.plain").unwrap()
+        );
         let mut builder = SyntaxSetBuilder::new();
         builder.add_plain_text_syntax();
         let ss = builder.build();
@@ -3446,7 +3461,9 @@ contexts:
         assert!(!as_js(&after), "{after:?}");
         assert_eq!(style(&after), style(&before));
         for (path, name) in paths_before.iter().filter(|(_, name)| name != "JavaScript") {
-            let found = set.find_syntax_by_path(path).map(|syntax| syntax.name.as_str());
+            let found = set
+                .find_syntax_by_path(path)
+                .map(|syntax| syntax.name.as_str());
             assert_eq!(found, Some(name.as_str()), "{path}");
         }
     }
@@ -5040,9 +5057,17 @@ contexts:
             stack.apply(op).unwrap();
         }
         let names = |stack: &ScopeStack| {
-            stack.as_slice().iter().map(|s| s.build_string()).collect::<Vec<_>>()
+            stack
+                .as_slice()
+                .iter()
+                .map(|s| s.build_string())
+                .collect::<Vec<_>>()
         };
-        assert_eq!(names(&at_trigger.unwrap()), ["ctx.b"], "v2 trigger: {ops:?}");
+        assert_eq!(
+            names(&at_trigger.unwrap()),
+            ["ctx.b"],
+            "v2 trigger: {ops:?}"
+        );
         assert_eq!(names(&stack), ["ctx.b"], "v2 after the trigger: {ops:?}");
 
         // v1 is not the same rule, which this test used to assert: a version 1
@@ -5643,7 +5668,9 @@ contexts:
         let ss = builder.build();
         let mut state = ParseState::new(&ss.syntaxes()[0]);
         state.ignore_bad_patterns(true);
-        let out = state.parse_line("xx\n", &ss).expect("the bad rule is skipped");
+        let out = state
+            .parse_line("xx\n", &ss)
+            .expect("the bad rule is skipped");
         let good = Scope::new("keyword.good").unwrap();
         let pushes = out
             .ops

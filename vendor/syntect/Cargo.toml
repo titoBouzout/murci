@@ -89,6 +89,19 @@ default-fancy = [
     "dump-create",
     "regex-fancy",
 ]
+
+# The same set with Ferroni, Oniguruma ported to Rust
+default-ferroni = [
+    "parsing",
+    "default-syntaxes",
+    "default-themes",
+    "html",
+    "plist-load",
+    "yaml-load",
+    "dump-load",
+    "dump-create",
+    "regex-ferroni",
+]
 default = ["default-onig"]
 
 # [profile.release]

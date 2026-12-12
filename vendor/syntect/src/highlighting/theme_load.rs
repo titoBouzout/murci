@@ -100,7 +100,9 @@ fn parse_pixels(settings: Settings) -> Result<f64, ParseThemeError> {
         Settings::Number(value) => value.as_f64(),
         _ => None,
     };
-    pixels.filter(|n| n.is_finite() && *n >= 0.0).ok_or(IncorrectPixels)
+    pixels
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .ok_or(IncorrectPixels)
 }
 
 impl FromStr for FontStyle {
@@ -337,13 +339,9 @@ impl ParseSettings for ThemeSettings {
                 "lineDiffModified" => {
                     settings.line_diff_modified = Color::parse_settings(value).ok()
                 }
-                "lineDiffDeleted" => {
-                    settings.line_diff_deleted = Color::parse_settings(value).ok()
-                }
+                "lineDiffDeleted" => settings.line_diff_deleted = Color::parse_settings(value).ok(),
                 "lineDiffWidth" => settings.line_diff_width = parse_pixels(value).ok(),
-                "scrollHighlight" => {
-                    settings.scroll_highlight = Color::parse_settings(value).ok()
-                }
+                "scrollHighlight" => settings.scroll_highlight = Color::parse_settings(value).ok(),
                 "scrollSelectedHighlight" => {
                     settings.scroll_selected_highlight = Color::parse_settings(value).ok()
                 }

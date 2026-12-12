@@ -4,7 +4,6 @@
 [![Documentation](https://docs.rs/syntect/badge.svg)](https://docs.rs/syntect)
 [![Crates.io](https://img.shields.io/crates/l/syntect.svg?maxAge=2591000)]()
 [![Build Status](https://github.com/trishume/syntect/actions/workflows/CI.yml/badge.svg)](https://github.com/trishume/syntect/actions)
-[![codecov](https://codecov.io/gh/trishume/syntect/branch/master/graph/badge.svg)](https://codecov.io/gh/trishume/syntect)
 
 `syntect` is a syntax highlighting library for Rust that uses [Sublime Text syntax definitions](http://www.sublimetext.com/docs/3/syntax.html#include-syntax).
 It aims to be a good solution for any Rust project that needs syntax highlighting, including deep integration with text editors written in Rust.
@@ -126,7 +125,7 @@ Syntect makes heavy use of [cargo features](http://doc.crates.io/manifest.html#t
 In particular, it is possible to use the highlighting component of syntect without the parser (for instance when hand-rolling a higher performance parser for a particular language), by adding `default-features = false` to the syntect entry in your `Cargo.toml`.
 
 If you disable default features and enable `parsing` explicitly, also enable
-a regex backend: `regex-onig` or `regex-fancy`. This applies to documentation
+a regex backend: `regex-onig`, `regex-fancy` or `regex-ferroni`. This applies to documentation
 builds as well. For example, to build the parser docs without Oniguruma:
 
 ```bash
@@ -161,6 +160,14 @@ cargo run --features default-fancy --no-default-features --release --example syn
 Due to the way Cargo features work, if any crate you depend on depends on `syntect` without enabling `fancy-regex` then you'll get the default `onig` mode.
 
 **Note:** The `fancy-regex` engine is *absurdly* slow in debug mode, because the regex engine (the main hot spot of highlighting) is now in Rust instead of C that's always built with optimizations. Consider using release mode or `onig` when testing.
+
+## Pure Rust Oniguruma, `regex-ferroni`
+
+`regex-ferroni` uses [Ferroni](https://crates.io/crates/ferroni), Oniguruma ported to Rust: Oniguruma's reading of every pattern, with no C library to build or link. Given Oniguruma's own syntax it reads the same scope operations as `onig` on every file of the test corpus.
+
+```toml
+syntect = { version = "6", default-features = false, features = ["default-ferroni"]}
+```
 
 ## Caching
 
@@ -285,3 +292,4 @@ They deserve lots of credit for where `syntect` is today. For example @robinst i
 
 Thanks to [Textmate 2](https://github.com/textmate/textmate) and @defuz's [sublimate](https://github.com/defuz/sublimate) for the existing open source code I used as inspiration and in the case of sublimate's `tmTheme` loader, copy-pasted.
 All code (including defuz's sublimate code) is released under the MIT license.
+The syntaxes and themes the default features bundle come from other projects, under their own licences: [ASSETS.md](ASSETS.md) lists each, with its source and licence.
