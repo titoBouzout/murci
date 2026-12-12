@@ -1,5 +1,5 @@
 use super::regex::Regex;
-use super::rewrite::{self, Parser, VariableCycle};
+use super::rewrite::{self, VariableCycle};
 use super::scope::*;
 use super::syntax_definition::*;
 use std::collections::{HashMap, HashSet};
@@ -385,7 +385,7 @@ impl SyntaxDefinition {
             .unwrap_or_else(|| Ok(vec![]))?;
 
         let captures = if let Ok(map) = get_key(map, "captures", |x| x.as_hash()) {
-            Some(Self::parse_captures(map, &regex_str, state)?)
+            Some(Self::parse_captures(map, state)?)
         } else {
             None
         };
@@ -516,7 +516,7 @@ impl SyntaxDefinition {
 
         let escape_captures = if let Ok(cap_map) = get_key(map, "escape_captures", |x| x.as_hash())
         {
-            Some(Self::parse_captures(cap_map, &escape_regex_str, state)?)
+            Some(Self::parse_captures(cap_map, state)?)
         } else {
             None
         };
@@ -632,20 +632,11 @@ impl SyntaxDefinition {
         }
     }
 
-    // The captures are kept whole here and narrowed to the
-    // groups that consume once, at the end of the build, by
-    // `filter_captures_to_consuming_groups`. Narrowing them here reads the
-    // regex *before* `extends` has merged the parent's variables in, and a
-    // variable this syntax has never heard of resolves to the empty string
-    // (`resolve_variables`) — so `escape: '{{script_content_end}}'` in
-    // `HTML (Rails)` was measured against `""`, found no capture groups at
-    // all, and every one of its `escape_captures` was dropped. The regex is
-    // put right afterwards by `re_resolve_all_regexes`; the captures were not,
-    // and could not be, because the mapping they were narrowed from was gone.
+    // Every group's captures are kept, a lookaround's included: Sublime Text
+    // colours the part of each group inside the match (`build_capture_ops`).
     #[allow(clippy::unnecessary_wraps)]
     fn parse_captures(
         map: &Hash,
-        _regex_str: &str,
         state: &mut ParserState<'_>,
     ) -> Result<CaptureMapping, ParseSyntaxError> {
         let mut captures = Vec::new();
@@ -756,35 +747,6 @@ fn validate_once(regex: &str, validated: &mut HashSet<String>) -> Result<(), Par
     Ok(())
 }
 
-/// Drop the captures naming a group that does not consume.
-///
-/// A scope on a group inside a lookaround is never applied, so it is not worth
-/// carrying; that was the reason for narrowing a `captures:` mapping to
-/// the consuming groups, and this does the same thing at the one moment it can
-/// be right about — after `resolve_extends` has merged the parent's variables
-/// and `re_resolve_all_regexes` has rebuilt every regex from them. See
-/// `parse_captures` for what doing it earlier costs.
-pub(crate) fn filter_captures_to_consuming_groups(syntax: &mut SyntaxDefinition) {
-    fn narrow(captures: &mut Option<CaptureMapping>, regex_str: &str) {
-        let Some(mapping) = captures else { return };
-        let valid = get_consuming_capture_indexes(regex_str);
-        mapping.retain(|(index, _)| valid.contains(index));
-    }
-    for context in syntax.contexts.values_mut() {
-        for pattern in &mut context.patterns {
-            let Pattern::Match(ref mut match_pat) = pattern else {
-                continue;
-            };
-            let regex_str = match_pat.regex.regex_str().to_owned();
-            narrow(&mut match_pat.captures, &regex_str);
-            if let MatchOperation::Embed { ref mut escape, .. } = match_pat.operation {
-                let escape_str = escape.escape_regex.regex_str().to_owned();
-                narrow(&mut escape.escape_captures, &escape_str);
-            }
-        }
-    }
-}
-
 /// Re-resolve all regexes in a SyntaxDefinition that have a stored raw_regex_str,
 /// and its `first_line_match`. This is used after merging variables during
 /// extends resolution.
@@ -850,101 +812,6 @@ impl ContextNamer {
 
         self.anonymous_index = Some(self.anonymous_index.map(|i| i + 1).unwrap_or(0));
         name
-    }
-}
-
-fn get_consuming_capture_indexes(regex: &str) -> Vec<usize> {
-    let parser = ConsumingCaptureIndexParser {
-        parser: Parser::new(regex.as_bytes()),
-    };
-    parser.get_consuming_capture_indexes()
-}
-
-struct ConsumingCaptureIndexParser<'a> {
-    parser: Parser<'a>,
-}
-
-impl ConsumingCaptureIndexParser<'_> {
-    /// Find capture groups which are not inside lookarounds.
-    ///
-    /// If, in a YAML syntax definition, a scope stack is applied to a capture group inside a
-    /// lookaround, (i.e. "captures:\n x: scope.stack goes.here", where "x" is the number of a
-    /// capture group in a lookahead/behind), those those scopes are not applied, so no need to
-    /// even parse them.
-    fn get_consuming_capture_indexes(mut self) -> Vec<usize> {
-        let mut result = Vec::new();
-        let mut stack = Vec::new();
-        let mut cap_num = 0;
-        let mut in_lookaround = false;
-        stack.push(in_lookaround);
-        result.push(cap_num);
-
-        while let Some(c) = self.parser.peek() {
-            match c {
-                b'\\' => {
-                    self.parser.next();
-                    self.parser.next();
-                }
-                b'[' => {
-                    self.parser.parse_character_class();
-                }
-                b'(' => {
-                    self.parser.next();
-                    // add the current lookaround state to the stack so we can just pop at a closing paren
-                    stack.push(in_lookaround);
-                    if let Some(c2) = self.parser.peek() {
-                        if c2 != b'?' {
-                            // simple numbered capture group
-                            cap_num += 1;
-                            // if we are not currently in a lookaround,
-                            // add this capture group number to the valid ones
-                            if !in_lookaround {
-                                result.push(cap_num);
-                            }
-                        } else {
-                            self.parser.next();
-                            if let Some(c3) = self.parser.peek() {
-                                self.parser.next();
-                                if c3 == b'=' || c3 == b'!' {
-                                    // lookahead
-                                    in_lookaround = true;
-                                } else if c3 == b'<' {
-                                    if let Some(c4) = self.parser.peek() {
-                                        if c4 == b'=' || c4 == b'!' {
-                                            self.parser.next();
-                                            // lookbehind
-                                            in_lookaround = true;
-                                        }
-                                    }
-                                } else if c3 == b'P' {
-                                    if let Some(c4) = self.parser.peek() {
-                                        if c4 == b'<' {
-                                            // named capture group
-                                            cap_num += 1;
-                                            // if we are not currently in a lookaround,
-                                            // add this capture group number to the valid ones
-                                            if !in_lookaround {
-                                                result.push(cap_num);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                b')' => {
-                    if let Some(value) = stack.pop() {
-                        in_lookaround = value;
-                    }
-                    self.parser.next();
-                }
-                _ => {
-                    self.parser.next();
-                }
-            }
-        }
-        result
     }
 }
 
@@ -1524,32 +1391,8 @@ mod tests {
         assert_eq!(&rewrite(r"(?<=\n)ab"), r"(?<=$)ab");
     }
 
-    #[test]
-    fn can_get_valid_captures_from_regex() {
-        let regex = "hello(test)(?=(world))(foo(?P<named>bar))";
-        println!("{:?}", regex);
-        let valid_indexes = get_consuming_capture_indexes(regex);
-        println!("{:?}", valid_indexes);
-        assert_eq!(valid_indexes, [0, 1, 3, 4]);
-    }
 
-    #[test]
-    fn can_get_valid_captures_from_regex2() {
-        let regex = "hello(test)[(?=tricked](foo(bar))";
-        println!("{:?}", regex);
-        let valid_indexes = get_consuming_capture_indexes(regex);
-        println!("{:?}", valid_indexes);
-        assert_eq!(valid_indexes, [0, 1, 2, 3]);
-    }
 
-    #[test]
-    fn can_get_valid_captures_from_nested_regex() {
-        let regex = "hello(test)(?=(world(?!(te(?<=(st))))))(foo(bar))";
-        println!("{:?}", regex);
-        let valid_indexes = get_consuming_capture_indexes(regex);
-        println!("{:?}", valid_indexes);
-        assert_eq!(valid_indexes, [0, 1, 5, 6]);
-    }
 
     #[test]
     fn error_loading_syntax_with_unescaped_backslash() {

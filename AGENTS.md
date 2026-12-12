@@ -774,7 +774,7 @@ rather than measured, the explanation was wrong — the Bash "regression", the
 scope-stack divergences, Batch File's family, Python's 967, Java's budget. Each
 turned out to be narrower and more useful than the story about it.
 
-**And two things the corpus cannot tell you.** Its 5,076 `@` assertions ask
+**And two things the corpus cannot tell you.** Its 5,097 `@` assertions ask
 about ST's *symbol index*, which neither `syntect` nor this editor has: they are
 counted and printed by the run, never counted as passing. And nothing here has
 ever been verified by looking at the editor running (the ninth rule) — the

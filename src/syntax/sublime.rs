@@ -571,6 +571,15 @@ impl Syntaxes {
         })
     }
 
+    /// The syntax a name stands for: the visible one, where a hidden base
+    /// shares the name. Sublime's `C#` extends `C# (Plain)`, which is hidden
+    /// and is also called `C#`, and sorts first; the name means the one that
+    /// colours a file.
+    fn by_name(&self, name: &str) -> Option<Resolved<'_>> {
+        self.first(|syntax| syntax.name == name && !syntax.hidden)
+            .or_else(|| self.first(|syntax| syntax.name == name))
+    }
+
     /// Where in the set the answer came from.
     ///
     /// What the highlight worker files a document's colouring under, so that
@@ -638,7 +647,7 @@ impl Syntaxes {
     /// The definition a lookup by this name answers with, as `resolve` would
     /// find it: the tiers in order, and the first of a tier.
     pub fn index_by_name(&self, name: &str) -> Option<usize> {
-        let found = self.first(|syntax| syntax.name == name)?;
+        let found = self.by_name(name)?;
         Some(self.index_of(&found))
     }
 
@@ -694,13 +703,13 @@ impl Syntaxes {
         path: Option<&Path>,
         first_line: &str,
     ) -> Resolved<'_> {
-        if let Some(found) = chosen.and_then(|want| self.first(|s| s.name == want)) {
+        if let Some(found) = chosen.and_then(|want| self.by_name(want)) {
             return found;
         }
         let by_name = || {
             language
                 .syntax_name()
-                .and_then(|want| self.first(|s| s.name == want))
+                .and_then(|want| self.by_name(want))
         };
         let deliberate = path.map(Language::from_path) != Some(language);
         if deliberate && language != Language::PlainText
@@ -1290,7 +1299,7 @@ mod tests {
                 continue;
             };
             assert!(
-                syntaxes.first(|s| s.name == name).is_some(),
+                syntaxes.by_name(name).is_some(),
                 "{} claims syntax {name:?}, which is not in the set",
                 language.name()
             );
@@ -1856,9 +1865,17 @@ mod tests {
         // with it: if a duplicate ever comes back, it must still lose every
         // lookup. That is the whole of what the tiers are for, and it is the
         // thing that would break silently if the order in `build.rs` moved.
+        //
+        // A hidden one is the exception Sublime makes itself — `C#` extends a
+        // hidden `C# (Plain)` of the same name — and the name stays the
+        // visible one's.
         let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for syntax in syntaxes.set().syntaxes() {
+        for syntax in syntaxes.set().syntaxes().iter().filter(|s| !s.hidden) {
             *seen.entry(syntax.name.as_str()).or_default() += 1;
+        }
+        for name in seen.keys() {
+            let found = syntaxes.by_name(name).expect("a name in the set answers");
+            assert!(!found.syntax.hidden, "{name} answers with a hidden definition");
         }
         let doubled: Vec<&str> = seen
             .iter()

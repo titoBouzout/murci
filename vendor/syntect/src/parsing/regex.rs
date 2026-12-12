@@ -1239,9 +1239,28 @@ use ferroni as _;
 
 #[cfg(feature = "regex-onig")]
 mod regex_impl {
-    pub use onig::Region;
     use onig::{MatchParam, RegexOptions, SearchOptions, Syntax};
     use std::error::Error;
+
+    /// Oniguruma's match positions. `onig::Region` is neither `Send` nor
+    /// `Sync` only because it holds raw pointers, which kept a `ParseState`
+    /// on the thread that made it (#297).
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct Region(onig::Region);
+
+    // SAFETY: the pointers are to the region's own arrays and capture tree,
+    // which it allocates, owns outright and frees in `Drop`; Oniguruma keeps
+    // no reference to them and nothing thread-local about them, and `&self`
+    // only reads them. So it moves and is shared like any owned buffer.
+    unsafe impl Send for Region {}
+    // SAFETY: as for `Send`; there is no interior mutability behind `&self`.
+    unsafe impl Sync for Region {}
+
+    impl Region {
+        pub fn pos(&self, index: usize) -> Option<(usize, usize)> {
+            self.0.pos(index)
+        }
+    }
 
     #[derive(Debug)]
     pub struct Regex {
@@ -1252,7 +1271,7 @@ mod regex_impl {
     pub const FOLDS_TO_SEVERAL: bool = true;
 
     pub fn new_region() -> Region {
-        Region::with_capacity(8)
+        Region(onig::Region::with_capacity(8))
     }
 
     impl Regex {
@@ -1301,7 +1320,7 @@ mod regex_impl {
                 begin,
                 end,
                 SearchOptions::SEARCH_OPTION_NONE,
-                region,
+                region.map(|region| &mut region.0),
                 MatchParam::default(),
             );
 

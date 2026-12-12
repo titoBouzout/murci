@@ -208,6 +208,22 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     only by `add_from_folder`, so a child given to `add` lost its `\n` to a
     `$`. And a syntax a merge cannot unpack to link again is a warning
     instead of silence.
+  - A `push`, `set` or `embed` of a syntax the set lacks is Plain Text, and
+    an `include` of one is skipped, as Sublime Text does (#248, #449); a
+    built set always has a Plain Text syntax to fall back to. A context the
+    syntax lacks stays unresolved: ST refuses that definition. Probed. A
+    dump written before this does not load.
+  - A `captures:` group is coloured where it overlaps the match, a
+    lookaround's included, rather than dropped at load (#648). Probed:
+    `(foo)(?=(barrr)baz)(bar)` gives `bar` both groups' scopes.
+  - A version 2 target with `clear_scopes` and a `meta_scope` clears its
+    trigger once for itself and once for each context after it, up to the
+    next that clears, when the firing context has nothing of its own on top
+    and there is no pop count (#670). 31 of 35 probe variants match ST, 16
+    did; the rest put two clearing targets in one list.
+  - `ParseState` is `Send` and `Sync` on every engine (#297): the search
+    cache is keyed by the pattern's address, and Oniguruma's region is
+    wrapped in a type that says so.
   - Measured and not taken: the synthetic pattern built on a `branch` match,
     never compiled, so removing it was flat; packed contexts as varints (dumps 11% smaller,
     unpacking 11% slower); `^`-anchored searches started at the next line
@@ -369,8 +385,8 @@ these say, which is how a build broken for months reached #705:
 
 | | |
 |---|---|
-| the corpus | **0 of 618,340** assertions fail, in one whole run. Every folder, all 212 files |
-| what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
+| the corpus | **0 of 619,809** assertions fail, in one whole run. Every folder, all 212 files |
+| what is not asked | **5,097** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **2.8 s**, plus 21 s for the debug prefilter half, which builds Ferroni and syntect unoptimised (2.1 s in release), on a balanced power profile. Nothing is left out |
 | `make bench` | **20.3–20.7 / 15.3–15.5 / 7.7–7.9** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3 ms and the run peaks at 24.6 MB |
 | the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |

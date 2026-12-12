@@ -83,7 +83,6 @@ pub struct SyntaxReference {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Link {
     to: LinkTo,
-    with_escape: bool,
     found: Found,
 }
 
@@ -93,8 +92,8 @@ enum LinkTo {
     File(String),
 }
 
-/// The last syntax answering to a [`LinkTo`], and the `Plain Text` an `embed`
-/// falls back to without one: what `link_ref` resolves against.
+/// The last syntax answering to a [`LinkTo`], and the `Plain Text` a `push`,
+/// `set` or `embed` falls back to without one: what `link_ref` resolves against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Found {
     matched: Option<usize>,
@@ -102,31 +101,29 @@ struct Found {
 }
 
 impl Link {
-    fn of(reference: &ContextReference) -> Option<(LinkTo, bool)> {
+    fn of(reference: &ContextReference) -> Option<LinkTo> {
         match reference {
-            ContextReference::ByScope {
-                scope, with_escape, ..
-            } => Some((LinkTo::Scope(*scope), *with_escape)),
-            ContextReference::File {
-                name, with_escape, ..
-            } => Some((LinkTo::File(name.clone()), *with_escape)),
+            ContextReference::ByScope { scope, .. } => Some(LinkTo::Scope(*scope)),
+            ContextReference::File { name, .. } => Some(LinkTo::File(name.clone())),
             _ => None,
         }
     }
 
     /// `syntaxes` is every syntax's name and scope, in index order.
-    fn find(to: &LinkTo, with_escape: bool, syntaxes: &[(&str, Scope)]) -> Found {
+    fn find(to: &LinkTo, syntaxes: &[(&str, Scope)]) -> Found {
         let last = |pred: &dyn Fn(&str, Scope) -> bool| {
             syntaxes
                 .iter()
                 .rposition(|&(name, scope)| pred(name, scope))
         };
+        let matched = last(&|name, scope| match to {
+            LinkTo::Scope(wanted) => scope == *wanted,
+            LinkTo::File(wanted) => name == wanted,
+        });
         Found {
-            matched: last(&|name, scope| match to {
-                LinkTo::Scope(wanted) => scope == *wanted,
-                LinkTo::File(wanted) => name == wanted,
-            }),
-            fallback: with_escape
+            matched,
+            fallback: matched
+                .is_none()
                 .then(|| last(&|name, _| name == "Plain Text"))
                 .flatten(),
         }
@@ -1401,6 +1398,19 @@ impl SyntaxSetBuilder {
         self.add(syn);
     }
 
+    /// This builder with a Plain Text syntax, if it has none: a reference to a
+    /// syntax the set does not have pushes Plain Text, as in Sublime Text.
+    #[cfg(feature = "yaml-load")]
+    fn with_plain_text(mut self) -> Self {
+        let named = |name: &str| name == "Plain Text";
+        let has = self.built.iter().any(|syntax| named(&syntax.name))
+            || self.syntaxes.iter().any(|syntax| named(&syntax.name));
+        if !has {
+            self.add_plain_text_syntax();
+        }
+        self
+    }
+
     /// Loads all the `.sublime-syntax` files in a folder into this builder.
     ///
     /// The `lines_include_newline` parameter is used to work around the fact that Sublime Text
@@ -1485,6 +1495,10 @@ impl SyntaxSetBuilder {
     ///
     /// [`SyntaxSet`]: struct.SyntaxSet.html
     pub fn build(self) -> SyntaxSet {
+        #[cfg(feature = "yaml-load")]
+        let builder = self.with_plain_text();
+        #[cfg(not(feature = "yaml-load"))]
+        let builder = self;
         #[cfg(not(feature = "metadata"))]
         let SyntaxSetBuilder {
             syntaxes: syntax_definitions,
@@ -1492,7 +1506,7 @@ impl SyntaxSetBuilder {
             mut warnings,
             built,
             materialized: _,
-        } = self;
+        } = builder;
         #[cfg(feature = "metadata")]
         let SyntaxSetBuilder {
             syntaxes: syntax_definitions,
@@ -1502,7 +1516,7 @@ impl SyntaxSetBuilder {
             materialized: _,
             raw_metadata,
             existing_metadata,
-        } = self;
+        } = builder;
 
         // The set's own syntaxes, in front of those added: unpacked where this
         // build changes or reads them, and otherwise standing in by name and
@@ -1543,20 +1557,6 @@ impl SyntaxSetBuilder {
         let (syntax_definitions, extends_warnings) =
             Self::resolve_extends(syntax_definitions, &path_syntaxes);
         warnings.extend(extends_warnings);
-
-        // And only now are the regexes final, so only now can
-        // a `captures:` mapping be narrowed to the groups that consume. Doing
-        // it while reading the YAML measures a child's regex before its
-        // parent's variables exist — see `parse_captures`. Without YAML loading
-        // there was no YAML read here, and a dump was narrowed when it was built.
-        #[cfg(feature = "yaml-load")]
-        let syntax_definitions: Vec<SyntaxDefinition> = syntax_definitions
-            .into_iter()
-            .map(|mut syntax| {
-                crate::parsing::yaml_load::filter_captures_to_consuming_groups(&mut syntax);
-                syntax
-            })
-            .collect();
 
         // What each syntax packs ahead of its contexts: its variables and newline mode.
         let mut heads = Vec::new();
@@ -1754,7 +1754,7 @@ impl SyntaxSetBuilder {
             .iter()
             .map(|definition| (definition.name.as_str(), definition.scope))
             .collect();
-        let now = |link: &Link| Link::find(&link.to, link.with_escape, &names);
+        let now = |link: &Link| Link::find(&link.to, &names);
         let mut open: Vec<bool> = built
             .iter()
             .map(|syntax| syntax.links.iter().any(|link| now(link) != link.found))
@@ -1802,8 +1802,8 @@ impl SyntaxSetBuilder {
                 .iter()
                 .flat_map(|definition| definition.contexts.values()),
             |reference| {
-                if let Some((to, with_escape)) = Link::of(reference) {
-                    reads.extend(Link::targets(Link::find(&to, with_escape, &names)));
+                if let Some(to) = Link::of(reference) {
+                    reads.extend(Link::targets(Link::find(&to, &names)));
                 }
             },
         );
@@ -2492,18 +2492,17 @@ impl SyntaxSetBuilder {
             syntaxes,
             names,
         } = *linking;
-        if let Some((to, with_escape)) = Link::of(context_ref) {
-            let found = Link::find(&to, with_escape, names);
-            let link = Link {
-                to,
-                with_escape,
-                found,
-            };
+        if let Some(to) = Link::of(context_ref) {
+            let found = Link::find(&to, names);
+            let link = Link { to, found };
             if !linked.links.contains(&link) {
                 linked.links.push(link);
             }
         }
         use super::syntax_definition::ContextReference::*;
+        // Sublime Text skips an include of a syntax it does not have, and
+        // pushes, sets or embeds Plain Text in its place.
+        let falls_back = matches!(site.slot, Slot::Op(_));
         let linked_context_id = match *context_ref {
             Named(ref s) | Inline(ref s) => {
                 // This isn't actually correct, but it is better than nothing/crashing.
@@ -2518,27 +2517,17 @@ impl SyntaxSetBuilder {
             ByScope {
                 scope,
                 ref sub_context,
-                with_escape,
-            } => Self::with_plain_text_fallback(
-                all_context_ids,
-                syntaxes,
-                with_escape,
-                Self::find_id(sub_context, all_context_ids, syntaxes, |index_and_syntax| {
-                    index_and_syntax.1.scope == scope
-                }),
-            ),
+                ..
+            } => Self::find_other(sub_context, falls_back, all_context_ids, syntaxes, |syntax| {
+                syntax.scope == scope
+            }),
             File {
                 ref name,
                 ref sub_context,
-                with_escape,
-            } => Self::with_plain_text_fallback(
-                all_context_ids,
-                syntaxes,
-                with_escape,
-                Self::find_id(sub_context, all_context_ids, syntaxes, |index_and_syntax| {
-                    &index_and_syntax.1.name == name
-                }),
-            ),
+                ..
+            } => Self::find_other(sub_context, falls_back, all_context_ids, syntaxes, |syntax| {
+                &syntax.name == name
+            }),
             Direct(_) => None,
         };
         if let Some(context_id) = linked_context_id {
@@ -2551,27 +2540,27 @@ impl SyntaxSetBuilder {
         }
     }
 
-    fn with_plain_text_fallback<'a>(
+    /// The context a reference to another syntax names. A syntax the set
+    /// does not have is Plain Text where `falls_back`; a context the syntax
+    /// does not have stays unresolved, since Sublime Text refuses that one.
+    fn find_other<'a>(
+        sub_context: &Option<String>,
+        falls_back: bool,
         all_context_ids: &'a [HashMap<String, ContextId>],
         syntaxes: &'a [SyntaxReference],
-        with_escape: bool,
-        context_id: Option<&'a ContextId>,
+        predicate: impl Fn(&SyntaxReference) -> bool,
     ) -> Option<&'a ContextId> {
-        context_id.or_else(|| {
-            if with_escape {
-                // If we keep this reference unresolved, syntect will crash
-                // when it encounters the reference. Rather than crashing,
-                // we instead fall back to "Plain Text". This seems to be
-                // how Sublime Text behaves. It should be a safe thing to do
-                // since `embed`s always includes an `escape` to get out of
-                // the `embed`.
-                Self::find_id(&None, all_context_ids, syntaxes, |index_and_syntax| {
-                    index_and_syntax.1.name == "Plain Text"
-                })
-            } else {
-                None
-            }
-        })
+        if syntaxes.iter().any(&predicate) {
+            Self::find_id(sub_context, all_context_ids, syntaxes, |&(_, syntax)| {
+                predicate(syntax)
+            })
+        } else if falls_back {
+            Self::find_id(&None, all_context_ids, syntaxes, |&(_, syntax)| {
+                syntax.name == "Plain Text"
+            })
+        } else {
+            None
+        }
     }
 
     fn find_id<'a>(
@@ -2794,9 +2783,9 @@ contexts:
             .chain(builder.syntaxes.iter().cloned())
             .collect();
         let open = SyntaxSetBuilder::to_open(&builder.built, &definitions, &[]);
-        // Host refers to source.guest, and linking it reads the Plain Text it
-        // falls back to; Kept is left packed.
-        assert_eq!(open, [true, false, true]);
+        // Host refers to source.guest, which now answers, so the Plain Text it
+        // fell back to is not read again; Plain Text and Kept are left packed.
+        assert_eq!(open, [false, false, true]);
 
         let merged = builder.build();
         assert!(scopes_of(&merged, "Host", "<g>\n").contains("g.guest"));
@@ -3195,6 +3184,106 @@ contexts:
         );
     }
 
+    /// The scopes under each character of `text`, past the syntax's own, as
+    /// Sublime Text's `scope_name` reports them.
+    fn scopes_under(syntax_set: &SyntaxSet, text: &str) -> Vec<String> {
+        let mut parse_state = ParseState::new(&syntax_set.syntaxes()[0]);
+        let mut stack = ScopeStack::new();
+        let mut out = Vec::new();
+        for line in crate::util::LinesWithEndings::from(text) {
+            let ops = parse_state.parse_line(line, syntax_set).unwrap().ops;
+            let mut ops = ops.iter().peekable();
+            for (index, _) in line.char_indices() {
+                while let Some((_, op)) = ops.next_if(|(at, _)| *at <= index) {
+                    stack.apply(op).unwrap();
+                }
+                let names: Vec<String> =
+                    stack.as_slice()[1..].iter().map(|s| s.build_string()).collect();
+                out.push(names.join(" "));
+            }
+            for (_, op) in ops {
+                stack.apply(op).unwrap();
+            }
+        }
+        out
+    }
+
+    // Probed in Sublime Text: a push, set or embed of a syntax it does not
+    // have is Plain Text, and an include of one is skipped.
+    const MISSING_SYNTAX: &str = r#"
+        name: Missing
+        scope: source.missing
+        contexts:
+          main:
+            - match: P
+              scope: kw.push
+              push: scope:source.nothere
+            - match: S
+              scope: kw.set
+              push: setter
+            - match: E
+              scope: kw.embed
+              embed: Nothere.sublime-syntax
+              escape: Y
+              escape_captures:
+                0: kw.escape
+            - match: I
+              scope: kw.include
+              push: inc
+            - match: z
+              scope: kw.z
+          setter:
+            - match: ''
+              set: scope:source.nothere
+          inc:
+            - include: scope:source.nothere
+            - match: z
+              scope: kw.incz
+            - match: Q
+              pop: true
+        "#;
+
+    fn missing_syntax_set() -> SyntaxSet {
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add(SyntaxDefinition::load_from_str(MISSING_SYNTAX, true, None).unwrap());
+        builder.build()
+    }
+
+    #[test]
+    fn a_push_of_a_missing_syntax_is_plain_text_to_the_end() {
+        let ss = missing_syntax_set();
+        assert_eq!(
+            scopes_under(&ss, "Pz z\nz\n"),
+            ["kw.push", "text.plain", "text.plain", "text.plain", "text.plain", "text.plain", "text.plain"]
+        );
+        assert_eq!(scopes_under(&ss, "Sz\n")[1], "text.plain");
+    }
+
+    #[test]
+    fn an_embed_of_a_missing_syntax_is_plain_text_up_to_the_escape() {
+        let ss = missing_syntax_set();
+        assert_eq!(
+            scopes_under(&ss, "Ezz Yz\n"),
+            ["kw.embed", "text.plain", "text.plain", "text.plain", "kw.escape", "kw.z", ""]
+        );
+    }
+
+    #[test]
+    fn an_include_of_a_missing_syntax_is_skipped() {
+        let ss = missing_syntax_set();
+        assert_eq!(scopes_under(&ss, "IzQz\n"), ["kw.include", "kw.incz", "", "kw.z", ""]);
+    }
+
+    #[test]
+    fn a_built_set_always_has_plain_text() {
+        let ss = missing_syntax_set();
+        assert_eq!(ss.find_syntax_plain_text().scope, Scope::new("text.plain").unwrap());
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add_plain_text_syntax();
+        let ss = builder.build();
+        assert_eq!(ss.syntaxes().len(), 1, "one Plain Text, not two");
+    }
+
     #[test]
     fn falls_back_to_plain_text_when_embedded_file_is_missing() {
         test_plain_text_fallback(
@@ -3251,16 +3340,32 @@ contexts:
         let unlinked_contexts = syntax_set.find_unlinked_contexts();
         assert_eq!(unlinked_contexts.len(), 0);
 
+        // A syntax the set lacks is Plain Text; a context its syntax lacks is not.
         let syntax_set = {
             let mut builder = SyntaxSetBuilder::new();
             builder.add(syntax_a());
+            builder.build()
+        };
+        assert_eq!(syntax_set.find_unlinked_contexts().len(), 0);
+
+        let syntax_set = {
+            let mut builder = SyntaxSetBuilder::new();
+            builder.add(
+                SyntaxDefinition::load_from_str(
+                    "name: A\nscope: source.a\ncontexts:\n  main:\n    - match: go_b\n      push: scope:source.b#elsewhere\n",
+                    true,
+                    None,
+                )
+                .unwrap(),
+            );
+            builder.add(syntax_b());
             builder.build()
         };
 
         let unlinked_contexts: Vec<String> =
             syntax_set.find_unlinked_contexts().into_iter().collect();
         assert_eq!(unlinked_contexts.len(), 1);
-        assert_eq!(unlinked_contexts[0], "Syntax 'A' with scope 'source.a' has unresolved context reference ByScope { scope: <source.b>, sub_context: Some(\"main\"), with_escape: false }");
+        assert_eq!(unlinked_contexts[0], "Syntax 'A' with scope 'source.a' has unresolved context reference ByScope { scope: <source.b>, sub_context: Some(\"elsewhere\"), with_escape: false }");
     }
 
     #[test]
