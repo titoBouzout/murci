@@ -684,7 +684,6 @@ mod tests {
         builder.add(
             SyntaxDefinition::load_from_str(
                 "%YAML 1.2\n---\nname: Tiny\nscope: source.tiny\nfile_extensions: [tiny]\ncontexts:\n  main:\n    - match: 'a+'\n      scope: keyword.a\n    - match: 'b+'\n      scope: keyword.b\n    - match: '//'\n      scope: punctuation.definition.comment\n      push:\n        - meta_scope: comment.line\n        - match: $\n          pop: true\n",
-                true,
                 None,
             )
             .expect("the definition loads"),

@@ -39,9 +39,8 @@ fn next_variable(text: &str, mut from: usize) -> Option<((usize, usize), (usize,
 pub(crate) fn resolve(
     raw: &str,
     variables: &HashMap<String, String>,
-    lines_include_newline: bool,
 ) -> Result<String, VariableCycle> {
-    Expanded::new(variables).resolve(raw, lines_include_newline)
+    Expanded::new(variables).resolve(raw)
 }
 
 /// A syntax's variables, each expanded once however many patterns name it.
@@ -61,18 +60,14 @@ impl<V: Borrow<HashMap<String, String>>> Expanded<V> {
     }
 
     /// [`resolve`], for one pattern of the syntax.
-    pub(crate) fn resolve(
-        &mut self,
-        raw: &str,
-        lines_include_newline: bool,
-    ) -> Result<String, VariableCycle> {
+    pub(crate) fn resolve(&mut self, raw: &str) -> Result<String, VariableCycle> {
         let regex = expand(
             self.variables.borrow(),
             &mut self.done,
             raw,
             &mut Vec::new(),
         )?;
-        Ok(finish(regex, lines_include_newline))
+        Ok(finish(regex))
     }
 
     /// `raw` with each `{{name}}` replaced, and nothing else done to it.
@@ -118,20 +113,13 @@ fn expand(
 }
 
 /// Everything [`resolve`] does after expanding the variables.
-fn finish(regex: String, lines_include_newline: bool) -> String {
+fn finish(regex: String) -> String {
     let regex = replace_posix_char_classes(regex);
     let regex = replace_octal_escapes(regex);
     let regex = replace_byte_escapes(regex);
     let regex = replace_surrogates(regex);
     let regex = tidy_regex(regex);
-    if lines_include_newline {
-        regex_for_newlines(regex)
-    } else {
-        // If the passed in strings don't include newlines (unlike Sublime) we can't match on
-        // them using the original regex. So this tries to rewrite the regex in a way that
-        // allows matching against lines without newlines (essentially replacing `\n` with `$`).
-        regex_for_no_newlines(regex)
-    }
+    regex_for_newlines(regex)
 }
 
 /// An isolated inline flag, as Sublime Text reads it rather than as Oniguruma does.
@@ -247,7 +235,7 @@ impl Tidier<'_> {
                     content = true;
                 }
                 Some(b'[') => {
-                    let (class, _) = self.parser.parse_character_class();
+                    let class = self.parser.parse_character_class();
                     out.extend(class);
                     content = true;
                 }
@@ -657,7 +645,7 @@ impl RegexRewriterForNewlines<'_> {
                     }
                 }
                 b'[' => {
-                    let (mut content, _) = self.parser.parse_character_class();
+                    let mut content = self.parser.parse_character_class();
                     result.append(&mut content);
                 }
                 _ => {
@@ -670,74 +658,6 @@ impl RegexRewriterForNewlines<'_> {
     }
 }
 
-/// Rewrite a regex that matches `\n` to one that matches `$` (end of line) instead.
-/// That allows the regex to be used to match lines that don't include a trailing newline character.
-///
-/// The reason we're doing this is because the regexes in the syntax definitions assume that the
-/// lines that are being matched on include a trailing newline.
-///
-/// Note that the rewrite is just an approximation and there's a couple of cases it can not handle,
-/// due to `$` being an anchor whereas `\n` matches a character.
-pub(crate) fn regex_for_no_newlines(regex: String) -> String {
-    if !regex.contains(r"\n") {
-        return regex;
-    }
-
-    // A special fix to rewrite a pattern from the `Rd` syntax that the RegexRewriter can not
-    // handle properly.
-    let regex = regex.replace("(?:\\n)?", "(?:$|)");
-
-    let rewriter = RegexRewriterForNoNewlines {
-        parser: Parser::new(regex.as_bytes()),
-    };
-    rewriter.rewrite()
-}
-
-struct RegexRewriterForNoNewlines<'a> {
-    parser: Parser<'a>,
-}
-
-impl RegexRewriterForNoNewlines<'_> {
-    fn rewrite(mut self) -> String {
-        let mut result = Vec::new();
-        while let Some(c) = self.parser.peek() {
-            match c {
-                b'\\' => {
-                    self.parser.next();
-                    if let Some(c2) = self.parser.peek() {
-                        self.parser.next();
-                        // Replacing `\n` with `$` in `\n?` or `\n+` would make parsing later fail
-                        // with "target of repeat operator is invalid"
-                        if c2 == b'n' && !self.parser.at_repeat() {
-                            result.extend_from_slice(b"$");
-                        } else {
-                            result.push(c);
-                            result.push(c2);
-                        }
-                    } else {
-                        result.push(c);
-                    }
-                }
-                b'[' => {
-                    let (mut content, matches_newline) = self.parser.parse_character_class();
-                    // Repeated, `(?:[…]|$)*` is refused like `$*` is, so the class stays.
-                    if matches_newline && !self.parser.at_repeat() {
-                        result.extend_from_slice(b"(?:");
-                        result.append(&mut content);
-                        result.extend_from_slice(br"|$)");
-                    } else {
-                        result.append(&mut content);
-                    }
-                }
-                _ => {
-                    self.parser.next();
-                    result.push(c);
-                }
-            }
-        }
-        String::from_utf8(result).unwrap()
-    }
-}
 pub(crate) struct Parser<'a> {
     bytes: &'a [u8],
     index: usize,
@@ -756,23 +676,15 @@ impl Parser<'_> {
         self.index += 1;
     }
 
-    /// Whether a quantifier follows: what a `$` put here could not take.
-    fn at_repeat(&self) -> bool {
-        matches!(self.peek(), Some(b'?' | b'*' | b'+' | b'{'))
-    }
-
-    pub(crate) fn parse_character_class(&mut self) -> (Vec<u8>, bool) {
+    pub(crate) fn parse_character_class(&mut self) -> Vec<u8> {
         let mut content = Vec::new();
-        let mut negated = false;
         let mut nesting = 0;
-        let mut matches_newline = false;
 
         self.next();
         content.push(b'[');
         if let Some(b'^') = self.peek() {
             self.next();
             content.push(b'^');
-            negated = true;
         }
 
         // An unescaped `]` is allowed after `[` or `[^` and doesn't mean the end of the class.
@@ -788,9 +700,6 @@ impl Parser<'_> {
                     content.push(c);
                     if let Some(c2) = self.peek() {
                         self.next();
-                        if c2 == b'n' && !negated && nesting == 0 {
-                            matches_newline = true;
-                        }
                         content.push(c2);
                     }
                 }
@@ -814,7 +723,7 @@ impl Parser<'_> {
             }
         }
 
-        (content, matches_newline)
+        content
     }
 }
 

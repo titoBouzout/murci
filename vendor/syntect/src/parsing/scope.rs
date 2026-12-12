@@ -181,6 +181,9 @@ impl ScopeRepository {
         }
     }
 
+    /// # Errors
+    ///
+    /// `ParseScopeError::TooLong` for a scope of more than 8 atoms, and `ParseScopeError::TooManyAtoms` once the repository holds 2^16-2 distinct atoms.
     pub fn build(&mut self, s: &str) -> Result<Scope, ParseScopeError> {
         if s.is_empty() {
             return Ok(Scope { a: 0, b: 0 });
@@ -257,6 +260,10 @@ impl Scope {
     /// Parses a `Scope` from a series of atoms separated by dot (`.`) characters
     ///
     /// Example: `Scope::new("meta.rails.controller")`
+    ///
+    /// # Errors
+    ///
+    /// `ParseScopeError::TooLong` for a scope of more than 8 atoms, and `ParseScopeError::TooManyAtoms` once the repository holds 2^16-2 distinct atoms.
     pub fn new(s: &str) -> Result<Scope, ParseScopeError> {
         let mut repo = lock_global_scope_repo();
         repo.build(s.trim())
@@ -461,6 +468,10 @@ impl ScopeStack {
     /// Modifies this stack according to the operation given
     ///
     /// Use this to create a stack from a `Vec` of changes given by the parser.
+    ///
+    /// # Errors
+    ///
+    /// `ScopeError::NoClearedScopesToRestore` for a `Restore` with nothing cleared.
     pub fn apply(&mut self, op: &ScopeStackOp) -> Result<(), ScopeError> {
         self.apply_with_hook(op, |_, _| {})
     }
@@ -472,6 +483,10 @@ impl ScopeStack {
     ///
     /// [`apply`]: #method.apply
     /// [`BasicScopeStackOp`]: enum.BasicScopeStackOp.html
+    ///
+    /// # Errors
+    ///
+    /// `ScopeError::NoClearedScopesToRestore` for a `Restore` with nothing cleared.
     #[inline]
     pub fn apply_with_hook<F>(&mut self, op: &ScopeStackOp, mut hook: F) -> Result<(), ScopeError>
     where

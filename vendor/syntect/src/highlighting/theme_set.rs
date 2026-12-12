@@ -22,6 +22,10 @@ impl ThemeSet {
     /// Returns all the themes found in a folder
     ///
     /// This is good for enumerating before loading one with [`get_theme`](#method.get_theme)
+    ///
+    /// # Errors
+    ///
+    /// `LoadingError::WalkDir` if the folder cannot be walked.
     pub fn discover_theme_paths<P: AsRef<Path>>(folder: P) -> Result<Vec<PathBuf>, LoadingError> {
         let mut themes = Vec::new();
         for entry in crate::utils::walk_dir(folder) {
@@ -39,6 +43,10 @@ impl ThemeSet {
     }
 
     /// Loads a theme given a path to a .tmTheme file
+    ///
+    /// # Errors
+    ///
+    /// `LoadingError::Io` if the file cannot be opened, `LoadingError::ReadSettings` if it is not a property list, and `LoadingError::ParseTheme` if it is not a valid theme.
     #[cfg(feature = "plist-load")]
     pub fn get_theme<P: AsRef<Path>>(path: P) -> Result<Theme, LoadingError> {
         let file = std::fs::File::open(path)?;
@@ -47,6 +55,10 @@ impl ThemeSet {
     }
 
     /// Loads a theme given a readable stream
+    ///
+    /// # Errors
+    ///
+    /// `LoadingError::ReadSettings` if `r` does not hold a property list, and `LoadingError::ParseTheme` if it is not a valid theme.
     #[cfg(feature = "plist-load")]
     pub fn load_from_reader<R: std::io::BufRead + std::io::Seek>(
         r: &mut R,
@@ -55,6 +67,10 @@ impl ThemeSet {
     }
 
     /// Generate a `ThemeSet` from all themes in a folder
+    ///
+    /// # Errors
+    ///
+    /// `LoadingError::WalkDir` if the folder cannot be walked, the errors of [`get_theme`](Self::get_theme) for the first theme that does not load, and `LoadingError::BadPath` for a theme whose file name is not UTF-8.
     #[cfg(feature = "plist-load")]
     pub fn load_from_folder<P: AsRef<Path>>(folder: P) -> Result<ThemeSet, LoadingError> {
         let mut theme_set = Self::new();
@@ -63,6 +79,10 @@ impl ThemeSet {
     }
 
     /// Load all the themes in the folder into this `ThemeSet`
+    ///
+    /// # Errors
+    ///
+    /// `LoadingError::WalkDir` if the folder cannot be walked, the errors of [`get_theme`](Self::get_theme) for the first theme that does not load, and `LoadingError::BadPath` for a theme whose file name is not UTF-8. The themes before the one that failed stay added.
     #[cfg(feature = "plist-load")]
     pub fn add_from_folder<P: AsRef<Path>>(&mut self, folder: P) -> Result<(), LoadingError> {
         let paths = Self::discover_theme_paths(folder)?;

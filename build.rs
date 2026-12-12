@@ -153,7 +153,7 @@ fn main() {
     );
     let (extra, extra_skipped) = (third_party.loaded, third_party.skipped);
     if (extra > 0 || third_party.metadata > 0)
-        && let Err(e) = builder.add_from_folder(&extra_staged, true)
+        && let Err(e) = builder.add_from_folder(&extra_staged)
     {
         println!("cargo:warning=syntaxes: third-party: {e}");
     }
@@ -162,7 +162,7 @@ fn main() {
     ));
     let sublime_from = builder.syntaxes().len();
     if loaded > 0
-        && let Err(e) = builder.add_from_folder(&staged, true)
+        && let Err(e) = builder.add_from_folder(&staged)
     {
         println!("cargo:warning=syntaxes: {e}");
     }
@@ -492,7 +492,7 @@ fn stage(
         // other 197 definitions down with it. A definition that `extends`
         // another still passes — what it inherits is resolved by the linker,
         // in `build`, and this is only asking whether the document reads.
-        match SyntaxDefinition::load_from_str(&text, true, file.to_str()) {
+        match SyntaxDefinition::load_from_str(&text, file.to_str()) {
             Ok(definition) => {
                 if drop_if(&definition.name, &definition.scope.build_string()) {
                     staged.skipped += 1;

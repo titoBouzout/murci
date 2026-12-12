@@ -303,8 +303,6 @@ struct Head {
     /// `main` a file is in.
     start: Option<ContextId>,
     file_main: Option<ContextId>,
-    /// The newline mode the patterns are made for.
-    lines_include_newline: bool,
     /// How many bytes each context packs to, by index.
     lengths: Vec<u32>,
 }
@@ -419,7 +417,6 @@ struct Pending {
     /// Each pattern made so far, by what it was written as: a syntax writes
     /// many of its patterns in more than one context.
     made: HashMap<Box<str>, Regex>,
-    lines_include_newline: bool,
 }
 
 impl Clone for LazyContexts {
@@ -438,7 +435,6 @@ impl Clone for LazyContexts {
 /// A syntax's contexts unpacked all at once, with what only a merge reads.
 struct Unpacked {
     variables: HashMap<String, String>,
-    lines_include_newline: bool,
     names: Vec<String>,
     contexts: Vec<Context>,
     written: Vec<(Site, ContextReference)>,
@@ -492,15 +488,11 @@ pub struct SyntaxSetBuilder {
 }
 
 #[cfg(feature = "yaml-load")]
-fn load_syntax_file(
-    p: &Path,
-    lines_include_newline: bool,
-) -> Result<SyntaxDefinition, LoadingError> {
+fn load_syntax_file(p: &Path) -> Result<SyntaxDefinition, LoadingError> {
     let s = std::fs::read_to_string(p)?;
 
     SyntaxDefinition::load_from_str(
         &s,
-        lines_include_newline,
         p.file_stem().and_then(|x| x.to_str()),
     )
     .map_err(|e| LoadingError::ParseSyntax(e, format!("{}", p.display())))
@@ -564,6 +556,10 @@ impl SyntaxSet {
     /// are nearly all of a dump, and a syntax never opened costs no memory.
     ///
     /// [`from_uncompressed_data`]: crate::dumps::from_uncompressed_data
+    ///
+    /// # Errors
+    ///
+    /// `DumpError::Serialize` if `data` is not an uncompressed dump of a `SyntaxSet` from this version of syntect.
     #[cfg(feature = "dump-load")]
     pub fn from_uncompressed_static(
         data: &'static [u8],
@@ -600,16 +596,16 @@ impl SyntaxSet {
     /// Convenience constructor for creating a builder, then loading syntax
     /// definitions from a folder and then building the syntax set.
     ///
-    /// Note that this uses `lines_include_newline` set to `false`, see the
-    /// [`add_from_folder`] method docs on [`SyntaxSetBuilder`] for an explanation
-    /// as to why this might not be the best.
+    /// Lines are parsed with their newline, as for
+    /// [`SyntaxSetBuilder::add_from_folder`].
     ///
-    /// [`add_from_folder`]: struct.SyntaxSetBuilder.html#method.add_from_folder
-    /// [`SyntaxSetBuilder`]: struct.SyntaxSetBuilder.html
+    /// # Errors
+    ///
+    /// `LoadingError::WalkDir` if the folder cannot be walked. A definition that does not load is skipped and named in [`warnings`](Self::warnings) instead.
     #[cfg(feature = "yaml-load")]
     pub fn load_from_folder<P: AsRef<Path>>(folder: P) -> Result<SyntaxSet, LoadingError> {
         let mut builder = SyntaxSetBuilder::new();
-        builder.add_from_folder(folder, false)?;
+        builder.add_from_folder(folder)?;
         Ok(builder.build())
     }
 
@@ -728,6 +724,10 @@ impl SyntaxSet {
     /// assert_eq!(syntax.name, "HTML (Rails)");
     /// # }
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// An I/O error if the file cannot be opened or its first line read, which happens when the file name alone does not decide its syntax.
     pub fn find_syntax_for_file<P: AsRef<Path>>(
         &self,
         path_obj: P,
@@ -882,6 +882,10 @@ impl SyntaxSet {
     /// decompressed. Call this once the first colours are up — from another
     /// thread, if need be — to trade the rest of the unpacking for that memory.
     /// An index past the end, or a syntax already unpacked whole, does nothing.
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::CorruptLazyContexts` if the syntax's packed contexts do not unpack.
     pub fn materialize(&self, index: usize) -> Result<(), ParsingError> {
         match self.syntaxes.get(index) {
             Some(syntax) if !syntax.is_unpacked() => syntax.contexts().map(drop),
@@ -899,6 +903,10 @@ impl SyntaxSet {
     /// front, from another thread if need be, for a syntax a caller knows is
     /// coming. Escape patterns are left to their first `embed`. An index past
     /// the end does nothing.
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::CorruptLazyContexts` if the syntax's packed contexts do not unpack.
     pub fn warm(&self, index: usize) -> Result<(), ParsingError> {
         let Some(syntax) = self.syntaxes.get(index) else {
             return Ok(());
@@ -987,6 +995,10 @@ impl SyntaxSet {
 impl SyntaxReference {
     /// The syntax's `variables`, its parents' merged in, read from its packed
     /// contexts each time: a syntax unpacked keeps them only to make its patterns.
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::CorruptLazyContexts` if the syntax's packed bytes do not unpack.
     pub fn variables(&self) -> Result<HashMap<String, String>, ParsingError> {
         Ok(self.head()?.variables)
     }
@@ -1075,7 +1087,6 @@ impl LazyContexts {
         contexts: Vec<Context>,
         variables: HashMap<String, String>,
         written: Vec<(Site, ContextReference)>,
-        lines_include_newline: bool,
     ) -> Vec<u8> {
         let mut expanded = crate::parsing::rewrite::Expanded::new(&variables);
         let mut lengths = Vec::with_capacity(contexts.len());
@@ -1084,7 +1095,7 @@ impl LazyContexts {
             let mut as_written: Vec<Option<Box<str>>> = Vec::new();
             each_regex(std::slice::from_mut(&mut context), |regex| {
                 let raw = regex.as_written();
-                let remade = raw.and_then(|raw| expanded.resolve(raw, lines_include_newline).ok());
+                let remade = raw.and_then(|raw| expanded.resolve(raw).ok());
                 if remade.as_deref() == Some(regex.regex_str()) {
                     as_written.push(raw.map(Box::from));
                     *regex = Regex::new(String::new());
@@ -1108,7 +1119,6 @@ impl LazyContexts {
             variables,
             start,
             file_main,
-            lines_include_newline,
             lengths,
         });
         let tail = crate::dumps::plain_binary(&Tail { names, written });
@@ -1146,7 +1156,6 @@ impl LazyContexts {
                 left,
                 expanded: crate::parsing::rewrite::Expanded::new(head.variables),
                 made: HashMap::new(),
-                lines_include_newline: head.lines_include_newline,
             })),
         })
     }
@@ -1174,7 +1183,6 @@ impl LazyContexts {
             &mut context,
             as_written,
             &mut left.expanded,
-            left.lines_include_newline,
             Some(&mut left.made),
         )?;
         let context = cell.get_or_init(|| context);
@@ -1194,7 +1202,6 @@ fn remake_patterns<V: std::borrow::Borrow<HashMap<String, String>>>(
     context: &mut Context,
     as_written: Vec<Option<Box<str>>>,
     expanded: &mut crate::parsing::rewrite::Expanded<V>,
-    lines_include_newline: bool,
     mut made: Option<&mut HashMap<Box<str>, Regex>>,
 ) -> Result<(), ParsingError> {
     let mut written = as_written.into_iter();
@@ -1207,7 +1214,7 @@ fn remake_patterns<V: std::borrow::Borrow<HashMap<String, String>>>(
             *regex = known.clone();
             return;
         }
-        match expanded.resolve(&as_written, lines_include_newline) {
+        match expanded.resolve(&as_written) {
             Ok(pattern) => match made.as_deref_mut() {
                 Some(made) => {
                     *regex = crate::parsing::regex::interned(pattern);
@@ -1241,14 +1248,12 @@ impl Unpacked {
                 &mut context,
                 as_written,
                 &mut expanded,
-                layout.head.lines_include_newline,
                 None,
             )?;
             contexts.push(context);
         }
         Ok(Unpacked {
             variables: layout.head.variables,
-            lines_include_newline: layout.head.lines_include_newline,
             names,
             contexts,
             written,
@@ -1291,7 +1296,6 @@ impl SyntaxReference {
         let definition = SyntaxDefinition {
             contexts,
             variables: lazy.variables,
-            lines_include_newline: lazy.lines_include_newline,
             ..self.placeholder()
         };
         Ok((definition, plain))
@@ -1299,7 +1303,6 @@ impl SyntaxReference {
 
     /// The definition standing in for this syntax in a build that leaves it
     /// packed: its name and scope, which is what resolving a reference asks.
-    /// It has no patterns, so no newline mode: the packed bytes keep theirs.
     fn placeholder(&self) -> SyntaxDefinition {
         SyntaxDefinition {
             name: self.name.clone(),
@@ -1311,7 +1314,6 @@ impl SyntaxReference {
             contexts: HashMap::new(),
             extends: vec![],
             version: self.version,
-            lines_include_newline: false,
         }
     }
 }
@@ -1428,7 +1430,7 @@ impl SyntaxSetBuilder {
     pub fn add_plain_text_syntax(&mut self) {
         let s = "---\nname: Plain Text\nfile_extensions: [txt]\nscope: text.plain\ncontexts: \
                  {main: []}";
-        let syn = SyntaxDefinition::load_from_str(s, false, None).unwrap();
+        let syn = SyntaxDefinition::load_from_str(s, None).unwrap();
         self.add(syn);
     }
 
@@ -1447,21 +1449,16 @@ impl SyntaxSetBuilder {
 
     /// Loads all the `.sublime-syntax` files in a folder into this builder.
     ///
-    /// The `lines_include_newline` parameter is used to work around the fact that Sublime Text
-    /// normally passes line strings including newline characters (`\n`) to its regex engine. This
-    /// results in many syntaxes having regexes matching `\n`, which doesn't work if you don't pass
-    /// in newlines. It is recommended that if you can you pass in lines with newlines if you can
-    /// and pass `true` for this parameter. If that is inconvenient pass `false` and the loader
-    /// will do some hacky find and replaces on the match regexes that seem to work for the default
-    /// syntax set, but may not work for any other syntaxes.
-    ///
-    /// Passing `false` is deprecated, and goes with `load_defaults_nonewlines` (#394): give each
+    /// The definitions match lines that end in their newline, as Sublime Text's do: give each
     /// line with its `\n`, for example through [`LinesWithEndings`](crate::util::LinesWithEndings).
+    ///
+    /// # Errors
+    ///
+    /// `LoadingError::WalkDir` if the folder cannot be walked. A definition that does not load is skipped and named in [`warnings`](Self::warnings) instead.
     #[cfg(feature = "yaml-load")]
     pub fn add_from_folder<P: AsRef<Path>>(
         &mut self,
         folder: P,
-        lines_include_newline: bool,
     ) -> Result<(), LoadingError> {
         for entry in crate::utils::walk_dir(folder).sort_by(|a, b| a.file_name().cmp(b.file_name()))
         {
@@ -1471,7 +1468,7 @@ impl SyntaxSetBuilder {
                 .extension()
                 .is_some_and(|e| e == "sublime-syntax")
             {
-                match load_syntax_file(entry.path(), lines_include_newline) {
+                match load_syntax_file(entry.path()) {
                     Ok(syntax) => {
                         if let Some(path_str) = entry.path().to_str() {
                             // Split the path up and rejoin with slashes so that syntaxes loaded on Windows
@@ -1608,7 +1605,6 @@ impl SyntaxSetBuilder {
                 contexts,
                 extends: _,
                 version,
-                lines_include_newline,
             } = syntax_definition;
 
             let mut context_ids = HashMap::new();
@@ -1637,7 +1633,7 @@ impl SyntaxSetBuilder {
                 links: Vec::new(),
             };
             syntaxes.push(syntax);
-            heads.push((variables, lines_include_newline));
+            heads.push(variables);
             all_context_ids.push(context_ids);
         }
 
@@ -1732,7 +1728,7 @@ impl SyntaxSetBuilder {
             .zip(before);
         for (
             syntax,
-            (((((variables, lines_include_newline), context_ids), contexts), linked), before),
+            ((((variables, context_ids), contexts), linked), before),
         ) in syntaxes.iter_mut().zip(packing)
         {
             let compressed = match before {
@@ -1749,7 +1745,6 @@ impl SyntaxSetBuilder {
                 contexts,
                 variables,
                 linked.written,
-                lines_include_newline,
             );
             // A syntax this build did not change keeps the bytes it had, rather
             // than being compressed again: that was most of a merge.
@@ -2202,7 +2197,6 @@ impl SyntaxSetBuilder {
                             scope_repo: &mut scope_repo,
                             variables: child.variables.clone(),
                             backref_regex: Regex::new(r"\\\d".into()),
-                            lines_include_newline: child.lines_include_newline,
                             version: child.version,
                             defer_regex_validation: false,
                             validated: HashSet::new(),
@@ -2316,7 +2310,6 @@ impl SyntaxSetBuilder {
                             scope_repo: &mut scope_repo,
                             variables: syntax.variables.clone(),
                             backref_regex: Regex::new(r"\\\d".into()),
-                            lines_include_newline: syntax.lines_include_newline,
                             version: syntax.version,
                             defer_regex_validation: false,
                             validated: HashSet::new(),
@@ -2726,7 +2719,7 @@ contexts:
     - match: 'x'
 "#;
         let mut builder = SyntaxSetBuilder::new();
-        builder.add(SyntaxDefinition::load_from_str(yaml, true, None).unwrap());
+        builder.add(SyntaxDefinition::load_from_str(yaml, None).unwrap());
         let set = builder.build();
         let syntax = set.find_syntax_by_name("Packed").unwrap();
         let (patterns, written) = packed_patterns(syntax);
@@ -2747,7 +2740,6 @@ contexts:
         builder.add(
             SyntaxDefinition::load_from_str(
                 "name: Other\nscope: source.other\ncontexts:\n  main: []\n",
-                true,
                 None,
             )
             .unwrap(),
@@ -2770,7 +2762,7 @@ contexts:
     }
 
     fn definition(yaml: &str) -> SyntaxDefinition {
-        SyntaxDefinition::load_from_str(yaml, true, None).unwrap()
+        SyntaxDefinition::load_from_str(yaml, None).unwrap()
     }
 
     fn scopes_of(set: &SyntaxSet, syntax: &str, line: &str) -> String {
@@ -2944,7 +2936,6 @@ contexts:
         let mut builder = SyntaxSetBuilder::new();
         let mut syntax = SyntaxDefinition::load_from_str(
             "name: Whole\nscope: source.whole\ncontexts:\n  main:\n    - match: 'abc'\n",
-            true,
             None,
         )
         .unwrap();
@@ -2988,8 +2979,8 @@ contexts:
   main: []
 "#;
         let mut builder = SyntaxSetBuilder::new();
-        builder.add(SyntaxDefinition::load_from_str(parent, true, Some("ParentLang")).unwrap());
-        builder.add(SyntaxDefinition::load_from_str(child, true, Some("ChildLang")).unwrap());
+        builder.add(SyntaxDefinition::load_from_str(parent, Some("ParentLang")).unwrap());
+        builder.add(SyntaxDefinition::load_from_str(child, Some("ChildLang")).unwrap());
         builder
             .path_syntaxes
             .push(("Packages/Test/ParentLang.sublime-syntax".into(), 0));
@@ -3024,7 +3015,6 @@ contexts:
             contexts: HashMap::new(),
             extends: vec![],
             version: 1,
-            lines_include_newline: false,
         };
 
         builder.add(cmake_dummy_syntax);
@@ -3180,7 +3170,6 @@ contexts:
             - match: 'go_a'
               push: scope:source.a#main
         "#,
-            true,
             None,
         )
         .unwrap();
@@ -3278,7 +3267,7 @@ contexts:
 
     fn missing_syntax_set() -> SyntaxSet {
         let mut builder = SyntaxSetBuilder::new();
-        builder.add(SyntaxDefinition::load_from_str(MISSING_SYNTAX, true, None).unwrap());
+        builder.add(SyntaxDefinition::load_from_str(MISSING_SYNTAX, None).unwrap());
         builder.build()
     }
 
@@ -3336,7 +3325,7 @@ contexts:
     }
 
     fn test_plain_text_fallback(syntax_definition: &str) {
-        let syntax = SyntaxDefinition::load_from_str(syntax_definition, true, None).unwrap();
+        let syntax = SyntaxDefinition::load_from_str(syntax_definition, None).unwrap();
 
         let mut builder = SyntaxSetBuilder::new();
         builder.add_plain_text_syntax();
@@ -3386,7 +3375,6 @@ contexts:
             builder.add(
                 SyntaxDefinition::load_from_str(
                     "name: A\nscope: source.a\ncontexts:\n  main:\n    - match: go_b\n      push: scope:source.b#elsewhere\n",
-                    true,
                     None,
                 )
                 .unwrap(),
@@ -3536,7 +3524,6 @@ contexts:
                     - match: go_b
                       push: scope:source.b#main
                 "#,
-                true,
                 None,
             )
             .unwrap();
@@ -3556,7 +3543,6 @@ contexts:
                     - match: go_a
                       push: scope:source.a#main
                 "#,
-                true,
                 None,
             )
             .unwrap();
@@ -3627,7 +3613,6 @@ contexts:
                     - match: p
                       scope: p
                 "#,
-            true,
             None,
         )
         .unwrap();
@@ -3661,7 +3646,6 @@ contexts:
                   main:
                     - match: main
                 "#,
-            true,
             None,
         )
         .unwrap();
@@ -3738,7 +3722,6 @@ contexts:
                 - match: 'go_b'
                   push: scope:source.b#main
             "#,
-            true,
             None,
         )
         .unwrap()
@@ -3755,7 +3738,6 @@ contexts:
                 - match: 'b'
                   scope: b
             "#,
-            true,
             None,
         )
         .unwrap()
@@ -3782,7 +3764,6 @@ contexts:
                 - match: '"'
                   pop: true
             "#,
-            true,
             None,
         )
         .unwrap()
@@ -3803,7 +3784,6 @@ contexts:
                 - match: 'child'
                   scope: keyword.child
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -3836,7 +3816,6 @@ contexts:
                 - match: 'override'
                   scope: keyword.override
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -3876,7 +3855,6 @@ contexts:
                 - match: 'keyword'
                   scope: keyword.child
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -3913,7 +3891,6 @@ contexts:
                 - match: 'extra'
                   scope: keyword.extra
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -3949,7 +3926,6 @@ contexts:
                 - match: '{{ident}}'
                   scope: variable.base
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -3963,7 +3939,6 @@ contexts:
               ident: '[A-Z]+'
             contexts: {}
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4005,7 +3980,6 @@ contexts:
                 - match: '{{ident}}'
                   scope: variable.base
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4021,7 +3995,6 @@ contexts:
                 - match: '\${{ident}}'
                   scope: variable.child
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4058,7 +4031,6 @@ contexts:
                 - match: '{{ident}}'
                   scope: variable.base
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4072,7 +4044,6 @@ contexts:
             variables:
               ident: '[A-Z]+'
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4107,7 +4078,6 @@ contexts:
                 - match: 'x'
                   scope: x
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4137,7 +4107,7 @@ contexts:
     /// with the same pattern, still is.
     #[test]
     fn a_hidden_base_that_needs_its_child_is_not_a_warning() {
-        let load = |yaml: &str| SyntaxDefinition::load_from_str(yaml, true, None).unwrap();
+        let load = |yaml: &str| SyntaxDefinition::load_from_str(yaml, None).unwrap();
         let base = "name: HiddenBase\nscope: source.hiddenbase\nhidden: true\ncontexts:\n  main:\n    - match: '({{letter}}+)'\n      captures:\n        1: keyword.foo.bar\n";
         let child = "name: HiddenChild\nscope: source.hiddenchild\nextends: HiddenBase.sublime-syntax\nvariables:\n  letter: '[a-z]'\n";
 
@@ -4181,7 +4151,6 @@ contexts:
                 - match: 'x'
                   scope: keyword.base
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4194,7 +4163,6 @@ contexts:
             file_extensions: [childv1]
             extends: BaseV2.sublime-syntax
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4260,7 +4228,7 @@ contexts:
             "#;
         let mut builder = SyntaxSetBuilder::new();
         for yaml in [base, merged, refused] {
-            builder.add(SyntaxDefinition::load_from_str(yaml, true, None).unwrap());
+            builder.add(SyntaxDefinition::load_from_str(yaml, None).unwrap());
         }
         let ss = builder.build();
         for name in ["Merged", "Refused"] {
@@ -4273,7 +4241,7 @@ contexts:
     #[test]
     fn first_line_match_that_cannot_compile_is_refused_at_load() {
         let yaml = "name: Bad\nscope: source.bad\nfirst_line_match: 'x('\ncontexts:\n  main: []\n";
-        assert!(SyntaxDefinition::load_from_str(yaml, true, None).is_err());
+        assert!(SyntaxDefinition::load_from_str(yaml, None).is_err());
     }
 
     #[test]
@@ -4291,7 +4259,6 @@ contexts:
                 - match: 'a'
                   scope: keyword.a
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4324,7 +4291,6 @@ contexts:
                 - match: 'y'
                   scope: keyword.base1.y
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4342,7 +4308,6 @@ contexts:
                 - match: 'z'
                   scope: keyword.base2.z
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4358,7 +4323,6 @@ contexts:
                 - match: 'a'
                   scope: keyword.a
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4374,7 +4338,6 @@ contexts:
                 - match: 'b'
                   scope: keyword.b
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4392,7 +4355,6 @@ contexts:
                 - match: 'c'
                   scope: keyword.c
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4438,7 +4400,6 @@ contexts:
                 - match: 'y'
                   scope: keyword.base.y
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4455,7 +4416,6 @@ contexts:
                 - match: 'p'
                   scope: keyword.parent
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4498,7 +4458,6 @@ contexts:
                 - match: 'y'
                   scope: keyword.base.shared
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4514,7 +4473,6 @@ contexts:
                 - match: 'p'
                   scope: keyword.parent
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4531,7 +4489,6 @@ contexts:
                 - match: 'c'
                   scope: keyword.child
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4581,7 +4538,6 @@ contexts:
                 - match: 'x'
                   scope: x
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4598,7 +4554,6 @@ contexts:
                 - include: scope:source.withproto
                   apply_prototype: true
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4634,7 +4589,6 @@ contexts:
                   scope: x
                   pop: true
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4659,7 +4613,6 @@ contexts:
                 - match: 'x'
                   scope: x
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4692,7 +4645,6 @@ contexts:
                   scope: x
                   pop: true
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4751,7 +4703,6 @@ contexts:
                   scope: d
                   pop: true
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4812,7 +4763,6 @@ contexts:
                   embed_scope: meta.embedded.custom
                   escape: '>>'
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4828,7 +4778,6 @@ contexts:
                 - match: 'x'
                   scope: keyword.x
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4910,7 +4859,6 @@ contexts:
                 - match: 'x'
                   scope: x
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4948,7 +4896,6 @@ contexts:
                 - match: 'x'
                   scope: x
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -4990,7 +4937,6 @@ contexts:
                   embed_scope: meta.embedded.block
                   escape: '>>'
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -5006,7 +4952,6 @@ contexts:
                 - match: 'x'
                   scope: keyword.x
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -5071,7 +5016,6 @@ contexts:
                 - match: 'x'
                   pop: 1
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -5131,7 +5075,6 @@ contexts:
                 - match: 'x'
                   pop: 1
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -5212,7 +5155,6 @@ contexts:
                   scope: word.x
                   pop: 2
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -5306,7 +5248,6 @@ contexts:
                     1: outer.scope
                     2: inner.scope
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -5379,7 +5320,6 @@ contexts:
                 - match: 'help'
                   scope: keyword.help
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -5397,7 +5337,6 @@ contexts:
                 - match: 'aaa'
                   scope: keyword.a
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -5415,7 +5354,6 @@ contexts:
                 - match: 'bbb'
                   scope: keyword.b
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -5434,7 +5372,6 @@ contexts:
                 - match: 'ccc'
                   scope: keyword.c
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -5513,7 +5450,6 @@ contexts:
             contexts: HashMap::new(),
             extends: vec![],
             version: 1,
-            lines_include_newline: false,
         };
         // The same package twice, as a second `add_from_folder` leaves it.
         let syntax_definitions = vec![syntax("JSX", "source.jsx"), syntax("JSX", "source.jsx")];
@@ -5553,7 +5489,6 @@ contexts:
             contexts: HashMap::new(),
             extends: vec![],
             version: 1,
-            lines_include_newline: false,
         };
 
         let syntax_definitions = vec![syntax];
@@ -5619,7 +5554,6 @@ contexts:
                 - match: 'x'
                   scope: keyword.tiny
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -5643,7 +5577,7 @@ contexts:
             let yaml = format!(
                 "name: Tiny\nscope: source.tiny\ncontexts:\n  main:\n    {reach}\n  other:\n    - meta_scope: meta.other.tiny\n    - match: 'y'\n      scope: keyword.tiny\n"
             );
-            let syntax = SyntaxDefinition::load_from_str(&yaml, true, None).unwrap();
+            let syntax = SyntaxDefinition::load_from_str(&yaml, None).unwrap();
             let mut builder = SyntaxSetBuilder::new();
             builder.add(syntax);
             let mut ss = builder.build();
@@ -5675,7 +5609,7 @@ contexts:
             let yaml = format!(
                 "name: Tiny\nscope: source.tiny\ncontexts:\n  main:\n    - match: 'x'\n{rule}\n"
             );
-            let mut syntax = SyntaxDefinition::load_from_str(&yaml, true, None).unwrap();
+            let mut syntax = SyntaxDefinition::load_from_str(&yaml, None).unwrap();
             for pattern in &mut syntax.contexts.get_mut("main").unwrap().patterns {
                 if let Pattern::Match(rule) = pattern {
                     rule.regex = Regex::new("x(".into());
@@ -5694,13 +5628,43 @@ contexts:
         }
     }
 
+    /// With `ignore_bad_patterns`, the same line parses: the rule whose
+    /// pattern does not compile matches nothing, the next rule answers, and
+    /// the line's warnings name the pattern once (#564).
+    #[test]
+    fn a_pattern_that_does_not_compile_can_be_skipped() {
+        let yaml = "name: Tiny\nscope: source.tiny\ncontexts:\n  main:\n    - match: 'x'\n      scope: keyword.bad\n    - match: 'x'\n      scope: keyword.good\n";
+        let mut syntax = SyntaxDefinition::load_from_str(yaml, None).unwrap();
+        if let Pattern::Match(rule) = &mut syntax.contexts.get_mut("main").unwrap().patterns[0] {
+            rule.regex = Regex::new("x(".into());
+        }
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add(syntax);
+        let ss = builder.build();
+        let mut state = ParseState::new(&ss.syntaxes()[0]);
+        state.ignore_bad_patterns(true);
+        let out = state.parse_line("xx\n", &ss).expect("the bad rule is skipped");
+        let good = Scope::new("keyword.good").unwrap();
+        let pushes = out
+            .ops
+            .iter()
+            .filter(|(_, op)| *op == ScopeStackOp::Push(good))
+            .count();
+        assert_eq!(pushes, 2, "{:?}", out.ops);
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(out.warnings[0].contains("x("), "{:?}", out.warnings);
+        // And the next line warns again: the warning is the line's.
+        let again = state.parse_line("x\n", &ss).unwrap();
+        assert_eq!(again.warnings.len(), 1);
+    }
+
     fn two_syntax_set() -> SyntaxSet {
         let mut builder = SyntaxSetBuilder::new();
         for (name, word) in [("One", "one"), ("Two", "two")] {
             let yaml = format!(
                 "name: {name}\nscope: source.{word}\ncontexts:\n  main:\n    - match: '{word}'\n      scope: keyword.{word}\n"
             );
-            builder.add(SyntaxDefinition::load_from_str(&yaml, true, None).unwrap());
+            builder.add(SyntaxDefinition::load_from_str(&yaml, None).unwrap());
         }
         builder.build()
     }
@@ -5794,7 +5758,7 @@ contexts:
       scope: invalid.reach
 "#;
         let mut builder = SyntaxSetBuilder::new();
-        builder.add(SyntaxDefinition::load_from_str(yaml, true, None).unwrap());
+        builder.add(SyntaxDefinition::load_from_str(yaml, None).unwrap());
         let set = builder.build();
         let syntax = &set.syntaxes()[0];
         let ids = syntax.context_ids().unwrap();

@@ -1209,4 +1209,36 @@ mod tests {
             Some(MatchPower(0o01u64 as f64))
         );
     }
+
+    /// Sublime Text 4201's child operator, `>`, and the forms around it,
+    /// against `source.php meta.block.php keyword.control.php`: each answer is `view.match_selector`'s (#647).
+    #[test]
+    fn the_child_operator_matches_as_sublime_text_does() {
+        let stack = ScopeStack::from_str("source.php meta.block.php keyword.control.php").unwrap();
+        for (selector, matches) in [
+            ("source > keyword", false),
+            ("meta.block > keyword", true),
+            ("source.php > > keyword.control", true),
+            ("source.php > keyword.control", false),
+            ("source.php > > > keyword.control", false),
+            ("source > meta.block > keyword", true),
+            ("source > meta", true),
+            ("meta.block keyword", true),
+            ("source keyword", true),
+            ("> keyword", true),
+            ("source.php >> keyword.control", true),
+            ("source.php > meta.block - keyword", false),
+            ("(source > meta.block) keyword", true),
+            ("source > (meta.block keyword)", true),
+            ("source.php > meta.block > keyword.control.php", true),
+            ("source.php > > >", false),
+        ] {
+            let selectors = ScopeSelectors::from_str(selector).unwrap();
+            assert_eq!(
+                selectors.does_match(stack.as_slice()).is_some(),
+                matches,
+                "{selector}"
+            );
+        }
+    }
 }

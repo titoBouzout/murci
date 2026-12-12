@@ -83,11 +83,6 @@ pub struct SyntaxDefinition {
     /// The version of the sublime-syntax format (1 or 2). Default is 1.
     #[serde(default = "default_version")]
     pub version: u32,
-    /// Whether the patterns are made for lines that end in their newline, as
-    /// [`load_from_str`](Self::load_from_str) was told: a pattern made again
-    /// later, after `extends` merges variables, is made for the same lines.
-    #[serde(default)]
-    pub lines_include_newline: bool,
 }
 
 fn default_version() -> u32 {
@@ -439,6 +434,10 @@ pub(crate) fn pattern_runs(
 
 impl Context {
     /// Returns the match pattern at an index
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::BadMatchIndex` if the pattern at `index` is not a match pattern.
     pub fn match_at(&self, index: usize) -> Result<&MatchPattern, ParsingError> {
         match self.patterns[index] {
             Pattern::Match(ref match_pat) => Ok(match_pat),
@@ -449,6 +448,10 @@ impl Context {
 
 impl ContextReference {
     /// find the pointed to context
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::UnresolvedContextReference` for a reference that is not linked, `ParsingError::MissingContext` if `syntax_set` does not hold the context it names, and `ParsingError::CorruptLazyContexts` if that context does not unpack.
     pub fn resolve<'a>(&self, syntax_set: &'a SyntaxSet) -> Result<&'a Context, ParsingError> {
         match *self {
             ContextReference::Direct(ref context_id) => syntax_set.get_context(context_id),
@@ -457,6 +460,10 @@ impl ContextReference {
     }
 
     /// get the context ID this reference points to
+    ///
+    /// # Errors
+    ///
+    /// `ParsingError::UnresolvedContextReference` for a reference that is not linked to a context.
     pub fn id(&self) -> Result<ContextId, ParsingError> {
         match *self {
             ContextReference::Direct(ref context_id) => Ok(*context_id),

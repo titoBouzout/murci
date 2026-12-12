@@ -1,13 +1,13 @@
 # vendor/syntect — upstream's master, plus the open PRs worth having
 
-A copy of **`ferroni`**, a local branch in the upstream clone: `next` with a
-third regex engine, Ferroni, which this editor builds with (see "Oniguruma,
-fancy-regex or Ferroni"). `next` itself is pushed to the fork:
+A copy of **`next`**, which carries a third regex engine, Ferroni, that this
+editor builds with (see "Oniguruma, fancy-regex or Ferroni"); the `ferroni`
+branch it was written on is merged into it. `next` is pushed to the fork:
 upstream's master (`8e5b9a7`, *not* a release) with open PRs merged into it as
 merge commits, so each keeps its author — the ones under "What `next` carries
 beyond master" — and commits of ours on top. Byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
-reference test data this copy does not carry. `make syntect-drift REF=ferroni`
+reference test data this copy does not carry. `make syntect-drift REF=next`
 prints no drift.
 
 Upstream is MIT, © Tristan Hume and contributors —
@@ -179,11 +179,6 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     27.1 / 18.0 / 10.0 → 21.5 / 16.3 / 8.5 µs per line, Rust / TypeScript /
     HTML. And the prefilter reads `\<` and `\>` as Oniguruma does: literal
     brackets, not word boundaries.
-  - A class repeated by `?`, `*`, `+` or `{` keeps its `\n` when lines have
-    none: `(?:[\t\n\f ]|$)*` is refused like `$*`, which kept the HTML family
-    out of the nonewlines set, and since hidden bases compile late took every
-    syntax extending HTML with it. This editor reads lines with newlines and
-    never met it.
   - A prefilter's readings are each parsed and read for literals once, not
     again for the not-empty pass: a language's first colours sooner, HTML's
     first line 6.6 -> 5.8 ms and C++'s 5.3 -> 4.4 on Oniguruma.
@@ -202,12 +197,8 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a
     later line as that line's answer.
-  - A `SyntaxDefinition` carries the newline mode it was loaded for
-    (`lines_include_newline`, a new public field), and `extends` makes a
-    child's patterns again for that mode. The builder kept one mode, set
-    only by `add_from_folder`, so a child given to `add` lost its `\n` to a
-    `$`. And a syntax a merge cannot unpack to link again is a warning
-    instead of silence.
+  - A syntax a merge cannot unpack to link again is a warning instead of
+    silence.
   - A `push`, `set` or `embed` of a syntax the set lacks is Plain Text, and
     an `include` of one is skipped, as Sublime Text does (#248, #449); a
     built set always has a Plain Text syntax to fall back to. A context the
@@ -243,10 +234,21 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     reference audit, with ST's columns.
   - A theme reads every global setting ST documents (#515): 22 more, with
     `CornerStyle`; `make themes` packs only the default theme folders.
-  - `load_defaults_nonewlines` and `lines_include_newline: false` are
-    deprecated (#394), the first of its three steps; `SCOPE_REPO` is private,
+  - Lines are parsed with their `\n` only (#394): `load_defaults_nonewlines`
+    and its dump, the rewriting of patterns for lines without one,
+    `parse_html_for_line` and the `lines_include_newline` argument are gone,
+    and `parse_line` says a line keeps its newline. No line type: a file's
+    last line has none, so the type could not require one. `SCOPE_REPO` is private,
     with `with_scope_repo` in its place (#575, #626); `MIGRATION.md` is the
     6.0 guide (#622).
+  - `ParseState::ignore_bad_patterns` skips a pattern the engine cannot
+    compile, as a warning, instead of failing the line: #564's option. #564
+    (Canop) is merged for its authorship with `next`'s tree, since its
+    constructor flag and fallible `Regex::search` are already covered.
+  - Every public function returning a `Result` says when it fails, denied in
+    CI (#440); the child operator `>` is pinned to ST's answers (#647);
+    `ASSETS.md` says where the bundled syntaxes and themes come from and
+    under what (#301); the dead codecov badge is gone (#496).
   - The parser names the engines when none is enabled (#291, #710), and the
     dependency floors are ones it builds with, checked in CI at direct
     minimal versions (#446).
@@ -319,8 +321,8 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
 ## Oniguruma, fancy-regex or Ferroni
 
 **This editor builds with Ferroni** (`regex-ferroni`), Oniguruma ported to
-Rust, so no C library is in the regex path. It is on the `ferroni` branch only:
-`next`, and the PR it is, still carry Oniguruma and fancy-regex. It is given
+Rust, so no C library is in the regex path. `next` carries it beside
+Oniguruma and fancy-regex. It is given
 Oniguruma's own syntax, which is what `onig::Syntax::default()` resolves to,
 and it reads the same scope operations as Oniguruma on every file of the
 corpus. Switched over here: `make conformance` unchanged, every folder's count

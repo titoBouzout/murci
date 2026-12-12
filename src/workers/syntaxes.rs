@@ -252,7 +252,7 @@ fn collect(from: &Path, files: &mut Vec<(PathBuf, String)>, depth: usize) -> boo
         let source = std::fs::read_to_string(&path).ok();
         match source {
             Some(source)
-                if SyntaxDefinition::load_from_str(&source, true, path.to_str()).is_ok() =>
+                if SyntaxDefinition::load_from_str(&source, path.to_str()).is_ok() =>
             {
                 files.push((path, source));
             }
@@ -358,7 +358,7 @@ mod tests {
         // nobody runs. An unresolved reference is a context the parser cannot
         // enter, and it fails at colouring time rather than here.
         let mut builder = crate::syntax::sublime::compiled_set().into_builder();
-        builder.add_from_folder(&dir, true).expect("the folder loads");
+        builder.add_from_folder(&dir).expect("the folder loads");
         let set = builder.build();
         // What the build itself reports and accepts is allowed here too, and
         // nothing else. A *new* unresolved reference is what this is watching

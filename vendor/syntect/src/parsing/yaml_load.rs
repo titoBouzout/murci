@@ -102,7 +102,6 @@ pub(crate) struct ParserState<'a> {
     pub(crate) scope_repo: &'a mut ScopeRepository,
     pub(crate) variables: HashMap<String, String>,
     pub(crate) backref_regex: Regex,
-    pub(crate) lines_include_newline: bool,
     pub(crate) version: u32,
     /// When true, `parse_regex` skips the `try_compile_regex` validation
     /// step. This is set for syntaxes that use `extends:`, because their
@@ -135,14 +134,15 @@ impl SyntaxDefinition {
     ///
     /// `fallback_name` is an optional name to use when the YAML doesn't provide a `name` key.
     ///
-    /// `lines_include_newline` is as for
-    /// [`SyntaxSetBuilder::add_from_folder`](super::SyntaxSetBuilder::add_from_folder), and
-    /// passing `false` is deprecated the same way (#394).
+    /// The definition matches lines that end in their newline, as Sublime Text's do.
     ///
     /// [`SyntaxSet`]: ../struct.SyntaxSet.html
+    ///
+    /// # Errors
+    ///
+    /// `ParseSyntaxError` for YAML that does not parse or is not a syntax definition (`InvalidYaml`, `EmptyFile`, `MissingMandatoryKey`, `TypeMismatch`), a pattern that does not compile (`RegexCompileError`), a scope syntect cannot hold (`InvalidScope`), no `main` context (`MainMissing`), a variable that expands to itself (`VariableCycle`) or a `clear_scopes` Sublime Text refuses (`BadClearScopes`).
     pub fn load_from_str(
         s: &str,
-        lines_include_newline: bool,
         fallback_name: Option<&str>,
     ) -> Result<SyntaxDefinition, ParseSyntaxError> {
         let docs = match YamlLoader::load_from_str(s) {
@@ -157,7 +157,6 @@ impl SyntaxDefinition {
         SyntaxDefinition::parse_top_level(
             doc,
             scope_repo.deref_mut(),
-            lines_include_newline,
             fallback_name,
         )
     }
@@ -165,7 +164,6 @@ impl SyntaxDefinition {
     fn parse_top_level(
         doc: &Yaml,
         scope_repo: &mut ScopeRepository,
-        lines_include_newline: bool,
         fallback_name: Option<&str>,
     ) -> Result<SyntaxDefinition, ParseSyntaxError> {
         let h = doc.as_hash().ok_or(ParseSyntaxError::TypeMismatch)?;
@@ -197,7 +195,6 @@ impl SyntaxDefinition {
             scope_repo,
             variables,
             backref_regex: Regex::new(r"\\\d".into()),
-            lines_include_newline,
             version,
             defer_regex_validation: has_extends || hidden,
             validated: HashSet::new(),
@@ -258,7 +255,6 @@ impl SyntaxDefinition {
                 })
                 .transpose()?,
             hidden,
-            lines_include_newline: state.lines_include_newline,
             variables: state.variables,
             contexts,
             extends,
@@ -635,7 +631,7 @@ impl SyntaxDefinition {
         raw_regex: &str,
         state: &mut ParserState<'_>,
     ) -> Result<String, ParseSyntaxError> {
-        let regex = rewrite::resolve(raw_regex, &state.variables, state.lines_include_newline)?;
+        let regex = rewrite::resolve(raw_regex, &state.variables)?;
         if !state.defer_regex_validation {
             validate_once(&regex, &mut state.validated)?;
         }
@@ -750,15 +746,14 @@ impl SyntaxDefinition {
     }
 }
 
-/// Re-resolve a raw regex string with the given variables and newline mode.
+/// Re-resolve a raw regex string with the given variables.
 /// Applies the full pipeline: resolve_variables → replace_posix → tidy → newlines → try_compile.
 pub(crate) fn re_resolve_regex(
     raw: &str,
     variables: &mut rewrite::Expanded<&HashMap<String, String>>,
-    lines_include_newline: bool,
     validated: &mut HashSet<String>,
 ) -> Result<String, ParseSyntaxError> {
-    let regex = variables.resolve(raw, lines_include_newline)?;
+    let regex = variables.resolve(raw)?;
     validate_once(&regex, validated)?;
     Ok(regex)
 }
@@ -783,7 +778,6 @@ pub(crate) fn re_resolve_all_regexes(
     syntax: &mut SyntaxDefinition,
     validated: &mut HashSet<String>,
 ) -> Result<(), ParseSyntaxError> {
-    let lines_include_newline = syntax.lines_include_newline;
     // Kept as written at load, for want of the parent's variables. Without
     // them TypeScript's `^\#! .* {{shebang_language}}` was `^\#! .*`, and
     // claimed every shebang line there is.
@@ -798,18 +792,13 @@ pub(crate) fn re_resolve_all_regexes(
             if let Pattern::Match(ref mut match_pat) = pattern {
                 if let Some(raw) = match_pat.regex.as_written().map(Box::<str>::from) {
                     let new_regex_str =
-                        re_resolve_regex(&raw, &mut variables, lines_include_newline, validated)?;
+                        re_resolve_regex(&raw, &mut variables, validated)?;
                     match_pat.regex = Regex::with_written(new_regex_str, Some(raw));
                 }
                 // Also re-resolve the escape regex for embed operations
                 if let MatchOperation::Embed { ref mut escape, .. } = match_pat.operation {
                     if let Some(raw) = escape.escape_regex.as_written().map(Box::<str>::from) {
-                        let new_regex_str = re_resolve_regex(
-                            &raw,
-                            &mut variables,
-                            lines_include_newline,
-                            validated,
-                        )?;
+                        let new_regex_str = re_resolve_regex(&raw, &mut variables, validated)?;
                         escape.escape_regex = Regex::with_written(new_regex_str, Some(raw));
                     }
                 }
@@ -957,7 +946,6 @@ mod tests {
     fn can_parse() {
         let defn: SyntaxDefinition = SyntaxDefinition::load_from_str(
             "name: C\nscope: source.c\ncontexts: {main: []}",
-            false,
             None,
         )
         .unwrap();
@@ -1000,7 +988,6 @@ mod tests {
             - match: '\"'
               pop: true
         ",
-            false,
             None,
         )
         .unwrap();
@@ -1097,7 +1084,6 @@ mod tests {
               embed_scope: source.css.embedded.html
               escape: (?i)(?=</style)
         "#,
-            false,
             None,
         )
         .unwrap();
@@ -1158,7 +1144,6 @@ mod tests {
               embed: scope:source.css
               embed_scope: source.css.embedded.html
         "#,
-            false,
             None,
         );
         assert!(def.is_err());
@@ -1186,7 +1171,6 @@ mod tests {
               embed_scope: source.js.embedded.html
               escape: '(?=</script>)'
         "#,
-            false,
             None,
         )
         .unwrap();
@@ -1234,7 +1218,6 @@ mod tests {
             - match: '[a'
               scope: keyword.name
         "#,
-            false,
             None,
         );
         assert!(def.is_err());
@@ -1269,7 +1252,6 @@ mod tests {
             - match: '(?=\\S)'
               pop: true
         ",
-            false,
             None,
         )
         .unwrap();
@@ -1320,7 +1302,6 @@ mod tests {
                 - match: z
                   escape: 'test'
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1352,7 +1333,6 @@ mod tests {
           main:
             - match: ''
         "#,
-            false,
             Some("C"),
         );
         assert_eq!(def.unwrap().name, "C");
@@ -1383,53 +1363,10 @@ mod tests {
     }
 
     #[test]
-    fn can_rewrite_regex_for_no_newlines() {
-        fn rewrite(s: &str) -> String {
-            regex_for_no_newlines(s.to_string())
-        }
-
-        assert_eq!(&rewrite(r"a"), r"a");
-        assert_eq!(&rewrite(r"\b"), r"\b");
-        assert_eq!(&rewrite(r"(a)"), r"(a)");
-        assert_eq!(&rewrite(r"[a]"), r"[a]");
-        assert_eq!(&rewrite(r"[^a]"), r"[^a]");
-        assert_eq!(&rewrite(r"[]a]"), r"[]a]");
-        assert_eq!(&rewrite(r"[[a]]"), r"[[a]]");
-
-        assert_eq!(&rewrite(r"\n"), r"$");
-        assert_eq!(&rewrite(r"\[\n"), r"\[$");
-        assert_eq!(&rewrite(r"a\n?"), r"a\n?");
-        assert_eq!(&rewrite(r"a\n+"), r"a\n+");
-        assert_eq!(&rewrite(r"a\n*"), r"a\n*");
-        assert_eq!(&rewrite(r"[abc\n]"), r"(?:[abc\n]|$)");
-        assert_eq!(&rewrite(r"[^\n]"), r"[^\n]");
-        assert_eq!(&rewrite(r"[^]\n]"), r"[^]\n]");
-        assert_eq!(&rewrite(r"[\n]?"), r"[\n]?");
-        assert_eq!(&rewrite(r"[\t\n ]*"), r"[\t\n ]*");
-        assert_eq!(&rewrite(r"[\t\n ]+"), r"[\t\n ]+");
-        assert_eq!(&rewrite(r"[\t\n ]{2}"), r"[\t\n ]{2}");
-        assert_eq!(&rewrite(r"a\n{2}"), r"a\n{2}");
-        // Removing the `\n` might result in an empty character class, so we should leave it.
-        assert_eq!(&rewrite(r"[\n]"), r"(?:[\n]|$)");
-        assert_eq!(&rewrite(r"[]\n]"), r"(?:[]\n]|$)");
-        // In order to properly understand nesting, we'd have to have a full parser, so ignore it.
-        assert_eq!(&rewrite(r"[[a]&&[\n]]"), r"[[a]&&[\n]]");
-
-        assert_eq!(&rewrite(r"ab(?:\n)?"), r"ab(?:$|)");
-        assert_eq!(&rewrite(r"(?<!\n)ab"), r"(?<!$)ab");
-        assert_eq!(&rewrite(r"(?<=\n)ab"), r"(?<=$)ab");
-    }
-
-
-
-
-    /// Each answer is Sublime Text's, asked with a probe definition.
-    #[test]
     fn clear_scopes_is_true_or_a_count_above_zero() {
         let load = |value: &str| {
             SyntaxDefinition::load_from_str(
                 &format!("name: C\nscope: source.c\ncontexts:\n  main:\n    - clear_scopes: {value}\n"),
-                true,
                 None,
             )
         };
@@ -1458,7 +1395,6 @@ mod tests {
               main:
                 - match: '\'
             "#,
-            false,
             None,
         )
         .unwrap_err();
@@ -1480,7 +1416,6 @@ mod tests {
                 - match: 'class'
                   scope: keyword.c++
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1500,7 +1435,6 @@ mod tests {
                 - match: 'extra'
                   scope: keyword.extra
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1520,7 +1454,6 @@ mod tests {
                 - match: 'test'
                   scope: keyword.test
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1531,7 +1464,6 @@ mod tests {
     fn version_defaults_to_1() {
         let defn = SyntaxDefinition::load_from_str(
             "name: V1\nscope: source.v1\ncontexts: {main: []}",
-            false,
             None,
         )
         .unwrap();
@@ -1551,7 +1483,6 @@ mod tests {
                 - match: 'prepended'
                   scope: keyword.prepended
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1572,7 +1503,6 @@ mod tests {
                 - match: 'appended'
                   scope: keyword.appended
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1591,7 +1521,6 @@ mod tests {
                 - include: scope:source.other
                   apply_prototype: true
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1616,7 +1545,6 @@ mod tests {
                 - match: '{{ident}}'
                   scope: variable.test
             "#,
-            false,
             None,
         )
         .unwrap();
@@ -1645,7 +1573,6 @@ mod tests {
                             - []
                     "#
                 ),
-                false,
                 None,
             );
             assert!(
@@ -1667,7 +1594,6 @@ mod tests {
               main:
                 - match: '{{loop}}'
             "#,
-            false,
             None,
         )
         .expect_err("a variable that names itself must not load");
@@ -1690,7 +1616,6 @@ mod tests {
               main:
                 - match: '{{a}}'
             "#,
-            false,
             None,
         )
         .expect_err("variables that name each other must not load");
@@ -1711,7 +1636,6 @@ mod tests {
             contexts:
               main: []
             "#,
-            true,
             None,
         )
         .unwrap();
@@ -1724,7 +1648,6 @@ mod tests {
               main:
                 - match: '{{loop}}'
             "#,
-            true,
             None,
         )
         .unwrap();

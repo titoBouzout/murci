@@ -97,6 +97,13 @@ impl FinalLine {
 }
 
 impl<'a> HighlightLines<'a> {
+    /// Highlight past a pattern the regex engine cannot compile, as
+    /// [`ParseState::ignore_bad_patterns`](crate::parsing::ParseState::ignore_bad_patterns)
+    /// does, rather than fail the line (#564).
+    pub fn ignore_bad_patterns(&mut self, ignore: bool) {
+        self.parse_state.ignore_bad_patterns(ignore);
+    }
+
     pub fn new(syntax: &SyntaxReference, theme: &'a Theme) -> HighlightLines<'a> {
         let highlighter = Highlighter::new(theme);
         let highlight_state = HighlightState::new(&highlighter, ScopeStack::new());
@@ -123,8 +130,15 @@ impl<'a> HighlightLines<'a> {
 
     /// Highlights a line of a file
     ///
+    /// The line keeps its `\n`, as Sublime Text's lines do; only a file's last line may lack one.
+    /// [`LinesWithEndings`](crate::util::LinesWithEndings) splits text that way.
+    ///
     /// The line may be read differently once later lines are seen, and its
     /// ranges are not revised: see [`highlight_line_final`](Self::highlight_line_final).
+    ///
+    /// # Errors
+    ///
+    /// If parsing the line fails, with the errors of [`ParseState::parse_line`](crate::parsing::ParseState::parse_line), or the ops it returns do not apply to the scope stack.
     pub fn highlight_line<'b>(
         &mut self,
         line: &'b str,
@@ -138,6 +152,10 @@ impl<'a> HighlightLines<'a> {
     /// since it opened, read as it was settled, with this one last.
     ///
     /// Call [`finish`](Self::finish) after the last line for any still held.
+    ///
+    /// # Errors
+    ///
+    /// If parsing the line fails, with the errors of [`ParseState::parse_line`](crate::parsing::ParseState::parse_line), or the ops it returns do not apply to the scope stack.
     pub fn highlight_line_final(
         &mut self,
         line: &str,
@@ -300,6 +318,9 @@ impl<'a> HighlightFile<'a> {
     /// # }
     /// ```
     ///
+    /// # Errors
+    ///
+    /// An I/O error if the file cannot be opened, or its first line cannot be read where the file name alone does not decide its syntax.
     pub fn new<P: AsRef<Path>>(
         path_obj: P,
         ss: &SyntaxSet,

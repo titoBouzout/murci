@@ -277,6 +277,9 @@ impl MetadataSet {
         ("TM_COMMENT_START_3", "TM_COMMENT_END_3"),
     ];
 
+    /// # Errors
+    ///
+    /// A message naming the file, when its settings hold none of the keys syntect reads.
     pub fn from_raw(tuple: (SelectorString, Dict)) -> Result<MetadataSet, String> {
         let (selector_string, mut settings) = tuple;
         // we just use this for more useful debug messages

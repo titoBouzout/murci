@@ -267,7 +267,7 @@ impl Syntaxes {
         // read where it lies.
         let staged = staged_without_cdata(&dir);
         let read_from = staged.as_deref().unwrap_or(dir.as_path());
-        let set = match builder.add_from_folder(read_from, true) {
+        let set = match builder.add_from_folder(read_from) {
             Ok(()) => {
                 for warning in builder.warnings() {
                     eprintln!("syntaxes in {}: {warning}", dir.display());
@@ -2487,7 +2487,7 @@ mod fork_tests {
         builder.add_plain_text_syntax();
         for yaml in definitions {
             builder.add(
-                SyntaxDefinition::load_from_str(yaml, true, None).expect("the definition loads"),
+                SyntaxDefinition::load_from_str(yaml, None).expect("the definition loads"),
             );
         }
         builder.build()
@@ -2615,7 +2615,7 @@ mod fork_tests {
     #[test]
     fn a_first_line_match_that_cannot_compile_is_refused_at_load() {
         let yaml = "%YAML 1.2\n---\nname: Bad\nscope: source.bad\nfirst_line_match: 'x('\ncontexts:\n  main: []\n";
-        assert!(SyntaxDefinition::load_from_str(yaml, true, None).is_err());
+        assert!(SyntaxDefinition::load_from_str(yaml, None).is_err());
     }
 
     /// A child that `extends` a parent loads its regexes unvalidated, waiting
@@ -2639,7 +2639,7 @@ mod fork_tests {
         }
         let mut builder = SyntaxSetBuilder::new();
         builder.add_plain_text_syntax();
-        builder.add_from_folder(&root, true).expect("the folder loads");
+        builder.add_from_folder(&root).expect("the folder loads");
         let set = builder.build();
         for name in ["Merged", "Refused"] {
             let syntax = set
