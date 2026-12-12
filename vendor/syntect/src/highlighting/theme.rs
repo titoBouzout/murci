@@ -105,6 +105,56 @@ pub struct ThemeSettings {
 
     /// The color of the shadow used when a text area can be horizontally scrolled.
     pub shadow: Option<Color>,
+    /// The width of that shadow, in pixels.
+    pub shadow_width: Option<f64>,
+
+    /// The color of the caret when it is drawn as a block.
+    pub block_caret: Option<Color>,
+    /// The border of the block caret.
+    pub block_caret_border: Option<Color>,
+    /// The color of the block caret within a selection.
+    pub block_caret_underline: Option<Color>,
+    /// The corner style of the block caret.
+    pub block_caret_corner_style: Option<CornerStyle>,
+    /// The corner radius of the block caret, in pixels.
+    pub block_caret_corner_radius: Option<f64>,
+
+    /// The color of the line numbers of the lines with a caret.
+    pub gutter_foreground_highlight: Option<Color>,
+    /// The color of the markers for folding text.
+    pub fold_marker: Option<Color>,
+    /// The color of whitespace drawn visible.
+    pub invisibles: Option<Color>,
+    /// The color of rulers.
+    pub rulers: Option<Color>,
+
+    /// The border of selections in a view that does not have focus.
+    pub inactive_selection_border: Option<Color>,
+    /// The color of text matched by a selection made implicitly, such as by find.
+    pub implicit_selection_foreground: Option<Color>,
+    /// The width of the selection border, in pixels.
+    pub selection_border_width: Option<f64>,
+    /// The corner style of selections.
+    pub selection_corner_style: Option<CornerStyle>,
+    /// The corner radius of selections, in pixels.
+    pub selection_corner_radius: Option<f64>,
+
+    /// The gutter marks for added lines.
+    pub line_diff_added: Option<Color>,
+    /// The gutter marks for modified lines.
+    pub line_diff_modified: Option<Color>,
+    /// The gutter marks for deleted lines.
+    pub line_diff_deleted: Option<Color>,
+    /// The width of those gutter marks, in pixels.
+    pub line_diff_width: Option<f64>,
+
+    /// Search results marked on the scroll bar.
+    pub scroll_highlight: Option<Color>,
+    /// The selected search result marked on the scroll bar.
+    pub scroll_selected_highlight: Option<Color>,
+
+    /// CSS for the sheets that show HTML, such as an image or Markdown preview.
+    pub sheet_css: Option<String>,
 }
 
 /// A component of a theme meant to highlight a specific thing (e.g string literals)
@@ -115,6 +165,14 @@ pub struct ThemeItem {
     pub scope: ScopeSelectors,
     /// The style to use for this component
     pub style: StyleModifier,
+}
+
+/// How the corners of a selection or a block caret are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CornerStyle {
+    Round,
+    Cut,
+    Square,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]

@@ -255,6 +255,11 @@ impl SyntaxSet {
     ///
     /// [`load_defaults_newlines`]: #method.load_defaults_nonewlines
     /// [`SyntaxSetBuilder::add_from_folder`]: struct.SyntaxSetBuilder.html#method.add_from_folder
+    #[deprecated(
+        since = "6.0.0",
+        note = "use `load_defaults_newlines` and give each line with its `\\n`, for example \
+                through `syntect::util::LinesWithEndings`; lines without one are going (#394)"
+    )]
     pub fn load_defaults_nonewlines() -> SyntaxSet {
         #[cfg(feature = "metadata")]
         {

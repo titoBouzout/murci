@@ -1455,9 +1455,8 @@ impl SyntaxSetBuilder {
     /// will do some hacky find and replaces on the match regexes that seem to work for the default
     /// syntax set, but may not work for any other syntaxes.
     ///
-    /// In the future I might include a "slow mode" that copies the lines passed in and appends a
-    /// newline if there isn't one, but in the interest of performance currently this hacky fix will
-    /// have to do.
+    /// Passing `false` is deprecated, and goes with `load_defaults_nonewlines` (#394): give each
+    /// line with its `\n`, for example through [`LinesWithEndings`](crate::util::LinesWithEndings).
     #[cfg(feature = "yaml-load")]
     pub fn add_from_folder<P: AsRef<Path>>(
         &mut self,

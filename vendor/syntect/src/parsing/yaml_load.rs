@@ -135,6 +135,10 @@ impl SyntaxDefinition {
     ///
     /// `fallback_name` is an optional name to use when the YAML doesn't provide a `name` key.
     ///
+    /// `lines_include_newline` is as for
+    /// [`SyntaxSetBuilder::add_from_folder`](super::SyntaxSetBuilder::add_from_folder), and
+    /// passing `false` is deprecated the same way (#394).
+    ///
     /// [`SyntaxSet`]: ../struct.SyntaxSet.html
     pub fn load_from_str(
         s: &str,

@@ -82,7 +82,66 @@ impl ThemeSet {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "plist-load")]
-    use crate::highlighting::{Color, ThemeSet};
+    use crate::highlighting::{Color, CornerStyle, ThemeSet};
+    #[cfg(feature = "plist-load")]
+    /// Every global setting Sublime Text documents for a color scheme, in a
+    /// `.tmTheme`'s camelCase. ST reads the colors under these names, asked
+    /// with this theme and `view.style()`.
+    #[test]
+    fn reads_every_documented_global_setting() {
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>name</key><string>All</string><key>settings</key><array>
+<dict><key>settings</key><dict>
+<key>shadowWidth</key><string>6</string>
+<key>blockCaret</key><string>#010203</string>
+<key>blockCaretBorder</key><string>#040506</string>
+<key>blockCaretUnderline</key><string>#070809</string>
+<key>blockCaretCornerStyle</key><string>cut</string>
+<key>blockCaretCornerRadius</key><string>3</string>
+<key>gutterForegroundHighlight</key><string>#0d0e0f</string>
+<key>foldMarker</key><string>#0a0b0c</string>
+<key>invisibles</key><string>#161718</string>
+<key>rulers</key><string>#222324</string>
+<key>inactiveSelectionBorder</key><string>#131415</string>
+<key>implicitSelectionForeground</key><string>#101112</string>
+<key>selectionBorderWidth</key><integer>2</integer>
+<key>selectionCornerStyle</key><string>square</string>
+<key>selectionCornerRadius</key><string>2.5</string>
+<key>lineDiffAdded</key><string>#191a1b</string>
+<key>lineDiffModified</key><string>#1f2021</string>
+<key>lineDiffDeleted</key><string>#1c1d1e</string>
+<key>lineDiffWidth</key><string>4</string>
+<key>scrollHighlight</key><string>#252627</string>
+<key>scrollSelectedHighlight</key><string>#28292a</string>
+<key>sheetCss</key><string>body { color: red; }</string>
+</dict></dict></array></dict></plist>"#;
+        let theme = ThemeSet::load_from_reader(&mut std::io::Cursor::new(plist)).unwrap();
+        let s = theme.settings;
+        let rgb = |c: Option<Color>| c.map(|c| (c.r, c.g, c.b));
+        assert_eq!(rgb(s.block_caret), Some((1, 2, 3)));
+        assert_eq!(rgb(s.block_caret_border), Some((4, 5, 6)));
+        assert_eq!(rgb(s.block_caret_underline), Some((7, 8, 9)));
+        assert_eq!(s.block_caret_corner_style, Some(CornerStyle::Cut));
+        assert_eq!(s.block_caret_corner_radius, Some(3.0));
+        assert_eq!(rgb(s.gutter_foreground_highlight), Some((13, 14, 15)));
+        assert_eq!(rgb(s.fold_marker), Some((10, 11, 12)));
+        assert_eq!(rgb(s.invisibles), Some((22, 23, 24)));
+        assert_eq!(rgb(s.rulers), Some((34, 35, 36)));
+        assert_eq!(rgb(s.inactive_selection_border), Some((19, 20, 21)));
+        assert_eq!(rgb(s.implicit_selection_foreground), Some((16, 17, 18)));
+        assert_eq!(s.selection_border_width, Some(2.0));
+        assert_eq!(s.selection_corner_style, Some(CornerStyle::Square));
+        assert_eq!(s.selection_corner_radius, Some(2.5));
+        assert_eq!(rgb(s.line_diff_added), Some((25, 26, 27)));
+        assert_eq!(rgb(s.line_diff_modified), Some((31, 32, 33)));
+        assert_eq!(rgb(s.line_diff_deleted), Some((28, 29, 30)));
+        assert_eq!(s.line_diff_width, Some(4.0));
+        assert_eq!(s.shadow_width, Some(6.0));
+        assert_eq!(rgb(s.scroll_highlight), Some((37, 38, 39)));
+        assert_eq!(rgb(s.scroll_selected_highlight), Some((40, 41, 42)));
+        assert_eq!(s.sheet_css.as_deref(), Some("body { color: red; }"));
+    }
+
     #[cfg(feature = "plist-load")]
     #[test]
     fn can_parse_common_themes() {

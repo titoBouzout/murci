@@ -16,6 +16,10 @@ use self::ParseThemeError::*;
 pub enum ParseThemeError {
     #[error("Incorrect underline option")]
     IncorrectUnderlineOption,
+    #[error("Incorrect corner style: round, cut or square")]
+    IncorrectCornerStyle,
+    #[error("Incorrect number of pixels")]
+    IncorrectPixels,
     #[error("Incorrect font style: {0}")]
     IncorrectFontStyle(String),
     #[error("Incorrect color")]
@@ -62,6 +66,41 @@ impl ParseSettings for UnderlineOption {
             _ => Err(IncorrectUnderlineOption),
         }
     }
+}
+
+impl FromStr for CornerStyle {
+    type Err = ParseThemeError;
+
+    fn from_str(s: &str) -> Result<CornerStyle, Self::Err> {
+        Ok(match s {
+            "round" => CornerStyle::Round,
+            "cut" => CornerStyle::Cut,
+            "square" => CornerStyle::Square,
+            _ => return Err(IncorrectCornerStyle),
+        })
+    }
+}
+
+impl ParseSettings for CornerStyle {
+    type Error = ParseThemeError;
+
+    fn parse_settings(settings: Settings) -> Result<CornerStyle, Self::Error> {
+        match settings {
+            Settings::String(value) => CornerStyle::from_str(&value),
+            _ => Err(IncorrectCornerStyle),
+        }
+    }
+}
+
+/// A width or radius in pixels, which a color scheme writes as a number or
+/// as a string holding one.
+fn parse_pixels(settings: Settings) -> Result<f64, ParseThemeError> {
+    let pixels = match settings {
+        Settings::String(value) => value.trim().parse::<f64>().ok(),
+        Settings::Number(value) => value.as_f64(),
+        _ => None,
+    };
+    pixels.filter(|n| n.is_finite() && *n >= 0.0).ok_or(IncorrectPixels)
 }
 
 impl FromStr for FontStyle {
@@ -259,7 +298,57 @@ impl ParseSettings for ThemeSettings {
                 "activeGuide" => settings.active_guide = Color::parse_settings(value).ok(),
                 "stackGuide" => settings.stack_guide = Color::parse_settings(value).ok(),
                 "shadow" => settings.shadow = Color::parse_settings(value).ok(),
-                _ => (), // E.g. "shadowWidth" and "invisibles" are ignored
+                "shadowWidth" => settings.shadow_width = parse_pixels(value).ok(),
+                "blockCaret" => settings.block_caret = Color::parse_settings(value).ok(),
+                "blockCaretBorder" => {
+                    settings.block_caret_border = Color::parse_settings(value).ok()
+                }
+                "blockCaretUnderline" => {
+                    settings.block_caret_underline = Color::parse_settings(value).ok()
+                }
+                "blockCaretCornerStyle" => {
+                    settings.block_caret_corner_style = CornerStyle::parse_settings(value).ok()
+                }
+                "blockCaretCornerRadius" => {
+                    settings.block_caret_corner_radius = parse_pixels(value).ok()
+                }
+                "gutterForegroundHighlight" => {
+                    settings.gutter_foreground_highlight = Color::parse_settings(value).ok()
+                }
+                "foldMarker" => settings.fold_marker = Color::parse_settings(value).ok(),
+                "invisibles" => settings.invisibles = Color::parse_settings(value).ok(),
+                "rulers" => settings.rulers = Color::parse_settings(value).ok(),
+                "inactiveSelectionBorder" => {
+                    settings.inactive_selection_border = Color::parse_settings(value).ok()
+                }
+                "implicitSelectionForeground" => {
+                    settings.implicit_selection_foreground = Color::parse_settings(value).ok()
+                }
+                "selectionBorderWidth" => {
+                    settings.selection_border_width = parse_pixels(value).ok()
+                }
+                "selectionCornerStyle" => {
+                    settings.selection_corner_style = CornerStyle::parse_settings(value).ok()
+                }
+                "selectionCornerRadius" => {
+                    settings.selection_corner_radius = parse_pixels(value).ok()
+                }
+                "lineDiffAdded" => settings.line_diff_added = Color::parse_settings(value).ok(),
+                "lineDiffModified" => {
+                    settings.line_diff_modified = Color::parse_settings(value).ok()
+                }
+                "lineDiffDeleted" => {
+                    settings.line_diff_deleted = Color::parse_settings(value).ok()
+                }
+                "lineDiffWidth" => settings.line_diff_width = parse_pixels(value).ok(),
+                "scrollHighlight" => {
+                    settings.scroll_highlight = Color::parse_settings(value).ok()
+                }
+                "scrollSelectedHighlight" => {
+                    settings.scroll_selected_highlight = Color::parse_settings(value).ok()
+                }
+                "sheetCss" => settings.sheet_css = value.as_str().map(|s| s.to_owned()),
+                _ => (),
             }
         }
         Ok(settings)

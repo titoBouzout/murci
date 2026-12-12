@@ -241,6 +241,12 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     whole stack.
     The 79 probe variants behind the trigger rule are cases in the
     reference audit, with ST's columns.
+  - A theme reads every global setting ST documents (#515): 22 more, with
+    `CornerStyle`; `make themes` packs only the default theme folders.
+  - `load_defaults_nonewlines` and `lines_include_newline: false` are
+    deprecated (#394), the first of its three steps; `SCOPE_REPO` is private,
+    with `with_scope_repo` in its place (#575, #626); `MIGRATION.md` is the
+    6.0 guide (#622).
   - The parser names the engines when none is enabled (#291, #710), and the
     dependency floors are ones it builds with, checked in CI at direct
     minimal versions (#446).

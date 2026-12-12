@@ -300,28 +300,6 @@ impl<'a> HighlightFile<'a> {
     /// # }
     /// ```
     ///
-    /// This example uses `reader.lines()` to get lines without a newline character, it's simpler but may break on rare tricky cases.
-    ///
-    /// ```
-    /// # #[cfg(all(feature = "default-syntaxes", feature = "default-themes"))]
-    /// # {
-    /// use syntect::parsing::SyntaxSet;
-    /// use syntect::highlighting::{ThemeSet, Style};
-    /// use syntect::util::as_24_bit_terminal_escaped;
-    /// use syntect::easy::HighlightFile;
-    /// use std::io::BufRead;
-    ///
-    /// let ss = SyntaxSet::load_defaults_nonewlines();
-    /// let ts = ThemeSet::load_defaults();
-    ///
-    /// let mut highlighter = HighlightFile::new("testdata/parser.rs", &ss, &ts.themes["base16-ocean.dark"]).unwrap();
-    /// for maybe_line in highlighter.reader.lines() {
-    ///     let line = maybe_line.unwrap();
-    ///     let regions: Vec<(Style, &str)> = highlighter.highlight_lines.highlight_line(&line, &ss).unwrap();
-    ///     println!("{}", as_24_bit_terminal_escaped(&regions[..], true));
-    /// }
-    /// # }
-    /// ```
     pub fn new<P: AsRef<Path>>(
         path_obj: P,
         ss: &SyntaxSet,
@@ -451,12 +429,12 @@ mod tests {
     #[cfg(all(feature = "default-syntaxes", feature = "default-themes"))]
     #[test]
     fn can_highlight_lines() {
-        let ss = SyntaxSet::load_defaults_nonewlines();
+        let ss = SyntaxSet::load_defaults_newlines();
         let ts = ThemeSet::load_defaults();
         let syntax = ss.find_syntax_by_extension("rs").unwrap();
         let mut h = HighlightLines::new(syntax, &ts.themes["base16-ocean.dark"]);
         let ranges = h
-            .highlight_line("pub struct Wow { hi: u64 }", &ss)
+            .highlight_line("pub struct Wow { hi: u64 }\n", &ss)
             .expect("#[cfg(test)]");
         assert!(ranges.len() > 4);
     }
@@ -464,7 +442,7 @@ mod tests {
     #[cfg(all(feature = "default-syntaxes", feature = "default-themes"))]
     #[test]
     fn can_highlight_file() {
-        let ss = SyntaxSet::load_defaults_nonewlines();
+        let ss = SyntaxSet::load_defaults_newlines();
         let ts = ThemeSet::load_defaults();
         HighlightFile::new(
             "testdata/highlight_test.erb",
@@ -477,9 +455,9 @@ mod tests {
     #[cfg(feature = "default-syntaxes")]
     #[test]
     fn can_find_regions() {
-        let ss = SyntaxSet::load_defaults_nonewlines();
+        let ss = SyntaxSet::load_defaults_newlines();
         let mut state = ParseState::new(ss.find_syntax_by_extension("rb").unwrap());
-        let line = "lol =5+2";
+        let line = "lol =5+2\n";
         let ops = state.parse_line(line, &ss).expect("#[cfg(test)]").ops;
 
         let mut stack = ScopeStack::new();
@@ -500,7 +478,8 @@ mod tests {
             token_count += 1;
             println!("{:?} {}", s, stack);
         }
-        assert_eq!(token_count, 5);
+        // `lol `, `=`, `5`, `+`, `2`, and the newline.
+        assert_eq!(token_count, 6);
     }
 
     #[cfg(feature = "default-syntaxes")]
@@ -530,7 +509,7 @@ mod tests {
     #[cfg(all(feature = "default-syntaxes", feature = "default-themes"))]
     #[test]
     fn can_start_again_from_previous_state() {
-        let ss = SyntaxSet::load_defaults_nonewlines();
+        let ss = SyntaxSet::load_defaults_newlines();
         let ts = ThemeSet::load_defaults();
         let mut highlighter = HighlightLines::new(
             ss.find_syntax_by_extension("py").unwrap(),
