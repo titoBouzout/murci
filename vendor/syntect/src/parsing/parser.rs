@@ -67,9 +67,10 @@ pub struct ParseLineOutput {
     /// number of the line it replaces. Non-empty only when a cross-line `fail`
     /// just resolved.
     ///
-    /// Named rather than positional: a second cross-line fail on one
-    /// `parse_line` appends another run, so pairing the i-th entry with the
-    /// i-th buffered line put one line's ops on another's text (#655).
+    /// Named rather than positional, each line once with its latest reading:
+    /// a second cross-line fail on one `parse_line` re-reads lines a first one
+    /// already corrected, and pairing the i-th entry with the i-th buffered
+    /// line put one line's ops on another's text (#655).
     pub replayed: Vec<(usize, Vec<(usize, ScopeStackOp)>)>,
     /// Warnings collected during parsing (e.g. branch point expiry).
     pub warnings: Vec<String>,
@@ -505,55 +506,6 @@ fn branch_point_is_live(bp: &BranchPoint, stack_len: usize) -> bool {
     stack_len > bp.stack_depth.saturating_sub(bp.pop_count)
 }
 
-/// Which of a `set:`'s targets may emit its `clear_scopes`
-/// *before* the trigger token rather than after it, if any.
-///
-/// A `set:` pushes its targets' `meta_scope`s in the initial phase, so the
-/// trigger text sees them, and their `meta_content_scope`s only in the
-/// non-initial phase, after it. A `clear_scopes` on one of those targets is
-/// therefore emittable early exactly when everything it can eat is already on
-/// the stack by then: nothing of the *leaving* context sitting on top (its
-/// `meta_content_scope` comes off before the trigger, but its `meta_scope`
-/// only in the non-initial phase — see `cur_meta_scope_clear`), and no
-/// target *before* it in the list contributing a `meta_content_scope` that has
-/// not been pushed yet.
-///
-/// Zsh is what this is for. `redirection-input` fires `(\d*)(<)` with
-/// `set: [string-path-pattern-body, zsh-redirection-glob-range-end, …]`, and
-/// the second of those carries `clear_scopes: 1  # clear string.unquoted` —
-/// the atom the *first* one's `meta_scope` just pushed. Deferring that Clear
-/// left `string.unquoted.shell` on the `<` itself and cleared it one column
-/// on; ST scopes that column
-/// `meta.string.glob.shell meta.range.shell.zsh punctuation.definition.range.begin.shell.zsh`,
-/// with no `string`, asked directly (a `shellscript`
-/// probe).
-///
-/// Makefile is why the `meta_content_scope` half is a condition and not an
-/// assumption: `set: [value-to-be-defined, eat-whitespace-then-pop]` puts the
-/// `clear_scopes: 1` on the *last* target, and what it is meant to eat is
-/// `value-to-be-defined`'s `meta_content_scope`, which does not exist yet in
-/// the initial phase. That one still belongs after the token.
-fn early_set_clear(
-    is_set: bool,
-    cur_context: &Context,
-    context_refs: &[ContextReference],
-    syntax_set: &SyntaxSet,
-) -> Result<Option<usize>, ParsingError> {
-    if !is_set || !cur_context.meta_scope.is_empty() {
-        return Ok(None);
-    }
-    for (i, r) in context_refs.iter().enumerate() {
-        let ctx = r.resolve(syntax_set)?;
-        if ctx.clear_scopes.is_some() {
-            return Ok(Some(i));
-        }
-        if !ctx.meta_content_scope.is_empty() {
-            return Ok(None);
-        }
-    }
-    Ok(None)
-}
-
 /// Which line a cross-line replay is currently re-reading.
 ///
 /// See [`ParseState::replay_line`]. Both halves are needed and neither can be
@@ -784,34 +736,10 @@ fn summed_push_clear(
 }
 
 /// Whether the context a `push` or `set` fires from leaves nothing of its own
-/// on the trigger token's stack. See `trigger_clear`, and the pop count that
-/// rules it out where it is called.
+/// on the trigger token's stack. See `trigger_clear`.
 fn fires_bare(is_set: bool, cur_context: &Context) -> bool {
     cur_context.meta_scope.is_empty()
         && (is_set || cur_context.meta_content_scope.is_empty())
-}
-
-/// Whether a version 2 `set:` from a context with a `meta_scope` clears that
-/// scope off its trigger token: Sublime Text applies the first target's
-/// `clear_scopes` to the stack the trigger would see, the leaving context's
-/// `meta_scope` on top, once however many targets follow — `body` with
-/// `clear_scopes: 1` takes `cur.ms` and nothing under it. What follows the
-/// trigger is cleared as without it.
-fn cur_meta_scope_clear(
-    version: u32,
-    is_set: bool,
-    set_pop_count: usize,
-    cur_context: &Context,
-    context_refs: &[ContextReference],
-    syntax_set: &SyntaxSet,
-) -> Result<bool, ParsingError> {
-    if version < 2 || !is_set || set_pop_count > 1 || cur_context.meta_scope.is_empty() {
-        return Ok(false);
-    }
-    match context_refs.first() {
-        Some(first) => Ok(first.resolve(syntax_set)?.clear_scopes.is_some()),
-        None => Ok(false),
-    }
 }
 
 /// What a version 2 target's `clear_scopes` takes from the trigger token of
@@ -845,6 +773,38 @@ fn trigger_clear(targets: &[&Context], index: usize, bare: bool) -> Option<Clear
         ClearAmount::TopN(n) => ClearAmount::TopN(n * times),
         ClearAmount::All => ClearAmount::All,
     })
+}
+
+/// What a version 2 `push` or `set` does to the stack its trigger sees: the
+/// atoms of it each target's `clear_scopes` takes, applied in turn over the
+/// `meta_scope`s of the targets before it, and the `meta_scope`s that are
+/// left on top. Asked of Sublime Text: `[body, midclr]` clears `body`'s
+/// `meta_scope` off the trigger, `[midclr, body]` the stack under it.
+fn trigger_ops(targets: &[&Context], bare: bool) -> (Option<ClearAmount>, Vec<Scope>) {
+    let mut kept: Vec<Scope> = Vec::new();
+    let mut under = 0;
+    let mut all = false;
+    for (index, ctx) in targets.iter().enumerate() {
+        match trigger_clear(targets, index, bare) {
+            Some(ClearAmount::TopN(n)) => {
+                let from_kept = n.min(kept.len());
+                kept.truncate(kept.len() - from_kept);
+                under += n - from_kept;
+            }
+            Some(ClearAmount::All) => {
+                kept.clear();
+                all = true;
+            }
+            None => {}
+        }
+        kept.extend(ctx.meta_scope.iter().copied());
+    }
+    let cleared = if all {
+        Some(ClearAmount::All)
+    } else {
+        (under > 0).then_some(ClearAmount::TopN(under))
+    };
+    (cleared, kept)
 }
 
 /// How many non-consuming `push`, `set`, `branch` or `embed` actions Sublime Text
@@ -2796,6 +2756,10 @@ impl ParseState {
     ) -> Result<(), ParsingError> {
         loop {
             let corrections = self.run_replay(&req, syntax_set, budget)?;
+            // A line read again replaces what it was read as before, so only
+            // its latest run is handed back.
+            self.flushed_ops
+                .retain(|(line, _)| !corrections.iter().any(|(again, _)| again == line));
             self.flushed_ops.extend(corrections);
             match self.replay_pending.take() {
                 Some(next) => req = next,
@@ -2949,9 +2913,8 @@ impl ParseState {
     /// atoms from under them. Summing every frame's meta scopes into one `Pop`
     /// cannot express that.
     ///
-    /// Three callers, one order: for a plain `pop: N`, for a
-    /// `pop: N + set:` after its trigger, and for the same set
-    /// *before* its trigger, when the target's `clear_scopes` is emitted early.
+    /// One order for every caller: a plain `pop: N`, and a `pop: N + set:`
+    /// after its trigger.
     fn unwind_frames_below_top(
         &self,
         count: usize,
@@ -2995,6 +2958,155 @@ impl ParseState {
             .get_context(&file_level.context)?
             .meta_content_scope;
         Ok(scopes.get(1..).unwrap_or(&[]))
+    }
+
+    /// The meta scopes a version 2 `push` or `set` gives its trigger token
+    /// and, once it is past, the contexts it enters.
+    ///
+    /// The trigger sees the stack as it is under the firing context, with
+    /// each target's `clear_scopes` and then its `meta_scope` applied in turn
+    /// (`trigger_ops`, and `trigger_clear` for the amount). For a `set` that
+    /// stack keeps every frame a pop count leaves — the frames are unwound
+    /// after the token — and loses the firing context's `meta_content_scope`.
+    /// For a `push` with a pop count, the lookahead the documentation
+    /// describes, it loses as many atoms as the popped frames have
+    /// `meta_scope`s, taken from under the firing context's
+    /// `meta_content_scope`: `pop: 2` from a context over one with
+    /// `meta_content_scope: parent.mcs` keeps `parent.mcs` on the trigger, and
+    /// over one with a `meta_scope` and a `meta_content_scope` drops the top
+    /// one of those two. All of it asked of Sublime Text with probe
+    /// definitions, 69 variants of one.
+    ///
+    /// After the token that is undone exactly, the frames are unwound, and the
+    /// targets go on one at a time — each one's `clear_scopes`, `meta_scope`
+    /// and `meta_content_scope` — so each clear is in force once and comes off
+    /// when its context pops.
+    fn enter_targets(
+        &self,
+        initial: bool,
+        index: usize,
+        cur_context: &Context,
+        match_op: &MatchOperation,
+        syntax_set: &SyntaxSet,
+        ops: &mut Vec<(usize, ScopeStackOp)>,
+    ) -> Result<(), ParsingError> {
+        let file_level = self.file_level_meta_content(syntax_set)?;
+        let (is_set, context_refs, set_pop_count, push_pop_count) = match match_op {
+            MatchOperation::Set { ctx_refs, pop_count } => (true, ctx_refs, (*pop_count).max(1), 0),
+            MatchOperation::Push { ctx_refs, pop_count } => (false, ctx_refs, 1, *pop_count),
+            _ => return Ok(()),
+        };
+        let targets = context_refs
+            .iter()
+            .map(|r| r.resolve(syntax_set))
+            .collect::<Result<Vec<_>, _>>()?;
+        let skipped = self.stack.last().map_or(0, |level| level.mcs_skipped);
+        let cur_mcs = cur_context
+            .meta_content_scope
+            .get(skipped..)
+            .unwrap_or(&[]);
+        // The popped frames' `meta_scope` atoms a lookahead keeps off its trigger.
+        let stack_len = self.stack.len();
+        let mut hidden = 0;
+        for depth in 0..push_pop_count.min(stack_len) {
+            hidden += syntax_set
+                .get_context(&self.stack[stack_len - 1 - depth].context)?
+                .meta_scope
+                .len();
+        }
+        let (cleared, kept) = trigger_ops(&targets, fires_bare(is_set, cur_context));
+
+        if initial {
+            if is_set && cur_mcs.len() + file_level.len() > 0 {
+                ops.push((index, ScopeStackOp::Pop(cur_mcs.len() + file_level.len())));
+            }
+            if hidden > 0 {
+                if !cur_mcs.is_empty() {
+                    ops.push((index, ScopeStackOp::Pop(cur_mcs.len())));
+                }
+                ops.push((index, ScopeStackOp::Clear(ClearAmount::TopN(hidden))));
+                ops.extend(cur_mcs.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+            }
+            if let Some(amount) = cleared {
+                ops.push((index, ScopeStackOp::Clear(amount)));
+            }
+            ops.extend(kept.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+            return Ok(());
+        }
+
+        // Nothing to undo and nothing to add: the trigger's meta scopes are the
+        // targets' own, and they stay.
+        let settled = cleared.is_none()
+            && push_pop_count == 0
+            && targets
+                .iter()
+                .all(|ctx| ctx.clear_scopes.is_none() && ctx.meta_content_scope.is_empty())
+            && !(is_set
+                && (set_pop_count > 1
+                    || !file_level.is_empty()
+                    || !cur_context.meta_scope.is_empty()
+                    || !cur_context.meta_content_scope.is_empty()
+                    || cur_context.clear_scopes.is_some()));
+        if settled {
+            return Ok(());
+        }
+        if !kept.is_empty() {
+            ops.push((index, ScopeStackOp::Pop(kept.len())));
+        }
+        if cleared.is_some() {
+            ops.push((index, ScopeStackOp::Restore));
+        }
+        if hidden > 0 {
+            if !cur_mcs.is_empty() {
+                ops.push((index, ScopeStackOp::Pop(cur_mcs.len())));
+            }
+            ops.push((index, ScopeStackOp::Restore));
+            ops.extend(cur_mcs.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+        }
+        if push_pop_count > 0 {
+            self.lookahead_unwind_ops(push_pop_count, index, syntax_set, ops)?;
+        }
+        if is_set {
+            // A `pop: N + set:` puts the leaving context's cleared atoms back
+            // before its `meta_scope` comes off: they are counted among the atoms
+            // the frames under it pushed, which are unwound next. Batch File's
+            // `cmd-set-quoted-value-inner-end` (`clear_scopes: 1`, `pop: 2,
+            // set: ignored-tail-outer`) is the file. A plain `set` restores them
+            // after, under the targets' meta scopes (Lisp's `defun`).
+            let restore = cur_context.clear_scopes.is_some();
+            let restore_first = restore && set_pop_count > 1;
+            if restore_first {
+                ops.push((index, ScopeStackOp::Restore));
+            }
+            if !cur_context.meta_scope.is_empty() {
+                ops.push((index, ScopeStackOp::Pop(cur_context.meta_scope.len())));
+            }
+            ops.extend(file_level.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+            if set_pop_count > 1 {
+                self.unwind_frames_below_top(set_pop_count, index, syntax_set, ops)?;
+            }
+            if restore && !restore_first {
+                ops.push((index, ScopeStackOp::Restore));
+            }
+        }
+        let mut prev_embed_scope_replaces = false;
+        for (r, ctx) in context_refs.iter().zip(&targets) {
+            if let Some(clear_amount) = ctx.clear_scopes {
+                ops.push((index, ScopeStackOp::Clear(clear_amount)));
+            }
+            ops.extend(ctx.meta_scope.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
+            // What the previous context's `embed_scope` replaces is not pushed:
+            // see `mcs_replaced_by_embed_scope`.
+            let skipped = mcs_replaced_by_embed_scope(prev_embed_scope_replaces, &r.id()?, ctx, syntax_set);
+            ops.extend(
+                ctx.meta_content_scope
+                    .iter()
+                    .skip(skipped)
+                    .map(|scope| (index, ScopeStackOp::Push(*scope))),
+            );
+            prev_embed_scope_replaces = ctx.embed_scope_replaces;
+        }
+        Ok(())
     }
 
     fn push_meta_ops(
@@ -3130,285 +3242,53 @@ impl ParseState {
                     MatchOperation::Set { pop_count, .. } => pop_count.max(1),
                     _ => 1,
                 };
-                // `pop: N + push:` is a *lookahead*, so the
-                // frames it unwinds are unwound **before** the matched text takes
-                // its scope — all of it in the initial phase, where a `set` leaves
-                // the same work until after.
-                //
-                // Sublime: "for `push`, `embed` and `branch` actions, the pop
-                // treats the match as if it were a lookahead, which means the
-                // match will not receive the `meta_scope` of the contexts that are
-                // popped." Asked of ST directly, with three frames and a
-                // `pop: 2 + push:` on the innermost, the trigger token comes out
-                //
-                //     source meta.tail keyword.trigger
-                //
-                // — the target's `meta_scope` and not one atom of the two frames
-                // being popped. The same shape with `set:` comes out
-                //
-                //     source meta.outer meta.mid meta.tail keyword.trigger
-                //
-                // which is every frame plus the target, and is what this parser
-                // already did for `set` — so the second sentence of that
-                // paragraph ("any match will receive the `meta_scope` of the
-                // context being popped *and* the context being pushed") is about
-                // `set`, and #683, which would take the deeper frames
-                // off a `pop: N + set:` trigger, is contradicted by the
-                // application.
+                // `pop: N + push:` is a *lookahead*: a version 1 one unwinds its
+                // frames before the trigger; `enter_targets` says version 2's.
                 let push_pop_count = match *match_op {
                     MatchOperation::Push { pop_count, .. } => pop_count,
                     _ => 0,
                 };
+                if version >= 2 {
+                    return self.enter_targets(
+                        initial,
+                        index,
+                        cur_context,
+                        match_op,
+                        syntax_set,
+                        ops,
+                    );
+                }
                 if initial && push_pop_count > 0 {
                     self.lookahead_unwind_ops(push_pop_count, index, syntax_set, ops)?;
                 }
-                // A pop count keeps one clear per target: `(?ix:` in a
-                // regex fires `pop: 3, set: [group-body-extended, …]` and ST
-                // keeps the frame under the ones unwound.
-                let bare =
-                    fires_bare(is_set, cur_context) && set_pop_count <= 1 && push_pop_count == 0;
-                // a match pattern that "set"s keeps the meta_content_scope and meta_scope from the previous context
+                // A version 1 `push:` of several contexts clears their sum,
+                // once, for its trigger; see `summed_push_clear`.
+                let summed = if is_set {
+                    None
+                } else {
+                    summed_push_clear(context_refs, syntax_set)?
+                };
                 if initial {
-                    // v2: pop parent's meta_content_scope so matched text does not see it
-                    //
-                    // unless the context below is an
-                    // `embed_scope` wrapper, in which case this context is an
-                    // embedded syntax's `main` and its `meta_content_scope`
-                    // was *replaced* by the host's `embed_scope` — the push
-                    // path skips it on `embed_scope_replaces` alone, so
-                    // popping it here takes an atom off that nothing put on.
-                    //
-                    // Markdown embedding Bash is the file: the first `set:`
-                    // inside a ```bash fence took `source.shell.bash` off, and
-                    // from there every frame was one out — the fence's escape
-                    // then popped `text.html.markdown`, the document's own
-                    // root scope, and a second fence over-popped an empty
-                    // stack. ST keeps `source.shell.bash` on the stack for the
-                    // whole fence and `text.html.markdown` after it
-                    // (the `mdfence.probe` probe).
-                    let skipped = self
-                        .stack
-                        .last()
-                        .map(|level| level.mcs_skipped)
-                        .unwrap_or(0);
-                    let atoms = cur_context.meta_content_scope.len().saturating_sub(skipped)
-                        + file_level.len();
-                    if is_set && version >= 2 && atoms > 0 {
-                        ops.push((index, ScopeStackOp::Pop(atoms)));
+                    if let Some(clear_amount) = summed {
+                        ops.push((index, ScopeStackOp::Clear(clear_amount)));
                     }
-
-                    // A `pop: N + set:` whose
-                    // target clears carries its trigger on the *unwound* stack.
-                    //
-                    // The frames a `pop: N + set:` unwinds do reach its trigger
-                    // token — ST answers `source meta.outer meta.mid meta.tail
-                    // keyword.trigger` for three frames and a `pop: 2 + set:`
-                    // (the `PopPush.sublime-syntax` probe),
-                    // which is why they are unwound after the token and not
-                    // before it. But when the *target* carries a `clear_scopes`
-                    // that is emitted early (see `early_set_clear`), the clear
-                    // and the frames it is counted against are on the same
-                    // stack, and ST has unwound them first.
-                    //
-                    // `(?ix:` in `RegExp (Basic)` is the file, asked directly:
-                    // `group-start` fires `pop: 3, set: [group-body-extended,
-                    // maybe-unexpected-quantifiers]` and ST scopes the trigger
-                    //
-                    //     source.regexp meta.group.regexp meta.mode.extended.regexp
-                    //         storage.modifier.mode.regexp
-                    //
-                    // — one `meta.group.regexp`, the target's. This had two:
-                    // the target's `meta_scope` pushed over the leaving
-                    // `group-body`'s, whose second atom the target's
-                    // `clear_scopes: 1` ate instead of the one ST's clear
-                    // reaches. Unwinding first puts the clear over the same
-                    // atom ST's is over, and the column after the trigger — and
-                    // every other column of
-                    // the `regexp_modes.probe` probe — is
-                    // where it already was.
-                    //
-                    // `early_set_clear` guarantees `cur_context` has no meta
-                    // scopes of its own here, so nothing of the leaving context
-                    // is being taken off the trigger; its `clear_scopes` is put
-                    // back first, for the reason the unwinding is a frame at a
-                    // time at all.
-                    // Version 1 never emits a Clear before the trigger, so
-                    // there is nothing early about it there.
-                    let early_clear = if version >= 2 {
-                        early_set_clear(is_set, cur_context, context_refs, syntax_set)?
-                    } else {
-                        None
-                    };
-                    let early_unwind = set_pop_count > 1 && early_clear.is_some();
-                    if early_unwind {
-                        if cur_context.clear_scopes.is_some() {
-                            ops.push((index, ScopeStackOp::Restore));
-                        }
-                        self.unwind_frames_below_top(set_pop_count, index, syntax_set, ops)?;
-                    }
-                    // NOTE: cur_context.clear_scopes Restore is emitted in the
-                    // non-initial phase below, AFTER Pop(cur.meta_scope + target.meta_scope)
-                    // has run. Restoring here (pre-match) would place the cleared
-                    // scopes on top of the stack above the target.meta_scope push,
-                    // and the non-initial Pop would then remove the restored scopes
-                    // instead of the intended meta_scopes — dropping cur's cleared
-                    // state on the floor. Observed as duplicate
-                    // `meta.mapping.value.json` atoms in nested JSON objects.
-                    // add each context's meta scope
-                    if version >= 2 {
-                        // Push: emit Clear for every pushed context that has
-                        // `clear_scopes`, at its own index position in the
-                        // push order — same as v1. Sublime permits at most
-                        // one `clear_scopes` per push list, but when it sits
-                        // on a non-topmost entry (e.g. Python's
-                        // `f-string-replacement-meta` at index 0 of a
-                        // 3-context push) restricting to `i == last_idx`
-                        // silently drops it, leaking the parent's
-                        // `meta_content_scope` atoms into interpolation
-                        // content.
-                        //
-                        // Single-context `set:` with clear_scopes on the
-                        // target: emit Clear here — before target.meta_scope
-                        // is pushed and before the trigger match scope — so
-                        // the matched text sees the cleared stack.
-                        // Observed on Lisp's `(defun fn (...)`: the
-                        // parameter-list `(` otherwise kept the enclosing
-                        // `meta.function.lisp` alongside
-                        // `meta.function.parameters.lisp` because Clear
-                        // fired only after the match in the non-initial
-                        // phase. See
-                        // `v2_set_to_target_with_clear_scopes_clears_parent_meta_content_scope`.
-                        //
-                        // Multi-context `set:` keeps Clear in the non-initial
-                        // phase (emitted inline after preceding contexts'
-                        // mcs pushes). Moving it to the initial phase here
-                        // would strip atoms from below the outer mcs rather
-                        // than from the top of the just-pushed inner mcs
-                        // stack — Makefile's `set: [value-to-be-defined,
-                        // eat-whitespace-then-pop]` relies on Clear eating
-                        // the last-pushed mcs atom, which Restore then
-                        // replaces when eat-whitespace-then-pop pops.
-                        // not when the context being *left*
-                        // carries meta scopes of its own.
-                        //
-                        // Emitting the target's Clear here is right when the
-                        // visible top of the stack is the parent atom the Clear is
-                        // meant to strip. When `cur_context` has a `meta_scope` or
-                        // `meta_content_scope`, that is what sits on top instead,
-                        // so the Clear hides *those*; the non-initial `Pop` below
-                        // then takes its count from the atoms underneath them, and
-                        // the trailing `Restore` puts cur's own meta scope back —
-                        // exactly where the parent's atom should have been.
-                        //
-                        // Bash `: ~/` is the case. ST scopes the `/` as
-                        // `meta.string.glob.shell string.unquoted.shell`; this
-                        // emitted `meta.interpolation.tilde.shell
-                        // string.unquoted.shell`, the tilde interpolation's own
-                        // scope left behind by that swap. Asked of ST directly,
-                        // the `bash_tilde.probe` probe.
-                        //
-                        // Deferring it to the non-initial phase is enough: the two
-                        // phases share this predicate, and the one that does not
-                        // emit here emits there. #669's diagnosis.
-                        //
-                        // and a multi-context `set:` is the
-                        // same question one target along — see
-                        // `early_set_clear`, which is what decides both phases
-                        // now. A single-context `set:` is the case where its
-                        // answer is `Some(0)`.
-                        // — a version 1 `push:`
-                        // of several contexts clears their sum, once, first.
-                        // See `summed_push_clear`.
-                        let summed = if version < 2 && !is_set {
-                            summed_push_clear(context_refs, syntax_set)?
-                        } else {
-                            None
-                        };
-                        if let Some(clear_amount) = summed {
-                            ops.push((index, ScopeStackOp::Clear(clear_amount)));
-                        }
-                        let cur_ms_clear = cur_meta_scope_clear(
-                            version,
-                            is_set,
-                            set_pop_count,
-                            cur_context,
-                            context_refs,
-                            syntax_set,
-                        )?;
-                        let targets = context_refs
-                            .iter()
-                            .map(|r| r.resolve(syntax_set))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        for (i, &ctx) in targets.iter().enumerate() {
-                            let emit_clear_here =
-                                (!is_set && version >= 2) || early_clear == Some(i);
-                            let clear = if emit_clear_here {
-                                trigger_clear(&targets, i, bare)
-                            } else if cur_ms_clear && i == 0 {
-                                ctx.clear_scopes
-                            } else {
-                                None
-                            };
-                            if let Some(clear_amount) = clear {
-                                ops.push((index, ScopeStackOp::Clear(clear_amount)));
-                            }
-
-                            for scope in ctx.meta_scope.iter() {
-                                ops.push((index, ScopeStackOp::Push(*scope)));
-                            }
-                        }
-                    } else {
-                        // the other phase of it.
-                        let summed = if version < 2 && !is_set {
-                            summed_push_clear(context_refs, syntax_set)?
-                        } else {
-                            None
-                        };
-                        if let Some(clear_amount) = summed {
-                            ops.push((index, ScopeStackOp::Clear(clear_amount)));
-                        }
-                        for r in context_refs.iter() {
-                            let ctx = r.resolve(syntax_set)?;
-
-                            if !is_set && version >= 2 {
-                                if let Some(clear_amount) = ctx.clear_scopes {
-                                    ops.push((index, ScopeStackOp::Clear(clear_amount)));
-                                }
-                            }
-
-                            for scope in ctx.meta_scope.iter() {
-                                ops.push((index, ScopeStackOp::Push(*scope)));
-                            }
+                    for r in context_refs.iter() {
+                        for scope in r.resolve(syntax_set)?.meta_scope.iter() {
+                            ops.push((index, ScopeStackOp::Push(*scope)));
                         }
                     }
                 } else {
-                    // — the summed clear belongs to
-                    // the trigger token and to nothing after it.
-                    //
-                    // ST scopes `abc` in the documentation's example
-                    // `meta.ctx2 meta.ctx3 identifier`, with the summed clear
-                    // in force, and the column *after* it
-                    // `source.lang meta.ctx3` — which is where version 2's
-                    // interleaved clears land. So the two phases answer
-                    // differently at version 1: the initial one clears the sum
-                    // and pushes the meta scopes over it, and this one puts
-                    // that back and applies them one context at a time, as
-                    // version 2 does throughout. `multiclear_v1`'s last three
+                    // The summed clear belongs to the trigger token and to
+                    // nothing after it: ST scopes `abc` in the documentation's
+                    // example `meta.ctx2 meta.ctx3 identifier` with it in force,
+                    // and the column after it `source.lang meta.ctx3`, the clears
+                    // applied one context at a time. `multiclear_v1`'s last three
                     // columns are the record.
-                    let summed = if version < 2 && !is_set {
-                        summed_push_clear(context_refs, syntax_set)?
-                    } else {
-                        None
-                    };
                     if summed.is_some() {
                         let pushed: usize = context_refs
                             .iter()
-                            .map(|r| {
-                                r.resolve(syntax_set)
-                                    .map(|ctx| ctx.meta_scope.len())
-                                    .unwrap_or(0)
-                            })
-                            .sum();
+                            .map(|r| r.resolve(syntax_set).map(|ctx| ctx.meta_scope.len()))
+                            .sum::<Result<usize, _>>()?;
                         if pushed > 0 {
                             ops.push((index, ScopeStackOp::Pop(pushed)));
                         }
@@ -3418,61 +3298,21 @@ impl ParseState {
                             if let Some(clear_amount) = ctx.clear_scopes {
                                 ops.push((index, ScopeStackOp::Clear(clear_amount)));
                             }
-                            for scope in ctx.meta_scope.iter() {
-                                ops.push((index, ScopeStackOp::Push(*scope)));
-                            }
-                            for scope in ctx.meta_content_scope.iter() {
+                            for scope in ctx.meta_scope.iter().chain(&ctx.meta_content_scope) {
                                 ops.push((index, ScopeStackOp::Push(*scope)));
                             }
                         }
                         return Ok(());
                     }
 
-                    // A `push:` cleared more off its trigger than a target clears
-                    // after it (`trigger_clear`): take the targets back off to
-                    // the first that did, and put them on again clearing their
-                    // own amount, as the trigger had never happened.
-                    if !is_set && version >= 2 {
-                        let targets = context_refs
-                            .iter()
-                            .map(|r| r.resolve(syntax_set))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let first = (0..targets.len())
-                            .find(|&i| trigger_clear(&targets, i, bare) != targets[i].clear_scopes);
-                        if let Some(first) = first {
-                            for ctx in targets[first..].iter().rev() {
-                                if !ctx.meta_scope.is_empty() {
-                                    ops.push((index, ScopeStackOp::Pop(ctx.meta_scope.len())));
-                                }
-                                if ctx.clear_scopes.is_some() {
-                                    ops.push((index, ScopeStackOp::Restore));
-                                }
-                            }
-                            for ctx in &targets[first..] {
-                                if let Some(clear_amount) = ctx.clear_scopes {
-                                    ops.push((index, ScopeStackOp::Clear(clear_amount)));
-                                }
-                                for scope in ctx.meta_scope.iter() {
-                                    ops.push((index, ScopeStackOp::Push(*scope)));
-                                }
-                            }
-                        }
-                    }
-
-                    // `pop: N + set:` (set_pop_count > 1) unwinds N-1 deeper
-                    // contexts in addition to the usual set-replace semantics;
-                    // their meta_scope / meta_content_scope atoms sitting on
-                    // the scope stack must be popped off, so force repush to
-                    // fire even if the immediate contexts had no mcs/ms.
+                    // `pop: N + set:` unwinds N-1 deeper contexts too, whose
+                    // meta scope atoms must come off even if the immediate
+                    // contexts had none.
                     let repush = (is_set
                         && (set_pop_count > 1
                             || !file_level.is_empty()
                             || !cur_context.meta_scope.is_empty()
                             || !cur_context.meta_content_scope.is_empty()
-                            // cur has clear_scopes but no meta_scope/mcs: we still
-                            // need to Pop the target.meta_scope pushed in initial,
-                            // Restore cur.clear_scopes, and re-push target.meta_scope
-                            // + target.meta_content_scope in the correct order.
                             || cur_context.clear_scopes.is_some()))
                         || context_refs.iter().try_fold(false, |any, r| {
                             Ok::<_, ParsingError>(
@@ -3489,251 +3329,36 @@ impl ParseState {
                             .iter()
                             .map(|r| r.resolve(syntax_set).map(|ctx| ctx.meta_scope.len()))
                             .sum::<Result<usize, _>>()?;
-
-                        // also pop off the original context's meta scopes
                         if is_set {
-                            if version >= 2 {
-                                // v2: set excludes parent meta_content_scope from matched text
-                                num_to_pop += cur_context.meta_scope.len();
-                            } else {
-                                num_to_pop += cur_context.meta_content_scope.len()
-                                    + cur_context.meta_scope.len();
-                            }
-                            // For `pop: N + set:` (set_pop_count > 1) the N-1
-                            // deeper contexts are unwound too — one frame at a
-                            // time, below, rather than counted in here, because
-                            // a frame with `clear_scopes` has to put its atoms
-                            // back before the frames under it are touched. See
-                            // there.
+                            num_to_pop +=
+                                cur_context.meta_content_scope.len() + cur_context.meta_scope.len();
                         }
-
-                        // for `pop: N + set:` with N > 1, the
-                        // Restore comes *before* the Pop.
-                        //
-                        // Sublime documents the order: `clear_scopes` "is applied
-                        // before `meta_scope` and `meta_content_scope`". So by the
-                        // time the meta scopes of the frames being unwound are
-                        // accounted for, the atoms `clear_scopes` took must be
-                        // back where they were. With a `clear_scopes:` on the
-                        // leaving context, part of what is about to be popped is
-                        // sitting in `clear_stack` rather than on the live
-                        // stack, so a Pop that counted it eats that many *live*
-                        // atoms and takes them from frames below the ones being
-                        // popped. (The frames *under* the replaced one are
-                        // unwound one at a time further down, for the same
-                        // reason taken one step further.)
-                        //
-                        // Batch File is where it shows: `cmd-set-quoted-value-
-                        // inner-end` has `clear_scopes: 1` and fires
-                        // `pop: 2, set: ignored-tail-outer`, and every
-                        // `set "var"=...` line lost `meta.command.set.dosbatch`
-                        // over its trailing content — 231 failing assertions in
-                        // one file, the whole of that language's failures.
-                        //
-                        // Plain `set:` keeps Pop-then-Restore. There is nothing
-                        // below its single frame for an over-Pop to reach, and the
-                        // order there is load-bearing the other way: the restored
-                        // atoms are meant to land *below* the target's upcoming
-                        // meta_scope push, which is what
-                        // `v2_set_to_target_with_clear_scopes_clears_parent_meta_content_scope`
-                        // (the Lisp `defun` shape) pins.
-                        //
-                        // This is #646, taken without the rest of its stack.
-                        // a target's `clear_scopes` emitted
-                        // in the initial phase (see `early_set_clear`) has
-                        // already eaten atoms, and when it sits past the first
-                        // target those atoms are `meta_scope`s that
-                        // `num_to_pop` above counts — so a Pop of the full
-                        // count would take that many *live* atoms from frames
-                        // below. Undo it first and let the re-push below emit
-                        // it again in its place: one Clear is live either way,
-                        // and the clear stack balances. `Some(0)` needs none of
-                        // this, because a Clear before any of this set's own
-                        // pushes ate nothing that `num_to_pop` is about.
-                        let early_clear = if version >= 2 {
-                            early_set_clear(is_set, cur_context, context_refs, syntax_set)?
-                        } else {
-                            None
-                        };
-                        // — what the initial phase
-                        // has already done. See there.
-                        let early_unwind = set_pop_count > 1 && early_clear.is_some();
-                        //
-                        // And `Some(0)` needs it too once the
-                        // set is unwinding more than its own frame. The atom
-                        // that Clear ate then belongs to one of the frames
-                        // below — the one this set is replacing — and that
-                        // frame's `meta_scope` is popped here, so the atom has
-                        // to be back on the stack to be popped. `(?ix:` in a
-                        // regex is the file: `group-start` fires
-                        // `pop: 3, set: [group-body-extended, …]` into a target
-                        // whose `clear_scopes: 1` had already taken the group
-                        // body's `meta.mode.extended.regexp`.
-                        let undo_early_clear = early_clear.is_some_and(|i| i > 0);
-                        if undo_early_clear {
-                            ops.push((index, ScopeStackOp::Restore));
-                        }
-                        // A first target that cleared more off the trigger than
-                        // it clears after it (`trigger_clear`) is undone below,
-                        // once its `meta_scope` is off, and cleared again in
-                        // place like the rest.
-                        let rescale = early_clear == Some(0) && {
-                            let targets = context_refs
-                                .iter()
-                                .map(|r| r.resolve(syntax_set))
-                                .collect::<Result<Vec<_>, _>>()?;
-                            trigger_clear(&targets, 0, bare) != targets[0].clear_scopes
-                        };
-                        // The Clear that took the leaving context's
-                        // `meta_scope` off the trigger (`cur_meta_scope_clear`)
-                        // comes off first: the targets' `meta_scope`s were
-                        // pushed over it, and that `meta_scope` under it.
-                        if cur_meta_scope_clear(
-                            version,
-                            is_set,
-                            set_pop_count,
-                            cur_context,
-                            context_refs,
-                            syntax_set,
-                        )? {
-                            let pushed: usize = context_refs
-                                .iter()
-                                .map(|r| r.resolve(syntax_set).map(|ctx| ctx.meta_scope.len()))
-                                .sum::<Result<usize, _>>()?;
-                            if pushed > 0 {
-                                ops.push((index, ScopeStackOp::Pop(pushed)));
-                            }
-                            ops.push((index, ScopeStackOp::Restore));
-                            num_to_pop -= pushed;
-                        }
-
-                        // unless the initial phase restored
-                        // it already, on its way to unwinding the frames under
-                        // this one before the trigger — .
-                        let restore = is_set && cur_context.clear_scopes.is_some() && !early_unwind;
+                        // A `pop: N + set:` puts the leaving context's cleared
+                        // atoms back before the Pop; see `enter_targets`.
+                        let restore = is_set && cur_context.clear_scopes.is_some();
                         let restore_first = restore && set_pop_count > 1;
                         if restore_first {
                             ops.push((index, ScopeStackOp::Restore));
                         }
-
-                        // do all the popping as one operation
                         if num_to_pop > 0 {
                             ops.push((index, ScopeStackOp::Pop(num_to_pop)));
                         }
-                        if rescale {
-                            ops.push((index, ScopeStackOp::Restore));
-                        }
-                        if is_set && version >= 2 {
-                            for scope in file_level {
-                                ops.push((index, ScopeStackOp::Push(*scope)));
-                            }
-                        }
-
-                        // then the frames a `pop: N + set:`
-                        // unwinds under the one it replaces — one at a time,
-                        // and each one's own `clear_scopes` put back before the
-                        // frames beneath it are touched.
-                        //
-                        // This is ordering for the `set:` path: the
-                        // atoms a `clear_scopes` took are the ones the frames
-                        // below pushed, so while it is in force they sit in the
-                        // clear stack and not on the live one, and unwinding
-                        // those frames first Pops that many *live* atoms from
-                        // under them. Counting every frame's `meta_scope` into
-                        // one `Pop` — which is what this did — cannot express
-                        // that, and in `RegExp (Basic)` it ate the embedded
-                        // syntax's own `source.regexp` off the bottom: the
-                        // corpus' last scope-stack divergence and Python's last
-                        // failing assertion, both at the close of a `(?ix: … )`.
-                        // unless the initial phase already
-                        // did it, which it does when the target's own
-                        // `clear_scopes` is emitted before the trigger — see
-                        // `early_unwind` there, and .
-                        if is_set && set_pop_count > 1 && !early_unwind {
+                        if is_set && set_pop_count > 1 {
                             self.unwind_frames_below_top(set_pop_count, index, syntax_set, ops)?;
                         }
-
-                        // Restore scopes cleared by the leaving context, now that
-                        // cur.meta_scope and the initial phase's target.meta_scope
-                        // push have been popped off. The restored atoms land below
-                        // the target's upcoming meta_scope / meta_content_scope push.
                         if restore && !restore_first {
                             ops.push((index, ScopeStackOp::Restore));
                         }
-
-                        // now we push meta scope and meta context scope for each context pushed
-                        if version >= 2 {
-                            // v2: For multi-context `set:`, Clear is emitted
-                            // here so it strips the topmost just-pushed mcs
-                            // atom (as Sublime does for multi-context set).
-                            // Single-context `set:` emitted its Clear earlier
-                            // in the initial phase (so the trigger token sees
-                            // the cleared stack); re-emitting here would
-                            // double-push onto clear_stack and cause Pop
-                            // underflow when the context unwinds.
-                            //
-                            // Clear is emitted per-context (not only for the
-                            // topmost) because `clear_scopes` on a non-topmost
-                            // context is a real pattern: Bash's
-                            // `set: [def-function-body, def-function-params,
-                            // def-function-name]` has `clear_scopes: 1` on
-                            // def-function-params (middle). Each Clear is
-                            // placed just before that context's own mcs/ms
-                            // pushes so it strips the previous iteration's
-                            // last-pushed atom, matching Sublime's semantics.
-                            // The same predicate as the initial phase, so
-                            // whichever phase does not emit the Clear, the other
-                            // one does — see the reasoning there.
-                            let mut prev_embed_scope_replaces = false;
-                            for r in context_refs.iter() {
-                                let id = r.id()?;
-                                let ctx = syntax_set.get_context(&id)?;
-
-                                // `Some(0)` is the one the
-                                // initial phase emitted and left standing; any
-                                // other early Clear was undone by the Restore
-                                // above and is emitted here, in its place.
-                                if is_set && (early_clear != Some(0) || undo_early_clear || rescale) {
-                                    if let Some(clear_amount) = ctx.clear_scopes {
-                                        ops.push((index, ScopeStackOp::Clear(clear_amount)));
-                                    }
+                        for r in context_refs {
+                            let ctx = r.resolve(syntax_set)?;
+                            // for some reason, contrary to my reading of the docs, set does this after the token
+                            if is_set {
+                                if let Some(clear_amount) = ctx.clear_scopes {
+                                    ops.push((index, ScopeStackOp::Clear(clear_amount)));
                                 }
-
-                                for scope in ctx.meta_scope.iter() {
-                                    ops.push((index, ScopeStackOp::Push(*scope)));
-                                }
-                                // v2: what the previous context's `embed_scope`
-                                // replaces is not pushed — the embedded
-                                // syntax's own scope, and only that. See
-                                // `mcs_replaced_by_embed_scope`.
-                                let skipped = mcs_replaced_by_embed_scope(
-                                    prev_embed_scope_replaces,
-                                    &id,
-                                    ctx,
-                                    syntax_set,
-                                );
-                                for scope in ctx.meta_content_scope.iter().skip(skipped) {
-                                    ops.push((index, ScopeStackOp::Push(*scope)));
-                                }
-                                prev_embed_scope_replaces = ctx.embed_scope_replaces;
                             }
-                        } else {
-                            for r in context_refs {
-                                let ctx = r.resolve(syntax_set)?;
-
-                                // for some reason, contrary to my reading of the docs, set does this after the token
-                                if is_set {
-                                    if let Some(clear_amount) = ctx.clear_scopes {
-                                        ops.push((index, ScopeStackOp::Clear(clear_amount)));
-                                    }
-                                }
-
-                                for scope in ctx.meta_scope.iter() {
-                                    ops.push((index, ScopeStackOp::Push(*scope)));
-                                }
-                                for scope in ctx.meta_content_scope.iter() {
-                                    ops.push((index, ScopeStackOp::Push(*scope)));
-                                }
+                            for scope in ctx.meta_scope.iter().chain(&ctx.meta_content_scope) {
+                                ops.push((index, ScopeStackOp::Push(*scope)));
                             }
                         }
                     }
@@ -6372,6 +5997,62 @@ contexts:
 
         let mut state = ParseState::new(&syntax_set.syntaxes()[0]);
         ops(&mut state, line, &syntax_set)
+    }
+
+    /// Three cross-line fails on one line each re-read the lines held since
+    /// the branch: what comes back names each line once, with its last reading
+    /// (#655).
+    #[test]
+    fn a_line_read_again_several_times_comes_back_once() {
+        let syntax = SyntaxDefinition::load_from_str(
+            r#"
+name: DedupCrossLine
+scope: source.dup
+contexts:
+  main:
+    - match: 'A'
+      branch_point: bp1
+      branch: [a1, a2]
+  a1:
+    - match: 'B'
+      branch_point: bp2
+      branch: [b1, b2]
+    - match: '(?=FAIL)'
+      fail: bp1
+  a2:
+    - match: '.*'
+      scope: a2.fallback
+      pop: true
+  b1:
+    - match: '\n'
+    - match: '(?=FAIL)'
+      fail: bp2
+    - match: 'XYZ'
+      pop: true
+  b2:
+    - match: '\n'
+    - match: '(?=FAIL)'
+      fail: bp2
+    - match: 'XYZ'
+      pop: true
+"#,
+            true,
+            None,
+        )
+        .unwrap();
+        let ss = link(syntax);
+        let mut state = ParseState::new(&ss.syntaxes()[0]);
+        assert!(state.parse_line("AB\n", &ss).unwrap().replayed.is_empty());
+        assert!(state.parse_line("FOO\n", &ss).unwrap().replayed.is_empty());
+        // `fail: bp2` twice, then `fail: bp1`.
+        let replayed = state.parse_line("FAIL\n", &ss).unwrap().replayed;
+        let lines: Vec<usize> = replayed.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [1, 2], "{replayed:?}");
+        let fallback = Scope::new("a2.fallback").unwrap();
+        assert!(
+            replayed[0].1.iter().any(|(_, op)| *op == ScopeStackOp::Push(fallback)),
+            "line 1 comes back as the last reading, bp1's fallback: {replayed:?}"
+        );
     }
 
     /// A parse can be handed to another thread and its state kept there, on

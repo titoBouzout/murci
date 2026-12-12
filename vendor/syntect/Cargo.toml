@@ -21,7 +21,7 @@ yaml-rust2 = { version = "0.13.2", optional = true, default-features = false }
 onig = { version = "6.5.2", optional = true, default-features = false }
 fancy-regex = { version = "0.21.0", optional = true }
 walkdir = "2.5"
-regex-syntax = { version = "0.8", optional = true }
+regex-syntax = { version = "0.8.5", optional = true }
 # The literal prefilter's two searchers — see `Regex::prefilter` in
 # `src/parsing/regex.rs`.
 memchr = { version = "2.7", optional = true }
@@ -31,9 +31,9 @@ serde-wincode = { version = "0.1.2", optional = true }
 # zlib-rs rather than flate2's default miniz_oxide: it inflates a syntax's
 # packed contexts in about two thirds of the time, and compresses smaller.
 flate2 = { version = "1.1.10", optional = true, default-features = false, features = ["zlib-rs", "runtime_detection"] }
-serde = "1.0"
-serde_derive = "1.0"
-serde_json = { version = "1.0", optional = true }
+serde = "1.0.220"
+serde_derive = "1.0.220"
+serde_json = { version = "1.0.70", optional = true }
 thiserror = "2.0.18"
 ferroni = { version = "2.9.1", optional = true }
 

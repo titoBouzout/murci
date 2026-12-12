@@ -3089,18 +3089,13 @@ contexts:
         );
     }
 
-    /// And a `clear_scopes` that is for a `meta_content_scope` still waits.
-    ///
-    /// The other half of `early_set_clear`, and why it is a condition rather
-    /// than "always emit it early". Makefile's
-    /// `set: [value-to-be-defined, eat-whitespace-then-pop]` puts the
-    /// `clear_scopes: 1` on the *last* target, and what it is there to eat is
-    /// the first target's `meta_content_scope` — which a `set`'s initial phase
-    /// has not pushed, because a `meta_content_scope` applies only after the
-    /// trigger text. Emitting that Clear early would take an atom from the
-    /// frame below instead.
+    /// A later target's `clear_scopes` clears the trigger too, even when what
+    /// it is for is an earlier target's `meta_content_scope`, which the
+    /// trigger does not have: Sublime Text scopes the `:` here
+    /// `source.latesetclear keyword.colon`, asked with this definition, and
+    /// what follows keeps `meta.outer` and gets `meta.string`.
     #[test]
-    fn a_set_whose_clear_is_for_a_meta_content_scope_still_waits() {
+    fn a_later_targets_clear_reaches_the_trigger() {
         let set = set_of(&[
             "%YAML 1.2
 ---
@@ -3129,11 +3124,9 @@ contexts:
 ",
         ]);
         let at = stack_at(&set, "LateSetClear", "=: hi\n", "keyword.colon");
-        assert!(
-            at.contains("meta.outer"),
-            "the deferred Clear is for `value`'s meta_content_scope, never for \
-             the enclosing meta_scope the trigger sits under: {at}"
-        );
+        assert_eq!(at, "source.latesetclear keyword.colon");
+        let after = stack_at(&set, "LateSetClear", "=: hi\n", "meta.string");
+        assert_eq!(after, "source.latesetclear meta.outer meta.string");
     }
 
     /// A `set` whose target clears scopes clears them — the third of the six

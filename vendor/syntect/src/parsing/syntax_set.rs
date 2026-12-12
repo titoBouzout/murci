@@ -1386,6 +1386,40 @@ impl SyntaxSetBuilder {
         &self.warnings
     }
 
+    /// Remove a syntax from the set by name
+    /// Does not error if no matching syntax is found
+    ///
+    /// A syntax of the set [`SyntaxSet::into_builder`] was called on can be
+    /// removed too. Those are linked to each other by position, so removing
+    /// one unpacks them all and the build links what is left afresh, as a
+    /// builder of definitions would: slower than a merge, which links only
+    /// what it changes.
+    pub fn remove(&mut self, name: &str) {
+        let named = |syntax_name: &str| syntax_name == name;
+        if self.built.iter().any(|syntax| named(&syntax.name)) {
+            self.syntaxes = self.syntaxes().to_vec();
+            self.built.clear();
+        } else if !self.syntaxes.iter().any(|syntax| named(&syntax.name)) {
+            return;
+        }
+        self.materialized = OnceLock::new();
+        // Every syntax is now in `syntaxes`, at the index `path_syntaxes`
+        // names it by, and those after a removed one move down.
+        let offset = self.built.len();
+        let gone: Vec<usize> = self
+            .syntaxes
+            .iter()
+            .enumerate()
+            .filter(|(_, syntax)| named(&syntax.name))
+            .map(|(index, _)| offset + index)
+            .collect();
+        self.syntaxes.retain(|syntax| !named(&syntax.name));
+        self.path_syntaxes.retain(|(_, index)| !gone.contains(index));
+        for (_, index) in &mut self.path_syntaxes {
+            *index -= gone.iter().filter(|&&removed| removed < *index).count();
+        }
+    }
+
     /// A rarely useful method that loads in a syntax with no highlighting rules for plain text
     ///
     /// Exists mainly for adding the plain text syntax to syntax set dumps, because for some reason
@@ -3369,6 +3403,68 @@ contexts:
     }
 
     #[test]
+    fn can_remove_syntax() {
+        let syntax_set = {
+            let mut builder = SyntaxSetBuilder::new();
+            builder.add(syntax_a());
+            builder.add(syntax_b());
+            builder.remove("A");
+            builder.build()
+        };
+        let syntax = syntax_set.find_syntax_by_extension("a");
+        assert!(syntax.is_none());
+    }
+
+    /// Removing a syntax of a set taken back into a builder leaves the others
+    /// linked as before, the paths naming them right, and what embedded it
+    /// with Plain Text in its place.
+    #[cfg(feature = "default-syntaxes")]
+    #[test]
+    fn a_syntax_of_a_built_set_can_be_removed() {
+        let line = "<script>var x;</script><style>a{}</style>\n";
+        let html_ops = |set: &SyntaxSet| {
+            let html = set.find_syntax_by_name("HTML").unwrap();
+            ParseState::new(html).parse_line(line, set).unwrap().ops
+        };
+        let style = |ops: &[(usize, ScopeStackOp)]| {
+            ops.iter()
+                .filter(|(at, _)| *at >= line.find("<style>").unwrap())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let as_js = |ops: &[(usize, ScopeStackOp)]| {
+            ops.iter().any(|(_, op)| match op {
+                ScopeStackOp::Push(scope) => scope.build_string().ends_with(".js"),
+                _ => false,
+            })
+        };
+        let set = SyntaxSet::load_defaults_newlines();
+        let before = html_ops(&set);
+        assert!(as_js(&before), "{before:?}");
+        let paths_before: Vec<(String, String)> = set
+            .path_syntaxes
+            .iter()
+            .map(|(path, index)| (path.clone(), set.syntaxes()[*index].name.clone()))
+            .collect();
+        assert!(!paths_before.is_empty());
+
+        let mut builder = set.into_builder();
+        builder.remove("JavaScript");
+        let set = builder.build();
+
+        assert!(set.find_syntax_by_name("JavaScript").is_none());
+        let after = html_ops(&set);
+        // `<script>` holds Plain Text under its `embed_scope`, and the CSS
+        // after it is coloured as before.
+        assert!(!as_js(&after), "{after:?}");
+        assert_eq!(style(&after), style(&before));
+        for (path, name) in paths_before.iter().filter(|(_, name)| name != "JavaScript") {
+            let found = set.find_syntax_by_path(path).map(|syntax| syntax.name.as_str());
+            assert_eq!(found, Some(name.as_str()), "{path}");
+        }
+    }
+
+    #[test]
     fn can_use_in_multiple_threads() {
         use rayon::prelude::*;
 
@@ -4989,21 +5085,22 @@ contexts:
         let mut state = ParseState::new(syntax);
         let ops = state.parse_line("go\n", &ss).unwrap().ops;
 
-        let clear_ops: Vec<_> = ops
-            .iter()
-            .filter_map(|(_, op)| match op {
-                ScopeStackOp::Clear(a) => Some(*a),
-                _ => None,
-            })
-            .collect();
-
-        // Both ctx_a (TopN(1)) and ctx_b (TopN(2)) apply, in push order.
-        assert_eq!(
-            clear_ops,
-            vec![ClearAmount::TopN(1), ClearAmount::TopN(2)],
-            "v2: push [ctx_a(1), ctx_b(2)] should emit Clear(1) then Clear(2); got: {:?}",
-            clear_ops
-        );
+        // Both ctx_a's clear of 1 and ctx_b's of 2 apply, in push order:
+        // ctx_a's takes the syntax's scope, and ctx_b's takes `ctx.a` and the
+        // root under it. The trigger sees that, and so does what follows it.
+        let mut stack = ScopeStack::new();
+        let mut at_trigger = None;
+        for (at, op) in &ops {
+            if *at > 0 && at_trigger.is_none() {
+                at_trigger = Some(stack.clone());
+            }
+            stack.apply(op).unwrap();
+        }
+        let names = |stack: &ScopeStack| {
+            stack.as_slice().iter().map(|s| s.build_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&at_trigger.unwrap()), ["ctx.b"], "v2 trigger: {ops:?}");
+        assert_eq!(names(&stack), ["ctx.b"], "v2 after the trigger: {ops:?}");
 
         // v1 is not the same rule, which this test used to assert: a version 1
         // `push:` of several contexts clears their `clear_scopes` *added up*,

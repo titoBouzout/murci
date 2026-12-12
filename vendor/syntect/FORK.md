@@ -224,6 +224,20 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   - `ParseState` is `Send` and `Sync` on every engine (#297): the search
     cache is keyed by the pattern's address, and Oniguruma's region is
     wrapped in a type that says so.
+  - A version 2 `push` or `set` works out its trigger in one place
+    (`enter_targets`): each target's `clear_scopes` and `meta_scope` in
+    turn over the stack under the firing context, pop counts included, and a
+    lookahead `push` keeps the popped frames' `meta_content_scope`. 75 of 77
+    probe variants match ST; the two left are `clear_scopes: 0`, which ST
+    refuses.
+  - A line several cross-line fails read again comes back in `replayed`
+    once, with its last reading (#655).
+  - #322's `SyntaxSetBuilder::remove`, merged, and on top: it reaches the
+    syntaxes of a set taken back by `into_builder`, relinking all of them,
+    and keeps `path_syntaxes` right (#321).
+  - The parser names the engines when none is enabled (#291, #710), and the
+    dependency floors are ones it builds with, checked in CI at direct
+    minimal versions (#446).
   - Measured and not taken: the synthetic pattern built on a `branch` match,
     never compiled, so removing it was flat; packed contexts as varints (dumps 11% smaller,
     unpacking 11% slower); `^`-anchored searches started at the next line
