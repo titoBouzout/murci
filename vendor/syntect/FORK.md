@@ -235,8 +235,10 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   - #322's `SyntaxSetBuilder::remove`, merged, and on top: it reaches the
     syntaxes of a set taken back by `into_builder`, relinking all of them,
     and keeps `path_syntaxes` right (#321).
-  - A `clear_scopes` of `0`, `false` or below 0 is a load error, as ST
-    refuses it; `-1` was cast to a count that cleared the whole stack.
+  - A `clear_scopes` is `true` or a count, a fraction cut to its whole part
+    as ST does (`2.7` clears 2); one of 0 or below, `false` or a string is a
+    load error, as ST refuses it. `-1` was cast to a count that cleared the
+    whole stack.
     The 79 probe variants behind the trigger rule are cases in the
     reference audit, with ST's columns.
   - The parser names the engines when none is enabled (#291, #710), and the

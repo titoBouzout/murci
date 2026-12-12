@@ -46,20 +46,28 @@ pub enum ParseSyntaxError {
     BadClearScopes(String),
 }
 
-/// What a `clear_scopes:` clears. Sublime Text refuses a definition whose
-/// `clear_scopes` is `0`, `false` or below 0, asked with a probe definition
-/// for each; `false` is not "clear nothing" there.
+/// What a `clear_scopes:` clears. Asked of Sublime Text with a probe
+/// definition for each: a number is cut to its whole part (`2.7` clears 2,
+/// `1.5` one), and a definition whose count comes to 0 or below (`0`, `0.5`,
+/// `-1`), whose value is `false`, or whose value is a string (`'1'`) is
+/// refused.
 fn clear_amount(value: &Yaml) -> Result<ClearAmount, ParseSyntaxError> {
+    let count = |whole: Option<i64>, written: String| {
+        whole
+            .filter(|n| *n > 0)
+            .and_then(|n| usize::try_from(n).ok())
+            .map(ClearAmount::TopN)
+            .ok_or(ParseSyntaxError::BadClearScopes(written))
+    };
     match value {
         Yaml::Boolean(true) => Ok(ClearAmount::All),
-        Yaml::Integer(n) if *n > 0 => usize::try_from(*n)
-            .map(ClearAmount::TopN)
-            .map_err(|_| ParseSyntaxError::BadClearScopes(n.to_string())),
-        Yaml::Integer(n) => Err(ParseSyntaxError::BadClearScopes(n.to_string())),
-        Yaml::Boolean(false) => Err(ParseSyntaxError::BadClearScopes("false".into())),
-        Yaml::Real(text) | Yaml::String(text) => {
-            Err(ParseSyntaxError::BadClearScopes(format!("{text:?}")))
+        Yaml::Integer(n) => count(Some(*n), n.to_string()),
+        Yaml::Real(text) => {
+            let whole = text.split('.').next().and_then(|part| part.parse().ok());
+            count(whole, text.clone())
         }
+        Yaml::Boolean(false) => Err(ParseSyntaxError::BadClearScopes("false".into())),
+        Yaml::String(text) => Err(ParseSyntaxError::BadClearScopes(format!("{text:?}"))),
         _ => Err(ParseSyntaxError::TypeMismatch),
     }
 }
@@ -1411,8 +1419,7 @@ mod tests {
 
 
 
-    /// Sublime Text refuses `0`, `false` and `-1`, asked with a probe each;
-    /// `1.5` and `'1'` are not a count of scopes at all.
+    /// Each answer is Sublime Text's, asked with a probe definition.
     #[test]
     fn clear_scopes_is_true_or_a_count_above_zero() {
         let load = |value: &str| {
@@ -1422,7 +1429,7 @@ mod tests {
                 None,
             )
         };
-        for refused in ["0", "false", "-1", "1.5", "'1'"] {
+        for refused in ["0", "false", "-1", "0.5", "-0.5", "'1'"] {
             assert!(
                 matches!(load(refused), Err(ParseSyntaxError::BadClearScopes(_))),
                 "clear_scopes: {refused} was taken"
@@ -1431,6 +1438,9 @@ mod tests {
         let main = |value: &str| load(value).unwrap().contexts["main"].clear_scopes;
         assert_eq!(main("true"), Some(ClearAmount::All));
         assert_eq!(main("2"), Some(ClearAmount::TopN(2)));
+        assert_eq!(main("1.5"), Some(ClearAmount::TopN(1)));
+        assert_eq!(main("2.7"), Some(ClearAmount::TopN(2)));
+        assert_eq!(main("3.9"), Some(ClearAmount::TopN(3)));
     }
 
     #[test]
