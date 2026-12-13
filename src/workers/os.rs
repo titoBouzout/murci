@@ -459,6 +459,8 @@ pub fn open_url(actions: &Sender<Action>, url: String) {
 
 const MIME: &str = "x-special/gnome-copied-files";
 const URI_LIST: &str = "text/uri-list";
+// Only the Linux clipboard speaks KDE's vocabulary.
+#[cfg(target_os = "linux")]
 const KDE_CUT: &str = "application/x-kde-cutselection";
 
 pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
@@ -1245,6 +1247,7 @@ mod tests {
     /// `vendor/egui-winit`, or whenever this is what you are changing. It puts
     /// back whatever *text* was on the clipboard when it started; a file
     /// selection it cannot put back, so copy the files again afterwards.
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore]
     fn every_source_and_every_paste_through_the_real_clipboard() {

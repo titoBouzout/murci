@@ -32,7 +32,9 @@
 //! `Action` back, like every other worker.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::io::{BufRead, BufReader, Read};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Sender, unbounded};

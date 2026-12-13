@@ -1097,16 +1097,16 @@ impl eframe::App for App {
         // Written here, synchronously, rather than handed to the fs worker:
         // there is no frame left to miss, and a worker racing process exit
         // would lose the file it was asked to write.
-        let mut session = self.state.session();
         // What the compositor called this set of windows, so the next start
         // asks for the same one back and every window is mapped where it was
         // left. Read here rather than kept in `AppState`: it is the window
         // layer's answer, it arrives from the compositor a moment after the
         // program starts, and this is the only place it is wanted.
-        #[cfg(target_os = "linux")]
-        {
-            session.wayland_session = winit::platform::wayland::session_id();
-        }
+        let session = Session {
+            #[cfg(target_os = "linux")]
+            wayland_session: winit::platform::wayland::session_id(),
+            ..self.state.session()
+        };
         if let Err(err) = session.save() {
             eprintln!("session: {err}");
         }

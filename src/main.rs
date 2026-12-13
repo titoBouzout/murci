@@ -1,3 +1,6 @@
+// A GUI on Windows: without this every launch opens a console window beside it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod git;
 mod keymap;

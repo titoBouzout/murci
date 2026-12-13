@@ -924,11 +924,12 @@ impl Panel for FileTreePanel {
                     egui::pos2(x, at.y - held.grab.y),
                     Vec2::new(width, row_h * carried_lines(&held) as f32),
                 );
+                #[cfg(target_os = "linux")]
                 let payload = crate::ui::GhostPayload {
                     what: crate::ui::Carrying::Paths(held.paths.clone()),
                     paths: held.paths.clone(),
                 };
-                crate::ui::carried(ui.ctx(), state.win().id, block, at, payload, |painter, block| {
+                crate::ui::carried(ui.ctx(), state.win().id, block, at, #[cfg(target_os = "linux")] payload, |painter, block| {
                     paint_carried(painter, block, row_h, &held, metrics, theme);
                 });
             }

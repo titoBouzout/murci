@@ -4085,6 +4085,7 @@ impl AppState {
                     }
                 }
             }
+            #[cfg(unix)]
             Action::RaiseWindow => self.should_raise = Some(self.window),
             Action::FileLoaded { path, text, disk } => {
                 // Every window that asked for it while it was being read, in

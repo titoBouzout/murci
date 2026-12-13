@@ -929,6 +929,7 @@ pub enum Action {
     PathClaimed { path: PathBuf, elsewhere: bool },
     /// Bring this window to the front: another one sent us a file it does not
     /// hold, and the user is looking at that other window.
+    #[cfg(unix)]
     RaiseWindow,
     FsChanged(Vec<PathBuf>),
     SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },

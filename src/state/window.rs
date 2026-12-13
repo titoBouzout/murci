@@ -24,6 +24,7 @@ pub struct WindowId(pub u64);
 
 /// The window the editor starts as, and the one the platform's own window is
 /// built for before there is an `AppState` to ask.
+#[cfg(target_os = "linux")]
 pub const FIRST: WindowId = WindowId(1);
 
 impl WindowId {
@@ -36,6 +37,7 @@ impl WindowId {
     /// window of this run is the second window of the last one, and a window
     /// this run has that the next one does not — the settings window — takes
     /// its own name with it rather than shifting everybody else's.
+    #[cfg(target_os = "linux")]
     pub fn session_name(self) -> String {
         format!("window-{}", self.0)
     }

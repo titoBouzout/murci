@@ -486,6 +486,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             state.win().id,
             rect,
             pointer,
+            #[cfg(target_os = "linux")]
             super::GhostPayload {
                 what: super::Carrying::Tab(index),
                 // The file, for anybody who is not us — a tab dropped on a

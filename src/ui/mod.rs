@@ -4,6 +4,7 @@ pub mod color;
 pub mod completion;
 pub mod context_menu;
 pub mod dialog;
+#[cfg(target_os = "linux")]
 pub mod ghost_image;
 pub mod icon;
 pub mod menu;
@@ -458,6 +459,7 @@ pub fn carried_layer(
 /// Only Wayland reads it. On X11 the ghost is a window of ours and the drop is
 /// settled between our own windows without the desktop being involved at all,
 /// so nothing has to be said about it in anybody else's vocabulary.
+#[cfg(target_os = "linux")]
 #[derive(Clone)]
 pub struct GhostPayload {
     /// What is in the air, so that letting go outside can be resolved into the
@@ -474,6 +476,7 @@ pub struct GhostPayload {
 /// The two things a pointer can carry out of a window, named so that a ghost
 /// can say which it is without holding an `Action` — the drop is decided where
 /// it lands, not where it was picked up.
+#[cfg(target_os = "linux")]
 #[derive(Clone)]
 pub enum Carrying {
     /// A tab, by its place in the strip it left.
@@ -482,6 +485,7 @@ pub enum Carrying {
     Paths(Vec<std::path::PathBuf>),
 }
 
+#[cfg(target_os = "linux")]
 impl Carrying {
     /// What letting go of it outside every window of ours means.
     pub fn dropped_outside(&self) -> Action {
@@ -508,10 +512,12 @@ pub struct Ghost {
     /// every window has been drawn, when "the current window" is whichever one
     /// happened to be drawn last — which is how a tab dragged out of the first
     /// window was dropped as if it had come from the second.
+    #[cfg(target_os = "linux")]
     pub window: crate::state::window::WindowId,
     pub shapes: Vec<egui::epaint::ClippedShape>,
     /// What it is, for the one display server that has to be told. See
     /// `GhostPayload`.
+    #[cfg(target_os = "linux")]
     pub payload: GhostPayload,
 }
 
@@ -540,7 +546,7 @@ pub fn carried<T>(
     window: crate::state::window::WindowId,
     rect: egui::Rect,
     pointer: egui::Pos2,
-    payload: GhostPayload,
+    #[cfg(target_os = "linux")] payload: GhostPayload,
     paint: impl FnOnce(&egui::Painter, egui::Rect) -> T,
 ) -> T {
     if ctx.viewport_rect().contains(pointer) {
@@ -569,8 +575,10 @@ pub fn carried<T>(
             .map(|window| window.min + pointer.to_vec2()),
         size: rect.size(),
         grab: pointer - rect.min,
+        #[cfg(target_os = "linux")]
         window,
         shapes: list.all_entries().cloned().collect(),
+        #[cfg(target_os = "linux")]
         payload,
     };
     ctx.data_mut(|d| d.insert_temp(ghost_id(), ghost));
