@@ -7,6 +7,16 @@ highlighting and an LSP client.
 
 Short for *murciélago* — a bat, which is what the icon is.
 
+## Installing
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/titoBouzout/murci/master/install.sh | sh
+```
+
+It clones the repository, runs `make install` and deletes the clone, so it
+needs what building needs (below). Arguments go to `make`:
+`| sh -s -- INSTALL_DIR=/somewhere/murci`.
+
 ## Building
 
 ```sh
