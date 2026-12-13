@@ -16,14 +16,14 @@ curl -fsSL https://raw.githubusercontent.com/titoBouzout/murci/master/install.sh
 It clones the repository, runs `make install` and deletes the clone. Arguments
 go to `make`: `| sh -s -- INSTALL_DIR=/somewhere/murci`.
 
-It needs **git, make, a C compiler, `mold` and Rust** (from
+It needs **git, make, a C compiler and Rust**, plus `mold` on x86-64 Linux (Rust from
 [rustup](https://rustup.rs), or your distribution if it is new enough — see
 "What you need" below):
 
 ```sh
 sudo dnf install git make gcc mold                    # Fedora
 sudo apt install git make gcc mold                    # Debian, Ubuntu
-xcode-select --install && brew install mold           # macOS
+xcode-select --install                                # macOS
 curl --proto '=https' -sSf https://sh.rustup.rs | sh  # Rust, anywhere
 ```
 
