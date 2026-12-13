@@ -114,6 +114,92 @@ struct Prefilter {
     /// The literals are in every match but an empty one, so they filter only
     /// a search that rules empty matches out.
     not_empty: bool,
+    /// The whole pattern, where it is nothing but a literal: see [`Exact`].
+    exact: Option<Box<Exact>>,
+}
+
+/// A pattern that is one literal, or one of a set of ASCII characters, or
+/// either as a lookahead: `\(`, `;`, `[:;,]`, `(?=\))`. Where the prefilter
+/// finds one, that is the match, and the engine has nothing to add.
+#[derive(Debug)]
+struct Exact {
+    what: Spelled,
+    /// A lookahead, whose match is empty.
+    zero_width: bool,
+}
+
+#[derive(Debug)]
+enum Spelled {
+    Literal(Box<[u8]>),
+    /// One byte, out of a set of ASCII ones.
+    Byte([u64; 4]),
+}
+
+impl Exact {
+    /// Read conservatively: anything but plain characters, punctuation
+    /// escaped, `\n` and `\t` is not exact.
+    fn of(pattern: &str) -> Option<Exact> {
+        let (body, zero_width) = match pattern.strip_prefix("(?=") {
+            Some(rest) => (rest.strip_suffix(')')?, true),
+            None => (pattern, false),
+        };
+        let mut chars = body.chars();
+        let mut unescaped = || -> Option<Option<char>> {
+            Some(match chars.next() {
+                None => None,
+                Some('\\') => Some(match chars.next()? {
+                    'n' => '\n',
+                    't' => '\t',
+                    c if c.is_ascii_punctuation() => c,
+                    _ => return None,
+                }),
+                Some('.' | '^' | '$' | '|' | '?' | '*' | '+' | '(' | ')' | '[' | ']' | '{') => {
+                    return None
+                }
+                Some(c) => Some(c),
+            })
+        };
+        let what = if let Some(set) = body.strip_prefix('[').and_then(|b| b.strip_suffix(']')) {
+            if set.is_empty() || set.starts_with('^') {
+                return None;
+            }
+            let mut bytes = [0u64; 4];
+            let mut chars = set.chars();
+            while let Some(c) = chars.next() {
+                let c = match c {
+                    '\\' => chars.next().filter(char::is_ascii_punctuation)?,
+                    '-' | '[' | ']' | '&' => return None,
+                    c if c.is_ascii() => c,
+                    _ => return None,
+                };
+                bytes[usize::from(c as u8 >> 6)] |= 1 << (c as u8 & 63);
+            }
+            Spelled::Byte(bytes)
+        } else {
+            let mut literal = String::new();
+            while let Some(c) = unescaped()? {
+                literal.push(c);
+            }
+            if literal.is_empty() {
+                return None;
+            }
+            Spelled::Literal(literal.into_bytes().into_boxed_slice())
+        };
+        Some(Exact { what, zero_width })
+    }
+
+    /// How long the match at `at` is, if there is one there.
+    fn at(&self, text: &[u8], at: usize) -> Option<usize> {
+        let rest = text.get(at..)?;
+        let len = match &self.what {
+            Spelled::Literal(literal) => rest.starts_with(literal).then_some(literal.len())?,
+            Spelled::Byte(set) => {
+                let b = *rest.first()?;
+                (set[usize::from(b >> 6)] >> (b & 63) & 1 != 0).then_some(1)?
+            }
+        };
+        Some(if self.zero_width { 0 } else { len })
+    }
 }
 
 // Boxing `One` made an editor's whole-set bench peak 2 MB higher (3c049e6); `Prefilter` is boxed whole instead.
@@ -289,6 +375,7 @@ impl Prefilter {
                         literals: Self::searcher(literals, automaton)?,
                         starts: movable && matches!(end, End::Start),
                         not_empty,
+                        exact: None,
                     })
                 };
                 prefilter(End::Start, false)
@@ -1081,7 +1168,7 @@ impl Regex {
         text: &str,
         begin: usize,
         end: usize,
-        region: Option<&mut Region>,
+        mut region: Option<&mut Region>,
         allow_empty: bool,
     ) -> Option<bool> {
         // The prefilter, in front of whichever engine is
@@ -1098,7 +1185,26 @@ impl Regex {
             let skip = begin.min(text.len());
             match prefilter.first(&text.as_bytes()[skip..]) {
                 // Past the range, Oniguruma would read the start as a backward search.
-                Some(at) if skip + at <= end => from = skip + at,
+                Some(at) if skip + at <= end => {
+                    from = skip + at;
+                    // The first place the literal is, is where the match is.
+                    let exact = prefilter.exact.as_ref().and_then(|exact| {
+                        exact
+                            .at(text.as_bytes(), from)
+                            .filter(|&len| allow_empty || len > 0)
+                    });
+                    if let Some(len) = exact {
+                        if self.answered(
+                            text,
+                            (begin, end),
+                            region.as_deref_mut(),
+                            (from, from + len),
+                            allow_empty,
+                        ) {
+                            return Some(true);
+                        }
+                    }
+                }
                 _ => {
                     // The whole safety argument for the prefilter, checked rather
                     // than argued, on every debug build and every test run: what
@@ -1147,6 +1253,39 @@ impl Regex {
         Some(regex.search(text, from, end, region.map(|r| &mut r.region)))
     }
 
+    /// The match an [`Exact`] pattern's prefilter found, written into
+    /// `region` as the engine would have; false where the engine's region
+    /// cannot be written, and it has to be asked after all.
+    fn answered(
+        &self,
+        text: &str,
+        (begin, end): (usize, usize),
+        region: Option<&mut Region>,
+        found: (usize, usize),
+        allow_empty: bool,
+    ) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            let mut engine = regex_impl::new_region();
+            let regex = match allow_empty {
+                true => self.engine(),
+                false => self.regex_not_empty(),
+            };
+            debug_assert!(
+                regex.is_some_and(|regex| regex.search(text, begin, end, Some(&mut engine))
+                    && engine.pos(0) == Some(found)
+                    && engine.pos(1).is_none()),
+                "an exact pattern's prefilter disagrees with the engine: {:?}",
+                self.inner.regex_str
+            );
+        }
+        let _ = (text, begin, end, allow_empty);
+        match region {
+            Some(region) => region.region.set_whole(found),
+            None => true,
+        }
+    }
+
     /// Whether this pattern got a prefilter at all.
     ///
     /// The prefilter is invisible when it stops working. If `extract` began
@@ -1163,7 +1302,13 @@ impl Regex {
     fn prefilter(&self) -> Option<&Prefilter> {
         self.inner
             .prefilter
-            .get_or_init(|| Prefilter::extract(&self.inner.regex_str).map(Box::new))
+            .get_or_init(|| {
+                let mut prefilter = Prefilter::extract(&self.inner.regex_str)?;
+                prefilter.exact = Exact::of(&self.inner.regex_str)
+                    .filter(|_| prefilter.starts)
+                    .map(Box::new);
+                Some(Box::new(prefilter))
+            })
             .as_deref()
     }
 
@@ -1286,6 +1431,11 @@ mod regex_impl {
     unsafe impl Sync for Region {}
 
     impl Region {
+        /// Not writable from outside Oniguruma: the engine answers instead.
+        pub fn set_whole(&mut self, _: (usize, usize)) -> bool {
+            false
+        }
+
         pub fn pos(&self, index: usize) -> Option<(usize, usize)> {
             self.0.pos(index)
         }
@@ -1482,6 +1632,14 @@ mod regex_impl {
     }
 
     impl Region {
+        /// One group, the whole match, as a search of a pattern without groups leaves it.
+        pub fn set_whole(&mut self, (start, end): (usize, usize)) -> bool {
+            self.region.resize(1);
+            self.region.beg[0] = start as i32;
+            self.region.end[0] = end as i32;
+            true
+        }
+
         pub fn pos(&self, i: usize) -> Option<(usize, usize)> {
             if i >= self.region.num_regs as usize {
                 return None;
@@ -1603,6 +1761,12 @@ mod regex_impl {
     }
 
     impl Region {
+        pub fn set_whole(&mut self, whole: (usize, usize)) -> bool {
+            self.positions.clear();
+            self.positions.push(Some(whole));
+            true
+        }
+
         fn init_from_captures(&mut self, captures: &fancy_regex::Captures<str>) {
             self.positions.clear();
             for i in 0..captures.len() {
@@ -1624,6 +1788,41 @@ mod regex_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is read as exact is answered without the engine, so it has to be
+    /// exactly what the engine would say; the debug build checks every answer.
+    #[test]
+    fn an_exact_pattern_is_answered_as_the_engine_would() {
+        for exact in [r"\(", ";", "[:;,]", r"(?=\))", r"\.\.\.", "=>", r"\n", "ü"] {
+            assert!(Exact::of(exact).is_some(), "{exact} is exact");
+        }
+        for not in [
+            r"\w", "a|b", "(a)", "[a-z]", "[^a]", "a+", r"\b", "(?i)a", "(?=a", "", "[]", "a{2}",
+        ] {
+            assert!(Exact::of(not).is_none(), "{not} is not exact");
+        }
+        let text = "fn f(a, b); // ü\n";
+        for pattern in [r"\(", ";", "[:;,]", r"(?=\))", r"\n", "ü", "//"] {
+            let regex = Regex::new(pattern.to_owned());
+            for begin in 0..text.len() {
+                if !text.is_char_boundary(begin) {
+                    continue;
+                }
+                let mut ours = Region::new();
+                let matched = regex.search(text, begin, text.len(), Some(&mut ours), true);
+                let mut engine = regex_impl::new_region();
+                let expected =
+                    regex
+                        .engine()
+                        .unwrap()
+                        .search(text, begin, text.len(), Some(&mut engine));
+                assert_eq!(matched, expected, "{pattern} from {begin}");
+                if matched {
+                    assert_eq!(ours.pos(0), engine.pos(0), "{pattern} from {begin}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn caches_compiled_regex() {

@@ -399,8 +399,9 @@ pub(crate) struct LazyContexts {
     /// Inline rather than boxed: a box apiece cost the parse its locality.
     pub(crate) contexts: Box<[OnceLock<Context>]>,
     /// Locked while a context is unpacked, so one thread makes it. `None` once
-    /// every context is, which lets go of the packed bytes.
-    pending: Mutex<Option<Pending>>,
+    /// every context is, which lets go of the packed bytes. Boxed: every
+    /// syntax of a set holds one of these, and few are ever opened.
+    pending: Mutex<Option<Box<Pending>>>,
 }
 
 /// What unpacking the contexts not yet reached reads.
@@ -1147,12 +1148,14 @@ impl LazyContexts {
             start: head.start,
             file_main: head.file_main,
             contexts: (0..left).map(|_| OnceLock::new()).collect(),
-            pending: Mutex::new((left > 0).then(|| Pending {
-                packed: plain.into_boxed_slice(),
-                bounds: bounds.into_boxed_slice(),
-                left,
-                expanded: crate::parsing::rewrite::Expanded::new(head.variables),
-                made: HashMap::new(),
+            pending: Mutex::new((left > 0).then(|| {
+                Box::new(Pending {
+                    packed: plain.into_boxed_slice(),
+                    bounds: bounds.into_boxed_slice(),
+                    left,
+                    expanded: crate::parsing::rewrite::Expanded::new(head.variables),
+                    made: HashMap::new(),
+                })
             })),
         })
     }

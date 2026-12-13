@@ -613,6 +613,15 @@ const NO_BASE: usize = usize::MAX;
 const FRESH_SLOTS: usize = 512;
 
 impl Filing {
+    /// Where the slots of `context`'s patterns start, if they are made yet.
+    fn base_of(&self, context: ContextId) -> Option<usize> {
+        let base = *self
+            .bases
+            .get(context.syntax_index())?
+            .get(context.context_index())?;
+        (base != NO_BASE).then_some(base)
+    }
+
     /// Where the slots of `context`'s patterns start, made on first use.
     fn base(&mut self, context: ContextId, patterns: usize) -> usize {
         let (syntax, index) = (context.syntax_index(), context.context_index());
@@ -2031,10 +2040,19 @@ impl ParseState {
 
         for (from_with_proto, ctx, captures) in context_chain {
             for run in pattern_runs(syntax_set, *ctx)? {
-                let pat_context = syntax_set.get_context(&run.context)?;
-                let base = search_cache
-                    .entries
-                    .base(run.context, pat_context.patterns.len());
+                // The context itself is looked up only once one of its patterns
+                // has to be read: most runs are passed over on their answers.
+                let mut known = None;
+                let base = match search_cache.entries.base_of(run.context) {
+                    Some(base) => base,
+                    None => {
+                        let context = syntax_set.get_context(&run.context)?;
+                        known = Some(context);
+                        search_cache
+                            .entries
+                            .base(run.context, context.patterns.len())
+                    }
+                };
                 for pat_index in run.from as usize..run.to as usize {
                     // An answer already filed that cannot beat the best so far
                     // is passed over without reading the pattern at all.
@@ -2048,6 +2066,10 @@ impl ParseState {
                             continue;
                         }
                     }
+                    let pat_context = match known {
+                        Some(context) => context,
+                        None => *known.insert(syntax_set.get_context(&run.context)?),
+                    };
                     let match_pat = pat_context.match_at(pat_index)?;
 
                     // The branch that just ran out at this byte
