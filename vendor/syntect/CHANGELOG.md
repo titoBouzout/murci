@@ -63,6 +63,12 @@
 - `fancy-regex` searches in seek mode [#714]
 - Keep the parser's per-line search cache, and the match regions in it, from one line to the next instead of allocating and freeing them on every line
 - Search for an `embed`'s `escape` once per match instead of once per token, so lines inside embedded code parse faster [#735]
+- The search cache files each context's patterns side by side rather than hashing every pattern, passes over a pattern whose last answer cannot beat the best match so far without reading it, and lends the best match out of the cache rather than copying each candidate's region ([#718])
+- A search an `embed`'s `escape` cut short is cached, under the cut it was made in: minified HTML with inline scripts parses about a quarter faster
+- A pattern with backreferences is compiled once while the captures it refers to stay the same, not once per token
+- A pattern that is only a literal, such as `\(`, `;` or `(?=\))`, is answered by its prefilter without running the engine, with Ferroni and fancy-regex; Oniguruma's region cannot be written from outside, so `regex-onig` still asks the engine
+- A run of patterns looks its context up only when one of them has to be read, and a version 2 `push`, `set` or `branch` builds no throwaway list or pattern
+- Ferroni's compiled program is boxed, so the slot a pattern holds for the variant it never searches with is a pointer, and each syntax's unpacking state is boxed, so a set that is only loaded is smaller
 - A syntax unpacks each context when a parse first reaches it, so first colours come sooner; `SyntaxSet::materialize` unpacks the rest
 - A merge into a built set (`into_builder`, `add_from_folder`, `build`) unpacks, links and compresses again only the syntaxes it changes [#562]
 - Hold less memory per unpacked syntax: each distinct pattern string is compiled once and shared, and patterns, rules and context ids are smaller
@@ -247,6 +253,7 @@
 [#710]: https://github.com/trishume/syntect/issues/710
 [#712]: https://github.com/trishume/syntect/issues/712
 [#714]: https://github.com/trishume/syntect/pull/714
+[#718]: https://github.com/trishume/syntect/issues/718
 [#719]: https://github.com/trishume/syntect/pull/719
 [#720]: https://github.com/trishume/syntect/pull/720
 [#721]: https://github.com/trishume/syntect/issues/721
