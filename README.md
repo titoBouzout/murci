@@ -13,9 +13,21 @@ Short for *murciélago* — a bat, which is what the icon is.
 curl -fsSL https://raw.githubusercontent.com/titoBouzout/murci/master/install.sh | sh
 ```
 
-It clones the repository, runs `make install` and deletes the clone, so it
-needs what building needs (below). Arguments go to `make`:
-`| sh -s -- INSTALL_DIR=/somewhere/murci`.
+It clones the repository, runs `make install` and deletes the clone. Arguments
+go to `make`: `| sh -s -- INSTALL_DIR=/somewhere/murci`.
+
+It needs **git, make, a C compiler, `mold` and Rust** (from
+[rustup](https://rustup.rs), or your distribution if it is new enough — see
+"What you need" below):
+
+```sh
+sudo dnf install git make gcc mold                    # Fedora
+sudo apt install git make gcc mold                    # Debian, Ubuntu
+xcode-select --install && brew install mold           # macOS
+curl --proto '=https' -sSf https://sh.rustup.rs | sh  # Rust, anywhere
+```
+
+Linux and macOS only: Windows has no `sh` or `make` to run it with.
 
 ## Building
 
