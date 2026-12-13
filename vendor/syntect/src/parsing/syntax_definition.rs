@@ -542,14 +542,19 @@ impl MatchPattern {
     /// Used by the parser to compile a regex which needs to reference
     /// regions from another matched pattern.
     pub fn regex_with_refs(&self, region: &Region, text: &str) -> Regex {
-        let new_regex = substitute_backrefs_in_regex(self.regex.regex_str(), |i| {
-            region.pos(i).map(|(start, end)| escape(&text[start..end]))
-        });
+        let new_regex = self.regex_str_with_refs(region, text);
 
         // No prefilter. This pattern is rebuilt at every
         // token it is tried at, so working one out costs a `regex-syntax`
         // parse per token to save at most a single search.
         Regex::new_unfiltered(new_regex)
+    }
+
+    /// The pattern string [`regex_with_refs`](Self::regex_with_refs) compiles.
+    pub(crate) fn regex_str_with_refs(&self, region: &Region, text: &str) -> String {
+        substitute_backrefs_in_regex(self.regex.regex_str(), |i| {
+            region.pos(i).map(|(start, end)| escape(&text[start..end]))
+        })
     }
 
     pub fn regex(&self) -> &Regex {

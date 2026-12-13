@@ -4,8 +4,8 @@ use super::syntax_definition::*;
 use crate::parsing::syntax_definition::ContextId;
 use crate::parsing::syntax_set::{SyntaxReference, SyntaxSet};
 use regex_syntax::escape;
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
@@ -558,8 +558,10 @@ struct ReplayRequest {
 }
 
 #[derive(Debug)]
-struct RegexMatch<'a> {
-    regions: Region,
+struct RegexMatch<'a, 'r> {
+    /// Lent out of the search or escape cache that found it, since most
+    /// candidates are passed over and copying each one cost an allocation.
+    regions: Cow<'r, Region>,
     context: &'a Context,
     pat_index: usize,
     from_with_prototype: bool,
@@ -567,6 +569,10 @@ struct RegexMatch<'a> {
     /// For escape matches (pat_index == usize::MAX): index into escape_stack.
     escape_index: usize,
 }
+
+/// A pattern's match as `search_with_end` answers it: where it starts and ends,
+/// and the slot its groups are in, or `None` for the caller's scratch region.
+type Candidate = (usize, usize, Option<usize>);
 
 /// What each pattern's regex found on this line, searched from the position
 /// beside it: its first match at or after that position, or none.
@@ -586,20 +592,94 @@ struct SearchCache {
     skipped: Vec<String>,
 }
 
-/// Keyed by each pattern's address: a pointer would make the state neither
-/// `Send` nor `Sync` (#297), and the address is all the key ever used of it.
-type Filing = HashMap<usize, Filed, BuildHasherDefault<PtrHasher>>;
+/// One slot per pattern of every context the walk has reached, each context's
+/// side by side from the base filed under its id: a token reads its patterns'
+/// answers in order, where a map by pattern cost a cache miss per pattern.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Filing {
+    /// By syntax, then by context, the base of its slots, or `NO_BASE`.
+    bases: Vec<Vec<usize>>,
+    slots: Vec<Filed>,
+    /// Each slot's match, apart so that the slots a token passes over stay small.
+    regions: Vec<Region>,
+    /// The last regex a backreferencing slot was compiled to: the captures it
+    /// reads are its frame's, so the same one is asked for token after token.
+    with_refs: HashMap<usize, Regex>,
+}
+
+const NO_BASE: usize = usize::MAX;
+
+/// What a new [`Filing`] reserves.
+const FRESH_SLOTS: usize = 512;
+
+impl Filing {
+    /// Where the slots of `context`'s patterns start, made on first use.
+    fn base(&mut self, context: ContextId, patterns: usize) -> usize {
+        let (syntax, index) = (context.syntax_index(), context.context_index());
+        if self.bases.len() <= syntax {
+            self.bases.resize_with(syntax + 1, Vec::new);
+        }
+        let bases = &mut self.bases[syntax];
+        if bases.len() <= index {
+            bases.resize(index + 1, NO_BASE);
+        }
+        if bases[index] == NO_BASE {
+            bases[index] = self.slots.len();
+            self.slots.resize(bases[index] + patterns, Filed::default());
+            self.regions
+                .resize_with(bases[index] + patterns, Region::new);
+        }
+        bases[index]
+    }
+
+    /// `pattern` with `captures` substituted, compiled once for as long as
+    /// the slot keeps being asked for the same string.
+    fn with_refs(
+        &mut self,
+        slot: usize,
+        pattern: &MatchPattern,
+        (region, text): &(Region, String),
+    ) -> Regex {
+        let wanted = pattern.regex_str_with_refs(region, text);
+        match self.with_refs.get(&slot) {
+            Some(regex) if regex.regex_str() == wanted => regex.clone(),
+            _ => {
+                let regex = Regex::new_unfiltered(wanted);
+                self.with_refs.insert(slot, regex.clone());
+                regex
+            }
+        }
+    }
+}
 
 /// One pattern's answer in a [`SearchCache`]: searched from `origin`, and the
-/// match in `region` when `matched`. Filed by the walk numbered `walk`; under
-/// any other walk the entry is stale and only `region`'s storage is used, as
-/// the place the next search writes into.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// match `start..end` when `matched`, whose groups are in the slot's region.
+/// Filed by the walk numbered `walk`; under any other walk the entry is stale
+/// and only the region's storage is used, as the place the next search writes into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Filed {
+    /// The walk and the cut of the line it was filed under: see `filing_key`.
     walk: u64,
     origin: usize,
+    start: usize,
+    end: usize,
     matched: bool,
-    region: Region,
+}
+
+/// What a search is filed under: the walk, and where the line was cut for it —
+/// its end, or an escape's start. One number, so that telling a current answer
+/// from a stale one stays a single compare; `None`, and not filed, past 16 MiB
+/// of line or a trillion walks.
+fn filing_key(walk: u64, within: usize) -> Option<u64> {
+    (walk < 1 << 40 && within < 1 << 24).then_some(walk | (within as u64) << 40)
+}
+
+impl Filed {
+    /// Searched from at or before `start` under this key, and not passed
+    /// since: still the first match from there.
+    fn answers(&self, walk: u64, start: usize) -> bool {
+        self.walk == walk && self.origin <= start && (!self.matched || self.start >= start)
+    }
 }
 
 /// The search caches of lines already parsed, kept for the next ones so that
@@ -618,8 +698,12 @@ impl Scratch {
     /// A cache for a new walk, numbered apart from every walk before it.
     fn take(&mut self) -> SearchCache {
         self.walks += 1;
-        let entries = self.filings.pop().unwrap_or_else(|| {
-            HashMap::with_capacity_and_hasher(128, BuildHasherDefault::default())
+        // Room up front for the patterns a few lines reach, so a fresh state
+        // does not regrow and copy its slots as each context comes into reach.
+        let entries = self.filings.pop().unwrap_or_else(|| Filing {
+            slots: Vec::with_capacity(FRESH_SLOTS),
+            regions: Vec::with_capacity(FRESH_SLOTS),
+            ..Filing::default()
         });
         SearchCache {
             entries,
@@ -685,27 +769,6 @@ impl EscapeSearch {
                 .as_ref()
                 .is_none_or(|region| region.pos(0).unwrap().0 >= start)
             && self.regex_str == regex.regex_str()
-    }
-}
-
-/// The cache is keyed by a pointer, and one multiply spreads a
-/// pointer as well as FNV's eight dependent rounds do (#720).
-#[derive(Default)]
-struct PtrHasher(u64);
-
-impl Hasher for PtrHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(8) ^ b as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        }
-    }
-
-    fn write_usize(&mut self, n: usize) {
-        self.0 = (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
     }
 }
 
@@ -784,24 +847,38 @@ fn trigger_clear(targets: &[&Context], index: usize, bare: bool) -> Option<Clear
 /// `meta_scope`s of the targets before it, and the `meta_scope`s that are
 /// left on top. Asked of Sublime Text: `[body, midclr]` clears `body`'s
 /// `meta_scope` off the trigger, `[midclr, body]` the stack under it.
-fn trigger_ops(targets: &[&Context], bare: bool) -> (Option<ClearAmount>, Vec<Scope>) {
-    let mut kept: Vec<Scope> = Vec::new();
+/// The kept atoms go straight onto `ops` as pushes at `index` when it is
+/// given — this runs on every v2 push and set — and only their count otherwise.
+fn trigger_ops(
+    targets: &[&Context],
+    bare: bool,
+    mut ops: Option<(usize, &mut Vec<(usize, ScopeStackOp)>)>,
+) -> (Option<ClearAmount>, usize) {
+    let mut kept = 0;
     let mut under = 0;
     let mut all = false;
-    for (index, ctx) in targets.iter().enumerate() {
-        match trigger_clear(targets, index, bare) {
+    for (at, ctx) in targets.iter().enumerate() {
+        let dropped = match trigger_clear(targets, at, bare) {
             Some(ClearAmount::TopN(n)) => {
-                let from_kept = n.min(kept.len());
-                kept.truncate(kept.len() - from_kept);
+                let from_kept = n.min(kept);
                 under += n - from_kept;
+                from_kept
             }
             Some(ClearAmount::All) => {
-                kept.clear();
                 all = true;
+                kept
             }
-            None => {}
+            None => 0,
+        };
+        kept = kept - dropped + ctx.meta_scope.len();
+        if let Some((index, ops)) = ops.as_mut() {
+            ops.truncate(ops.len() - dropped);
+            ops.extend(
+                ctx.meta_scope
+                    .iter()
+                    .map(|scope| (*index, ScopeStackOp::Push(*scope))),
+            );
         }
-        kept.extend(ctx.meta_scope.iter().copied());
     }
     let cleared = if all {
         Some(ClearAmount::All)
@@ -1514,7 +1591,7 @@ impl ParseState {
         self.scratch.give_back(std::mem::replace(
             &mut walk.search_cache,
             SearchCache {
-                entries: HashMap::default(),
+                entries: Filing::default(),
                 walk: 0,
                 skipped: Vec::new(),
             },
@@ -1839,16 +1916,16 @@ impl ParseState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn find_best_match<'a>(
+    fn find_best_match<'a, 'r>(
         &self,
         line: &str,
         start: usize,
         syntax_set: &'a SyntaxSet,
-        search_cache: &mut SearchCache,
-        escape_cache: &mut EscapeCache,
-        regions: &mut Region,
+        search_cache: &'r mut SearchCache,
+        escape_cache: &'r mut EscapeCache,
+        regions: &'r mut Region,
         armed_pre: Option<usize>,
-    ) -> Result<Option<RegexMatch<'a>>, ParsingError> {
+    ) -> Result<Option<RegexMatch<'a, 'r>>, ParsingError> {
         let cur_level = &self.stack[self.stack.len() - 1];
         let context = syntax_set.get_context(&cur_level.context)?;
         let prototype = if let Some(ref p) = context.prototype {
@@ -1905,6 +1982,7 @@ impl ParseState {
                     found: matched.then_some(esc_regions),
                 });
             }
+            let slot: &'r Option<EscapeSearch> = slot;
             if let Some(esc_regions) = slot.as_ref().and_then(|cached| cached.found.as_ref()) {
                 let (esc_start, _esc_end) = esc_regions.pos(0).unwrap();
                 if esc_start < search_end {
@@ -1920,7 +1998,7 @@ impl ParseState {
             let esc_start = esc_region.pos(0).unwrap().0;
             if esc_start == start {
                 return Ok(Some(RegexMatch {
-                    regions: esc_region.clone(),
+                    regions: Cow::Borrowed(esc_region),
                     context: syntax_set.get_context(&cur_level.context)?,
                     pat_index: usize::MAX, // sentinel for escape match
                     from_with_prototype: false,
@@ -1931,13 +2009,45 @@ impl ParseState {
         }
 
         let mut min_start = usize::MAX;
-        let mut best_match: Option<RegexMatch<'_>> = None;
+        // Where the best match's groups are: its slot, or a copy of `regions`.
+        let mut best: Option<(Result<usize, Region>, &'a Context, usize, bool)> = None;
         let mut pop_would_loop = false;
+        let key = filing_key(search_cache.walk, search_end);
+        let found = |best: Option<(Result<usize, Region>, &'a Context, usize, bool)>,
+                     pop_would_loop: bool,
+                     search_cache: &'r SearchCache| {
+            best.map(|(at, context, pat_index, from_with_prototype)| RegexMatch {
+                regions: match at {
+                    Ok(slot) => Cow::Borrowed(&search_cache.entries.regions[slot]),
+                    Err(copied) => Cow::Owned(copied),
+                },
+                context,
+                pat_index,
+                from_with_prototype,
+                would_loop: pop_would_loop,
+                escape_index: 0, // not an escape match
+            })
+        };
 
         for (from_with_proto, ctx, captures) in context_chain {
             for run in pattern_runs(syntax_set, *ctx)? {
                 let pat_context = syntax_set.get_context(&run.context)?;
+                let base = search_cache
+                    .entries
+                    .base(run.context, pat_context.patterns.len());
                 for pat_index in run.from as usize..run.to as usize {
+                    // An answer already filed that cannot beat the best so far
+                    // is passed over without reading the pattern at all.
+                    if let (None, Some(key)) = (captures, key) {
+                        let filed = &search_cache.entries.slots[base + pat_index];
+                        if filed.answers(key, start)
+                            && (!filed.matched
+                                || filed.start > min_start
+                                || (filed.start == min_start && !pop_would_loop))
+                        {
+                            continue;
+                        }
+                    }
                     let match_pat = pat_context.match_at(pat_index)?;
 
                     // The branch that just ran out at this byte
@@ -1955,20 +2065,18 @@ impl ParseState {
                         }
                     }
 
-                    if let Some(match_region) = self
+                    if let Some((match_start, match_end, slot)) = self
                         .search_with_end(
                             line,
                             start,
                             search_end,
                             match_pat,
                             captures,
-                            search_cache,
+                            (search_cache, base + pat_index),
                             regions,
                         )
                         .map_err(|error| *error)?
                     {
-                        let (match_start, match_end) = match_region.pos(0).unwrap();
-
                         // println!("matched pattern {:?} at start {} end {} (pop would loop: {}, min start: {}, initial start: {}, check_pop_loop: {}, stack_len: {})", match_pat, match_start, match_end, pop_would_loop, min_start, start, check_pop_loop, self.stack.len());
 
                         if match_start < min_start || (match_start == min_start && pop_would_loop) {
@@ -2008,19 +2116,15 @@ impl ParseState {
                                 return Ok(None);
                             }
 
-                            best_match = Some(RegexMatch {
-                                regions: match_region.clone(),
-                                context: pat_context,
-                                pat_index,
-                                from_with_prototype: from_with_proto,
-                                would_loop: pop_would_loop,
-                                escape_index: 0, // not an escape match
-                            });
+                            // An uncached match is in `regions`, which the next
+                            // uncached search overwrites, so it alone is copied.
+                            let at = slot.ok_or_else(|| regions.clone());
+                            best = Some((at, pat_context, pat_index, from_with_proto));
 
                             if match_start == start && !pop_would_loop {
                                 // We're not gonna find a better match after this,
                                 // so as an optimization we can stop matching now.
-                                return Ok(best_match);
+                                return Ok(found(best, pop_would_loop, search_cache));
                             }
                         }
                     }
@@ -2034,7 +2138,7 @@ impl ParseState {
             let esc_start = esc_region.pos(0).unwrap().0;
             if esc_start < min_start || (esc_start == min_start && pop_would_loop) {
                 return Ok(Some(RegexMatch {
-                    regions: esc_region.clone(),
+                    regions: Cow::Borrowed(esc_region),
                     context: syntax_set.get_context(&cur_level.context)?,
                     pat_index: usize::MAX, // sentinel for escape match
                     from_with_prototype: false,
@@ -2044,7 +2148,7 @@ impl ParseState {
             }
         }
 
-        Ok(best_match)
+        Ok(found(best, pop_would_loop, search_cache))
     }
 
     /// A search, where a pattern the engine cannot compile is either the
@@ -2070,37 +2174,34 @@ impl ParseState {
         }
     }
 
-    /// The match is lent, not copied — out of the cache or out
-    /// of `regions` — because only the one that turns out to be the best of
-    /// the candidates is ever kept, and most lookups are cache hits. The error
+    /// The match is answered by where its groups are — its slot, or `None`
+    /// for `regions` — not copied, because only the one that turns out to be
+    /// the best of the candidates is ever kept, and most lookups are cache hits. The error
     /// is boxed for the same reason: this answers per pattern per token.
     #[allow(clippy::too_many_arguments)]
-    fn search_with_end<'c>(
+    fn search_with_end(
         &self,
         line: &str,
         start: usize,
         search_end: usize,
         match_pat: &MatchPattern,
         captures: Option<&(Region, String)>,
-        search_cache: &'c mut SearchCache,
-        regions: &'c mut Region,
-    ) -> Result<Option<&'c Region>, Box<ParsingError>> {
-        // println!("{} - {:?} - {:?}", match_pat.regex_str, match_pat.has_captures, cur_level.captures.is_some());
-        let pattern_key = std::ptr::from_ref(match_pat).addr();
-
+        (search_cache, slot): (&mut SearchCache, usize),
+        regions: &mut Region,
+    ) -> Result<Option<Candidate>, Box<ParsingError>> {
         // The cache is about *this* line, and a truncated
         // search is about a shorter one — see the haystack below. A `None`
         // cached from a full-line search is "this pattern does not match here",
         // which is exactly what a pattern whose lookahead trips over the escape
         // says, and reusing it is how `done` before a closing backtick stayed a
-        // command name with the cut in place. Neither read nor written while
-        // the line is cut.
-        let cut = search_end < line.len();
+        // command name with the cut in place. So an answer is filed with the
+        // cut it was searched in, and holds only for that one.
 
+        let with_refs;
         let (regex, can_cache) = match (match_pat.has_captures, captures) {
             (true, Some(captures)) => {
-                let (region, s) = captures;
-                (&match_pat.regex_with_refs(region, s), false)
+                with_refs = search_cache.entries.with_refs(slot, match_pat, captures);
+                (&with_refs, false)
             }
             _ => (match_pat.regex(), true),
         };
@@ -2133,40 +2234,35 @@ impl ParseState {
         } else {
             line
         };
-        // Only the whole line is filed, and only under the pattern's own regex:
-        // a cut search is about a shorter line, a backreference about one match.
-        // Searched from at or before `start`, and not passed since: still the
-        // first match from here.
-        let walk = search_cache.walk;
-        let current = |filed: &Filed| {
-            filed.walk == walk
-                && filed.origin <= start
-                && (!filed.matched || filed.region.pos(0).unwrap().0 >= start)
-        };
-        let found = if can_cache && !cut {
+        // Only a search under the pattern's own regex is filed: a
+        // backreference is about one match.
+        let key = filing_key(search_cache.walk, search_end).filter(|_| can_cache);
+        let (match_start, match_end, slot) = if let Some(key) = key {
             // A stale entry, or one passed or searched from past `start` before
             // a rewind: searched again from here, into its own region.
             let SearchCache {
                 entries, skipped, ..
             } = search_cache;
-            let filed = entries.entry(pattern_key).or_insert_with(|| Filed {
-                walk: 0,
-                origin: 0,
-                matched: false,
-                region: Region::new(),
-            });
-            if !current(filed) {
+            let filed = &mut entries.slots[slot];
+            let region = &mut entries.regions[slot];
+            if !filed.answers(key, start) {
                 filed.matched = self.search_or_skip(
                     regex,
                     (haystack, start, search_end),
-                    Some(&mut filed.region),
+                    Some(region),
                     allow_empty,
                     skipped,
                 )?;
-                filed.walk = walk;
+                if filed.matched {
+                    (filed.start, filed.end) = region.pos(0).unwrap();
+                }
+                filed.walk = key;
                 filed.origin = start;
             }
-            filed.matched.then_some(&filed.region)
+            if !filed.matched {
+                return Ok(None);
+            }
+            (filed.start, filed.end, Some(slot))
         } else {
             let matched = self.search_or_skip(
                 regex,
@@ -2175,12 +2271,12 @@ impl ParseState {
                 allow_empty,
                 &mut search_cache.skipped,
             )?;
-            matched.then_some(&*regions)
+            if !matched {
+                return Ok(None);
+            }
+            let (match_start, match_end) = regions.pos(0).unwrap();
+            (match_start, match_end, None)
         };
-        let Some(region) = found else {
-            return Ok(None);
-        };
-        let (match_start, match_end) = region.pos(0).unwrap();
         // Asked on every answer, cached or not: whether a match does anything
         // depends on the state it is found in, and that moves under the cache.
         let does_something = match match_pat.operation {
@@ -2201,7 +2297,7 @@ impl ParseState {
             MatchOperation::Fail(ref name) => match_start != match_end || self.can_rewind_to(name),
             _ => true,
         };
-        Ok(does_something.then_some(region))
+        Ok(does_something.then_some((match_start, match_end, slot)))
     }
 
     /// Returns true if the stack was changed.
@@ -2211,7 +2307,7 @@ impl ParseState {
     fn exec_pattern<'a>(
         &mut self,
         line: &str,
-        reg_match: &RegexMatch<'a>,
+        reg_match: &RegexMatch<'a, '_>,
         level_context: &'a Context,
         syntax_set: &'a SyntaxSet,
         start: &mut usize,
@@ -2351,20 +2447,13 @@ impl ParseState {
         }
         self.push_meta_ops(false, match_end, level_context, op_to_use, syntax_set, ops)?;
 
-        if let Some(synthetic_op) = synthetic_op {
-            // Execute the synthetic Push through perform_op
-            let synthetic_pat = MatchPattern::new(
-                pat.has_captures,
-                pat.regex.regex_str().to_string(),
-                pat.scope.clone(),
-                pat.captures.clone(),
-                synthetic_op,
-                pat.with_prototype.as_deref().cloned(),
-            );
-            self.perform_op(line, &reg_match.regions, &synthetic_pat, syntax_set)
-        } else {
-            self.perform_op(line, &reg_match.regions, pat, syntax_set)
-        }
+        self.perform_op(
+            line,
+            &reg_match.regions,
+            op_to_use,
+            pat.with_prototype.as_deref(),
+            syntax_set,
+        )
     }
 
     /// Handle a `fail` operation by rewinding to the named branch point.
@@ -3073,10 +3162,22 @@ impl ParseState {
             } => (false, ctx_refs, 1, *pop_count),
             _ => return Ok(()),
         };
-        let targets = context_refs
-            .iter()
-            .map(|r| r.resolve(syntax_set))
-            .collect::<Result<Vec<_>, _>>()?;
+        // One target is the common case, and needs no list to be built.
+        let one;
+        let many;
+        let targets: &[&Context] = match context_refs.as_slice() {
+            [only] => {
+                one = [only.resolve(syntax_set)?];
+                &one
+            }
+            refs => {
+                many = refs
+                    .iter()
+                    .map(|r| r.resolve(syntax_set))
+                    .collect::<Result<Vec<_>, _>>()?;
+                &many
+            }
+        };
         let skipped = self.stack.last().map_or(0, |level| level.mcs_skipped);
         let cur_mcs = cur_context.meta_content_scope.get(skipped..).unwrap_or(&[]);
         // The popped frames' `meta_scope` atoms a lookahead keeps off its trigger.
@@ -3088,7 +3189,7 @@ impl ParseState {
                 .meta_scope
                 .len();
         }
-        let (cleared, kept) = trigger_ops(&targets, fires_bare(is_set, cur_context));
+        let bare = fires_bare(is_set, cur_context);
 
         if initial {
             if is_set && cur_mcs.len() + file_level.len() > 0 {
@@ -3105,12 +3206,14 @@ impl ParseState {
                         .map(|scope| (index, ScopeStackOp::Push(*scope))),
                 );
             }
-            if let Some(amount) = cleared {
-                ops.push((index, ScopeStackOp::Clear(amount)));
+            // The clear goes before the kept atoms, which are only known once pushed.
+            let mark = ops.len();
+            if let (Some(amount), _) = trigger_ops(targets, bare, Some((index, ops))) {
+                ops.insert(mark, (index, ScopeStackOp::Clear(amount)));
             }
-            ops.extend(kept.iter().map(|scope| (index, ScopeStackOp::Push(*scope))));
             return Ok(());
         }
+        let (cleared, kept) = trigger_ops(targets, bare, None);
 
         // Nothing to undo and nothing to add: the trigger's meta scopes are the
         // targets' own, and they stay.
@@ -3128,8 +3231,8 @@ impl ParseState {
         if settled {
             return Ok(());
         }
-        if !kept.is_empty() {
-            ops.push((index, ScopeStackOp::Pop(kept.len())));
+        if kept > 0 {
+            ops.push((index, ScopeStackOp::Pop(kept)));
         }
         if cleared.is_some() {
             ops.push((index, ScopeStackOp::Restore));
@@ -3176,7 +3279,7 @@ impl ParseState {
             }
         }
         let mut prev_embed_scope_replaces = false;
-        for (r, ctx) in context_refs.iter().zip(&targets) {
+        for (r, ctx) in context_refs.iter().zip(targets) {
             if let Some(clear_amount) = ctx.clear_scopes {
                 ops.push((index, ScopeStackOp::Clear(clear_amount)));
             }
@@ -3536,12 +3639,13 @@ impl ParseState {
         &mut self,
         line: &str,
         regions: &Region,
-        pat: &MatchPattern,
+        operation: &MatchOperation,
+        with_prototype: Option<&ContextReference>,
         syntax_set: &SyntaxSet,
     ) -> Result<bool, ParsingError> {
         // filled in by the `Embed` arm below.
         let mut embed_holder: Option<(ContextId, usize)> = None;
-        let (ctx_refs, old_proto_ids, is_embed) = match pat.operation {
+        let (ctx_refs, old_proto_ids, is_embed) = match *operation {
             MatchOperation::Push {
                 ref ctx_refs,
                 pop_count,
@@ -3659,7 +3763,7 @@ impl ParseState {
                 // top most on the stack after all the contexts are pushed - this is also
                 // referred to as the "target" of the push by sublimehq - see
                 // https://forum.sublimetext.com/t/dev-build-3111/19240/17 for more info
-                if let Some(ref p) = pat.with_prototype {
+                if let Some(p) = with_prototype {
                     proto_ids.push(p.id()?);
                 }
             }
@@ -3696,7 +3800,7 @@ impl ParseState {
 
         // For Embed: push an EscapeEntry with the resolved escape regex
         if is_embed {
-            if let MatchOperation::Embed { ref escape, .. } = pat.operation {
+            if let MatchOperation::Embed { ref escape, .. } = *operation {
                 let resolved_regex = if escape.has_captures {
                     // Resolve backrefs in escape regex using the triggering match's captures
                     let new_regex_str =
