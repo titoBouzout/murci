@@ -5361,7 +5361,8 @@ impl AppState {
             && document.segments.is_empty()
             && document.highlights.get().is_none()
             && saved.choice.as_deref() == choice.as_deref()
-            && saved.color_scopes == color_scopes;
+            && saved.color_scopes == color_scopes
+            && saved.doc_markdown == self.settings.doc_markdown;
         if !fits {
             return;
         }
@@ -5410,6 +5411,7 @@ impl AppState {
                     syntaxes,
                     choice: self.syntax_choice_for(doc),
                     color_scopes: color_scopes.clone(),
+                    doc_markdown: self.settings.doc_markdown,
                     swatches: map.colors.iter().map(|c| (c.line, c.start, c.end)).collect(),
                     map,
                 },
@@ -7786,7 +7788,15 @@ impl AppState {
                     return;
                 };
                 let scheme = next.syntax_colors != self.settings.syntax_colors;
+                let colourer = |s: &Settings| (s.doc_markdown, s.color_preview, s.color_scopes.clone());
+                let recolour = colourer(&next) != colourer(&self.settings);
                 self.settings = next.clamped();
+                // What the colourer is asked changed, and nothing about the
+                // text did: without this the map on screen stays the old
+                // answer until the next edit.
+                if recolour {
+                    self.recolour_all(w);
+                }
                 // Which scheme the code is coloured with is a preference like
                 // any other, and it is the one that has something behind it to
                 // re-read.
@@ -9825,6 +9835,7 @@ impl AppState {
             prose_syntaxes,
             drawn,
             color_scopes,
+            doc_markdown: self.settings.doc_markdown,
         });
     }
 
@@ -12531,6 +12542,7 @@ impl AppState {
             dirty: std::mem::replace(&mut document.dirty, Dirty::CLEAN),
             at: at.min(document.text.len_chars()),
             ask,
+            doc_markdown: self.settings.doc_markdown,
         });
     }
 
@@ -22236,6 +22248,7 @@ mod tests {
             syntaxes: 5,
             choice: None,
             color_scopes: AppState::default().color_scopes(),
+            doc_markdown: true,
             swatches: Vec::new(),
             map: map(),
         };
@@ -22305,6 +22318,7 @@ mod tests {
                 syntaxes: 5,
                 choice: None,
                 color_scopes: state.color_scopes(),
+                doc_markdown: true,
                 swatches: vec![(0, 3, 10), (7, 0, 4)],
                 map: crate::syntax::HighlightMap {
                     lines: vec![Box::default()],

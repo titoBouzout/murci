@@ -44,6 +44,9 @@
   // Syntaxes kept ready from the start, by the name the status bar gives them, so the first file opened in one is coloured at once rather than after its patterns compile — a few milliseconds each, on the first file only. Each costs a megabyte or two for as long as the editor runs.
   "warm_syntaxes": ["JavaScript","CSS"],
 
+  // Colour a doc comment — JSDoc, rustdoc, a docstring — as the Markdown it is written in: `code`, links, and a fenced example in its own language, or in the file's language when the fence does not name one. Laid over the comment's colour rather than replacing it.
+  "doc_markdown": true,
+
   // Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer.
   "scroll_past_end": true,
 
