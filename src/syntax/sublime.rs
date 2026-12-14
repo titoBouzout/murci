@@ -965,7 +965,7 @@ fn collect_for_staging(
 /// SipHash costs more than the lookup it protects and protects against
 /// nothing — the keys are scope stacks a syntax definition produced, not
 /// input a stranger chose.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Scopes {
     /// The stacks and their indices in one map, rather than a `Vec` of them
     /// beside it: a new stack was being boxed twice, once for each, and a
@@ -5536,7 +5536,7 @@ contexts:
                 let at = number + 1;
                 let expected = whole.parse_line(line, set);
                 let got = loop {
-                    match pieces.parse_line_pausable(line, set, &mut || true) {
+                    match pieces.parse_line_pausable(line, set, &mut |_| true) {
                         Ok(Some(out)) => break Ok(out),
                         Ok(None) => pauses += 1,
                         Err(error) => break Err(error),

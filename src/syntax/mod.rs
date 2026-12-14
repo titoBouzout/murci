@@ -137,6 +137,10 @@ pub struct HighlightMap {
     /// *is* comes off the worker, and what it looks like is decided on the UI
     /// thread, where the windows are.
     pub(crate) palettes: Vec<(u64, Vec<Option<Color32>>)>,
+    /// Where the last line's spans stop, in characters, when the colourer
+    /// stopped inside it: it reads a long line only as far as the editor draws.
+    /// `None` when every line is whole.
+    pub cut: Option<usize>,
 }
 
 /// A run of characters inside a single line that was written for a person to
@@ -223,9 +227,16 @@ impl HighlightMap {
             .unwrap_or(&[])
     }
 
-    /// Does this map already answer for every line in `first..last`?
-    pub fn covers(&self, first: usize, last: usize) -> bool {
-        first >= self.first && last <= self.first + self.lines.len()
+    /// Whether the two answer for any line in common.
+    pub fn overlaps(&self, other: &HighlightMap) -> bool {
+        self.first < other.first + other.lines.len() && other.first < self.first + self.lines.len()
+    }
+
+    /// Does this map already answer for every line in `first..last`, each as
+    /// far as `reach` characters into it?
+    pub fn covers(&self, first: usize, last: usize, reach: usize) -> bool {
+        let end = self.first + self.lines.len();
+        first >= self.first && last <= end && self.cut.is_none_or(|cut| last < end || cut >= reach)
     }
 }
 

@@ -936,9 +936,10 @@ struct TokenBudget<'p> {
     tokens: usize,
     limit: Option<NonZeroUsize>,
     deadline: Option<(Instant, Duration)>,
-    /// Asked every `TOKENS_PER_PAUSE_CHECK` tokens whether the
-    /// line should stop where it is. See `ParseState::parse_line_pausable`.
-    pause: Option<&'p mut dyn FnMut() -> bool>,
+    /// Asked every `TOKENS_PER_PAUSE_CHECK` tokens, with how far the
+    /// line is settled, whether it should stop where it is. See
+    /// `ParseState::parse_line_pausable`.
+    pause: Option<&'p mut dyn FnMut(usize) -> bool>,
 }
 
 /// How often `pause` is asked. A token is about a microsecond, so
@@ -956,9 +957,9 @@ impl TokenBudget<'_> {
         }
     }
 
-    fn pause_due(&mut self) -> bool {
+    fn pause_due(&mut self, settled: impl FnOnce() -> usize) -> bool {
         self.tokens.is_multiple_of(TOKENS_PER_PAUSE_CHECK)
-            && self.pause.as_mut().is_some_and(|pause| pause())
+            && self.pause.as_mut().is_some_and(|pause| pause(settled()))
     }
 
     /// Counts one token and fails once the limit or the deadline is exceeded.
@@ -1309,6 +1310,11 @@ impl ParseState {
     /// with everything it had, so a line of any length can be parsed a slice
     /// at a time and come out as it would have whole.
     ///
+    /// `pause` is handed how far into the line the parse is settled, the
+    /// position [`paused_line`](Self::paused_line) would answer: a caller
+    /// that wants only so much of a long line can stop once that much of it
+    /// is final.
+    ///
     /// Until that line is finished this state is in the middle of it: give it
     /// that line and no other.
     ///
@@ -1319,13 +1325,42 @@ impl ParseState {
         &mut self,
         line: &str,
         syntax_set: &SyntaxSet,
-        pause: &mut dyn FnMut() -> bool,
+        pause: &mut dyn FnMut(usize) -> bool,
     ) -> Result<Option<ParseLineOutput>, ParsingError> {
         let mut budget = TokenBudget {
             pause: Some(pause),
             ..TokenBudget::unlimited()
         };
         self.parse_line_budgeted(line, syntax_set, &mut budget)
+    }
+
+    /// The part of the line [`parse_line_pausable`](Self::parse_line_pausable)
+    /// stopped inside that nothing can take back: the byte it reaches and the
+    /// ops before it, which the line's ops will start with however it ends.
+    /// `None` unless the state is paused.
+    ///
+    /// A branch opened on this line ends it where the branch began, since a
+    /// `fail` rewinds to there; one open from an earlier line can re-read the
+    /// whole of it, and leaves nothing settled.
+    pub fn paused_line(&self) -> Option<(usize, &[(usize, ScopeStackOp)])> {
+        let walk = self.paused.as_deref()?;
+        let (at, len) = self.settled(walk);
+        Some((at, &walk.res[..len]))
+    }
+
+    /// How far into the line `walk` is reading nothing can take back, and how
+    /// many of its ops that is. See [`paused_line`](Self::paused_line).
+    fn settled(&self, walk: &LineWalk) -> (usize, usize) {
+        // `line_number` was moved on when the line began.
+        let line = self.line_number.saturating_sub(1);
+        self.branch_points
+            .iter()
+            .fold((walk.match_start, walk.res.len()), |(at, len), bp| {
+                match bp.line_number == line {
+                    true => (at.min(bp.trigger_match_start), len.min(bp.ops_snapshot_len)),
+                    false => (0, 0),
+                }
+            })
     }
 
     /// A parse with nothing that can pause it, which therefore finishes.
@@ -1586,7 +1621,10 @@ impl ParseState {
             if let Err(error) = budget.spend() {
                 break Err(error);
             }
-            if self.call_depth == 1 && self.replay_line.is_none() && budget.pause_due() {
+            if self.call_depth == 1
+                && self.replay_line.is_none()
+                && budget.pause_due(|| self.settled(&walk).0)
+            {
                 self.call_depth -= 1;
                 self.paused = Some(Box::new(walk));
                 return Ok(Vec::new());
@@ -7875,6 +7913,61 @@ contexts:
         assert!(straight.is_equivalent_to(&fresh));
     }
 
+    /// A pause inside a branch opened on the line settles it only up to where
+    /// the branch began: a `fail` rewinds to there, and what was read after it
+    /// may still be read again.
+    #[test]
+    fn a_paused_line_is_settled_up_to_the_branch_it_holds_open() {
+        let syntax_str = r#"
+name: PausedBranch
+scope: source.paused
+contexts:
+  main:
+    - match: '\('
+      branch_point: group
+      branch: [arrow, plain]
+  arrow:
+    - match: '\)\s*=>'
+      scope: arrow.paused
+      pop: 1
+    - match: '\)'
+      fail: group
+    - match: 'q'
+      scope: q.arrow.paused
+  plain:
+    - match: '\)'
+      pop: 1
+    - match: 'q'
+      scope: q.plain.paused
+"#;
+        let ss = link(SyntaxDefinition::load_from_str(syntax_str, None).unwrap());
+        let line = format!("ab({})x\n", "q".repeat(40));
+        let whole = ParseState::new(&ss.syntaxes()[0])
+            .parse_line(&line, &ss)
+            .unwrap();
+        let mut state = ParseState::new(&ss.syntaxes()[0]);
+        let mut asked = Vec::new();
+        let paused = state.parse_line_pausable(&line, &ss, &mut |settled| {
+            asked.push(settled);
+            true
+        });
+        assert!(paused.unwrap().is_none());
+        assert_eq!(asked, [2]);
+        let (at, ops) = state.paused_line().unwrap();
+        assert_eq!(at, 2);
+        assert!(whole.ops.starts_with(ops));
+        let finished = loop {
+            if let Some(out) = state
+                .parse_line_pausable(&line, &ss, &mut |_| true)
+                .unwrap()
+            {
+                break out;
+            }
+        };
+        assert_eq!(finished.ops, whole.ops);
+        assert!(state.paused_line().is_none());
+    }
+
     /// A clone taken while a line is paused finishes that line under the walk
     /// number the original gave it. Its own walks must never reach that number
     /// again: here the last line is where they would, and the `aaa` after the
@@ -7906,12 +7999,12 @@ contexts:
         }
         let wanted = straight.parse_line(&long, &ss).unwrap();
         assert!(paused
-            .parse_line_pausable(&long, &ss, &mut || true)
+            .parse_line_pausable(&long, &ss, &mut |_| true)
             .unwrap()
             .is_none());
         let mut clone = paused.clone();
         let finished = clone
-            .parse_line_pausable(&long, &ss, &mut || false)
+            .parse_line_pausable(&long, &ss, &mut |_| false)
             .unwrap()
             .unwrap();
         assert_eq!(format!("{finished:?}"), format!("{wanted:?}"));
@@ -9089,9 +9182,22 @@ contexts:
             for (number, line) in text.split_inclusive('\n').enumerate() {
                 let expected = whole.parse_line(line, &ss).unwrap();
                 let got = loop {
-                    match pieces.parse_line_pausable(line, &ss, &mut || true).unwrap() {
+                    match pieces
+                        .parse_line_pausable(line, &ss, &mut |_| true)
+                        .unwrap()
+                    {
                         Some(out) => break out,
-                        None => pauses += 1,
+                        None => {
+                            pauses += 1;
+                            // What a pause calls settled is what the line comes to.
+                            let (at, ops) = pieces.paused_line().unwrap();
+                            assert!(expected.ops.starts_with(ops), "{path}:{}", number + 1);
+                            assert!(
+                                ops.iter().all(|(op_at, _)| *op_at <= at),
+                                "{path}:{}",
+                                number + 1
+                            );
+                        }
                     }
                 };
                 assert_eq!(got.ops, expected.ops, "{path}:{}", number + 1);

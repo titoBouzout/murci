@@ -706,53 +706,6 @@ fn draw(
         });
     }
 
-    // The lines this frame will read colours for: the rows of text, and the
-    // rows the minimap diagrams. Both are bounded by the pixels they occupy,
-    // and the minimap tracks the same scroll, so their union is a window the
-    // height of the window — never the length of the file.
-    //
-    // Asked for only when the colours in hand fall short of it and nothing is
-    // already on its way: a frame that can paint what it has costs no action,
-    // and therefore no repaint.
-    //
-    // In *document* lines, because that is what a colourer reads: a fold means
-    // the rows on screen can straddle a wider span of the file than they used
-    // to, so the span is capped at `MAX_COLOURED` — the top of the screen is
-    // always right, which is the part being read.
-    {
-        let (mut first, mut last) = (
-            first_line,
-            folds.to_doc(first_row + visible_rows + 1).min(line_count),
-        );
-        if let Some(rail) = map.as_ref()
-            && let (Some(top), Some(bottom)) = (rail.window.rows.first(), rail.window.rows.last()) {
-                first = first.min(folds.to_doc(top.line));
-                last = last.max(folds.to_doc(bottom.line) + 1);
-            }
-        last = last.min(line_count).min(first + MAX_COLOURED);
-        // Two questions, and either one means the map in hand cannot answer for
-        // this frame: does it reach these lines, and was it made from this
-        // text. The second is why a document only asks while it is drawn is
-        // safe — a buffer edited behind other tabs (a replace across files, a
-        // reload, a rename) asked for nothing at the time, and this is the
-        // frame it comes back on show. Colours a version behind are still
-        // drawn while the answer is on its way; what is not allowed is nobody
-        // having asked.
-        let answers = doc
-            .highlights
-            .get()
-            .is_some_and(|map| map.covers(first, last))
-            && !doc.highlights.is_stale(doc.version)
-            && doc.colourer_answered();
-        if !answers && !doc.highlights.inflight {
-            actions.push(Action::HighlightWindow {
-                doc: view.doc,
-                first,
-                last,
-            });
-        }
-    }
-
     // And the same for the search on the row above, if there is one: the frame
     // is what notices that the answer on hand is no longer about the text or
     // the question, which is the same job it does for the colours a few lines
@@ -785,6 +738,61 @@ fn draw(
         wrap,
         view.prefs.show_whitespace(state.settings()),
     );
+
+    // The lines this frame will read colours for: the rows of text, and the
+    // rows the minimap diagrams. Both are bounded by the pixels they occupy,
+    // and the minimap tracks the same scroll, so their union is a window the
+    // height of the window — never the length of the file.
+    //
+    // Asked for only when the colours in hand fall short of it and nothing is
+    // already on its way: a frame that can paint what it has costs no action,
+    // and therefore no repaint.
+    //
+    // In *document* lines, because that is what a colourer reads: a fold means
+    // the rows on screen can straddle a wider span of the file than they used
+    // to, so the span is capped at `MAX_COLOURED` — the top of the screen is
+    // always right, which is the part being read.
+    {
+        let (mut first, mut last) = (
+            first_line,
+            folds.to_doc(first_row + visible_rows + 1).min(line_count),
+        );
+        if let Some(rail) = map.as_ref()
+            && let (Some(top), Some(bottom)) = (rail.window.rows.first(), rail.window.rows.last()) {
+                first = first.min(folds.to_doc(top.line));
+                last = last.max(folds.to_doc(bottom.line) + 1);
+            }
+        last = last.min(line_count).min(first + MAX_COLOURED);
+        // And how far along them: a minified line is a screenful of a megabyte,
+        // and what is past the edge of the window is not worth colouring yet.
+        let reach = layout.reach((!wraps).then_some(scroll_x + view_cols)).max(
+            map.as_ref()
+                .and_then(|rail| rail.window.rows.iter().map(|row| row.range.1.min(row.range.0 + MAP_MAX_CHARS)).max())
+                .unwrap_or(0),
+        );
+        // Two questions, and either one means the map in hand cannot answer for
+        // this frame: does it reach these lines, and was it made from this
+        // text. The second is why a document only asks while it is drawn is
+        // safe — a buffer edited behind other tabs (a replace across files, a
+        // reload, a rename) asked for nothing at the time, and this is the
+        // frame it comes back on show. Colours a version behind are still
+        // drawn while the answer is on its way; what is not allowed is nobody
+        // having asked.
+        let answers = doc
+            .highlights
+            .get()
+            .is_some_and(|map| map.covers(first, last, reach))
+            && !doc.highlights.is_stale(doc.version)
+            && doc.colourer_answered();
+        if !answers && !doc.highlights.inflight {
+            actions.push(Action::HighlightWindow {
+                doc: view.doc,
+                first,
+                last,
+                reach,
+            });
+        }
+    }
 
     // Where the folded-away blocks are marked in the text, filled in as the
     // rows are painted and read again by the press handling below. At most one
@@ -3536,6 +3544,24 @@ impl Layout {
 
     /// Widest laid-out line, in display columns. What is on screen is all we
     /// may look at: measuring the document would be a scan of the document.
+    /// How many characters into its line the furthest row on screen draws:
+    /// each wrapped row whole, or an unwrapped one as far as the column at
+    /// `right`. A character the edge cuts through is drawn.
+    fn reach(&self, right: Option<f32>) -> usize {
+        self.rows
+            .iter()
+            .map(|row| match right {
+                Some(right) => {
+                    let cols = &self.lines[row.line].cols;
+                    let drawn = cols[..row.range.1.min(cols.len())].partition_point(|col| (*col as f32) < right);
+                    drawn.max(row.range.0)
+                }
+                None => row.range.1,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     fn widest(&self) -> f32 {
         self.lines
             .iter()

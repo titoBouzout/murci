@@ -116,6 +116,9 @@ struct Prefilter {
     not_empty: bool,
     /// The whole pattern, where it is nothing but a literal: see [`Exact`].
     exact: Option<Box<Exact>>,
+    /// The bytes every match is made of before the literal it holds, where the
+    /// literal is not among them: see [`Prefilter::anchored`].
+    run: Option<Box<[u64; 4]>>,
 }
 
 /// A pattern that is one literal, or one of a set of ASCII characters, or
@@ -244,6 +247,15 @@ impl Packed {
 }
 
 impl Prefilter {
+    /// Where the first of the literals is in `haystack`.
+    fn find(&self, haystack: &[u8]) -> Option<usize> {
+        match &self.literals {
+            Literals::One(finder) => finder.find(haystack),
+            Literals::Any(set) => set.find(haystack).map(|m| m.start()),
+            Literals::Packed(set) => set.find(haystack),
+        }
+    }
+
     /// Where in this text a match could first start, or `None` when no match
     /// is possible there at all.
     ///
@@ -251,11 +263,7 @@ impl Prefilter {
     /// only costs the engine positions it rules out itself, and `None` has to
     /// be right.
     fn first(&self, haystack: &[u8]) -> Option<usize> {
-        let at = match &self.literals {
-            Literals::One(finder) => finder.find(haystack),
-            Literals::Any(set) => set.find(haystack).map(|m| m.start()),
-            Literals::Packed(set) => set.find(haystack),
-        }?;
+        let at = self.find(haystack)?;
         Some(if self.starts { at } else { 0 })
     }
 
@@ -376,6 +384,7 @@ impl Prefilter {
                         starts: movable && matches!(end, End::Start),
                         not_empty,
                         exact: None,
+                        run: None,
                     })
                 };
                 prefilter(End::Start, false)
@@ -388,7 +397,62 @@ impl Prefilter {
         // scope-only rule never asks for: Rust's `\b(?x: |Box|Option…)\b` is
         // filtered on its names. Not through `(?=X)`, where the empty match
         // is `X`'s and the pattern's may go on past it.
-        found(&[0, 1, 2, 3, 4], false).or_else(|| found(&[0, 2, 4], true))
+        let found = found(&[0, 1, 2, 3, 4], false).or_else(|| found(&[0, 2, 4], true));
+        if found.as_ref().is_some_and(|prefilter| prefilter.starts) || !movable {
+            return found;
+        }
+        // A literal in the middle bounds where a match starts better than one
+        // at its end, which says only whether there is a match on the line.
+        let anchored = (0..readings.len()).find_map(|i| {
+            let (hir, caseless) = parsed[i]
+                .get_or_init(|| readings[i].and_then(parse))
+                .as_ref()?;
+            let (literal, run) = Self::anchored(hir).filter(|_| !caseless)?;
+            Some(Prefilter {
+                literals: Self::searcher(&[literal], false)?,
+                starts: false,
+                not_empty: false,
+                exact: None,
+                run: Some(Box::new(run)),
+            })
+        });
+        anchored.or(found)
+    }
+
+    /// A literal every match of `hir` holds, and every byte the match can hold
+    /// before it — where the literal's first byte is not one of them.
+    ///
+    /// Then a match holding the first place the literal is after the search
+    /// begins starts in the run of those bytes that ends there, and one holding
+    /// a later place starts past it: the run to it would cross the literal's
+    /// first byte. So the engine is asked only from the start of each run, as
+    /// far as its literal, where it used to try every position on the way to
+    /// one — a lookahead like `(?=\w+\s*=\s*function)` on a line of minified
+    /// code was most of the time it took to read it.
+    fn anchored(hir: &regex_syntax::hir::Hir) -> Option<(Vec<u8>, [u64; 4])> {
+        use regex_syntax::hir::HirKind;
+        let mut hir = hir;
+        while let HirKind::Capture(capture) = hir.kind() {
+            hir = &capture.sub;
+        }
+        let HirKind::Concat(parts) = hir.kind() else {
+            return None;
+        };
+        let mut run = [0u64; 4];
+        for part in parts {
+            let mut literal = part;
+            while let HirKind::Capture(capture) = literal.kind() {
+                literal = &capture.sub;
+            }
+            if let HirKind::Literal(literal) = literal.kind() {
+                let first = *literal.0.first()?;
+                if run[usize::from(first >> 6)] >> (first & 63) & 1 == 0 {
+                    return Some((literal.0.to_vec(), run));
+                }
+            }
+            bytes_of(part, &mut run);
+        }
+        None
     }
 
     /// The literals of `seq` worth a searcher, those at `end` of every match. Where
@@ -808,6 +872,42 @@ fn lookaround_free_head(pattern: &str) -> Option<&str> {
     }
 }
 
+/// Add to `bytes` every byte a match of `hir` can hold: every byte from 0x80
+/// on for a class with a character past ASCII, since which of them a
+/// character's encoding uses is not worth working out.
+fn bytes_of(hir: &regex_syntax::hir::Hir, bytes: &mut [u64; 4]) {
+    use regex_syntax::hir::{Class, HirKind};
+    let mut add = |from: u8, to: u8| {
+        for b in from..=to {
+            bytes[usize::from(b >> 6)] |= 1 << (b & 63);
+        }
+    };
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => {}
+        HirKind::Literal(literal) => literal.0.iter().for_each(|&b| add(b, b)),
+        HirKind::Class(Class::Unicode(class)) => {
+            for range in class.ranges() {
+                let (start, end) = (u32::from(range.start()), u32::from(range.end()));
+                if start < 0x80 {
+                    add(start as u8, end.min(0x7f) as u8);
+                }
+                if end >= 0x80 {
+                    add(0x80, 0xff);
+                }
+            }
+        }
+        HirKind::Class(Class::Bytes(class)) => class
+            .ranges()
+            .iter()
+            .for_each(|range| add(range.start(), range.end())),
+        HirKind::Repetition(repetition) => bytes_of(&repetition.sub, bytes),
+        HirKind::Capture(capture) => bytes_of(&capture.sub, bytes),
+        HirKind::Concat(parts) | HirKind::Alternation(parts) => {
+            parts.iter().for_each(|part| bytes_of(part, bytes))
+        }
+    }
+}
+
 /// `pattern` read so that `regex-syntax` can parse it, matching wherever it
 /// matches and possibly more, which is all a prefilter needs.
 ///
@@ -1179,6 +1279,11 @@ impl Regex {
         let prefilter = self
             .prefilter()
             .filter(|prefilter| !(prefilter.not_empty && allow_empty));
+        if let Some((prefilter, run)) =
+            prefilter.and_then(|prefilter| Some((prefilter, prefilter.run.as_deref()?)))
+        {
+            return self.anchored(text, (begin, end), region, allow_empty, prefilter, run);
+        }
         if let Some(prefilter) = prefilter {
             // To the end of the text and not of the range: a match starting
             // inside the range may end, and hold its suffix, beyond it.
@@ -1251,6 +1356,88 @@ impl Regex {
             );
         }
         Some(regex.search(text, from, end, region.map(|r| &mut r.region)))
+    }
+
+    /// The search of a pattern with a [`Prefilter::run`]: at each place its
+    /// literal is, from the start of the run before it to there, and nowhere
+    /// else. See [`Prefilter::anchored`].
+    fn anchored(
+        &self,
+        text: &str,
+        (begin, end): (usize, usize),
+        mut region: Option<&mut Region>,
+        allow_empty: bool,
+        prefilter: &Prefilter,
+        run: &[u64; 4],
+    ) -> Option<bool> {
+        let regex = match allow_empty {
+            true => self.engine()?,
+            false => match self.regex_not_empty() {
+                Some(regex) => regex,
+                None => return self.engine().map(|_| false),
+            },
+        };
+        let bytes = text.as_bytes();
+        let mut from = begin.min(bytes.len());
+        let found = loop {
+            let Some(at) = prefilter.find(&bytes[from..]).map(|at| from + at) else {
+                break false;
+            };
+            let mut start = at;
+            while start > from
+                && run[usize::from(bytes[start - 1] >> 6)] >> (bytes[start - 1] & 63) & 1 != 0
+            {
+                start -= 1;
+            }
+            // Past the range, Oniguruma would read the start as a backward search.
+            if start > end {
+                break false;
+            }
+            // A match at one position reads the text to its end, as a search
+            // does only when its range does: the range bounds where a match ends.
+            let tried = match end == bytes.len() {
+                true => (start..=at)
+                    .filter(|&at| text.is_char_boundary(at))
+                    .map(|at| {
+                        regex.match_at(text, at, region.as_deref_mut().map(|r| &mut r.region))
+                    })
+                    .find(|matched| *matched != Some(false)),
+                false => Some(None),
+            };
+            match tried {
+                Some(Some(matched)) => break matched,
+                // The engine has no match at one position: a search from the
+                // run finds the same first match, and looks past it for one.
+                Some(None) => {
+                    break regex.search(
+                        text,
+                        start,
+                        end,
+                        region.as_deref_mut().map(|r| &mut r.region),
+                    )
+                }
+                // The literal's first byte is ASCII, so the next one is a character's start.
+                None => from = at + 1,
+            }
+        };
+        // The argument above, checked rather than argued, as for the prefilter.
+        #[cfg(debug_assertions)]
+        {
+            let mut whole = regex_impl::new_region();
+            let matched = regex.search(text, begin, end, Some(&mut whole));
+            let positions =
+                |region: &regex_impl::Region| (0..100).map(|i| region.pos(i)).collect::<Vec<_>>();
+            debug_assert!(
+                matched == found
+                    && (!found
+                        || region
+                            .as_ref()
+                            .is_none_or(|region| positions(&whole) == positions(&region.region))),
+                "an anchored search disagrees with the engine: {:?}",
+                self.inner.regex_str
+            );
+        }
+        Some(found)
     }
 
     /// The match an [`Exact`] pattern's prefilter found, written into
@@ -1508,6 +1695,17 @@ mod regex_impl {
             // fail with a "retry-limit-in-match over" error eventually.
             matches!(matched, Ok(Some(_)))
         }
+
+        /// Whether a match starts at `at`, the one a search would find there.
+        pub fn match_at(&self, text: &str, at: usize, region: Option<&mut Region>) -> Option<bool> {
+            let matched = self.regex.match_with_options(
+                text,
+                at,
+                SearchOptions::SEARCH_OPTION_NONE,
+                region.map(|region| &mut region.0),
+            );
+            Some(matched.is_some())
+        }
     }
 }
 
@@ -1521,7 +1719,7 @@ mod regex_impl {
         ONIG_OPTION_FIND_NOT_EMPTY, ONIG_OPTION_NONE,
     };
     use ferroni::regcomp::onig_new;
-    use ferroni::regexec::onig_search;
+    use ferroni::regexec::{onig_match, onig_search};
     use ferroni::regsyntax::OnigSyntaxOniguruma;
     use std::error::Error;
     use std::fmt;
@@ -1628,6 +1826,30 @@ mod regex_impl {
                     found >= 0
                 }
             }
+        }
+
+        /// Whether a match starts at `at`, the one a search would find there.
+        pub fn match_at(&self, text: &str, at: usize, region: Option<&mut Region>) -> Option<bool> {
+            let bytes = text.as_bytes();
+            let found = match region {
+                None => onig_match(&self.regex, bytes, bytes.len(), at, None, ONIG_OPTION_NONE).0,
+                Some(region) => {
+                    let lent = std::mem::replace(&mut region.region, OnigRegion::new());
+                    let (found, back) = onig_match(
+                        &self.regex,
+                        bytes,
+                        bytes.len(),
+                        at,
+                        Some(lent),
+                        ONIG_OPTION_NONE,
+                    );
+                    if let Some(back) = back {
+                        region.region = back;
+                    }
+                    found
+                }
+            };
+            Some(found >= 0)
         }
     }
 
@@ -1757,6 +1979,12 @@ mod regex_impl {
             } else {
                 false
             }
+        }
+
+        /// fancy-regex matches at one position only by searching from it, so
+        /// it does not say; the caller searches instead.
+        pub fn match_at(&self, _: &str, _: usize, _: Option<&mut Region>) -> Option<bool> {
+            None
         }
     }
 
@@ -1912,6 +2140,37 @@ mod tests {
         }
         assert!(Regex::new(r"(//+)?\n".into()).prefilter().unwrap().starts);
         assert!(!Regex::new(r"ab(?=c|\G)".into()).prefilter().unwrap().starts);
+    }
+
+    #[test]
+    fn a_literal_in_the_middle_bounds_where_a_match_starts() {
+        let mut region = Region::new();
+        for (pattern, text, found) in [
+            (
+                r"(?=\w+\s*=\s*function)",
+                "a = 1, b=2; cc = function",
+                Some((12, 12)),
+            ),
+            (r"(?=\w+\s*=\s*function)", "a = 1, b=2; cc", None),
+            (r"(\w+)\s*(:)", "x, y : 1", Some((3, 6))),
+            (r"(\w+)\s*(:)", "x, : y", None),
+            (r"(?=(?:\w+\s*)?`)", "f(a) + tag `x`", Some((7, 7))),
+            (r"(?=(?:\w+\s*)?`)", "`", Some((0, 0))),
+            (r"(?=(?:\w+\s*)?`)", "é `", Some((0, 0))),
+        ] {
+            let regex = Regex::new(pattern.to_string());
+            assert!(regex.prefilter().unwrap().run.is_some(), "{pattern}");
+            let matched = regex.search(text, 0, text.len(), Some(&mut region), true);
+            assert_eq!(
+                matched.then(|| region.pos(0).unwrap()),
+                found,
+                "{pattern} in {text:?}"
+            );
+        }
+        // Where the literal can be part of the run, nothing bounds the start.
+        assert!(Regex::new(r"(?=[\w=]+=x)".into())
+            .prefilter()
+            .is_none_or(|p| p.run.is_none()));
     }
 
     #[test]

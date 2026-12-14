@@ -678,8 +678,9 @@ pub enum Action {
     /// The lines the editor is about to draw — text rows and minimap rows
     /// together, end exclusive. Colouring is worth what is on screen, so this
     /// is what says what that is; the state layer answers it only when the
-    /// colours in hand do not already cover it.
-    HighlightWindow { doc: DocId, first: usize, last: usize },
+    /// colours in hand do not already cover it. `reach` is how many
+    /// characters into a line the furthest of them goes.
+    HighlightWindow { doc: DocId, first: usize, last: usize, reach: usize },
     Scroll { tab: TabId, dx: f32, dy: f32 },
     /// Put the view here. `follow` says whose idea it was: the editor
     /// following its caret keeps the view following it, and a scroll the user
@@ -951,6 +952,9 @@ pub enum Action {
         syntax: Option<std::sync::Arc<str>>,
         rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
         map: HighlightMap,
+        /// `false` for what the window has come to while the colourer reads
+        /// a long line on: the request is still in flight.
+        done: bool,
     },
     /// The syntax a document is read through and what it says about comments,
     /// ahead of its colours: for a request whose colours are already drawn

@@ -3503,8 +3503,8 @@ impl AppState {
                     }
                 }
             }
-            Action::HighlightWindow { doc, first, last } => {
-                self.highlight_window(doc, first, last, w);
+            Action::HighlightWindow { doc, first, last, reach } => {
+                self.highlight_window(doc, first, last, reach, w);
             }
             Action::GotoLine { tab, line } => {
                 let pos = self
@@ -4764,6 +4764,28 @@ impl AppState {
                 syntax,
                 rules,
                 map,
+                done: false,
+            } => {
+                // On the way, and only where it takes nothing away: colours a
+                // version behind stay up over the lines it has not reached.
+                if let Some(document) = self.docs.get_mut(doc)
+                    && document.highlights.get().is_none_or(|was| !was.overlaps(&map))
+                {
+                    if syntax.is_some() {
+                        document.syntax = syntax;
+                        document.syntax_rules = rules;
+                    }
+                    document.highlights.accept(version, map);
+                    self.paint_highlights(doc);
+                }
+            }
+            Action::Highlights {
+                doc,
+                version,
+                syntax,
+                rules,
+                map,
+                done: true,
             } => {
                 let mut redispatch = false;
                 if let Some(document) = self.docs.get_mut(doc) {
@@ -9811,7 +9833,7 @@ impl AppState {
         let (first, last) = document.highlight_window;
         let drawn = !document.colourer_answered()
             && !document.highlights.is_stale(document.version)
-            && document.highlights.get().is_some_and(|map| map.covers(first, last));
+            && document.highlights.get().is_some_and(|map| map.covers(first, last, document.highlight_reach));
         w.highlight.request(HighlightRequest {
             doc,
             version: document.version,
@@ -9821,6 +9843,7 @@ impl AppState {
             text: document.text.clone(),
             dirty,
             window: document.highlight_window,
+            reach: document.highlight_reach,
             segments: document.segments.clone(),
             // Empty when the checker is off, and then the colourer does not
             // even look: a file nobody is checking pays nothing for this.
@@ -10107,11 +10130,12 @@ impl AppState {
     /// The editor reporting the lines it is drawing. Costs a request only when
     /// the map in hand cannot answer for them — scrolling within the margin
     /// the worker already coloured is free.
-    fn highlight_window(&mut self, doc: DocId, first: usize, last: usize, w: &Workers) {
+    fn highlight_window(&mut self, doc: DocId, first: usize, last: usize, reach: usize, w: &Workers) {
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
         document.highlight_window = (first, last);
+        document.highlight_reach = reach;
         self.request_highlight(doc, w);
     }
 
@@ -22295,7 +22319,7 @@ mod tests {
         assert!(state.docs[doc].colourer_answered());
         assert!(state.docs[doc].highlights.get().is_some_and(|m| m.lines.len() == 1));
         state.apply(
-            Action::Highlights { doc, version, syntax: Some("Rust".into()), rules: None, map: map() },
+            Action::Highlights { doc, version, syntax: Some("Rust".into()), rules: None, map: map(), done: true },
             &w,
         );
         assert!(!state.docs[doc].highlights.is_stale(version), "the colourer's answer replaces them");
@@ -26243,7 +26267,7 @@ mod tests {
             ..Default::default()
         };
         state.apply(
-            Action::Highlights { doc, version, syntax: None, rules: None, map },
+            Action::Highlights { doc, version, syntax: None, rules: None, map, done: true },
             &w,
         );
 

@@ -527,6 +527,8 @@ pub struct Document {
     /// Window of lines the colourer was last asked for, so a scroll that stays
     /// inside it costs nothing.
     pub highlight_window: (usize, usize),
+    /// And how far into its lines, in characters: see `HighlightRequest::reach`.
+    pub highlight_reach: usize,
     /// What the colourer says it is actually using — the name of the Sublime
     /// syntax. Reported rather than assumed, so the status bar cannot claim a
     /// language the colours disagree with.
@@ -685,6 +687,7 @@ impl Document {
             replaced: false,
             dirty: crate::workers::highlight::Dirty::ALL,
             highlight_window: (0, 0),
+            highlight_reach: 0,
             syntax_rules: None,
             syntax: None,
             syntax_choice: None,

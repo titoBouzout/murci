@@ -193,6 +193,17 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     turns `i` on, each literal is cut short of every pair and every
     non-ASCII letter but `ſ` and the Kelvin sign (`unfolded`); fancy-regex
     folds as `regex-syntax` does and keeps them. `make bench` the same.
+  - A pattern whose every match holds a literal after characters that
+    cannot include it — `(?=\w+\s*=\s*function)`, `(?=(?:\w+\s*)?\`)` —
+    is tried only in the run of those characters before each place the
+    literal is, with the engine's match at one position (fancy-regex has
+    none, and searches once from the first run). Four of JavaScript's
+    lookaheads were most of a minified line's time. `make bench` Rust 21.2 ->
+    17.8 µs a line, TypeScript 14.3 -> 13.3, jsdoc 24.6 -> 22.0; peak memory
+    0.4 MB up.
+  - A line paused part-way says how far it is settled
+    (`ParseState::paused_line`), and the pause is handed that position: a
+    caller colours a long line as far as it shows, and goes on from there.
   - A clone of a `ParseState` goes on numbering its lines' searches where
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a

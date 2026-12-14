@@ -44,6 +44,11 @@ const STRIDE: usize = 128;
 /// trip to the worker.
 const MARGIN: usize = 64;
 
+/// Characters coloured past the furthest one the editor draws, when a line is
+/// cut there: scrolling a little further along it is answered by the map in
+/// hand, and going further goes on from where this stopped (`DocCache::mid`).
+const REACH_MARGIN: usize = 4096;
+
 /// How long one pass may hold the thread before it hands it back.
 ///
 /// This worker serves every document, and the cost of a line is not bounded
@@ -93,6 +98,11 @@ pub struct HighlightRequest {
     pub dirty: Dirty,
     /// Lines the editor wants coloured, end exclusive.
     pub window: (usize, usize),
+    /// How far into a line, in characters, the editor draws any line of the
+    /// window. A line longer than that is read only so far when nothing asked
+    /// for lies below it: a minified file is one line of megabytes, and
+    /// colouring the screenful at its start cost all of them.
+    pub reach: usize,
     /// Which scopes hold prose, and which of them are not prose after all —
     /// `scopes` and `skip_scopes` from `language-tool.json`, one selector each.
     /// Empty when the prose checker is off, and then nothing here does any
@@ -381,6 +391,15 @@ struct DocCache {
     shown_table: Vec<Box<[Scope]>>,
     /// The prose, skip and colour selectors `shown` was coloured with.
     shown_with: [String; 3],
+    /// The line the last pass stopped inside, at the edge of what the editor
+    /// draws: a wider window goes on from there rather than from its start.
+    mid: Option<MidLine>,
+}
+
+/// A line read part-way: the state before it, and the parser paused inside it.
+struct MidLine {
+    before: Checkpoint,
+    paused: ParseState,
 }
 
 impl DocCache {
@@ -404,12 +423,14 @@ impl DocCache {
             shown: Vec::new(),
             shown_table: Vec::new(),
             shown_with: Default::default(),
+            mid: None,
         });
         if cache.doc_examples != doc_examples {
             cache.doc_examples = doc_examples;
             cache.checkpoints = vec![Checkpoint::top(syntax)];
             cache.candidates.clear();
             cache.shown.clear();
+            cache.mid = None;
             cache.generation += 1;
         }
         if cache.syntax != syntax.name {
@@ -418,6 +439,7 @@ impl DocCache {
             cache.checkpoints = vec![Checkpoint::top(syntax)];
             cache.candidates.clear();
             cache.shown.clear();
+            cache.mid = None;
             cache.generation += 1;
             // And what it was read through before is not what it is read
             // through now. Kept, this document would go on holding Perl
@@ -445,6 +467,10 @@ impl DocCache {
     fn edited(&mut self, dirty: &Dirty) {
         if *dirty == Dirty::CLEAN {
             return;
+        }
+        // Paused on the text it was given, which an edit at or above has changed.
+        if self.mid.as_ref().is_some_and(|mid| mid.before.line >= dirty.from) {
+            self.mid = None;
         }
         let kept = self.checkpoints.partition_point(|at| at.line <= dirty.from).max(1);
         if kept < self.checkpoints.len() {
@@ -645,9 +671,16 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             let mut out_of_time = || std::time::Instant::now() >= deadline;
             match highlight(&syntaxes, &mut docs, req, walk, &mut out_of_time) {
                 Pass::More(req, walk) => queue(&mut jobs, Job { req, walk: Some(walk) }),
+                Pass::Preview { map, syntax, rules, req, walk } => {
+                    let preview = Action::Highlights { doc, version, syntax: Some(syntax), rules: Some(rules), map, done: false };
+                    if actions.send(preview).is_err() {
+                        return;
+                    }
+                    queue(&mut jobs, Job { req, walk: Some(walk) });
+                }
                 Pass::Done(map, syntax, rules) => {
                     if actions
-                        .send(Action::Highlights { doc, version, syntax, rules, map })
+                        .send(Action::Highlights { doc, version, syntax, rules, map, done: true })
                         .is_err()
                     {
                         return;
@@ -882,6 +915,16 @@ enum Pass {
     /// colours on screen are the ones it already had rather than a flash of
     /// none.
     More(Box<HighlightRequest>, Box<Walk>),
+    /// [`Pass::More`], with what the window has come to so far: the walk is
+    /// inside a long line with lines asked for below it, and has read as much
+    /// of it as the editor draws. The rest of it takes as long as it takes.
+    Preview {
+        map: HighlightMap,
+        syntax: std::sync::Arc<str>,
+        rules: std::sync::Arc<SyntaxRules>,
+        req: Box<HighlightRequest>,
+        walk: Box<Walk>,
+    },
 }
 
 /// A pass that ran out of [`SLICE`]: everything it had, so the next slice
@@ -892,8 +935,20 @@ struct Walk {
     line: usize,
     /// Set while `line` is part-read: the parser paused inside it.
     mid_line: bool,
+    /// The state before `line`, while it can become a row of the window: kept
+    /// across the slices a long line takes.
+    line_start: Option<Checkpoint>,
     first: usize,
     last: usize,
+    /// The end of the lines asked for, short of the margin: a line at or past
+    /// its last has nothing asked for below it, and can be cut at `reach`.
+    asked: usize,
+    /// [`HighlightRequest::reach`], with [`REACH_MARGIN`].
+    reach: usize,
+    /// Whether the window so far has been sent while a long line is read.
+    previewed: bool,
+    /// Where the last line was cut, in characters: [`HighlightMap::cut`].
+    cut: Option<usize>,
     state: ParseState,
     stack: ScopeStack,
     /// The shift of the state the walk went on from. See [`Checkpoint::shift`].
@@ -998,8 +1053,13 @@ fn highlight(
             Box::new(Walk {
                 line: resume.line,
                 mid_line: false,
+                line_start: None,
                 first,
                 last,
+                asked: req.window.1.min(line_count),
+                reach: req.reach.saturating_add(REACH_MARGIN),
+                previewed: false,
+                cut: None,
                 state: resume.state,
                 stack: resume.stack,
                 shift: resume.shift,
@@ -1031,8 +1091,13 @@ fn highlight(
     let Walk {
         line: next,
         mid_line,
+        line_start,
         first,
         last,
+        asked,
+        reach,
+        previewed,
+        cut,
         state,
         stack,
         shift,
@@ -1051,7 +1116,7 @@ fn highlight(
         injected,
         ..
     } = &mut *walk;
-    let (first, last) = (*first, *last);
+    let (first, last, asked, reach) = (*first, *last, *asked, *reach);
     let mut owned = String::new();
 
     while *next < last {
@@ -1098,17 +1163,24 @@ fn highlight(
                 continue;
             }
         }
-        // The state before a line of the window, while no `fail` can take it back.
-        // Markdown's open branch does not stop it: its state carries its own
-        // rewind, so a walk resumed here reads this line and every one after
-        // it exactly — and the lines it could revise are above it.
-        let before_line = (line >= first && begun && !state.is_speculative()).then(|| Checkpoint {
-            line,
-            state: state.clone(),
-            stack: stack.clone(),
-            shift: *shift,
-            inner: inner.clone(),
-        });
+        if begun {
+            // The state before a line of the window, while no `fail` can take it back.
+            // Markdown's open branch does not stop it: its state carries its own
+            // rewind, so a walk resumed here reads this line and every one after
+            // it exactly — and the lines it could revise are above it.
+            *line_start = (line >= first && !state.is_speculative()).then(|| Checkpoint {
+                line,
+                state: state.clone(),
+                stack: stack.clone(),
+                shift: *shift,
+                inner: inner.clone(),
+            });
+            // A line the last pass stopped inside, come to in the state it was
+            // read from: it goes on from where it stopped.
+            if let Some(mid) = cache.mid.as_ref().filter(|mid| mid.before.line == line && mid.before.agrees(state, stack, inner)) {
+                *state = mid.paused.clone();
+            }
+        }
         let slice = line_str(text.line(line), &mut owned);
         // Prose, colours and interned stacks are for the lines that end up in
         // the map and for no others: everything below the window is walked to
@@ -1119,12 +1191,70 @@ fn highlight(
         // the document, on the one path that must only ever cost what is on
         // screen.
         let keep = line >= first;
+        // Where the part of this line the editor draws ends, when the line runs
+        // past it and is read from a state nothing above can take back. A line
+        // with nothing asked for below it stops there; one with lines below it
+        // has to be read whole for them, and sends what is drawn on the way.
+        let cuttable = line + 1 >= asked;
+        let stop_at = (keep && slice.len() > reach && (cuttable || !*previewed))
+            .then(|| line_start.as_ref().filter(|_| buffered.is_empty() && inner_held.is_empty()))
+            .flatten()
+            .and_then(|_| slice.char_indices().nth(reach).map(|(at, _)| at));
         // A line can be the whole of a slice — a minified one is — so the
         // parser is asked to stop inside it as well, and goes on from there.
-        let out = match state.parse_line_pausable(slice, set, out_of_time) {
+        let parsed = state.parse_line_pausable(slice, set, &mut |settled| {
+            stop_at.is_some_and(|at| settled >= at) || out_of_time()
+        });
+        let out = match parsed {
             Ok(Some(out)) => out,
             Ok(None) => {
                 *mid_line = true;
+                let settled = state.paused_line().filter(|(at, _)| stop_at.is_some_and(|stop| *at >= stop));
+                if let Some((at, ops)) = settled {
+                    let text = &slice[..at];
+                    let mut under = stack.clone();
+                    if cuttable {
+                        // Done: this is as far as the window goes.
+                        let mut extras = Extras {
+                            prose: (!proser.is_empty()).then_some(ProseSink { proser: &mut *proser, line, out: &mut *prose }),
+                            color: (!colorer.is_empty()).then_some(ColorSink { colorer: &mut *colorer, line, out: &mut *colors }),
+                        };
+                        lines.push(runs_of(Some(&mut *scopes), &mut under, text, ops, &mut extras));
+                        *cut = Some(text.chars().count());
+                        if let Some(before) = line_start.take() {
+                            cache.mid = Some(MidLine { before: before.clone(), paused: state.clone() });
+                            rows.push(Row { before, trusted: true, line: None });
+                        }
+                        break;
+                    }
+                    *previewed = true;
+                    let mut prose = prose.clone();
+                    let mut colors = colors.clone();
+                    let mut scopes = scopes.clone();
+                    let mut extras = Extras {
+                        prose: (!proser.is_empty()).then_some(ProseSink { proser: &mut *proser, line, out: &mut prose }),
+                        color: (!colorer.is_empty()).then_some(ColorSink { colorer: &mut *colorer, line, out: &mut colors }),
+                    };
+                    let mut lines = lines.clone();
+                    lines.push(runs_of(Some(&mut scopes), &mut under, text, ops, &mut extras));
+                    let mut stacks = scopes.into_table();
+                    if let Some(reader) = &reader {
+                        let injected = injected.clone();
+                        lay_doc_text(reader, &mut lines, &mut [], &mut stacks, first, injected, &inner_scopes.clone().into_table());
+                    }
+                    let map = HighlightMap {
+                        first,
+                        lines,
+                        prose,
+                        colors,
+                        stacks,
+                        cut: Some(text.chars().count()),
+                        ..Default::default()
+                    };
+                    walk.generation = cache.generation;
+                    cache.used(own, &walk.unpacked_before, syntaxes);
+                    return Pass::Preview { map, syntax: name, rules, req, walk };
+                }
                 walk.generation = cache.generation;
                 cache.used(own, &walk.unpacked_before, syntaxes);
                 return Pass::More(req, walk);
@@ -1232,7 +1362,7 @@ fn highlight(
             }),
             None => buffered.clear(),
         }
-        if let Some(before) = before_line {
+        if let Some(before) = line_start.take() {
             let shown = settled.then(|| Shown {
                 spans: spans.clone(),
                 prose: prose[prose.partition_point(|run| run.line < line)..].into(),
@@ -1263,10 +1393,12 @@ fn highlight(
         inner,
         inner_scopes,
         injected,
+        cut,
         ..
     } = *walk;
-    // The state after the window's last line, which is what reusing it needs.
-    if !state.is_speculative() {
+    // The state after the window's last line, which is what reusing it needs:
+    // none when the walk stopped inside it.
+    if cut.is_none() && !state.is_speculative() {
         rows.push(Row {
             before: Checkpoint { line: last, state, stack, shift, inner },
             trusted: true,
@@ -1286,6 +1418,7 @@ fn highlight(
             prose,
             colors,
             stacks,
+            cut,
             ..Default::default()
         },
         Some(name),
@@ -1607,6 +1740,7 @@ fn settle(held: &mut Vec<InnerHeld>, rows: &mut [Row], lines: &[Box<[Span]>], pr
 }
 
 /// One line's doc text, as spans over the line indexing `Walk::inner_scopes`.
+#[derive(Clone)]
 struct Injected {
     line: usize,
     spans: Box<[Span]>,
@@ -1982,6 +2116,7 @@ mod queue_tests {
                 text: Rope::new(),
                 dirty: Dirty::CLEAN,
                 window: (0, 0),
+                reach: usize::MAX,
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
                 prose_syntaxes: Vec::new(),
@@ -2114,6 +2249,80 @@ mod tests {
         }
     }
 
+    /// The stack each character of a line is under, as far as the map says.
+    fn per_char(map: &HighlightMap, line: usize) -> Vec<String> {
+        map.line(line)
+            .iter()
+            .flat_map(|span| std::iter::repeat_n(stack_of(map, span), (span.end - span.start) as usize))
+            .collect()
+    }
+
+    /// Every pass of `window` asked to `reach`: the previews on the way, and the map.
+    fn reaching(worker: &mut Worker, source: &str, window: (usize, usize), reach: usize) -> (Vec<HighlightMap>, HighlightMap) {
+        let mut req = worker.request(source, Language::JavaScript, window);
+        req.reach = reach;
+        let mut previews = Vec::new();
+        let mut walk = None;
+        for _ in 0..4096 {
+            match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice_of(64)) {
+                Pass::Done(map, ..) => return (previews, map),
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                Pass::Preview { map, req: more, walk: part, .. } => {
+                    previews.push(map);
+                    (req, walk) = (more, Some(part));
+                }
+            }
+        }
+        panic!("the walk never reached {window:?}")
+    }
+
+    /// A long line with nothing asked for below it is read as far as the
+    /// editor draws and a margin past it, and asking for more of it goes on
+    /// from there: what comes out is the start of what a whole read gives.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_long_last_line_is_read_as_far_as_it_is_drawn() {
+        let source = format!("let x = 1;\n{}\n", "f(a, (b) => `t${c}`); ".repeat(4000));
+        let whole = Worker::new().ask(&source, Language::JavaScript, (0, 2), 0);
+        let whole = per_char(&whole, 1);
+
+        let mut worker = Worker::new();
+        for reach in [80, 20_000, 30_000] {
+            let (previews, map) = reaching(&mut worker, &source, (0, 2), reach);
+            assert!(previews.is_empty());
+            let cut = map.cut.expect("the line runs past what is drawn");
+            assert!(cut >= reach + REACH_MARGIN && cut < whole.len(), "{reach}: {cut}");
+            let got = per_char(&map, 1);
+            assert_eq!(got.len(), cut);
+            assert!(got == whole[..cut], "{reach}");
+            assert!(map.covers(0, 2, reach) && !map.covers(0, 2, cut + 1));
+            assert!(worker.docs[&worker.doc].mid.is_some());
+        }
+        // An edit on the line takes the paused read with it.
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(1, 0, 0);
+        arrived(&mut worker.docs, &mut [], worker.doc, 2, &Rope::from_str(&source), &dirty);
+        assert!(worker.docs[&worker.doc].mid.is_none());
+    }
+
+    /// A long line with lines asked for below it is read whole for them, and
+    /// the window is sent once on the way, as far as the line is drawn.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_long_line_above_others_is_shown_on_the_way() {
+        let source = format!("{}\nlet y = 2;\nlet z = 3;\n", "f(a, (b) => `t${c}`); ".repeat(4000));
+        let whole = Worker::new().ask(&source, Language::JavaScript, (0, 3), 0);
+        let (previews, map) = reaching(&mut Worker::new(), &source, (0, 3), 80);
+        let [preview] = &previews[..] else { panic!("{} previews", previews.len()) };
+        let cut = preview.cut.expect("cut where it is drawn");
+        assert_eq!(preview.lines.len(), 1);
+        assert!(per_char(preview, 0) == per_char(&whole, 0)[..cut]);
+        assert_eq!(map.cut, None);
+        for line in 0..3 {
+            assert!(per_char(&map, line) == per_char(&whole, line), "line {line}");
+        }
+    }
+
     /// A slice that runs out inside the window hands back what it coloured
     /// so far with the rest of the walk, and the map that comes out at the end
     /// is the one a single pass makes. A window of minified lines is where
@@ -2130,7 +2339,7 @@ mod tests {
             slices += 1;
             match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice_of(7)) {
                 Pass::Done(map, ..) => break map,
-                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
             }
         };
         assert!(slices > 10, "{slices} slices");
@@ -2204,6 +2413,7 @@ mod tests {
                 text: Rope::from_str(source),
                 dirty: Dirty::CLEAN,
                 window,
+                reach: usize::MAX,
                 segments: Vec::new(),
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
@@ -2239,7 +2449,7 @@ mod tests {
             for pass in 1..=64 {
                 match highlight(&self.syntaxes, &mut self.docs, req, walk, &mut slice()) {
                     Pass::Done(map, ..) => return (map, pass),
-                    Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
                 }
             }
             panic!("the walk never reached {window:?}")
@@ -2428,6 +2638,7 @@ mod tests {
                 text: Rope::from_str(source),
                 dirty: Dirty::CLEAN,
                 window: (0, 4),
+                reach: usize::MAX,
                 segments: Vec::new(),
                 prose_scopes: String::new(),
                 skip_scopes: String::new(),
@@ -2440,7 +2651,7 @@ mod tests {
             loop {
                 match highlight(syntaxes, docs, req, walk, &mut slice()) {
                     Pass::Done(..) => return,
-                    Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
                 }
             }
         }
@@ -2510,6 +2721,7 @@ mod tests {
             text: Rope::from_str("fn main() { let x = 1; }\n"),
             dirty: Dirty::CLEAN,
             window: (0, 1),
+                reach: usize::MAX,
             segments: Vec::new(),
             prose_scopes: String::new(),
             skip_scopes: String::new(),
@@ -2522,7 +2734,7 @@ mod tests {
         loop {
             match highlight(&syntaxes, &mut docs, req, walk, &mut slice()) {
                 Pass::Done(..) => break,
-                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
             }
         }
         let now = docs[&rust].uses.clone();
@@ -2618,7 +2830,7 @@ mod tests {
     fn a_window_covers_what_was_asked_for_and_no_less() {
         let source = "fn a() {}\n".repeat(1000);
         let map = map_of(&source, Language::Rust, (500, 520));
-        assert!(map.covers(500, 520));
+        assert!(map.covers(500, 520, 0));
         assert!(!runs(&map, 500).is_empty());
         assert!(runs(&map, 999).is_empty(), "outside the window");
     }
@@ -2839,7 +3051,7 @@ mod tests {
         let map = loop {
             match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice()) {
                 Pass::Done(map, ..) => break map,
-                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
             }
         };
         assert!(map.prose.is_empty(), "{:?}", map.prose);
@@ -3179,7 +3391,7 @@ mod tests {
         for _ in 0..64 {
             match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice()) {
                 Pass::Done(map, ..) => return map,
-                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
             }
         }
         panic!("the walk never reached {window:?}")
@@ -3452,6 +3664,7 @@ mod tests {
         assert!(!scopes.iter().any(|s| s.starts_with("comment")), "{scopes:?}");
         assert!(scopes.iter().any(|s| s.starts_with("keyword")), "{scopes:?}");
     }
+
 }
 
 /// What a line of colouring actually costs, in microseconds.
