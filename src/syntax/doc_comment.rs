@@ -1,18 +1,18 @@
-//! A doc comment read as what it is: Markdown.
+//! The example in a doc comment, coloured as the code it is.
 //!
 //! JSDoc, rustdoc, Javadoc and docstrings are written in Markdown, and a
 //! language's own definition scopes them as one long comment — so the example
-//! in a fence, the `code` in backticks and the link are all the comment's grey.
-//! This takes the text of every line inside a `comment.*.documentation` scope,
-//! strips the comment's own marker off the front of it (` * `, `///`, the
-//! indentation a docstring opened at), and hands what is left to the Markdown
-//! definition, line by line, with a parse state of its own. Markdown's own
-//! fences then embed whatever language they name.
+//! in a fence is the comment's grey. This takes the text of every line inside
+//! a `comment.*.documentation` scope, strips the comment's own marker off the
+//! front of it (` * `, `///`, the indentation a docstring opened at), and hands
+//! what is left to the Markdown definition, line by line, with a parse state of
+//! its own. Markdown is what knows where a fence opens and closes, and its
+//! fences embed whatever language they name.
 //!
-//! What comes back is *added* to the stack the host gave each character, never
-//! put in its place: the comment is still a comment underneath, so a scheme
-//! that has a rule for `markup.raw` or `keyword` paints over it and one that
-//! does not leaves the comment's colour where it was.
+//! Only that embedded code is kept ([`Reader::code_stack`]). The prose, the
+//! fence lines and the `code` in backticks stay the comment: a scheme has
+//! rules for Markdown's own scopes, and a comment painted in them is a comment
+//! that no longer looks like one.
 //!
 //! The highlight worker owns the walk; this owns the questions about one line:
 //! where its doc text is, what Markdown makes of it, and how that lands on the
@@ -29,6 +29,8 @@ struct Marks {
     block: Scope,
     line: Scope,
     punctuation: Scope,
+    /// What a fence's embedded language starts with.
+    source: Scope,
 }
 
 impl Marks {
@@ -37,6 +39,7 @@ impl Marks {
             block: Scope::new("comment.block.documentation").ok()?,
             line: Scope::new("comment.line.documentation").ok()?,
             punctuation: Scope::new("punctuation.definition.comment").ok()?,
+            source: Scope::new("source").ok()?,
         })
     }
 
@@ -224,6 +227,16 @@ impl<'s> Reader<'s> {
             markdown,
             tag: host.file_extensions.first().map(String::as_str),
         })
+    }
+
+    /// The stack a character of doc text is drawn with, when it is code in a
+    /// fence: what the host has outside the comment, then the embedded
+    /// language's own scopes. `None` for everything else, which stays the
+    /// comment — so code is drawn as code, not as code in a comment.
+    pub fn code_stack(&self, host: &[Scope], inner: &[Scope]) -> Option<Vec<Scope>> {
+        let code = inner.iter().position(|s| self.marks.source.is_prefix_of(*s))?;
+        let outside = host.iter().position(|s| self.marks.is_doc(*s)).unwrap_or(host.len());
+        Some(host[..outside].iter().chain(&inner[code..]).copied().collect())
     }
 
     /// Read the doc text of `line`, whose host ops are `ops` from `before`.

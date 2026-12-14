@@ -103,10 +103,10 @@ pub struct Settings {
     /// them, whether or not a file in one is open: the colourer compiles them
     /// while it has nothing else to do and never gives them back.
     pub warm_syntaxes: Vec<String>,
-    /// Whether a doc comment — JSDoc, rustdoc, a docstring — is coloured as
-    /// the Markdown it is written in, its fenced examples in their own
-    /// language. On top of the comment's colour, never instead of it.
-    pub doc_markdown: bool,
+    /// Whether the fenced example in a doc comment — JSDoc, rustdoc, a
+    /// docstring — is coloured as the code it is. The rest of the comment,
+    /// fences and prose alike, stays the comment.
+    pub doc_examples: bool,
     /// The font to draw with: the name of a file in `fonts/`, or a path to one
     /// anywhere on disk. Empty — the default — is the font that ships with the
     /// editor, which is the answer that needs nothing installed.
@@ -496,7 +496,7 @@ impl Default for Settings {
             gutter_diagnostics: true,
             syntax_colors: super::syntax_colors::DEFAULT.to_string(),
             warm_syntaxes: ["JavaScript", "CSS"].map(String::from).to_vec(),
-            doc_markdown: true,
+            doc_examples: true,
             font: String::new(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
@@ -1025,7 +1025,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
     ("syntax_colors", "Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise."),
     ("warm_syntaxes", "Syntaxes kept ready from the start, by the name the status bar gives them, so the first file opened in one is coloured at once rather than after its patterns compile — a few milliseconds each, on the first file only. Each costs a megabyte or two for as long as the editor runs."),
-    ("doc_markdown", "Colour a doc comment — JSDoc, rustdoc, a docstring — as the Markdown it is written in: `code`, links, and a fenced example in its own language, or in the file's language when the fence does not name one. Laid over the comment's colour rather than replacing it."),
+    ("doc_examples", "Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour."),
     ("scroll_past_end", "Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),

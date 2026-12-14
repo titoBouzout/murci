@@ -30,8 +30,8 @@
 //! - `color_scopes`, the selector the swatches were found under, since the
 //!   swatches are kept too — where they are, not what they say: the value is
 //!   read back out of the text when they are taken.
-//! - `doc_markdown`, whether doc comments were read as Markdown, which
-//!   changes the stacks of every line inside one.
+//! - `doc_examples`, whether the examples in doc comments were coloured,
+//!   which changes the stacks of the lines inside one.
 //!
 //! The prose runs are not kept: they arrive with the colourer's own answer.
 
@@ -62,7 +62,7 @@ pub struct Saved<M = HighlightMap> {
     pub syntaxes: u64,
     pub choice: Option<std::sync::Arc<str>>,
     pub color_scopes: String,
-    pub doc_markdown: bool,
+    pub doc_examples: bool,
     /// Line, and the columns a swatch spans on it, end exclusive.
     pub swatches: Vec<(usize, u32, u32)>,
     pub map: M,
@@ -162,7 +162,7 @@ fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved<&HighlightMap>) {
         None => out.push(0),
     }
     put_bytes(out, saved.color_scopes.as_bytes());
-    out.push(u8::from(saved.doc_markdown));
+    out.push(u8::from(saved.doc_examples));
     put(out, saved.swatches.len() as u64);
     let mut line = 0;
     for &(at, start, end) in &saved.swatches {
@@ -232,7 +232,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
         _ => Some(std::sync::Arc::from(std::str::from_utf8(r.bytes_of()?).ok()?)),
     };
     let color_scopes = std::str::from_utf8(r.bytes_of()?).ok()?.to_string();
-    let doc_markdown = r.u8()? != 0;
+    let doc_examples = r.u8()? != 0;
     let count = r.counted()?;
     let mut swatches = Vec::with_capacity(count);
     let mut line = 0usize;
@@ -278,7 +278,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
         lines.push(line.into_boxed_slice());
     }
     let map = HighlightMap { first, lines, stacks, ..HighlightMap::default() };
-    Some((path, Saved { mark, syntaxes, choice, color_scopes, doc_markdown, swatches, map }))
+    Some((path, Saved { mark, syntaxes, choice, color_scopes, doc_examples, swatches, map }))
 }
 
 #[cfg(test)]
@@ -299,7 +299,7 @@ mod tests {
             syntaxes: 7,
             choice: Some("Rust".into()),
             color_scopes: "constant.other.color".into(),
-            doc_markdown: true,
+            doc_examples: true,
             swatches: vec![(40, 3, 10), (40, 12, 16), (52, 0, 4)],
             map: HighlightMap { first: 40, lines, stacks, ..HighlightMap::default() },
         }
@@ -312,7 +312,7 @@ mod tests {
                 syntaxes: s.syntaxes,
                 choice: s.choice.clone(),
                 color_scopes: s.color_scopes.clone(),
-                doc_markdown: s.doc_markdown,
+                doc_examples: s.doc_examples,
                 swatches: s.swatches.clone(),
                 map: &s.map,
             };

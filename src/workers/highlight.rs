@@ -120,9 +120,9 @@ pub struct HighlightRequest {
     /// language throughout; non-empty only for a composed document, where each
     /// run is parsed separately and the maps are stacked back up.
     pub segments: Vec<Segment>,
-    /// Whether doc comments are read as Markdown (`doc_markdown` in
-    /// `editor.json`).
-    pub doc_markdown: bool,
+    /// Whether the examples in doc comments are coloured as code
+    /// (`doc_examples` in `editor.json`).
+    pub doc_examples: bool,
 }
 
 /// Which lines of a document changed since the colourer was last sent it.
@@ -215,7 +215,7 @@ pub struct ScopeRequest {
     pub at: usize,
     /// The highlight request's, so asking where a caret is never throws away
     /// the checkpoints colouring laid.
-    pub doc_markdown: bool,
+    pub doc_examples: bool,
     /// What the answer is for. The worker does the same work either way; it
     /// carries it back so the reply knows which question it is answering.
     pub ask: crate::state::action::ScopeAsk,
@@ -345,7 +345,7 @@ struct DocCache {
     syntax: String,
     /// Whether they carry doc comments read as Markdown: a checkpoint laid
     /// without is wrong inside a comment once it is turned on.
-    doc_markdown: bool,
+    doc_examples: bool,
     /// What that syntax calls a comment and how it indents, worked out once
     /// when it was resolved. An `Arc` so that sending it with every window of
     /// colours is a refcount rather than six strings.
@@ -391,11 +391,11 @@ impl DocCache {
         doc: DocId,
         syntaxes: &Syntaxes,
         syntax: &syntect::parsing::SyntaxReference,
-        doc_markdown: bool,
+        doc_examples: bool,
     ) -> &'d mut DocCache {
         let cache = docs.entry(doc).or_insert_with(|| DocCache {
             syntax: syntax.name.clone(),
-            doc_markdown,
+            doc_examples,
             rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
             checkpoints: vec![Checkpoint::top(syntax)],
             candidates: Vec::new(),
@@ -405,8 +405,8 @@ impl DocCache {
             shown_table: Vec::new(),
             shown_with: Default::default(),
         });
-        if cache.doc_markdown != doc_markdown {
-            cache.doc_markdown = doc_markdown;
+        if cache.doc_examples != doc_examples {
+            cache.doc_examples = doc_examples;
             cache.checkpoints = vec![Checkpoint::top(syntax)];
             cache.candidates.clear();
             cache.shown.clear();
@@ -735,7 +735,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
                 if req.drawn && req.segments.is_empty() {
                     let resolved = resolve(&syntaxes, &req);
-                    let rules = DocCache::of(&mut docs, req.doc, &syntaxes, resolved.syntax, req.doc_markdown).rules.clone();
+                    let rules = DocCache::of(&mut docs, req.doc, &syntaxes, resolved.syntax, req.doc_examples).rules.clone();
                     let name = resolved.syntax.name.as_str();
                     // The spans and the swatches would come out as the ones
                     // drawn; a walk is worth its time only for the prose.
@@ -972,9 +972,9 @@ fn highlight(
     // this document and given back when the last document needing it goes.
     // See `DocCache::uses`.
     let own = syntaxes.index_of(&Resolved { set, syntax });
-    let cache = DocCache::of(docs, doc, syntaxes, syntax, req.doc_markdown);
+    let cache = DocCache::of(docs, doc, syntaxes, syntax, req.doc_examples);
     let rules = cache.rules.clone();
-    let reader = doc_reader(syntaxes, set, syntax, req.doc_markdown);
+    let reader = doc_reader(syntaxes, set, syntax, req.doc_examples);
 
     // Where it left off, unless the checkpoints moved under it in between: then
     // what it would lay next no longer follows on, and the pass starts again
@@ -1274,7 +1274,9 @@ fn highlight(
         });
     }
     let mut stacks = scopes.into_table();
-    lay_doc_text(&mut lines, &mut rows, &mut stacks, first, injected, &inner_scopes.into_table());
+    if let Some(reader) = &reader {
+        lay_doc_text(reader, &mut lines, &mut rows, &mut stacks, first, injected, &inner_scopes.into_table());
+    }
     cache.shown = rows;
     cache.shown_table = stacks.clone();
     Pass::Done(
@@ -1310,7 +1312,7 @@ fn scope_at(
         syntax_choice,
         text,
         at,
-        doc_markdown,
+        doc_examples,
         ..
     } = req;
 
@@ -1328,8 +1330,8 @@ fn scope_at(
     let own = syntaxes.index_of(&Resolved { set, syntax });
     let unpacked_before = syntaxes.materialized();
 
-    let cache = DocCache::of(docs, doc, syntaxes, syntax, doc_markdown);
-    let reader = doc_reader(syntaxes, set, syntax, doc_markdown);
+    let cache = DocCache::of(docs, doc, syntaxes, syntax, doc_examples);
+    let reader = doc_reader(syntaxes, set, syntax, doc_examples);
 
     let resume = cache.resume(line);
     let from = resume.line;
@@ -1375,8 +1377,7 @@ fn scope_at(
     let mut doc_stack = ScopeStack::new();
     if let Ok(out) = state.parse_line(slice, set) {
         // What Markdown said about the caret's character, when it is in the
-        // doc text: the colour there is the two stacks together, and so is
-        // the answer.
+        // doc text: in an example, the answer is the stack it is coloured with.
         if let Some((read, mut before)) = read_doc(&mut inner, &stack, slice, &out.ops)
             && (read.byte..read.byte + read.fed.len()).contains(&byte)
         {
@@ -1398,8 +1399,9 @@ fn scope_at(
     }
 
     cache.used(own, &unpacked_before, syntaxes);
+    let code = reader.as_ref().and_then(|reader| reader.code_stack(stack.as_slice(), doc_stack.as_slice()));
     (
-        stack.as_slice().iter().chain(doc_stack.as_slice()).map(|s| s.build_string()).collect(),
+        code.as_deref().unwrap_or(stack.as_slice()).iter().map(|s| s.build_string()).collect(),
         Some(name),
     )
 }
@@ -1646,10 +1648,12 @@ fn correct_inner(
     }
 }
 
-/// Lay each line's doc text over the host's spans, and over the copy of them
-/// kept for reuse, once the pass is done and neither parser can revise them.
-/// A stack the two make together is added to the table once.
+/// Lay each line's doc examples over the host's spans, and over the copy of
+/// them kept for reuse, once the pass is done and neither parser can revise
+/// them. A stack the two make together is added to the table once; the rest
+/// of the doc text keeps the host's.
 fn lay_doc_text(
+    reader: &Reader<'_>,
     lines: &mut [Box<[Span]>],
     rows: &mut [Row],
     stacks: &mut Vec<Box<[Scope]>>,
@@ -1664,9 +1668,13 @@ fn lay_doc_text(
         };
         *host = doc_comment::overlay(host, &spans, |under, over| {
             *together.entry((under, over)).or_insert_with(|| {
-                let stack: Vec<Scope> = stacks[under as usize].iter().chain(inner[over as usize].iter()).copied().collect();
-                stacks.push(stack.into_boxed_slice());
-                (stacks.len() - 1) as u32
+                match reader.code_stack(&stacks[under as usize], &inner[over as usize]) {
+                    Some(stack) => {
+                        stacks.push(stack.into_boxed_slice());
+                        (stacks.len() - 1) as u32
+                    }
+                    None => under,
+                }
             })
         });
         if let Ok(at) = rows.binary_search_by_key(&line, |row| row.before.line)
@@ -1979,7 +1987,7 @@ mod queue_tests {
                 prose_syntaxes: Vec::new(),
                 drawn: false,
                 color_scopes: String::new(),
-                doc_markdown: true,
+                doc_examples: true,
                 segments: Vec::new(),
             }),
             walk: None,
@@ -2141,7 +2149,7 @@ mod tests {
         /// showing swatches.
         color_scopes: String,
         /// On, as it is for an editor that has not been told otherwise.
-        doc_markdown: bool,
+        doc_examples: bool,
     }
 
     impl Worker {
@@ -2153,7 +2161,7 @@ mod tests {
                 docs: HashMap::new(),
                 doc,
                 color_scopes: String::new(),
-                doc_markdown: true,
+                doc_examples: true,
             }
         }
 
@@ -2202,7 +2210,7 @@ mod tests {
                 prose_syntaxes: Vec::new(),
                 drawn: false,
                 color_scopes: self.color_scopes.clone(),
-                doc_markdown: self.doc_markdown,
+                doc_examples: self.doc_examples,
             })
         }
 
@@ -2252,7 +2260,7 @@ mod tests {
                     dirty: Dirty::CLEAN,
                     at,
                     ask: crate::state::action::ScopeAsk::Show,
-                    doc_markdown: self.doc_markdown,
+                    doc_examples: self.doc_examples,
                 },
             )
             .0
@@ -2426,7 +2434,7 @@ mod tests {
                 prose_syntaxes: Vec::new(),
                 drawn: false,
                 color_scopes: String::new(),
-                doc_markdown: true,
+                doc_examples: true,
             });
             let mut walk = None;
             loop {
@@ -2508,7 +2516,7 @@ mod tests {
             prose_syntaxes: Vec::new(),
             drawn: false,
             color_scopes: String::new(),
-            doc_markdown: true,
+            doc_examples: true,
         });
         let mut walk = None;
         loop {
@@ -3368,17 +3376,21 @@ mod tests {
         }
     }
 
-    /// A JSDoc example is coloured as JavaScript, over the comment and not
-    /// instead of it, and the ` * ` in front of each line stays the comment's.
+    /// A JSDoc example is coloured as JavaScript, and nothing else in the
+    /// comment changes: the ` * `, the prose and the backticks stay the
+    /// comment's.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_fenced_example_in_a_doc_comment_is_coloured_in_its_language() {
         let source = "/**\n * Resets `target`.\n *\n * ```js\n * import { reset } from 'pota/store'\n * ```\n */\nlet x = 1\n";
         let map = map_of(source, Language::JavaScript, (0, 9));
         assert!(has(&map, 4, "keyword"), "example uncoloured: {:?}", runs(&map, 4));
-        assert!(all_are(&map, 4, "comment.block.documentation"), "{:?}", runs(&map, 4));
-        assert!(!runs(&map, 4)[0].contains("markdown"), "the marker is not doc text: {:?}", runs(&map, 4));
-        assert!(has(&map, 1, "markup.raw.inline"), "inline code uncoloured: {:?}", runs(&map, 1));
+        assert!(runs(&map, 4)[0].contains("comment.block.documentation"), "the marker is the comment's: {:?}", runs(&map, 4));
+        assert!(!runs(&map, 4).iter().any(|run| run.contains("keyword") && run.contains("comment")), "code drawn as a comment: {:?}", runs(&map, 4));
+        for line in [1, 3, 5] {
+            assert!(all_are(&map, line, "comment.block.documentation"), "{:?}", runs(&map, line));
+            assert!(!has(&map, line, "markup") && !has(&map, line, "text.html.markdown"), "{:?}", runs(&map, line));
+        }
         // Past the comment, the file is the file again.
         assert!(!has(&map, 7, "markdown"), "{:?}", runs(&map, 7));
     }
@@ -3389,9 +3401,9 @@ mod tests {
     fn a_bare_fence_in_a_doc_comment_is_the_files_language() {
         let source = "/// ```\n/// let x = 1;\n/// ```\nfn f() {}\n";
         let map = map_of(source, Language::Rust, (0, 4));
-        assert!(has(&map, 1, "source.rust"), "{:?}", runs(&map, 1));
         assert!(has(&map, 1, "keyword"), "{:?}", runs(&map, 1));
-        assert!(all_are(&map, 1, "comment.line.documentation"), "{:?}", runs(&map, 1));
+        assert!(runs(&map, 1)[0].contains("comment.line.documentation"), "{:?}", runs(&map, 1));
+        assert!(all_are(&map, 2, "comment.line.documentation"), "{:?}", runs(&map, 2));
         // The fence closed, so the line after it is not code.
         assert!(!has(&map, 3, "markdown"), "{:?}", runs(&map, 3));
     }
@@ -3402,9 +3414,9 @@ mod tests {
     fn a_doc_comment_is_left_alone_when_asked() {
         let source = "/// ```\n/// let x = 1;\n/// ```\n";
         let mut worker = Worker::new();
-        worker.doc_markdown = false;
+        worker.doc_examples = false;
         let map = worker.ask(source, Language::Rust, (0, 3), 0);
-        assert!(!has(&map, 1, "markdown"), "{:?}", runs(&map, 1));
+        assert!(all_are(&map, 1, "comment.line.documentation"), "{:?}", runs(&map, 1));
     }
 
     /// A window that starts inside a long doc comment resumes from a
@@ -3429,7 +3441,7 @@ mod tests {
         assert_eq!(runs(&resumed, line), runs(&whole, line));
     }
 
-    /// Asking what is under the caret answers what it is coloured as.
+    /// Asking what is under the caret answers what it is coloured as: code.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_scope_under_a_caret_in_a_doc_example_names_both() {
@@ -3437,7 +3449,7 @@ mod tests {
         let mut worker = Worker::new();
         let at = source.find("let").unwrap();
         let scopes = worker.scope(source, Language::Rust, at);
-        assert!(scopes.iter().any(|s| s.starts_with("comment.line.documentation")), "{scopes:?}");
+        assert!(!scopes.iter().any(|s| s.starts_with("comment")), "{scopes:?}");
         assert!(scopes.iter().any(|s| s.starts_with("keyword")), "{scopes:?}");
     }
 }
