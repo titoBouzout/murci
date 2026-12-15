@@ -529,6 +529,8 @@ pub struct Document {
     pub highlight_window: (usize, usize),
     /// And how far into its lines, in characters: see `HighlightRequest::reach`.
     pub highlight_reach: usize,
+    /// The wrapped rows of its long lines, for this version of the text.
+    pub wraps: crate::tabs::editor::WrapCache,
     /// What the colourer says it is actually using — the name of the Sublime
     /// syntax. Reported rather than assumed, so the status bar cannot claim a
     /// language the colours disagree with.
@@ -688,6 +690,7 @@ impl Document {
             dirty: crate::workers::highlight::Dirty::ALL,
             highlight_window: (0, 0),
             highlight_reach: 0,
+            wraps: Default::default(),
             syntax_rules: None,
             syntax: None,
             syntax_choice: None,

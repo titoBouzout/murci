@@ -736,6 +736,7 @@ fn draw(
         skip_rows,
         visible_rows,
         wrap,
+        scroll_x + view_cols,
         view.prefs.show_whitespace(state.settings()),
     );
 
@@ -941,9 +942,8 @@ fn draw(
         // Absolute character range of this visual row.
         let (abs_start, abs_end) = (line.start + row_start, line.start + row_end);
         let n = line.end - line.start;
-        let cols = &line.cols;
-        let base = cols[row_start.min(n)] as f32;
-        let x_of = |offset: usize| m.text_x0 + (cols[offset.min(n)] as f32 - base) * char_w;
+        let base = line.col(row_start) as f32;
+        let x_of = |offset: usize| m.text_x0 + (line.col(offset) as f32 - base) * char_w;
 
         // The carets whose range reaches this row, and only those.
         let touching = carets_touching(carets, abs_start, abs_end);
@@ -1160,7 +1160,7 @@ fn draw(
         let emit = |from: usize, to: usize, color: Color32, painter: &egui::Painter| {
             let from = from.clamp(row_start, row_end);
             let to = to.clamp(row_start, row_end);
-            let (a, b) = (cols[from.min(n)] as usize, cols[to.min(n)] as usize);
+            let (a, b) = (line.col(from) as usize, line.col(to) as usize);
             if b <= a || a >= chars.len() {
                 return;
             }
@@ -1192,7 +1192,7 @@ fn draw(
                 if e <= s {
                     continue;
                 }
-                let (a2, b2) = (cols[s.min(n)] as usize, cols[e.min(n)] as usize);
+                let (a2, b2) = (line.col(s) as usize, line.col(e) as usize);
                 if b2 <= a2 || a2 >= chars.len() {
                     continue;
                 }
@@ -1265,8 +1265,8 @@ fn draw(
         // so an indented line of code is a handful — and only ever on a line
         // that has any, which for most files is none.
         if !line.marks.is_empty() {
-            let first = cols[row_start.min(n)];
-            let last = cols[row_end.min(n)];
+            let first = line.col(row_start);
+            let last = line.col(row_end);
             for mark in &line.marks {
                 let width = mark.text.chars().count() as u32;
                 if mark.col >= last || mark.col + width <= first {
@@ -3180,6 +3180,9 @@ struct LineLayout {
     line: usize,
     start: usize,
     end: usize,
+    /// The cells of the line, and where each character starts among them, as
+    /// far as it is laid out: a line longer than the view is laid out only to
+    /// past its edge (`Layout::visible`).
     chars: Vec<char>,
     cols: Vec<u32>,
     /// Sorted by column, and usually empty: what this line has that the text
@@ -3195,6 +3198,20 @@ struct LineLayout {
     /// Its indentation, `None` when blank: what says whether a block starts
     /// here, read off the text already in hand (`Layout::foldable`).
     indent: Option<u32>,
+}
+
+impl LineLayout {
+    /// The column character `at` starts at. Past what is laid out, a column
+    /// a character from where it stopped, which only a wide one exceeds: the
+    /// view follows a caret there, and the next frame lays it out.
+    fn col(&self, at: usize) -> u32 {
+        let laid = self.cols.len() - 1;
+        let at = at.min(self.end - self.start);
+        match at.checked_sub(laid) {
+            Some(past) => self.cols[laid] + past as u32,
+            None => self.cols[at],
+        }
+    }
 }
 
 struct VisualRow {
@@ -3441,11 +3458,14 @@ impl Layout {
     /// and nothing below a collapsed block is read at all.
     /// `skip` is how many rows of that first line are above the top edge —
     /// what wrapping alone can have, and the only thing here that is about
-    /// where the view is rather than what is in it. The line is still laid out
-    /// whole (one line's work, which the row it is showing costs anyway); what
-    /// is dropped is the rows of it nobody can see.
-    // Eight independent inputs to a layout: the document, what is folded in
-    // it, and six numbers about how this one view is drawing it. A struct of
+    /// where the view is rather than what is in it. `right` is the column the
+    /// view's right edge is at when it does not wrap.
+    ///
+    /// A line is laid out only as far as it can be drawn: to the edge, or to
+    /// the last row on screen. A minified file is one line of megabytes, and
+    /// laying it out whole was most of every frame of it.
+    // Nine independent inputs to a layout: the document, what is folded in
+    // it, and seven numbers about how this one view is drawing it. A struct of
     // them would have to be built at the one call site and taken apart here.
     #[allow(clippy::too_many_arguments)]
     fn visible(
@@ -3456,6 +3476,7 @@ impl Layout {
         skip: usize,
         max_rows: usize,
         wrap: Option<usize>,
+        right: f32,
         whitespace: bool,
     ) -> Layout {
         let mut layout = Layout {
@@ -3472,25 +3493,54 @@ impl Layout {
         while line < line_count && layout.rows.len() < max_rows {
             let (start, n, whole) = walk.at(line);
             let end = start + n;
-            raw.clear();
-            whole.chunks().for_each(|chunk| raw.push_str(chunk));
-            // Its terminator off, which the line walked to holds.
-            let cut = raw.char_indices().nth(n).map_or(raw.len(), |(at, _)| at);
-            raw.truncate(cut);
-            let indent = crate::state::fold::indent_of(raw.chars(), tab_width);
-            let Expanded { chars, cols, marks, clusters } = expand(&raw, tab_width, whitespace);
-            let ranges = match wrap {
-                Some(width) => wrap_rows(&raw, &cols, n, width.max(1)),
-                None => vec![(0, n)],
-            };
             let index = layout.lines.len();
+            let above = if index == 0 { skip } else { 0 };
+            let wanted = above + max_rows - layout.rows.len();
+            // A first guess at how much of the line is drawn, doubled until it
+            // covers that: a column holds at most one character but for the
+            // zero-width ones, which is what the doubling is for.
+            let mut laid = match wrap {
+                Some(width) => (wanted + 1).saturating_mul(width.max(1)),
+                None => (right.max(0.0).ceil() as usize).saturating_add(1),
+            }
+            .min(n);
+            let (Expanded { chars, cols, marks, clusters }, mut ranges) = loop {
+                raw.clear();
+                if laid == n {
+                    // The whole line, its terminator off: no descent to cut it.
+                    whole.chunks().for_each(|chunk| raw.push_str(chunk));
+                    if raw.ends_with('\n') {
+                        raw.pop();
+                        if raw.ends_with('\r') {
+                            raw.pop();
+                        }
+                    }
+                } else {
+                    whole.slice(..laid).chunks().for_each(|chunk| raw.push_str(chunk));
+                }
+                let expanded = expand(&raw, tab_width, whitespace);
+                let ranges = match wrap {
+                    Some(width) => wrap_rows(&raw, &expanded.cols, laid, width.max(1)),
+                    None => vec![(0, n)],
+                };
+                // Past the rows wanted, the last of them is whole.
+                let enough = match wrap {
+                    Some(_) => ranges.len() > wanted,
+                    None => expanded.cols[laid] as f32 >= right,
+                };
+                if laid == n || enough {
+                    break (expanded, ranges);
+                }
+                laid = laid.max(1).saturating_mul(2).min(n);
+            };
+            if laid < n && wrap.is_some() {
+                // Where the laying out stopped, not where the row does.
+                ranges.pop();
+            }
             // Only the first line has rows above the top edge, and a `skip`
             // past its last row is a line that has been edited shorter since
             // the scroll was taken — the last row of it, never nothing.
-            let skip = match index {
-                0 => skip.min(ranges.len().saturating_sub(1)),
-                _ => 0,
-            };
+            let skip = above.min(ranges.len().saturating_sub(1));
             layout.lines.push(LineLayout {
                 line,
                 start,
@@ -3500,7 +3550,11 @@ impl Layout {
                 marks,
                 clusters,
                 folded: folds.fold_at(line),
-                indent,
+                // Out of what is in hand, unless the line was cut short of it.
+                indent: match laid == n {
+                    true => crate::state::fold::indent_of(raw.chars(), tab_width),
+                    false => crate::state::fold::indent_of(whole.chars(), tab_width),
+                },
             });
             for range in ranges.into_iter().skip(skip) {
                 if layout.rows.len() >= max_rows {
@@ -3565,7 +3619,7 @@ impl Layout {
     fn widest(&self) -> f32 {
         self.lines
             .iter()
-            .map(|l| *l.cols.last().unwrap_or(&0) as f32)
+            .map(|l| l.col(l.end - l.start) as f32)
             .fold(0.0, f32::max)
     }
 
@@ -3597,9 +3651,8 @@ impl Layout {
             return line.start + row.range.1;
         }
         let (row_start, row_end) = row.range;
-        let n = line.end - line.start;
         let cols = &line.cols;
-        let base = cols[row_start.min(n)];
+        let base = line.col(row_start);
         let want = ((pos.x - m.text_x0) / m.char_w).round().max(0.0) as u32 + base;
 
         // cols is non-decreasing: find the character whose column is nearest,
@@ -3637,8 +3690,7 @@ impl Layout {
         let row = self.rows.get(rel.floor() as usize)?;
         let line = &self.lines[row.line];
         let (row_start, row_end) = row.range;
-        let n = line.end - line.start;
-        let base = line.cols[row_start.min(n)];
+        let base = line.col(row_start);
         let x = (pos.x - m.text_x0) / m.char_w;
         if x < 0.0 {
             return None;
@@ -3646,12 +3698,12 @@ impl Layout {
         // The column the pointer is *in*, not the boundary it is nearest: this
         // is a containment test, so the cell after the last character is out.
         let col = x.floor() as u32 + base;
-        if col >= line.cols[row_end.min(n)] {
+        if col >= line.col(row_end) {
             return None;
         }
         // The character whose cells hold that column: the last to start at or
         // before it, taken back to the start of its grapheme.
-        let at = line.cols[..=n].partition_point(|&c| c <= col).saturating_sub(1);
+        let at = line.cols.partition_point(|&c| c <= col).saturating_sub(1);
         Some(line.start + grapheme_start(&line.cols, at.clamp(row_start, row_end.saturating_sub(1))))
     }
 
@@ -3661,9 +3713,9 @@ impl Layout {
     fn x_of(&self, m: &Metrics, row: &VisualRow, abs: usize) -> f32 {
         let line = &self.lines[row.line];
         let n = line.end - line.start;
-        let base = line.cols[row.range.0.min(n)] as f32;
+        let base = line.col(row.range.0) as f32;
         let offset = abs.saturating_sub(line.start).min(n);
-        m.text_x0 + (line.cols[offset] as f32 - base) * m.char_w
+        m.text_x0 + (line.col(offset) as f32 - base) * m.char_w
     }
 
     /// Which row the caret is on and where across it, or `None` when it is not
@@ -3686,10 +3738,9 @@ impl Layout {
                 continue;
             }
             let n = line.end - line.start;
-            let cols = &line.cols;
-            let base = cols[row_start.min(n)] as f32;
+            let base = line.col(row_start) as f32;
             let offset = (cursor - line.start).min(n);
-            return Some((index, m.text_x0 + (cols[offset] as f32 - base) * m.char_w));
+            return Some((index, m.text_x0 + (line.col(offset) as f32 - base) * m.char_w));
         }
         None
     }
@@ -3998,19 +4049,59 @@ pub fn wrap_ranges(
     tab_width: usize,
     width: usize,
     line: usize,
-) -> Vec<(usize, usize)> {
+) -> std::sync::Arc<[(usize, usize)]> {
     // One descent of the rope for the line, where `line_range` is two more.
     let Some(whole) = doc.text.get_line(line) else {
-        return vec![(0, 0)];
+        return std::sync::Arc::from([(0, 0)]);
     };
     let n = crate::state::document::content_len(whole);
     let slice = whole.slice(..n);
     if fits_plainly(slice, tab_width, width.max(1)) {
-        return vec![(0, n)];
+        return std::sync::Arc::from([(0, n)]);
     }
-    let raw: String = slice.to_string();
-    let cols = expand(&raw, tab_width, false).cols;
-    wrap_rows(&raw, &cols, n, width.max(1))
+    let wrap = || {
+        let raw: String = slice.to_string();
+        let cols = expand(&raw, tab_width, false).cols;
+        std::sync::Arc::from(wrap_rows(&raw, &cols, n, width.max(1)))
+    };
+    match n < WrapCache::LONG {
+        true => wrap(),
+        false => doc.wraps.get(doc.version, (line, width, tab_width), wrap),
+    }
+}
+
+/// The wrapped rows of a document's long lines, for the version of the text
+/// they were worked out from. Scrolling, the minimap and the frame each ask
+/// for a line's rows, and a minified line is megabytes to wrap every time.
+#[derive(Default)]
+pub struct WrapCache {
+    rows: std::cell::RefCell<WrapRows>,
+}
+
+/// The version, and the rows by line, width and tab width.
+type WrapRows = (u64, std::collections::HashMap<(usize, usize, usize), std::sync::Arc<[(usize, usize)]>>);
+
+impl WrapCache {
+    /// Characters a line holds before its rows are worth keeping.
+    const LONG: usize = 1024;
+    /// Lines kept before they are all let go, so scrolling through a file of
+    /// long lines cannot grow it.
+    const KEPT: usize = 256;
+
+    fn get(
+        &self,
+        version: u64,
+        key: (usize, usize, usize),
+        wrap: impl FnOnce() -> std::sync::Arc<[(usize, usize)]>,
+    ) -> std::sync::Arc<[(usize, usize)]> {
+        let mut cache = self.rows.borrow_mut();
+        let (at, rows) = &mut *cache;
+        if *at != version || rows.len() >= Self::KEPT {
+            *at = version;
+            rows.clear();
+        }
+        rows.entry(key).or_insert_with(wrap).clone()
+    }
 }
 
 /// Whether a line is one row without laying it out: printable ASCII is a column
@@ -4266,7 +4357,7 @@ fn rows_of_line(
     // allocated for it on every line of every frame was the walk's own cost.
     ranges.clear();
     if let Some(width) = wrap {
-        ranges.extend(wraps.rows(text, || wrap_ranges(doc, tab_width, width.max(1), line)));
+        ranges.extend(wraps.rows(text, || wrap_ranges(doc, tab_width, width.max(1), line)).iter());
     }
     if ranges.is_empty() {
         ranges.push((0, len));
@@ -4287,8 +4378,8 @@ struct MapMemory {
     walked: Option<(Walked, Folds)>,
     window: MapWindow,
     widths: (usize, usize),
-    last: rustc_hash::FxHashMap<u64, Vec<(usize, usize)>>,
-    now: rustc_hash::FxHashMap<u64, Vec<(usize, usize)>>,
+    last: rustc_hash::FxHashMap<u64, std::sync::Arc<[(usize, usize)]>>,
+    now: rustc_hash::FxHashMap<u64, std::sync::Arc<[(usize, usize)]>>,
     /// Last walk's rows while a new one runs, when the text and the folds are
     /// the ones they were walked over: their hashes still hold, so a scroll
     /// hashes only the lines it brings in.
@@ -4389,7 +4480,11 @@ impl MapMemory {
     /// A line's wrapped rows, laid out only when last frame did not have them.
     /// Bounded by the lines the strip shows: what this walk did not ask for
     /// is gone by the next.
-    fn rows(&mut self, text: u64, wrap: impl FnOnce() -> Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    fn rows(
+        &mut self,
+        text: u64,
+        wrap: impl FnOnce() -> std::sync::Arc<[(usize, usize)]>,
+    ) -> std::sync::Arc<[(usize, usize)]> {
         let rows = match self.last.remove(&text).or_else(|| self.now.get(&text).cloned()) {
             Some(rows) => rows,
             None => wrap(),
@@ -4874,7 +4969,13 @@ fn map_keys<'a>(
             // The line a row reads is the fold's answer, so it is hashed too.
             let line = folds.to_doc(row.line);
             line.hash(&mut hasher);
-            spans(line).hash(&mut hasher);
+            // Only the spans under the characters it draws: a wrapped minified
+            // line is thousands of rows, each of which hashed all of them.
+            let spans = spans(line);
+            let (from, to) = (row.range.0, row.range.1.min(row.range.0 + MAP_MAX_CHARS));
+            let first = spans.partition_point(|span| (span.end as usize) <= from);
+            let last = first + spans[first..].partition_point(|span| (span.start as usize) < to);
+            spans[first..last].hash(&mut hasher);
             hasher.finish()
         })
         .collect();
@@ -5674,7 +5775,7 @@ mod tests {
         let folds = folded_at(&doc, &[1]);
         assert_eq!(folds.visible_lines(doc.len_lines()), doc.len_lines() - 2);
 
-        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 6, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 6, None, f32::INFINITY, false);
         let lines: Vec<usize> = layout
             .rows
             .iter()
@@ -5698,7 +5799,7 @@ mod tests {
         assert_eq!(folds.to_doc(5), 8);
         assert_eq!(folds.to_visible(3), 1, "hidden lines draw at their head");
 
-        let layout = Layout::visible(&doc, &folds, 4, folds.to_doc(2), 0, 4, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, folds.to_doc(2), 0, 4, None, f32::INFINITY, false);
         let lines: Vec<usize> = layout
             .rows
             .iter()
@@ -5716,7 +5817,7 @@ mod tests {
         let doc = folded_doc();
         let folds = folded_at(&doc, &[1]);
         let m = metrics(0, 0.0);
-        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 8, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 8, None, f32::INFINITY, false);
 
         // Third row down is line 4 — the `}` that closed the folded block.
         let y = m.rect.top() + m.row_h * 2.5;
@@ -5741,7 +5842,7 @@ mod tests {
         let doc = folded_doc();
         let folds = folded_at(&doc, &[1]);
         let m = metrics(0, 0.0);
-        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 8, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 8, None, f32::INFINITY, false);
         let at = doc.line_range(5).0 + 1;
         let (row, x) = layout.caret(&m, at).expect("on screen");
         assert_eq!(row, 3, "two lines hidden above it");
@@ -5877,7 +5978,7 @@ mod tests {
             let doc = crate::state::document::Document::new(None, ropey::Rope::from_str(text));
             let raw = text.to_string();
             let laid_out = wrap_rows(&raw, &expand(&raw, 4, false).cols, raw.chars().count(), width);
-            assert_eq!(wrap_ranges(&doc, 4, width, 0), laid_out, "{text:?} at {width}");
+            assert_eq!(*wrap_ranges(&doc, 4, width, 0), laid_out[..], "{text:?} at {width}");
         }
     }
 
@@ -5940,7 +6041,7 @@ mod tests {
         let none = Folds::default();
         for first in 0..doc.len_lines() {
             for rows in 1..8 {
-                let layout = Layout::visible(&doc, &none, 4, first, 0, rows, None, false);
+                let layout = Layout::visible(&doc, &none, 4, first, 0, rows, None, f32::INFINITY, false);
                 for (index, entry) in layout.lines.iter().enumerate() {
                     assert_eq!(
                         layout.foldable(index, &doc.text, 4),
@@ -6025,7 +6126,7 @@ bbbb
 cccc"),
         );
         let none = Folds::default();
-        let layout = Layout::visible(&doc, &none, 4, 0, 1, 3, Some(2), false);
+        let layout = Layout::visible(&doc, &none, 4, 0, 1, 3, Some(2), f32::INFINITY, false);
         // Two rows a line, one of them skipped: the first row on screen is the
         // second half of the first line.
         assert_eq!(layout.rows[0].range, (2, 4));
@@ -6033,7 +6134,7 @@ cccc"),
         assert_eq!(layout.rows.len(), 3, "the window is still filled");
         // A skip past the end of the line — the line was edited shorter since
         // the scroll was taken — shows its last row rather than nothing.
-        let layout = Layout::visible(&doc, &none, 4, 0, 9, 3, Some(2), false);
+        let layout = Layout::visible(&doc, &none, 4, 0, 9, 3, Some(2), f32::INFINITY, false);
         assert_eq!(layout.rows[0].range, (2, 4));
     }
 
@@ -6435,11 +6536,11 @@ cccc"),
     fn a_layout_ends_only_where_the_document_does() {
         let doc = crate::state::document::Document::new(None, ropey::Rope::from_str("ab\ncd\nef"));
         let none = Folds::default();
-        assert!(Layout::visible(&doc, &none, 4, 0, 0, 8, None, false).ends);
-        assert!(!Layout::visible(&doc, &none, 4, 0, 0, 2, None, false).ends);
+        assert!(Layout::visible(&doc, &none, 4, 0, 0, 8, None, f32::INFINITY, false).ends);
+        assert!(!Layout::visible(&doc, &none, 4, 0, 0, 2, None, f32::INFINITY, false).ends);
         let doc = crate::state::document::Document::new(None, ropey::Rope::from_str("ab\ncd ef gh"));
-        assert!(!Layout::visible(&doc, &none, 4, 0, 0, 2, Some(3), false).ends);
-        assert!(Layout::visible(&doc, &none, 4, 0, 0, 4, Some(3), false).ends);
+        assert!(!Layout::visible(&doc, &none, 4, 0, 0, 2, Some(3), f32::INFINITY, false).ends);
+        assert!(Layout::visible(&doc, &none, 4, 0, 0, 4, Some(3), f32::INFINITY, false).ends);
     }
 
     #[test]
@@ -6488,6 +6589,7 @@ cccc"),
         let mut layout = flat_layout(0, 3);
         // One very long line, so there is something to scroll across.
         layout.lines[0].cols = (0..=600).collect();
+        layout.lines[0].end = layout.lines[0].start + 600;
         let view_cols = 80.0;
         for scroll in [0.0f32, 100.0, 520.0] {
             let rail =
