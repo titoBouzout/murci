@@ -119,6 +119,10 @@ struct Prefilter {
     /// The bytes every match is made of before the literal it holds, where the
     /// literal is not among them: see [`Prefilter::anchored`].
     run: Option<Box<[u64; 4]>>,
+    /// The prefilter the pattern had before it was anchored, kept to say a line
+    /// has no match: what every match ends with is often rarer than the
+    /// literal in the middle, and a line without it never reaches the engine.
+    veto: Option<Box<Prefilter>>,
 }
 
 /// A pattern that is one literal, or one of a set of ASCII characters, or
@@ -385,6 +389,7 @@ impl Prefilter {
                         not_empty,
                         exact: None,
                         run: None,
+                        veto: None,
                     })
                 };
                 prefilter(End::Start, false)
@@ -408,15 +413,19 @@ impl Prefilter {
                 .get_or_init(|| readings[i].and_then(parse))
                 .as_ref()?;
             let (literal, run) = Self::anchored(hir).filter(|_| !caseless)?;
-            Some(Prefilter {
-                literals: Self::searcher(&[literal], false)?,
-                starts: false,
-                not_empty: false,
-                exact: None,
-                run: Some(Box::new(run)),
-            })
+            Some((Self::searcher(&[literal], false)?, run))
         });
-        anchored.or(found)
+        let Some((literals, run)) = anchored else {
+            return found;
+        };
+        Some(Prefilter {
+            literals,
+            starts: false,
+            not_empty: false,
+            exact: None,
+            run: Some(Box::new(run)),
+            veto: found.map(Box::new),
+        })
     }
 
     /// A literal every match of `hir` holds, and every byte the match can hold
@@ -1335,14 +1344,8 @@ impl Regex {
                 }
             }
         }
-        let regex = if allow_empty {
-            self.engine()?
-        } else {
-            match self.regex_not_empty() {
-                Some(regex) => regex,
-                // A pattern that can only match empty, unless it does not compile at all.
-                None => return self.engine().map(|_| false),
-            }
+        let Some(regex) = self.engine_for(allow_empty)? else {
+            return Some(false);
         };
         // Skipping to the first literal is what Oniguruma does not do for a
         // pattern like `(//+)?\n`, which it tries at every position instead.
@@ -1364,6 +1367,19 @@ impl Regex {
         Some(regex.search(text, from, end, region.map(|r| &mut r.region)))
     }
 
+    /// The engine a search with `allow_empty` runs: `None` where the pattern
+    /// does not compile, and `Some(None)` where it can only match empty and
+    /// the search rules that out.
+    fn engine_for(&self, allow_empty: bool) -> Option<Option<&regex_impl::Regex>> {
+        if allow_empty {
+            return self.engine().map(Some);
+        }
+        match self.regex_not_empty() {
+            Some(regex) => Some(Some(regex)),
+            None => self.engine().map(|_| None),
+        }
+    }
+
     /// The search of a pattern with a [`Prefilter::run`]: at each place its
     /// literal is, from the start of the run before it to there, and nowhere
     /// else. See [`Prefilter::anchored`].
@@ -1376,61 +1392,73 @@ impl Regex {
         prefilter: &Prefilter,
         run: &[u64; 4],
     ) -> Option<bool> {
-        let regex = match allow_empty {
-            true => self.engine()?,
-            false => match self.regex_not_empty() {
-                Some(regex) => regex,
-                None => return self.engine().map(|_| false),
-            },
-        };
         let bytes = text.as_bytes();
         let mut from = begin.min(bytes.len());
-        let found = loop {
-            let Some(at) = prefilter.find(&bytes[from..]).map(|at| from + at) else {
-                break false;
-            };
-            let mut start = at;
-            while start > from
-                && run[usize::from(bytes[start - 1] >> 6)] >> (bytes[start - 1] & 63) & 1 != 0
-            {
-                start -= 1;
-            }
-            // Past the range, Oniguruma would read the start as a backward search.
-            if start > end {
-                break false;
-            }
-            // A match at one position reads the text to its end, as a search
-            // does only when its range does: the range bounds where a match ends.
-            let tried = match end == bytes.len() {
-                true => (start..=at)
-                    .filter(|&at| text.is_char_boundary(at))
-                    .map(|at| {
-                        regex.match_at(text, at, region.as_deref_mut().map(|r| &mut r.region))
-                    })
-                    .find(|matched| *matched != Some(false)),
-                false => Some(None),
-            };
-            match tried {
-                Some(Some(matched)) => break matched,
-                // The engine has no match at one position: a search from the
-                // run finds the same first match, and looks past it for one.
-                Some(None) => {
-                    break regex.search(
-                        text,
-                        start,
-                        end,
-                        region.as_deref_mut().map(|r| &mut r.region),
-                    )
+        // To the end of the text, as the prefilter it was reads it.
+        let vetoed = prefilter
+            .veto
+            .as_deref()
+            .filter(|veto| !(veto.not_empty && allow_empty))
+            .is_some_and(|veto| veto.first(&bytes[from..]).is_none());
+        let mut engine = None;
+        let found = !vetoed
+            && loop {
+                let Some(at) = prefilter.find(&bytes[from..]).map(|at| from + at) else {
+                    break false;
+                };
+                let mut start = at;
+                while start > from
+                    && run[usize::from(bytes[start - 1] >> 6)] >> (bytes[start - 1] & 63) & 1 != 0
+                {
+                    start -= 1;
                 }
-                // The literal's first byte is ASCII, so the next one is a character's start.
-                None => from = at + 1,
-            }
-        };
+                // Past the range, Oniguruma would read the start as a backward search.
+                if start > end {
+                    break false;
+                }
+                // Compiled only now: a line the literal is not on never needs it.
+                let regex = match engine {
+                    Some(regex) => regex,
+                    None => *engine.insert(self.engine_for(allow_empty)?),
+                };
+                let Some(regex) = regex else {
+                    break false;
+                };
+                // A match at one position reads the text to its end, as a search
+                // does only when its range does: the range bounds where a match ends.
+                let tried = match end == bytes.len() {
+                    true => (start..=at)
+                        .filter(|&at| text.is_char_boundary(at))
+                        .map(|at| {
+                            regex.match_at(text, at, region.as_deref_mut().map(|r| &mut r.region))
+                        })
+                        .find(|matched| *matched != Some(false)),
+                    false => Some(None),
+                };
+                match tried {
+                    Some(Some(matched)) => break matched,
+                    // The engine has no match at one position: a search from the
+                    // run finds the same first match, and looks past it for one.
+                    Some(None) => {
+                        break regex.search(
+                            text,
+                            start,
+                            end,
+                            region.as_deref_mut().map(|r| &mut r.region),
+                        )
+                    }
+                    // The literal's first byte is ASCII, so the next one is a character's start.
+                    None => from = at + 1,
+                }
+            };
         // The argument above, checked rather than argued, as for the prefilter.
         #[cfg(debug_assertions)]
         {
             let mut whole = regex_impl::new_region();
-            let matched = regex.search(text, begin, end, Some(&mut whole));
+            let matched = self
+                .engine_for(allow_empty)
+                .flatten()
+                .is_some_and(|regex| regex.search(text, begin, end, Some(&mut whole)));
             let positions =
                 |region: &regex_impl::Region| (0..100).map(|i| region.pos(i)).collect::<Vec<_>>();
             debug_assert!(
