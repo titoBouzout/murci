@@ -199,8 +199,9 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     literal is, with the engine's match at one position (fancy-regex has
     none, and searches once from the first run). Four of JavaScript's
     lookaheads were most of a minified line's time. `make bench` Rust 21.2 ->
-    17.8 µs a line, TypeScript 14.3 -> 13.3, jsdoc 24.6 -> 22.0; peak memory
-    0.4 MB up.
+    16.9 µs a line, TypeScript 14.3 -> 12.6, jsdoc 24.6 -> 21.7; peak memory
+    0.1 MB up. Upstream's corpus the same, cold or warm, once a run's bytes
+    past ASCII are set once rather than once per range of a class.
   - A line paused part-way says how far it is settled
     (`ParseState::paused_line`), and the pause is handed that position: a
     caller colours a long line as far as it shows, and goes on from there.

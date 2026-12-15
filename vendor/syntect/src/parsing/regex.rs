@@ -878,6 +878,12 @@ fn lookaround_free_head(pattern: &str) -> Option<&str> {
 fn bytes_of(hir: &regex_syntax::hir::Hir, bytes: &mut [u64; 4]) {
     use regex_syntax::hir::{Class, HirKind};
     let mut add = |from: u8, to: u8| {
+        // A class is hundreds of ranges past ASCII, and each one is all of them.
+        if from >= 0x80 {
+            bytes[2] = !0;
+            bytes[3] = !0;
+            return;
+        }
         for b in from..=to {
             bytes[usize::from(b >> 6)] |= 1 << (b & 63);
         }
