@@ -359,7 +359,9 @@ asks for one — and in compiling the regex crate's automata on first use.
 Nothing in syntect's wrapper is worth taking out.
 
 The engines agree on every file of `make engines`, and
-`known_engine_differences.txt` is empty: Oniguruma's `\o` is rewritten to what
+`known_engine_differences.txt` holds only Rust's catastrophic-backtracking test
+line, which both engines colour alike: Oniguruma's output names the pattern it
+gave up on, and fancy-regex answers it. Oniguruma's `\o` is rewritten to what
 fancy-regex reads, and fancy-regex's size limit is raised so `bat`'s `hosts`
 compiles (about 25 MB for that one pattern, where it is searched).
 

@@ -1412,6 +1412,9 @@ impl Regex {
             .filter(|veto| !(veto.not_empty && allow_empty))
             .is_some_and(|veto| veto.first(&bytes[from..]).is_none());
         let mut engine = None;
+        // A position the engine gave up on is passed over, and a match later
+        // on the line still answers; only a line with none is the give-up.
+        let mut gave_up = false;
         let found = match vetoed {
             true => Ok(false),
             false => loop {
@@ -1442,17 +1445,21 @@ impl Regex {
                     true => (start..=at)
                         .filter(|&at| text.is_char_boundary(at))
                         .map(|at| {
-                            regex.match_at(text, at, region.as_deref_mut().map(|r| &mut r.region))
+                            regex
+                                .match_at(text, at, region.as_deref_mut().map(|r| &mut r.region))
+                                .unwrap_or_else(|GaveUp| {
+                                    gave_up = true;
+                                    Some(false)
+                                })
                         })
-                        .find(|matched| *matched != Ok(Some(false))),
-                    false => Some(Ok(None)),
+                        .find(|matched| *matched != Some(false)),
+                    false => Some(None),
                 };
                 match tried {
-                    Some(Ok(Some(matched))) => break Ok(matched),
-                    Some(Err(gave_up)) => break Err(gave_up),
+                    Some(Some(matched)) => break Ok(matched),
                     // The engine has no match at one position: a search from the
                     // run finds the same first match, and looks past it for one.
-                    Some(Ok(None)) => {
+                    Some(None) => {
                         break regex.search(
                             text,
                             start,
@@ -1464,6 +1471,10 @@ impl Regex {
                     None => from = at + 1,
                 }
             },
+        };
+        let found = match found {
+            Ok(false) if gave_up => Err(GaveUp),
+            found => found,
         };
         // The argument above, checked rather than argued, as for the prefilter.
         #[cfg(debug_assertions)]
@@ -1477,12 +1488,15 @@ impl Regex {
                 });
             let positions =
                 |region: &regex_impl::Region| (0..100).map(|i| region.pos(i)).collect::<Vec<_>>();
+            // A search stops at the first position it gives up on, where this
+            // passes over it: the two only have to agree where the engine answered.
             debug_assert!(
-                matched == found
-                    && (found != Ok(true)
-                        || region
-                            .as_ref()
-                            .is_none_or(|region| positions(&whole) == positions(&region.region))),
+                matched.is_err()
+                    || matched == found
+                        && (found != Ok(true)
+                            || region.as_ref().is_none_or(
+                                |region| positions(&whole) == positions(&region.region)
+                            )),
                 "an anchored search disagrees with the engine: {:?}",
                 self.inner.regex_str
             );
