@@ -1206,7 +1206,10 @@ fn highlight(
             stop_at.is_some_and(|at| settled >= at) || out_of_time()
         });
         let out = match parsed {
-            Ok(Some(out)) => out,
+            Ok(Some(out)) => {
+                say_once(&out.warnings);
+                out
+            }
             Ok(None) => {
                 *mid_line = true;
                 let settled = state.paused_line().filter(|(at, _)| stop_at.is_some_and(|stop| *at >= stop));
@@ -1990,6 +1993,22 @@ fn runs_of(
     }
 
     spans.into_boxed_slice()
+}
+
+/// The parser's warnings — a pattern the engine gave up on, read as no match —
+/// on stderr, each once a run: every line the pattern is on says it again.
+fn say_once(warnings: &[String]) {
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if warnings.is_empty() {
+        return;
+    }
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for warning in warnings {
+        if said.insert(warning.clone()) {
+            eprintln!("highlight: {warning}");
+        }
+    }
 }
 
 /// The line as one `&str`, borrowing the rope where it can.

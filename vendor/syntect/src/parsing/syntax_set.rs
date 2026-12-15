@@ -5688,6 +5688,44 @@ contexts:
         assert_eq!(again.warnings.len(), 1);
     }
 
+    /// A search the engine gives up on, at its backtracking limit, is read as
+    /// no match and named in the line's warnings, whatever `ignore_bad_patterns`
+    /// says: there is no answer to fail the line with. fancy-regex hands this
+    /// pattern to an engine that does not backtrack, and answers it.
+    #[test]
+    fn a_search_the_engine_gives_up_on_is_a_warning() {
+        let yaml = r#"name: Tiny
+scope: source.tiny
+contexts:
+  main:
+    - match: '(?=\s*(?:::|!?(?:(?:r\#)?[\p{L}][_\p{L}\p{N}]*|_[_\p{L}\p{N}]+\b)|\$|<)+(<.*?>)?\s+for\s+)'
+      scope: keyword.slow
+    - match: '\w+'
+      scope: keyword.word
+"#;
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add(SyntaxDefinition::load_from_str(yaml, None).unwrap());
+        let ss = builder.build();
+        let out = ParseState::new(&ss.syntaxes()[0])
+            .parse_line("ApplicationPreferenceseeeeeeeeeeeeeeee {\n", &ss)
+            .expect("giving up is not the line's error");
+        let gave_up = out
+            .warnings
+            .iter()
+            .filter(|w| w.contains("backtracking limit"))
+            .count();
+        let backtracks = cfg!(any(feature = "regex-onig", feature = "regex-ferroni"));
+        assert_eq!(gave_up, usize::from(backtracks), "{:?}", out.warnings);
+        let word = Scope::new("keyword.word").unwrap();
+        assert!(
+            out.ops
+                .iter()
+                .any(|(_, op)| *op == ScopeStackOp::Push(word)),
+            "{:?}",
+            out.ops
+        );
+    }
+
     fn two_syntax_set() -> SyntaxSet {
         let mut builder = SyntaxSetBuilder::new();
         for (name, word) in [("One", "one"), ("Two", "two")] {

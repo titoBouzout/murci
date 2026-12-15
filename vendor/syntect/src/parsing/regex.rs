@@ -35,6 +35,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 /// built set holds, since contexts are kept as bytes until first used — is
 /// shared with every other live one of the same string, through `interned`,
 /// and is compiled once for all of them. A clone shares it too.
+/// A search the engine stopped before it had an answer, at its limit on
+/// backtracking: the pattern may or may not match there, and nobody knows which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GaveUp;
+
 #[derive(Debug, Clone)]
 pub struct Regex {
     inner: Arc<Compiled>,
@@ -1238,10 +1243,14 @@ impl Regex {
     /// other situation (lookaheads used with branch/fail, empty patterns used with pop/set,
     /// escape patterns, variable-substitution helpers, etc.).
     ///
+    /// A search the engine gives up on, at its backtracking limit, answers
+    /// `false`; the parser names it in [`ParseLineOutput::warnings`].
+    ///
     /// Panics if the engine cannot compile the pattern: [`try_compile`] says.
     ///
     /// [`Region`]: struct.Region.html
     /// [`try_compile`]: Self::try_compile
+    /// [`ParseLineOutput::warnings`]: crate::parsing::ParseLineOutput::warnings
     pub fn search(
         &self,
         text: &str,
@@ -1253,11 +1262,13 @@ impl Regex {
         self.find(text, begin, end, region, allow_empty)
             .ok_or_else(|| self.why())
             .expect("regex string should be pre-tested")
+            .unwrap_or(false)
     }
 
     /// [`search`](Self::search), for the parser: a pattern the engine cannot
     /// compile — one a dump carried from a build with the other engine, or a
-    /// definition made in code — is an error of the line, not a panic (#564).
+    /// definition made in code — is an error of the line, not a panic (#564),
+    /// and a search the engine gave up on is [`GaveUp`] rather than `false`.
     #[cfg(feature = "parsing")]
     pub(crate) fn try_search(
         &self,
@@ -1266,7 +1277,7 @@ impl Regex {
         end: usize,
         region: Option<&mut Region>,
         allow_empty: bool,
-    ) -> Result<bool, Box<crate::parsing::ParsingError>> {
+    ) -> Result<Result<bool, GaveUp>, Box<crate::parsing::ParsingError>> {
         self.find(text, begin, end, region, allow_empty)
             .ok_or_else(|| {
                 Box::new(crate::parsing::ParsingError::RegexCompile {
@@ -1285,7 +1296,7 @@ impl Regex {
         end: usize,
         mut region: Option<&mut Region>,
         allow_empty: bool,
-    ) -> Option<bool> {
+    ) -> Option<Result<bool, GaveUp>> {
         // The prefilter, in front of whichever engine is
         // about to be asked. It is a necessary condition on the *pattern*, so
         // it holds for the not-empty variant too — that one is this pattern
@@ -1321,7 +1332,7 @@ impl Regex {
                             (from, from + len),
                             allow_empty,
                         ) {
-                            return Some(true);
+                            return Some(Ok(true));
                         }
                     }
                 }
@@ -1336,16 +1347,16 @@ impl Regex {
                             true => self.engine(),
                             false => self.regex_not_empty(),
                         }
-                        .is_some_and(|regex| regex.search(text, begin, end, None)),
+                        .is_some_and(|regex| regex.search(text, begin, end, None) == Ok(true)),
                         "prefilter rejected a line the engine matches: {:?}",
                         self.inner.regex_str
                     );
-                    return Some(false);
+                    return Some(Ok(false));
                 }
             }
         }
         let Some(regex) = self.engine_for(allow_empty)? else {
-            return Some(false);
+            return Some(Ok(false));
         };
         // Skipping to the first literal is what Oniguruma does not do for a
         // pattern like `(//+)?\n`, which it tries at every position instead.
@@ -1359,7 +1370,7 @@ impl Regex {
             let a = regex.search(text, begin, end, Some(&mut whole));
             let b = regex.search(text, from, end, Some(&mut skipped));
             debug_assert!(
-                a == b && (!a || positions(&whole) == positions(&skipped)),
+                a == b && (a != Ok(true) || positions(&whole) == positions(&skipped)),
                 "prefilter moved the start past a match: {:?}",
                 self.inner.regex_str
             );
@@ -1391,7 +1402,7 @@ impl Regex {
         allow_empty: bool,
         prefilter: &Prefilter,
         run: &[u64; 4],
-    ) -> Option<bool> {
+    ) -> Option<Result<bool, GaveUp>> {
         let bytes = text.as_bytes();
         let mut from = begin.min(bytes.len());
         // To the end of the text, as the prefilter it was reads it.
@@ -1401,10 +1412,11 @@ impl Regex {
             .filter(|veto| !(veto.not_empty && allow_empty))
             .is_some_and(|veto| veto.first(&bytes[from..]).is_none());
         let mut engine = None;
-        let found = !vetoed
-            && loop {
+        let found = match vetoed {
+            true => Ok(false),
+            false => loop {
                 let Some(at) = prefilter.find(&bytes[from..]).map(|at| from + at) else {
-                    break false;
+                    break Ok(false);
                 };
                 let mut start = at;
                 while start > from
@@ -1414,7 +1426,7 @@ impl Regex {
                 }
                 // Past the range, Oniguruma would read the start as a backward search.
                 if start > end {
-                    break false;
+                    break Ok(false);
                 }
                 // Compiled only now: a line the literal is not on never needs it.
                 let regex = match engine {
@@ -1422,7 +1434,7 @@ impl Regex {
                     None => *engine.insert(self.engine_for(allow_empty)?),
                 };
                 let Some(regex) = regex else {
-                    break false;
+                    break Ok(false);
                 };
                 // A match at one position reads the text to its end, as a search
                 // does only when its range does: the range bounds where a match ends.
@@ -1432,14 +1444,15 @@ impl Regex {
                         .map(|at| {
                             regex.match_at(text, at, region.as_deref_mut().map(|r| &mut r.region))
                         })
-                        .find(|matched| *matched != Some(false)),
-                    false => Some(None),
+                        .find(|matched| *matched != Ok(Some(false))),
+                    false => Some(Ok(None)),
                 };
                 match tried {
-                    Some(Some(matched)) => break matched,
+                    Some(Ok(Some(matched))) => break Ok(matched),
+                    Some(Err(gave_up)) => break Err(gave_up),
                     // The engine has no match at one position: a search from the
                     // run finds the same first match, and looks past it for one.
-                    Some(None) => {
+                    Some(Ok(None)) => {
                         break regex.search(
                             text,
                             start,
@@ -1450,7 +1463,8 @@ impl Regex {
                     // The literal's first byte is ASCII, so the next one is a character's start.
                     None => from = at + 1,
                 }
-            };
+            },
+        };
         // The argument above, checked rather than argued, as for the prefilter.
         #[cfg(debug_assertions)]
         {
@@ -1458,12 +1472,14 @@ impl Regex {
             let matched = self
                 .engine_for(allow_empty)
                 .flatten()
-                .is_some_and(|regex| regex.search(text, begin, end, Some(&mut whole)));
+                .map_or(Ok(false), |regex| {
+                    regex.search(text, begin, end, Some(&mut whole))
+                });
             let positions =
                 |region: &regex_impl::Region| (0..100).map(|i| region.pos(i)).collect::<Vec<_>>();
             debug_assert!(
                 matched == found
-                    && (!found
+                    && (found != Ok(true)
                         || region
                             .as_ref()
                             .is_none_or(|region| positions(&whole) == positions(&region.region))),
@@ -1494,6 +1510,7 @@ impl Regex {
             };
             debug_assert!(
                 regex.is_some_and(|regex| regex.search(text, begin, end, Some(&mut engine))
+                    == Ok(true)
                     && engine.pos(0) == Some(found)
                     && engine.pos(1).is_none()),
                 "an exact pattern's prefilter disagrees with the engine: {:?}",
@@ -1634,6 +1651,7 @@ use ferroni as _;
 
 #[cfg(feature = "regex-onig")]
 mod regex_impl {
+    use super::GaveUp;
     use onig::{MatchParam, RegexOptions, SearchOptions, Syntax};
     use std::error::Error;
 
@@ -1714,31 +1732,38 @@ mod regex_impl {
             begin: usize,
             end: usize,
             region: Option<&mut Region>,
-        ) -> bool {
-            let matched = self.regex.search_with_param(
-                text,
-                begin,
-                end,
-                SearchOptions::SEARCH_OPTION_NONE,
-                region.map(|region| &mut region.0),
-                MatchParam::default(),
-            );
-
-            // If there's an error during search, treat it as non-matching.
-            // For example, in case of catastrophic backtracking, onig should
-            // fail with a "retry-limit-in-match over" error eventually.
-            matches!(matched, Ok(Some(_)))
+        ) -> Result<bool, GaveUp> {
+            // A search can only fail at a limit, as on catastrophic backtracking.
+            self.regex
+                .search_with_param(
+                    text,
+                    begin,
+                    end,
+                    SearchOptions::SEARCH_OPTION_NONE,
+                    region.map(|region| &mut region.0),
+                    MatchParam::default(),
+                )
+                .map(|found| found.is_some())
+                .map_err(|_| GaveUp)
         }
 
         /// Whether a match starts at `at`, the one a search would find there.
-        pub fn match_at(&self, text: &str, at: usize, region: Option<&mut Region>) -> Option<bool> {
-            let matched = self.regex.match_with_options(
-                text,
-                at,
-                SearchOptions::SEARCH_OPTION_NONE,
-                region.map(|region| &mut region.0),
-            );
-            Some(matched.is_some())
+        pub fn match_at(
+            &self,
+            text: &str,
+            at: usize,
+            region: Option<&mut Region>,
+        ) -> Result<Option<bool>, GaveUp> {
+            self.regex
+                .match_with_param(
+                    text,
+                    at,
+                    SearchOptions::SEARCH_OPTION_NONE,
+                    region.map(|region| &mut region.0),
+                    MatchParam::default(),
+                )
+                .map(|found| Some(found.is_some()))
+                .map_err(|_| GaveUp)
         }
     }
 }
@@ -1747,9 +1772,10 @@ mod regex_impl {
 // reads its subject and its range exactly as `regex-onig`'s does.
 #[cfg(all(feature = "regex-ferroni", not(feature = "regex-onig")))]
 mod regex_impl {
+    use super::GaveUp;
     use ferroni::encodings::utf8::ONIG_ENCODING_UTF8;
     use ferroni::oniguruma::{
-        OnigOptionType, OnigRegion, RegexType, ONIG_OPTION_CAPTURE_GROUP,
+        OnigOptionType, OnigRegion, RegexType, ONIG_MISMATCH, ONIG_OPTION_CAPTURE_GROUP,
         ONIG_OPTION_FIND_NOT_EMPTY, ONIG_OPTION_NONE,
     };
     use ferroni::regcomp::onig_new;
@@ -1817,20 +1843,19 @@ mod regex_impl {
             )
         }
 
+        /// A search the engine gave up on answers no match, as `regex-onig`'s does.
         pub fn is_match(&self, text: &str) -> bool {
-            self.search(text, 0, text.len(), None)
+            self.search(text, 0, text.len(), None) == Ok(true)
         }
 
-        /// A search that stops at a limit, as on catastrophic backtracking,
-        /// answers no match, as `regex-onig`'s does.
         pub fn search(
             &self,
             text: &str,
             begin: usize,
             end: usize,
             region: Option<&mut Region>,
-        ) -> bool {
-            match region {
+        ) -> Result<bool, GaveUp> {
+            let found = match region {
                 None => {
                     let (found, _) = onig_search(
                         &self.regex,
@@ -1841,7 +1866,7 @@ mod regex_impl {
                         None,
                         ONIG_OPTION_NONE,
                     );
-                    found >= 0
+                    found
                 }
                 Some(region) => {
                     let lent = std::mem::replace(&mut region.region, OnigRegion::new());
@@ -1857,13 +1882,19 @@ mod regex_impl {
                     if let Some(back) = back {
                         region.region = back;
                     }
-                    found >= 0
+                    found
                 }
-            }
+            };
+            answer(found)
         }
 
         /// Whether a match starts at `at`, the one a search would find there.
-        pub fn match_at(&self, text: &str, at: usize, region: Option<&mut Region>) -> Option<bool> {
+        pub fn match_at(
+            &self,
+            text: &str,
+            at: usize,
+            region: Option<&mut Region>,
+        ) -> Result<Option<bool>, GaveUp> {
             let bytes = text.as_bytes();
             let found = match region {
                 None => onig_match(&self.regex, bytes, bytes.len(), at, None, ONIG_OPTION_NONE).0,
@@ -1883,7 +1914,17 @@ mod regex_impl {
                     found
                 }
             };
-            Some(found >= 0)
+            answer(found).map(Some)
+        }
+    }
+
+    /// What the engine returned: a position, no match, or an error, which at
+    /// search time is only ever a limit it stopped at.
+    fn answer(found: i32) -> Result<bool, GaveUp> {
+        match found {
+            ONIG_MISMATCH => Ok(false),
+            found if found >= 0 => Ok(true),
+            _ => Err(GaveUp),
         }
     }
 
@@ -1936,6 +1977,7 @@ mod regex_impl {
     not(feature = "regex-ferroni")
 ))]
 mod regex_impl {
+    use super::GaveUp;
     use std::error::Error;
 
     #[derive(Debug)]
@@ -2001,24 +2043,29 @@ mod regex_impl {
             begin: usize,
             end: usize,
             region: Option<&mut Region>,
-        ) -> bool {
-            // If there's an error during search, treat it as non-matching.
-            // For example, in case of catastrophic backtracking, fancy-regex should
-            // fail with an error eventually.
-            if let Ok(Some(captures)) = self.regex.captures_from_pos(&text[..end], begin) {
-                if let Some(region) = region {
-                    region.init_from_captures(&captures);
+        ) -> Result<bool, GaveUp> {
+            // A search can only fail at a limit, as on catastrophic backtracking.
+            match self.regex.captures_from_pos(&text[..end], begin) {
+                Ok(Some(captures)) => {
+                    if let Some(region) = region {
+                        region.init_from_captures(&captures);
+                    }
+                    Ok(true)
                 }
-                true
-            } else {
-                false
+                Ok(None) => Ok(false),
+                Err(_) => Err(GaveUp),
             }
         }
 
         /// fancy-regex matches at one position only by searching from it, so
         /// it does not say; the caller searches instead.
-        pub fn match_at(&self, _: &str, _: usize, _: Option<&mut Region>) -> Option<bool> {
-            None
+        pub fn match_at(
+            &self,
+            _: &str,
+            _: usize,
+            _: Option<&mut Region>,
+        ) -> Result<Option<bool>, GaveUp> {
+            Ok(None)
         }
     }
 
@@ -2078,7 +2125,7 @@ mod tests {
                         .engine()
                         .unwrap()
                         .search(text, begin, text.len(), Some(&mut engine));
-                assert_eq!(matched, expected, "{pattern} from {begin}");
+                assert_eq!(Ok(matched), expected, "{pattern} from {begin}");
                 if matched {
                     assert_eq!(ours.pos(0), engine.pos(0), "{pattern} from {begin}");
                 }
@@ -2283,7 +2330,7 @@ mod tests {
             let regex = Regex::new(pattern.to_string());
             let engine = regex.engine().unwrap().search(text, 0, text.len(), None);
             assert_eq!(
-                regex.search(text, 0, text.len(), None, true),
+                Ok(regex.search(text, 0, text.len(), None, true)),
                 engine,
                 "{pattern} in {text:?}"
             );
@@ -2358,7 +2405,7 @@ mod tests {
             assert!(regex.has_prefilter(), "{pattern}");
             let engine = regex.engine().unwrap().search(text, 0, text.len(), None);
             assert_eq!(
-                regex.search(text, 0, text.len(), None, true),
+                Ok(regex.search(text, 0, text.len(), None, true)),
                 engine,
                 "{pattern} in {text:?}"
             );

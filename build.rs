@@ -59,6 +59,11 @@ use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
 mod cdata;
 use cdata::uncdata;
 
+/// The patterns rewritten on the way in because a backtracking engine cannot
+/// answer them in time; shared with the test that checks each row still applies.
+#[path = "src/syntax/untangle.rs"]
+mod untangle;
+
 /// Sublime Text's default packages. `codeload` is GitHub's plain-file
 /// endpoint, so this is one download rather than a clone of the history.
 const SOURCE: &str = "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master";
@@ -88,6 +93,7 @@ const STAMP_SHAPE: &str = "+metadata";
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
+    println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_OFFLINE");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
 
@@ -116,6 +122,19 @@ fn main() {
     let _ = std::fs::remove_dir_all(&staged);
     let sublime = stage(&packages, &staged.join("Packages"), &mut report, &|_, _| false);
     let (loaded, skipped) = (sublime.loaded, sublime.skipped);
+    // Upstream rewrote a pattern a row was written for: the row is dead, and
+    // whether its replacement is still slow is a question for the probe again.
+    let untangle_rows = untangle::UNTANGLE.len();
+    if loaded > 0 && sublime.untangled != untangle_rows {
+        println!(
+            "cargo:warning=syntaxes: {} of {untangle_rows} untangle rows no longer match upstream",
+            untangle_rows - sublime.untangled
+        );
+    }
+    report.push(format!(
+        "untangled: {} of {untangle_rows} patterns rewritten for backtracking",
+        sublime.untangled
+    ));
     let mut ours = sublime.ours;
 
     let mut builder = SyntaxSetBuilder::new();
@@ -451,6 +470,8 @@ struct Staged {
     /// section the plist reader downstream would have read as nothing. See
     /// [`uncdata`].
     rewritten: usize,
+    /// How many [`untangle::UNTANGLE`] rows found their text here.
+    untangled: usize,
     /// What this folder turns out to answer for, by name and by scope, so that
     /// a set staged after it can be asked to leave those out.
     ours: std::collections::HashSet<String>,
@@ -467,6 +488,7 @@ fn stage(
         skipped: 0,
         metadata: 0,
         rewritten: 0,
+        untangled: 0,
         ours: std::collections::HashSet::new(),
     };
     if !from.is_dir() {
@@ -487,6 +509,8 @@ fn stage(
                 continue;
             }
         };
+        let (text, untangled) = untangle::untangle(&slashed(rel), &text);
+        staged.untangled += untangled;
         // Parsed here and thrown away: this is the question "will the set
         // still build with this in it", asked before the answer can take the
         // other 197 definitions down with it. A definition that `extends`
@@ -511,7 +535,7 @@ fn stage(
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir).expect("staging a syntax folder");
         }
-        std::fs::write(&target, text).expect("staging a syntax");
+        std::fs::write(&target, text.as_ref()).expect("staging a syntax");
         staged.loaded += 1;
     }
 
@@ -901,6 +925,12 @@ fn collect_tests(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// A `.sublime-syntax`: what a language is coloured by.
+/// A relative path with `/` between its parts, as the untangle rows name files.
+fn slashed(rel: &Path) -> String {
+    let parts: Vec<_> = rel.iter().map(|part| part.to_string_lossy()).collect();
+    parts.join("/")
+}
+
 fn is_definition(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "sublime-syntax")
 }

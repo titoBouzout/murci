@@ -1,4 +1,4 @@
-use super::regex::{Regex, Region};
+use super::regex::{GaveUp, Regex, Region};
 use super::scope::*;
 use super::syntax_definition::*;
 use crate::parsing::syntax_definition::ContextId;
@@ -587,8 +587,8 @@ struct SearchCache {
     entries: Filing,
     /// The walk this cache serves. See [`Filed`].
     walk: u64,
-    /// Patterns the engine could not compile that the walk skipped, as the
-    /// warnings they become. See [`ParseState::ignore_bad_patterns`].
+    /// Patterns the engine could not compile, or gave up on, that the walk
+    /// skipped, as the warnings they become. See [`ParseState::ignore_bad_patterns`].
     skipped: Vec<String>,
 }
 
@@ -2213,7 +2213,8 @@ impl ParseState {
 
     /// A search, where a pattern the engine cannot compile is either the
     /// line's error or, with [`ignore_bad_patterns`](Self::ignore_bad_patterns),
-    /// a pattern that matches nothing, named once in `skipped`.
+    /// a pattern that matches nothing, named once in `skipped`. A search the
+    /// engine gave up on is always the second: there is no answer to fail with.
     fn search_or_skip(
         &self,
         regex: &Regex,
@@ -2222,16 +2223,21 @@ impl ParseState {
         allow_empty: bool,
         skipped: &mut Vec<String>,
     ) -> Result<bool, Box<ParsingError>> {
-        match regex.try_search(text, begin, end, region, allow_empty) {
+        let warning = match regex.try_search(text, begin, end, region, allow_empty) {
+            Ok(Ok(matched)) => return Ok(matched),
+            Ok(Err(GaveUp)) => format!(
+                "gave up on a pattern at the engine's backtracking limit, read as no match: {}",
+                regex.regex_str()
+            ),
             Err(error) if self.ignore_bad_patterns => {
-                let warning = format!("skipped a pattern that does not compile: {error}");
-                if !skipped.contains(&warning) {
-                    skipped.push(warning);
-                }
-                Ok(false)
+                format!("skipped a pattern that does not compile: {error}")
             }
-            searched => searched,
+            Err(error) => return Err(error),
+        };
+        if !skipped.contains(&warning) {
+            skipped.push(warning);
         }
+        Ok(false)
     }
 
     /// The match is answered by where its groups are — its slot, or `None`

@@ -16,6 +16,8 @@ pub mod cdata;
 pub mod doc_comment;
 pub mod markdown;
 pub mod sublime;
+#[cfg(test)]
+mod untangle;
 
 use std::path::Path;
 
