@@ -1057,6 +1057,38 @@ fn draw(
             }
         }
 
+        // A tab of find results marks what its query matches in each result's
+        // text, worked out from the text as it is now: edited or not, the
+        // marks never disagree with the line under them.
+        if let Some(found) = doc.found.as_deref()
+            && let Some(text_at) = crate::state::found::text_start(&doc.text, line.line)
+        {
+            let (_, line_end) = crate::state::found::content_range(&doc.text, line.line);
+            // A window around the row rather than the whole line: a result can
+            // be a minified file's whole line, and only the row is drawn. A
+            // match longer than the reach, cut by the window, is marked short.
+            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start + text_at);
+            let to = (abs_end + FOUND_REACH).min(line_end);
+            if from < to {
+                let window: String = doc.text.slice(from..to).chars().collect();
+                for (start, end) in found.pattern.spans(&window) {
+                    let (start, end) = (from + start, from + end);
+                    if end <= abs_start || start > abs_end {
+                        continue;
+                    }
+                    let x1 = x_of(start.clamp(abs_start, abs_end) - line.start);
+                    let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
+                    if x2 > x1 {
+                        painter.rect_filled(
+                            Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
+                            0.0,
+                            theme.find_match,
+                        );
+                    }
+                }
+            }
+        }
+
         // Selection bands, one per caret. A selection that continues past this
         // row covers the break, so extend it by one cell for a continuous look.
         for caret in touching {
@@ -3175,6 +3207,10 @@ fn gutter_layout(columns: [f32; 3], gap: f32, tail: f32) -> ([f32; 3], f32) {
     };
     (starts, edge)
 }
+
+/// How far either side of a row a tab of find results looks for matches to
+/// mark, in characters.
+const FOUND_REACH: usize = 1024;
 
 struct LineLayout {
     line: usize,

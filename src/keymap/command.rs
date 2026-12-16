@@ -299,6 +299,8 @@ pub enum Command {
     ReplaceNext,
     /// Whether a match has to be a whole word.
     ShelfWholeWord,
+    /// Whether the query on a find-in-files row is a regex.
+    ShelfRegex,
     /// Whether a replacement wears the capitals of what it replaces.
     ShelfPreserveCase,
     /// Walk the query box back through the searches already made, and forward
@@ -897,6 +899,7 @@ impl Command {
             // had rows — the "Aa" button was the only way to reach it.
             ("Match Case".into(), Command::ShelfCase),
             ("Match Whole Words".into(), Command::ShelfWholeWord),
+            ("Find in Files: Regex".into(), Command::ShelfRegex),
             ("Preserve Case on Replace".into(), Command::ShelfPreserveCase),
             ("Find in Files…".into(), Command::Find),
             ("Find Files Named…".into(), Command::FindFilesNamed),
@@ -1423,6 +1426,7 @@ impl Command {
             "find_previous" | "find_prev" | "find_under_prev" => Command::FindPrevious,
             "replace_next" | "replace" => Command::ReplaceNext,
             "shelf_whole_word" | "whole_word" => Command::ShelfWholeWord,
+            "shelf_regex" | "find_regex" => Command::ShelfRegex,
             "shelf_preserve_case" | "preserve_case" => Command::ShelfPreserveCase,
             "shelf_history_older" | "shelf_history_previous" => Command::ShelfHistoryOlder,
             "shelf_history_newer" | "shelf_history_next" => Command::ShelfHistoryNewer,
@@ -2076,6 +2080,7 @@ impl Command {
             },
             Command::ShelfCase => Action::ToggleShelfCase { view: query_shelf(state)? },
             Command::ShelfWholeWord => Action::ToggleWholeWord { view: replacing_shelf(state)? },
+            Command::ShelfRegex => Action::ToggleRegex { view: find_shelf(state)? },
             Command::ShelfPreserveCase => {
                 Action::TogglePreserveCase { view: replacing_shelf(state)? }
             }

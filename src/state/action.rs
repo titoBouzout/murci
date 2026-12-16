@@ -841,6 +841,8 @@ pub enum Action {
     /// only the one that searches this file: the two that walk a tree match
     /// what was typed wherever it appears.
     ToggleWholeWord { view: TabId },
+    /// Whether the query on a find-in-files row is a regex.
+    ToggleRegex { view: TabId },
     /// Whether a replacement wears the capitals of the match it lands on.
     /// About the row on screen, whichever of the two searches it is asking.
     TogglePreserveCase { view: TabId },

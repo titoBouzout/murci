@@ -232,6 +232,7 @@ pub struct TabSession {
 pub struct SearchSession {
     pub query: String,
     pub replacement: String,
+    pub regex: bool,
     pub case: bool,
     pub whole_word: bool,
     /// The folders and files searched. Empty means the folders the window is

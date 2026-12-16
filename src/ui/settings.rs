@@ -627,7 +627,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 if ui
                     .button("Defaults")
                     .on_hover_text(
-                        "Put every setting back to what the editor ships with. Cancel still takes it back.",
+                        "Put every setting back to what the editor ships with, except the zoom and the font size. Cancel still takes it back.",
                     )
                     .clicked()
                 {

@@ -1536,6 +1536,7 @@ const PAUSE_EVERY: usize = 100_000;
 pub struct Search {
     pub roots: Vec<PathBuf>,
     pub query: String,
+    pub regex: bool,
     pub case: bool,
     pub whole_word: bool,
     pub separators: String,
@@ -1557,6 +1558,7 @@ fn search(search: Search, actions: Sender<Action>) {
     let Search {
         roots,
         query,
+        regex,
         case,
         whole_word,
         separators,
@@ -1574,7 +1576,12 @@ fn search(search: Search, actions: Sender<Action>) {
         send(Vec::new(), true);
         return;
     }
-    let needle = crate::state::needle::Needle::new(&query, case, whole_word, &separators);
+    // A pattern that will not compile is refused before the walk is asked
+    // for (`AppState::run_find_in_files`); this is the belt to those braces.
+    let Ok(pattern) = found::Pattern::new(&query, regex, case, whole_word, &separators) else {
+        send(Vec::new(), true);
+        return;
+    };
     let skip = std::sync::Arc::new(crate::user::find::Find {
         ignore,
         ..Default::default()
@@ -1610,7 +1617,7 @@ fn search(search: Search, actions: Sender<Action>) {
                     None => continue,
                 },
             };
-            let Some(hits) = hits_in(path, &text, &needle, context) else {
+            let Some(hits) = hits_in(path, &text, &pattern, context) else {
                 continue;
             };
             total += hits.matches;
@@ -1655,16 +1662,15 @@ fn read_text(path: &Path) -> Option<Rope> {
 }
 
 /// The lines of `text` that hold a match, and `context` lines around each.
-fn hits_in(path: &Path, text: &Rope, needle: &crate::state::needle::Needle, context: usize) -> Option<FileHits> {
-    let at = needle.find_in(text, 0, text.len_chars(), usize::MAX);
+fn hits_in(path: &Path, text: &Rope, pattern: &found::Pattern, context: usize) -> Option<FileHits> {
+    let at = pattern.in_text(text);
     if at.is_empty() {
         return None;
     }
     // The first match on each line, which is where opening the line goes.
     let mut matched: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
-    for start in &at {
-        let line = text.char_to_line(*start);
-        matched.entry(line).or_insert(start - text.line_to_char(line));
+    for (line, col) in &at {
+        matched.entry(*line).or_insert(*col);
     }
     // The empty line after a final break is not a line of the file.
     let last = text.len_lines().saturating_sub(1);
@@ -2592,6 +2598,7 @@ mod tests {
         let search = Search {
             roots,
             query: query.into(),
+            regex: false,
             case: false,
             whole_word: true,
             separators: " ;=".into(),
@@ -2645,6 +2652,27 @@ mod tests {
         assert_eq!(lines, [(0, "one", None), (1, "let needle = 1;", Some(4)), (2, "needles", None)]);
         assert_eq!(files[1].path, root.join("open.rs"));
         assert_eq!(files[1].lines[0].text, "a needle");
+        let _ = delete::dir_all(&root);
+    }
+
+    /// A regex is matched a line at a time, with its own idea of what matches.
+    #[test]
+    fn a_regex_search_finds_what_the_pattern_says() {
+        let root = crate::testing::temp_root().join(format!("te-regex-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "let x = 1;\nlet yy=22;\nnothing\n").unwrap();
+        let (mut request, _resume) = asking(vec![root.clone()], r"(\w+)\s*=\s*\d+", HashMap::new());
+        request.regex = true;
+        request.whole_word = false;
+        request.context = 0;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        search(request, tx);
+        let files = answers(&rx);
+        assert_eq!(files.len(), 1);
+        let lines: Vec<(usize, Option<usize>)> = files[0].lines.iter().map(|l| (l.line, l.col)).collect();
+        assert_eq!(lines, [(0, Some(4)), (1, Some(4))]);
+        assert_eq!(files[0].matches, 2);
         let _ = delete::dir_all(&root);
     }
 

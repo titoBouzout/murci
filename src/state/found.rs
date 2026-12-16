@@ -19,7 +19,154 @@ use std::path::{Path, PathBuf};
 
 use ropey::Rope;
 
+use syntect::parsing::{Regex, Region};
+
 use crate::state::needle::{preserving, Needle};
+
+/// How a query matches a line: as written, or as an Oniguruma pattern — the
+/// engine Find Files Named and the colourer already use.
+///
+/// Matched a line at a time, so a pattern never spans two lines: a hit is a
+/// line of the tab, and a match across two could be neither shown nor written
+/// back as one.
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    Plain(Needle),
+    Regex {
+        regex: Regex,
+        /// What a word ends at, when a match has to be a whole word.
+        words: Option<String>,
+    },
+}
+
+/// One match in a line, in bytes, with the regex's groups when there are any.
+struct Hit {
+    start: usize,
+    end: usize,
+    region: Option<Region>,
+}
+
+impl Pattern {
+    /// `Err` says why a pattern will not compile, for the status line.
+    pub fn new(query: &str, regex: bool, case: bool, whole_word: bool, separators: &str) -> Result<Pattern, String> {
+        if !regex {
+            return Ok(Pattern::Plain(Needle::new(query, case, whole_word, separators)));
+        }
+        // `(?i)` is how a pattern says capitals do not count, so the box
+        // beside the field says it the same way.
+        let pattern = match case {
+            true => query.to_string(),
+            false => format!("(?i){query}"),
+        };
+        if let Some(error) = Regex::try_compile(&pattern) {
+            return Err(error.to_string());
+        }
+        Ok(Pattern::Regex {
+            regex: Regex::new(pattern),
+            words: whole_word.then(|| separators.to_string()),
+        })
+    }
+
+    fn hits(&self, line: &str) -> Vec<Hit> {
+        match self {
+            Pattern::Plain(needle) => {
+                let rope = Rope::from_str(line);
+                let width = needle.width();
+                needle
+                    .find_in(&rope, 0, rope.len_chars(), usize::MAX)
+                    .into_iter()
+                    .map(|at| Hit {
+                        start: rope.char_to_byte(at),
+                        end: rope.char_to_byte(at + width),
+                        region: None,
+                    })
+                    .collect()
+            }
+            Pattern::Regex { regex, words } => {
+                let mut hits = Vec::new();
+                let mut from = 0;
+                let mut region = Region::new();
+                // Never empty, so every match moves the search on.
+                while from <= line.len() && regex.search(line, from, line.len(), Some(&mut region), false) {
+                    let Some((start, end)) = region.pos(0) else { break };
+                    let bounded = words.as_ref().is_none_or(|separators| {
+                        let before = line[..start].chars().next_back();
+                        let after = line[end..].chars().next();
+                        let word = |c: Option<char>| c.is_some_and(|c| crate::state::is_word_char(c, separators));
+                        !word(before) && !word(after)
+                    });
+                    if bounded {
+                        hits.push(Hit { start, end, region: Some(region.clone()) });
+                        from = end;
+                    } else {
+                        from = start + line[start..].chars().next().map_or(1, char::len_utf8);
+                    }
+                }
+                hits
+            }
+        }
+    }
+
+    /// Every match in `line`, in characters, in order.
+    pub fn spans(&self, line: &str) -> Vec<(usize, usize)> {
+        let hits = self.hits(line);
+        let mut out = Vec::with_capacity(hits.len());
+        let (mut byte, mut chars) = (0, 0);
+        let mut to_chars = |at: usize| {
+            chars += line[byte..at].chars().count();
+            byte = at;
+            chars
+        };
+        for hit in hits {
+            let start = to_chars(hit.start);
+            out.push((start, to_chars(hit.end)));
+        }
+        out
+    }
+
+    /// Every match in a whole file, as the line it is on and the character it
+    /// starts at in that line. A plain query is looked for in the rope in one
+    /// pass; a regex a line at a time, which is the only way it is matched.
+    pub fn in_text(&self, text: &Rope) -> Vec<(usize, usize)> {
+        match self {
+            Pattern::Plain(needle) => needle
+                .find_in(text, 0, text.len_chars(), usize::MAX)
+                .into_iter()
+                .map(|at| {
+                    let line = text.char_to_line(at);
+                    (line, at - text.line_to_char(line))
+                })
+                .collect(),
+            Pattern::Regex { .. } => (0..text.len_lines())
+                .flat_map(|row| {
+                    self.spans(&row_text(text, row)).into_iter().map(move |(start, _)| (row, start))
+                })
+                .collect(),
+        }
+    }
+
+    /// What one match becomes: the replacement, with `$1` or `\1` standing for
+    /// a group of a regex, and `$0` for the whole match.
+    fn expand(&self, line: &str, hit: &Hit, replacement: &str) -> String {
+        let Some(region) = &hit.region else {
+            return replacement.to_string();
+        };
+        let mut out = String::with_capacity(replacement.len());
+        let mut chars = replacement.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek().and_then(|d| d.to_digit(10))) {
+                ('$' | '\\', Some(group)) => {
+                    chars.next();
+                    if let Some((start, end)) = region.pos(group as usize) {
+                        out.push_str(&line[start..end]);
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+}
 
 /// One line of a file, as the search found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +194,7 @@ pub struct FileHits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub query: String,
+    pub regex: bool,
     pub case: bool,
     pub whole_word: bool,
     pub roots: Vec<PathBuf>,
@@ -80,12 +228,15 @@ pub struct Change {
 #[derive(Clone, Debug)]
 pub struct Found {
     pub asked: Asked,
+    /// `asked`, compiled: what the tab's matches are marked with, and what
+    /// Replace All replaces.
+    pub pattern: Pattern,
     files: HashMap<PathBuf, BTreeMap<usize, Line>>,
 }
 
 impl Found {
-    pub fn new(asked: Asked) -> Found {
-        Found { asked, files: HashMap::new() }
+    pub fn new(asked: Asked, pattern: Pattern) -> Found {
+        Found { asked, pattern, files: HashMap::new() }
     }
 
     pub fn add(&mut self, hits: &FileHits) {
@@ -307,29 +458,51 @@ pub fn location(text: &Rope, row: usize) -> Option<(PathBuf, usize)> {
     None
 }
 
-/// `text` with every match of `needle` replaced, or `None` when nothing in it
+/// `text` with every match of `pattern` replaced, or `None` when nothing in it
 /// matches. Per line of the tab, which is what Replace All rewrites before the
 /// tab is written back.
-pub fn replaced(text: &str, needle: &Needle, replacement: &str, preserve: bool) -> Option<String> {
-    let rope = Rope::from_str(text);
-    let at = needle.find_in(&rope, 0, rope.len_chars(), usize::MAX);
-    if at.is_empty() {
+pub fn replaced(text: &str, pattern: &Pattern, replacement: &str, preserve: bool) -> Option<String> {
+    let hits = pattern.hits(text);
+    if hits.is_empty() {
         return None;
     }
-    let width = needle.width();
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
-    for start in at {
-        out.extend(rope.slice(from..start).chars());
-        let was: String = rope.slice(start..start + width).chars().collect();
+    for hit in &hits {
+        out.push_str(&text[from..hit.start]);
+        let becomes = pattern.expand(text, hit, replacement);
         match preserve {
-            true => out.push_str(&preserving(&was, replacement)),
-            false => out.push_str(replacement),
+            true => out.push_str(&preserving(&text[hit.start..hit.end], &becomes)),
+            false => out.push_str(&becomes),
         }
-        from = start + width;
+        from = hit.end;
     }
-    out.extend(rope.slice(from..).chars());
+    out.push_str(&text[from..]);
     Some(out)
+}
+
+/// Where the text of a result line starts, in characters from the start of
+/// the row, read off its first few characters only: a row of the tab can be a
+/// minified file's whole line.
+pub fn text_start(text: &Rope, row: usize) -> Option<usize> {
+    let start = text.line_to_char(row);
+    let end = start + text.line(row).len_chars();
+    let mut chars = text.chars_at(start).take(end - start).enumerate().peekable();
+    let mut spaces = 0;
+    while chars.next_if(|(_, c)| *c == ' ').is_some() {
+        spaces += 1;
+    }
+    let mut digits = 0;
+    while chars.next_if(|(_, c)| c.is_ascii_digit()).is_some() {
+        digits += 1;
+    }
+    if spaces == 0 || digits == 0 {
+        return None;
+    }
+    match (chars.next(), chars.next()) {
+        (Some((_, ':' | ' ')), Some((at, ' '))) => Some(at + 1),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -383,12 +556,10 @@ mod tests {
     /// search never showed is refused rather than written somewhere.
     #[test]
     fn a_change_is_what_differs_from_what_was_found() {
-        let mut found = Found::new(Asked {
-            query: "needle".into(),
-            case: false,
-            whole_word: false,
-            roots: Vec::new(),
-        });
+        let mut found = Found::new(
+            Asked { query: "needle".into(), regex: false, case: false, whole_word: false, roots: Vec::new() },
+            Pattern::new("needle", false, false, false, " ").unwrap(),
+        );
         found.add(&hits());
         let text = format!("{}{}", head("needle", "p"), block(&hits(), false))
             .replace("let needle = 1", "let pin = 1");
@@ -419,12 +590,36 @@ mod tests {
 
     #[test]
     fn a_replacement_keeps_the_rest_of_the_line() {
-        let needle = Needle::new("needle", false, false, " ");
+        let plain = Pattern::new("needle", false, false, false, " ").unwrap();
         assert_eq!(
-            replaced("Needle and needle", &needle, "pin", true).as_deref(),
+            replaced("Needle and needle", &plain, "pin", true).as_deref(),
             Some("Pin and pin")
         );
-        assert_eq!(replaced("nothing", &needle, "pin", false), None);
+        assert_eq!(replaced("nothing", &plain, "pin", false), None);
+    }
+
+    /// A regex matches with its own groups, and a replacement names them as
+    /// `$1` or `\1`; spans are characters, whatever the bytes are.
+    #[test]
+    fn a_regex_matches_and_replaces_with_its_groups() {
+        let regex = Pattern::new(r"(\w+)=(\d+)", true, true, false, " ").unwrap();
+        assert_eq!(regex.spans("é a=1 b=22"), [(2, 5), (6, 10)]);
+        assert_eq!(
+            replaced("a=1 b=22", &regex, "$2=\\1", false).as_deref(),
+            Some("1=a 22=b")
+        );
+        let words = Pattern::new("ne+dle", true, false, true, " ").unwrap();
+        assert_eq!(words.spans("NEEDLE needles needle"), [(0, 6), (15, 21)]);
+        assert!(Pattern::new("(", true, true, false, " ").is_err());
+    }
+
+    #[test]
+    fn the_text_of_a_result_starts_after_its_number() {
+        let text = Rope::from_str("/p/a.rs:\n   42:     x\n   41  y\nfooter\n");
+        assert_eq!(text_start(&text, 1), Some(7));
+        assert_eq!(text_start(&text, 2), Some(7));
+        assert_eq!(text_start(&text, 0), None);
+        assert_eq!(text_start(&text, 3), None);
     }
 
     #[test]

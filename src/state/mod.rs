@@ -600,8 +600,10 @@ pub struct AppState {
     /// questions — a name half remembered is remembered without its capitals,
     /// and a word looked for in code usually has the ones it was typed with.
     pub search_case: bool,
-    /// And whether a match there has to be a whole word.
+    /// And whether a match there has to be a whole word, and whether the
+    /// query is a regex.
     pub search_whole_word: bool,
+    pub search_regex: bool,
     /// And the same three answers for the search that is about *one file*:
     /// whether capitals count, whether a match has to be a whole word, and
     /// whether a replacement wears the capitals of what it lands on. Kept for
@@ -1042,6 +1044,7 @@ impl Default for AppState {
             find_case: false,
             search_case: false,
             search_whole_word: false,
+            search_regex: false,
             buffer_case: false,
             buffer_whole_word: false,
             preserve_case: false,
@@ -3910,6 +3913,18 @@ impl AppState {
                 }
                 _ => {}
             },
+            Action::ToggleRegex { view } => {
+                if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                    find.regex = !find.regex;
+                    self.search_regex = find.regex;
+                    // Asked again, as the other boxes do: the hits on screen
+                    // were found the other way.
+                    self.rebuild_find_shelf(view, false);
+                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
+                        self.research(view, w);
+                    }
+                }
+            }
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
             Action::Matched { view, version, matches } => {
@@ -6213,6 +6228,7 @@ impl AppState {
                             search: Some(session::SearchSession {
                                 query: shelf.query().to_string(),
                                 replacement: shelf.replacement().to_string(),
+                                regex: find.regex,
                                 case: find.case,
                                 whole_word: find.whole_word,
                                 roots: find.roots.clone(),
@@ -6708,6 +6724,7 @@ impl AppState {
         let find = shelf::Find {
             case: search.case,
             whole_word: search.whole_word,
+            regex: search.regex,
             preserve: self.preserve_case,
             roots: search.roots,
             generation: 0,
@@ -7988,6 +8005,12 @@ impl AppState {
             let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
             let now = serde_json::to_value(&self.settings).unwrap_or_default();
             for (name, value) in defaults.as_object().into_iter().flatten() {
+                // How big things are drawn is set by eye, for this screen, and
+                // is not what a reset is asking about. Their own rows still
+                // put them back.
+                if KEPT_ON_RESET.contains(&name.as_str()) {
+                    continue;
+                }
                 if now.get(name) != Some(value) {
                     self.set_setting(SettingsGroup::Settings, name.clone(), value.clone(), w);
                 }
@@ -13645,6 +13668,7 @@ impl AppState {
         let find = shelf::Find {
             case: self.search_case,
             whole_word: self.search_whole_word,
+            regex: self.search_regex,
             preserve: self.preserve_case,
             roots: scopes,
             generation: 0,
@@ -13721,6 +13745,9 @@ impl AppState {
             shelf::Button::new("Word", Command::ShelfWholeWord)
                 .check(find.whole_word)
                 .hinted("match whole words only"),
+            shelf::Button::new(".*", Command::ShelfRegex)
+                .check(find.regex)
+                .hinted("the query is a regex, a line at a time; $1 in the replacement is its first group"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(find.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
@@ -13817,6 +13844,16 @@ impl AppState {
             self.set_status("type what to look for");
             return;
         }
+        // Compiled here rather than on the walk: a pattern that will not
+        // compile is an answer the user needs now, in the row they typed it in.
+        let separators = self.settings().word_separators.clone();
+        let pattern = match found::Pattern::new(&query, find.regex, find.case, find.whole_word, &separators) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                self.set_status(format!("not a regex: {error}"));
+                return;
+            }
+        };
         if roots.is_empty() {
             // Nowhere to look is a question, not a refusal — the same answer
             // find-files gives: ask which folder, and search it when it lands.
@@ -13856,12 +13893,16 @@ impl AppState {
                 inserted: found::head(&query, &scope),
             });
             doc.history.mark_saved();
-            doc.found = Some(Box::new(found::Found::new(found::Asked {
-                query: query.clone(),
-                case: find.case,
-                whole_word: find.whole_word,
-                roots: roots.clone(),
-            })));
+            doc.found = Some(Box::new(found::Found::new(
+                found::Asked {
+                    query: query.clone(),
+                    regex: find.regex,
+                    case: find.case,
+                    whole_word: find.whole_word,
+                    roots: roots.clone(),
+                },
+                pattern,
+            )));
         }
         self.set_status(format!("looking through {scope}…"));
         // One list of questions for the editor, whichever box was typed in:
@@ -13880,9 +13921,10 @@ impl AppState {
         w.fs.search(crate::workers::fs::Search {
             roots,
             query,
+            regex: find.regex,
             case: find.case,
             whole_word: find.whole_word,
-            separators: self.settings().word_separators.clone(),
+            separators,
             context: self.find_settings.context(),
             ignore: self.find_settings.ignore.clone(),
             open,
@@ -14001,6 +14043,7 @@ impl AppState {
         }
         Some(found::Asked {
             query: shelf.query().to_string(),
+            regex: find.regex,
             case: find.case,
             whole_word: find.whole_word,
             roots,
@@ -14101,18 +14144,15 @@ impl AppState {
         };
         let replacement = shelf.replacement().to_string();
         let preserve = shelf.find().is_some_and(|f| f.preserve);
-        let needle = Needle::new(
-            &asked.query,
-            asked.case,
-            asked.whole_word,
-            &self.settings().word_separators,
-        );
+        let Some(pattern) = self.docs[doc_id].found.as_ref().map(|f| f.pattern.clone()) else {
+            return;
+        };
         let text = &self.docs[doc_id].text;
         let splices: Vec<crate::workers::format::Splice> = entries
             .iter()
             .filter(|entry| entry.matched)
             .filter_map(|entry| {
-                let now = found::replaced(&entry.text, &needle, &replacement, preserve)?;
+                let now = found::replaced(&entry.text, &pattern, &replacement, preserve)?;
                 // The row ends with the line's text, after its number.
                 let (_, end) = found::content_range(text, entry.row);
                 Some(crate::workers::format::Splice {
@@ -17697,6 +17737,10 @@ fn files_title(query: &str) -> String {
         false => format!("Named: {query}"),
     }
 }
+
+/// Settings the Defaults button leaves alone: the zoom of the interface and the
+/// size of the code.
+const KEPT_ON_RESET: &[&str] = &["zoom", "font_size"];
 
 /// What a find-in-files tab is called, for the reason a find-files tab is: two
 /// of them in a strip have nothing else to tell them apart.
@@ -25220,16 +25264,30 @@ mod tests {
 
     /// Defaults puts everything back to what the editor ships with — and it is
     /// this window's doing like any other change, so Cancel takes it back.
+    /// The zoom and the font size stay as they were set.
     #[test]
     fn defaults_is_undone_by_cancel_like_anything_else() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::SetZoom(1.5), &w);
+        state.apply(Action::SetFontSize(20.0), &w);
+        let tab_width = Settings::default().tab_width + 4;
+        state.apply(
+            Action::SetSetting {
+                group: SettingsGroup::Settings,
+                name: "tab_width".into(),
+                value: serde_json::json!(tab_width),
+            },
+            &w,
+        );
+        assert_eq!(state.settings().tab_width, tab_width);
         state.apply(Action::OpenSettings, &w);
         state.apply(Action::ResetSettings { group: None }, &w);
-        assert_eq!(state.settings().zoom, Settings::default().zoom);
+        assert_eq!(state.settings().tab_width, Settings::default().tab_width);
+        assert_eq!(state.settings().zoom, 1.5, "the zoom is kept");
+        assert_eq!(state.settings().font_size, 20.0, "and the size of the code");
         state.apply(Action::CloseSettings { keep: false }, &w);
-        assert_eq!(state.settings().zoom, 1.5);
+        assert_eq!(state.settings().tab_width, tab_width);
     }
 
     /// The settings window is not somewhere left to look: closing the last
@@ -29453,6 +29511,17 @@ fn main(el: DOMElement)
         assert!(state.search_case, "and the next search comes up that way");
         state.apply(Action::ToggleWholeWord { view }, &w);
         assert!(state.shelves[&view].find().unwrap().whole_word);
+
+        // A regex that will not compile is said on the row, and nothing walks.
+        state.apply(Action::ToggleRegex { view }, &w);
+        assert!(state.shelves[&view].find().unwrap().regex);
+        let before = state.shelves[&view].find().unwrap().generation;
+        state.apply(Action::SetShelfQuery { view, text: "(".into() }, &w);
+        state.apply(Action::RunShelf { view }, &w);
+        assert!(state.win().status.starts_with("not a regex"), "{}", state.win().status);
+        assert_eq!(state.shelves[&view].find().unwrap().generation, before);
+        state.apply(Action::ToggleRegex { view }, &w);
+        state.apply(Action::SetShelfQuery { view, text: "thread".into() }, &w);
 
         // The chord again, on the tab already asking this, is the caret going
         // back into the field — not a second tab, and not a question that

@@ -133,6 +133,8 @@ pub struct Find {
     pub case: bool,
     /// Whether a match has to be a whole word.
     pub whole_word: bool,
+    /// Whether the query is an Oniguruma pattern rather than text.
+    pub regex: bool,
     /// Whether a replacement wears the capitals of the match it lands on.
     pub preserve: bool,
     /// The folders and files looked through, empty meaning the folders the
