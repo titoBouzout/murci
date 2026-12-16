@@ -35,7 +35,7 @@ serde = "1.0.220"
 serde_derive = "1.0.220"
 serde_json = { version = "1.0.70", optional = true }
 thiserror = "2.0.18"
-ferroni = { version = "2.9.1", optional = true }
+ferroni = { version = "2.9.1", optional = true, default-features = false }
 
 [features]
 

@@ -70,6 +70,7 @@
 - A pattern with backreferences is compiled once while the captures it refers to stay the same, not once per token
 - A pattern that is only a literal, such as `\(`, `;` or `(?=\))`, is answered by its prefilter without running the engine, with Ferroni and fancy-regex; Oniguruma's region cannot be written from outside, so `regex-onig` still asks the engine
 - A run of patterns looks its context up only when one of them has to be read, and a version 2 `push`, `set` or `branch` builds no throwaway list or pattern
+- Ferroni is built without its default `dfa-prefilter`, which only its `RegSet` and scanner read, so the automata it builds there are not compiled in
 - Ferroni's compiled program is boxed, so the slot a pattern holds for the variant it never searches with is a pointer, and each syntax's unpacking state is boxed, so a set that is only loaded is smaller
 - A syntax unpacks each context when a parse first reaches it, so first colours come sooner; `SyntaxSet::materialize` unpacks the rest
 - A merge into a built set (`into_builder`, `add_from_folder`, `build`) unpacks, links and compresses again only the syntaxes it changes [#562]
