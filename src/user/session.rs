@@ -216,10 +216,27 @@ pub struct TabSession {
     /// that may not be there any more by the time it is read back. It is asked
     /// again on the way in, so the search you left open is the search now.
     pub find: Option<FindSession>,
+    /// A tab that was a find-in-files answer: the question, asked again on
+    /// the way in for the same reason. Only a tab with nothing waiting to be
+    /// written back is kept this way; one with edits keeps its text instead.
+    pub search: Option<SearchSession>,
     /// Where in the file you were, and how you were reading it. A tab that
     /// comes back at the top of the file is a tab you have to find your place
     /// in again — the text is only half of what was open.
     pub view: ViewSession,
+}
+
+/// The question a find-in-files tab was asking.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchSession {
+    pub query: String,
+    pub replacement: String,
+    pub case: bool,
+    pub whole_word: bool,
+    /// The folders and files searched. Empty means the folders the window is
+    /// showing.
+    pub roots: Vec<PathBuf>,
 }
 
 /// The question a find-files tab was asking, as little of it as brings the tab

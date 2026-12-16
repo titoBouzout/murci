@@ -661,6 +661,10 @@ pub struct Document {
     /// being no file under it to write. Closing the tab abandons it, which is
     /// why nothing about it is kept anywhere else.
     pub commit: Option<Box<crate::git::Pending>>,
+    /// What a find in files found, when this is the tab it answers into. Saving
+    /// such a tab writes its changed lines back to their files, so the lines as
+    /// they were found are kept to tell a change from a file that moved on.
+    pub found: Option<Box<crate::state::found::Found>>,
 }
 
 impl Document {
@@ -712,6 +716,7 @@ impl Document {
             git_branch: None,
             git: None,
             commit: None,
+            found: None,
         }
     }
 

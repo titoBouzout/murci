@@ -16,7 +16,8 @@ use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, Recom
 
 use crate::state::action::Action;
 use crate::state::progress::Reporter;
-use crate::state::filetree::{DirListing, FsEntry, SearchHit};
+use crate::state::filetree::{DirListing, FsEntry};
+use crate::state::found::{self, Change, FileHits};
 use crate::state::shelf::Match;
 use crate::workers::delete;
 
@@ -133,13 +134,7 @@ pub enum FsRequest {
     /// because a sidebar showing three folders is three folders being worked
     /// in, and a search of "the project" that walked one of them was a search
     /// that answered "no matches" about files on the screen.
-    Search {
-        roots: Vec<PathBuf>,
-        query: String,
-        case_sensitive: bool,
-        generation: u64,
-        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    },
+    Search(Box<Search>),
     /// Which files under `root` are *called* something like this. A walk and a
     /// string compare per entry: no file is opened, which is what lets it
     /// answer over a tree a content search would still be reading.
@@ -195,16 +190,13 @@ pub enum FsRequest {
         path: PathBuf,
         edits: Vec<(crate::workers::lsp::Span, String)>,
     },
-    /// The same folders, rewritten: whatever a `Search` over them would have
-    /// found.
-    Replace {
-        roots: Vec<PathBuf>,
-        query: String,
-        replacement: String,
-        case_sensitive: bool,
-        /// Whether each replacement wears the capitals of the match it lands
-        /// on rather than its own.
-        preserve: bool,
+    /// Rewrite lines of a file nobody has open, each only if it still says
+    /// what it said when the search found it. `doc` is the tab of results the
+    /// lines came from, which is told what landed.
+    Rewrite {
+        doc: crate::state::document::DocId,
+        path: PathBuf,
+        changes: Vec<Change>,
     },
     /// Which branch the repository containing `dir` is on. A walk *up* one
     /// path and one small read — never a `git` subprocess, and never anything
@@ -307,25 +299,11 @@ impl FsHandle {
     pub fn remove(&self, paths: Vec<PathBuf>, permanent: bool) {
         let _ = self.io.send(FsRequest::Remove { paths, permanent });
     }
-    /// `asked` is the shelf's own, and does the job it does for
-    /// [`Fs::find_files`]: the walk reads it between files and stops the moment
-    /// it is not the generation it was sent with, so Stop stops a walk rather
-    /// than only agreeing to ignore it.
-    pub fn search(
-        &self,
-        roots: Vec<PathBuf>,
-        query: String,
-        case_sensitive: bool,
-        generation: u64,
-        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    ) {
-        let _ = self.io.send(FsRequest::Search {
-            roots,
-            query,
-            case_sensitive,
-            generation,
-            asked,
-        });
+    /// The walk reads `asked` between files and stops the moment it is not the
+    /// generation it was sent with, so Stop stops a walk rather than only
+    /// agreeing to ignore it.
+    pub fn search(&self, search: Search) {
+        let _ = self.io.send(FsRequest::Search(Box::new(search)));
     }
     /// `asked` is the shelf's own: it holds the generation that shelf is
     /// waiting for, and the walk stops the moment it is not the one it was sent
@@ -417,21 +395,10 @@ impl FsHandle {
     pub fn splice(&self, path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)>) {
         let _ = self.io.send(FsRequest::Splice { path, edits });
     }
-    pub fn replace(
-        &self,
-        roots: Vec<PathBuf>,
-        query: String,
-        replacement: String,
-        case_sensitive: bool,
-        preserve: bool,
-    ) {
-        let _ = self.io.send(FsRequest::Replace {
-            roots,
-            query,
-            replacement,
-            case_sensitive,
-            preserve,
-        });
+    /// Write changed lines back to a file nobody has open. A file that is
+    /// open is edited in its buffer instead, where the change can be undone.
+    pub fn rewrite(&self, doc: crate::state::document::DocId, path: PathBuf, changes: Vec<Change>) {
+        let _ = self.io.send(FsRequest::Rewrite { doc, path, changes });
     }
 }
 
@@ -1112,19 +1079,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         });
                     }
                 }
-                FsRequest::Search {
-                    roots,
-                    query,
-                    case_sensitive,
-                    generation,
-                    asked,
-                } => {
+                FsRequest::Search(request) => {
                     // A dedicated thread per search: a slow walk over a huge tree
-                    // must not delay directory listings or file opens.
+                    // must not delay directory listings or file opens, and one
+                    // waiting to be told whether to go on must not hold up a save.
                     let actions = actions.clone();
-                    std::thread::spawn(move || {
-                        search(&roots, &query, case_sensitive, generation, &asked, actions)
-                    });
+                    std::thread::spawn(move || search(*request, actions));
                 }
                 FsRequest::FindFiles {
                     roots,
@@ -1147,20 +1107,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // is the one that answers while the user is waiting.
                 FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
                 FsRequest::Splice { path, edits } => splice(&path, &edits, &actions),
-                FsRequest::Replace {
-                    roots,
-                    query,
-                    replacement,
-                    case_sensitive,
-                    preserve,
-                } => {
-                    // Same reasoning as search, and it rewrites files: a long one
-                    // must not hold up the tree.
-                    let actions = actions.clone();
-                    std::thread::spawn(move || {
-                        replace_all(&roots, &query, &replacement, case_sensitive, preserve, actions)
-                    });
-                }
+                FsRequest::Rewrite { doc, path, changes } => rewrite(doc, &path, &changes, &actions),
             }
         }
     }
@@ -1579,109 +1526,165 @@ fn weigh(path: &Path) -> u64 {
     entries.flatten().map(|entry| weigh(&entry.path())).sum()
 }
 
-const MAX_HITS: usize = 2000;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-fn search(
-    roots: &[PathBuf],
-    query: &str,
-    case_sensitive: bool,
-    generation: u64,
-    asked: &std::sync::atomic::AtomicU64,
-    actions: Sender<Action>,
-) {
+/// Matches found between two questions about whether to go on. Not a cap: the
+/// walk asks, and keeps going if told to.
+const PAUSE_EVERY: usize = 100_000;
+
+/// A find in files, as the walk is sent it.
+pub struct Search {
+    pub roots: Vec<PathBuf>,
+    pub query: String,
+    pub case: bool,
+    pub whole_word: bool,
+    pub separators: String,
+    pub context: usize,
+    pub ignore: Vec<String>,
+    /// The open documents under the roots, by path. Searched in place of their
+    /// files, so the answer is the text the user has, saved or not — and the
+    /// lines written back land where they were found.
+    pub open: HashMap<PathBuf, Rope>,
+    pub generation: u64,
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Whether to go on, asked every `PAUSE_EVERY` matches. Closed is no.
+    pub resume: Receiver<bool>,
+}
+
+/// Every file under the roots that holds the query, with the lines that do,
+/// sent in batches as they are found.
+fn search(search: Search, actions: Sender<Action>) {
+    let Search {
+        roots,
+        query,
+        case,
+        whole_word,
+        separators,
+        context,
+        ignore,
+        open,
+        generation,
+        asked,
+        resume,
+    } = search;
+    let send = |files: Vec<FileHits>, done: bool| {
+        actions.send(Action::SearchResults { generation, files, done }).is_ok()
+    };
     if query.is_empty() {
-        let _ = actions.send(Action::SearchResults {
-            generation,
-            hits: Vec::new(),
-            done: true,
-            truncated: false,
-        });
+        send(Vec::new(), true);
         return;
     }
-    let needle = if case_sensitive {
-        query.to_string()
-    } else {
-        query.to_lowercase()
-    };
-
+    let needle = crate::state::needle::Needle::new(&query, case, whole_word, &separators);
+    let skip = std::sync::Arc::new(crate::user::find::Find {
+        ignore,
+        ..Default::default()
+    });
     let mut total = 0usize;
-    let mut batch: Vec<SearchHit> = Vec::new();
-    let mut truncated = false;
+    let mut pause_at = PAUSE_EVERY;
+    let mut batch: Vec<FileHits> = Vec::new();
+    let mut batched = 0usize;
 
-    // One walk per folder, one budget across all of them: `MAX_HITS` is what
-    // a person can read, not what a folder may contribute.
-    'walk: for root in roots {
-        for result in WalkBuilder::new(root).hidden(false).build() {
-        // Asked between entries, before the file is read: the question this
-        // walk is answering has been superseded or called off, and reading one
-        // more file to answer it is work nobody is waiting for.
-        if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
-            return;
-        }
-        let Ok(entry) = result else { continue };
-        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-            continue;
-        }
-        if entry.metadata().map(|m| m.len()).unwrap_or(0) > MAX_FILE_BYTES {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(entry.path()) else {
-            continue;
-        };
-        // Skip binaries.
-        if bytes.iter().take(8192).any(|b| *b == 0) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        for (line_no, line) in text.lines().enumerate() {
-            let haystack = if case_sensitive {
-                line.to_string()
-            } else {
-                line.to_lowercase()
+    for root in &roots {
+        let walk = WalkBuilder::new(root)
+            .hidden(false)
+            .filter_entry({
+                let skip = skip.clone();
+                move |entry| !skip.skips(&entry.file_name().to_string_lossy())
+            })
+            .build();
+        for result in walk {
+            // Asked between entries, before the file is read: the question this
+            // walk is answering has been superseded or called off.
+            if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                return;
+            }
+            let Ok(entry) = result else { continue };
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                continue;
+            }
+            let path = entry.path();
+            let text = match open.get(path) {
+                Some(rope) => rope.clone(),
+                None => match read_text(path) {
+                    Some(rope) => rope,
+                    None => continue,
+                },
             };
-            let mut from = 0;
-            while let Some(idx) = haystack[from..].find(&needle) {
-                let byte_col = from + idx;
-                let col = line[..byte_col].chars().count();
-                batch.push(SearchHit {
-                    path: entry.path().to_path_buf(),
-                    line: line_no,
-                    col,
-                    text: line.chars().take(300).collect(),
-                });
-                total += 1;
-                if total >= MAX_HITS {
-                    truncated = true;
-                    break 'walk;
-                }
-                from = byte_col + needle.len().max(1);
-                if from >= haystack.len() {
-                    break;
+            let Some(hits) = hits_in(path, &text, &needle, context) else {
+                continue;
+            };
+            total += hits.matches;
+            batched += hits.lines.len();
+            batch.push(hits);
+            if batched >= 200 {
+                batched = 0;
+                if !send(std::mem::take(&mut batch), false) {
+                    return;
                 }
             }
-        }
-        if batch.len() >= 200
-            && actions
-                .send(Action::SearchResults {
-                    generation,
-                    hits: std::mem::take(&mut batch),
-                    done: false,
-                    truncated: false,
-                })
-                .is_err()
-            {
-                return;
+            if total >= pause_at {
+                batched = 0;
+                if !send(std::mem::take(&mut batch), false)
+                    || actions.send(Action::SearchPaused { generation, matches: total }).is_err()
+                {
+                    return;
+                }
+                match resume.recv() {
+                    Ok(true) => pause_at = total + PAUSE_EVERY,
+                    // Stopped, asked again, or the tab closed: nobody is
+                    // waiting for the rest, and Stop has already said so.
+                    _ => return,
+                }
             }
         }
     }
+    send(batch, true);
+}
 
-    let _ = actions.send(Action::SearchResults {
-        generation,
-        hits: batch,
-        done: true,
-        truncated,
-    });
+/// A file as text, or `None` for one too big to be source or with a NUL in
+/// its first block — a binary, whose "lines" are nothing anybody reads.
+fn read_text(path: &Path) -> Option<Rope> {
+    if std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return None;
+    }
+    Some(Rope::from_str(&String::from_utf8_lossy(&bytes)))
+}
+
+/// The lines of `text` that hold a match, and `context` lines around each.
+fn hits_in(path: &Path, text: &Rope, needle: &crate::state::needle::Needle, context: usize) -> Option<FileHits> {
+    let at = needle.find_in(text, 0, text.len_chars(), usize::MAX);
+    if at.is_empty() {
+        return None;
+    }
+    // The first match on each line, which is where opening the line goes.
+    let mut matched: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for start in &at {
+        let line = text.char_to_line(*start);
+        matched.entry(line).or_insert(start - text.line_to_char(line));
+    }
+    // The empty line after a final break is not a line of the file.
+    let last = text.len_lines().saturating_sub(1);
+    let last = match last > 0 && text.line(last).len_chars() == 0 {
+        true => last - 1,
+        false => last,
+    };
+    let mut rows: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    for line in matched.keys() {
+        rows.extend(line.saturating_sub(context)..=(line + context).min(last));
+    }
+    let lines = rows
+        .into_iter()
+        .map(|row| found::Line {
+            line: row,
+            text: found::row_text(text, row),
+            col: matched.get(&row).copied(),
+        })
+        .collect();
+    Some(FileHits { path: path.to_path_buf(), lines, matches: at.len() })
 }
 
 /// Which files under `roots` match, one path per answer.
@@ -1738,7 +1741,8 @@ fn find_files(
     // something it can own, and `ignore` walks a directory on threads of its
     // own.
     let skip = std::sync::Arc::new(crate::user::find::Find {
-        find_named_patterns_ignore: ignore.to_vec(),
+        ignore: ignore.to_vec(),
+        ..Default::default()
     });
     let mut batch: Vec<String> = Vec::new();
 
@@ -1939,141 +1943,58 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn replace_all(
-    roots: &[PathBuf],
-    query: &str,
-    replacement: &str,
-    case_sensitive: bool,
-    preserve: bool,
-    actions: Sender<Action>,
-) {
-    if query.is_empty() {
-        let _ = actions.send(Action::Status("nothing to replace".into()));
-        return;
-    }
-    let mut files = 0usize;
-    let mut hits = 0usize;
-    let mut changed: Vec<PathBuf> = Vec::new();
-
-    for root in roots {
-    for result in WalkBuilder::new(root).hidden(false).build() {
-        let Ok(entry) = result else { continue };
-        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+/// Write lines back to a file nobody has open, each only where the file still
+/// says what the search found there. A line that already says the new text
+/// counts as written, so saving the same tab twice cannot report a conflict.
+///
+/// Through a rope, so a line here is the line the editor counts — the same
+/// breaks the search split the file by.
+fn rewrite(doc: crate::state::document::DocId, path: &Path, changes: &[Change], actions: &Sender<Action>) {
+    let reply = |applied: Vec<Change>, conflicts: Vec<usize>, error: Option<String>| {
+        let _ = actions.send(Action::Rewritten {
+            doc,
+            path: path.to_path_buf(),
+            applied,
+            conflicts,
+            error,
+        });
+    };
+    let text = match std::fs::read(path).map(String::from_utf8) {
+        Ok(Ok(text)) => text,
+        Ok(Err(_)) => return reply(Vec::new(), Vec::new(), Some("not UTF-8, left alone".into())),
+        Err(e) => return reply(Vec::new(), Vec::new(), Some(e.to_string())),
+    };
+    let mut rope = Rope::from_str(&text);
+    let mut applied = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut wrote = false;
+    for change in changes {
+        if change.line >= rope.len_lines() {
+            conflicts.push(change.line);
             continue;
         }
-        if entry.metadata().map(|m| m.len()).unwrap_or(0) > MAX_FILE_BYTES {
+        let (start, end) = found::content_range(&rope, change.line);
+        let now: String = rope.slice(start..end).chars().collect();
+        if now == change.now {
+            applied.push(change.clone());
             continue;
         }
-        let Ok(bytes) = std::fs::read(entry.path()) else {
-            continue;
-        };
-        if bytes.iter().take(8192).any(|b| *b == 0) {
+        if now != change.was {
+            conflicts.push(change.line);
             continue;
         }
-        let Ok(text) = String::from_utf8(bytes) else {
-            // Replacing inside a file we cannot decode would corrupt it.
-            continue;
-        };
-        let Some((rewritten, count)) = replace_in(&text, query, replacement, case_sensitive, preserve)
-        else {
-            continue;
-        };
-        match std::fs::write(entry.path(), rewritten) {
-            Ok(()) => {
-                files += 1;
-                hits += count;
-                changed.push(entry.path().to_path_buf());
-            }
-            Err(e) => {
-                let _ = actions.send(Action::Error(format!(
-                    "replace {}: {e}",
-                    entry.path().display()
-                )));
-            }
+        rope.remove(start..end);
+        rope.insert(start, &change.now);
+        applied.push(change.clone());
+        wrote = true;
+    }
+    if wrote {
+        if let Err(e) = std::fs::write(path, rope.to_string()) {
+            return reply(Vec::new(), Vec::new(), Some(e.to_string()));
         }
-        if changed.len() >= 64 {
-            let _ = actions.send(Action::FsChanged(std::mem::take(&mut changed)));
-        }
+        notify_parent(actions, path);
     }
-    }
-
-    if !changed.is_empty() {
-        let _ = actions.send(Action::FsChanged(changed));
-    }
-    let _ = actions.send(Action::Status(format!(
-        "replaced {hits} occurrence(s) in {files} file(s)"
-    )));
-}
-
-/// `None` when nothing matched, so an untouched file is never rewritten.
-fn replace_in(
-    text: &str,
-    query: &str,
-    replacement: &str,
-    case_sensitive: bool,
-    // Whether each replacement wears the capitals of what it replaced, decided
-    // per match by [`crate::state::needle::preserving`] — the same answer the
-    // row over one file gives, because it is the same question.
-    preserve: bool,
-) -> Option<(String, usize)> {
-    if case_sensitive && !preserve {
-        let count = text.matches(query).count();
-        if count == 0 {
-            return None;
-        }
-        return Some((text.replace(query, replacement), count));
-    }
-    if case_sensitive {
-        let mut out = String::with_capacity(text.len());
-        let mut count = 0usize;
-        let mut at = 0usize;
-        while let Some(idx) = text[at..].find(query) {
-            let start = at + idx;
-            out.push_str(&text[at..start]);
-            out.push_str(&crate::state::needle::preserving(
-                &text[start..start + query.len()],
-                replacement,
-            ));
-            at = start + query.len();
-            count += 1;
-        }
-        if count == 0 {
-            return None;
-        }
-        out.push_str(&text[at..]);
-        return Some((out, count));
-    }
-    // Case-insensitive: match on a lowered copy, but splice from the original
-    // so everything around the match keeps its own case.
-    let haystack = text.to_lowercase();
-    let needle = query.to_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0usize;
-    let mut at = 0usize;
-    while let Some(idx) = haystack[at..].find(&needle) {
-        let start = at + idx;
-        out.push_str(&text[at..start]);
-        // The lowered copy is matched in, and the original is what is read
-        // back out of: the capitals a replacement is to keep are the ones in
-        // the file, not the ones in the query.
-        // `get`, not an index: the haystack is a *lowered* copy, and lowering
-        // is not always one byte for one byte, so the match's length in it is
-        // not necessarily its length here. Where the two disagree the honest
-        // answer is the replacement as it was typed.
-        let was = text.get(start..start + needle.len());
-        match (preserve, was) {
-            (true, Some(was)) => out.push_str(&crate::state::needle::preserving(was, replacement)),
-            _ => out.push_str(replacement),
-        }
-        at = start + needle.len();
-        count += 1;
-    }
-    if count == 0 {
-        return None;
-    }
-    out.push_str(&text[at..]);
-    Some((out, count))
+    reply(applied, conflicts, None);
 }
 
 #[cfg(test)]
@@ -2665,37 +2586,114 @@ mod tests {
         assert!(add.is_empty());
     }
 
-    /// Case-insensitive replacement must not also rewrite the case of the text
-    /// it did not match.
-    #[test]
-    fn replacement_keeps_the_surrounding_case() {
-        let (out, count) = replace_in("Foo BAR foo Baz", "foo", "qux", false, false).unwrap();
-        assert_eq!(out, "qux BAR qux Baz");
-        assert_eq!(count, 2);
-
-        let (out, count) = replace_in("Foo foo", "foo", "x", true, false).unwrap();
-        assert_eq!(out, "Foo x");
-        assert_eq!(count, 1);
-
-        assert!(replace_in("nothing here", "zzz", "x", false, false).is_none());
+    fn asking(roots: Vec<PathBuf>, query: &str, open: HashMap<PathBuf, Rope>) -> (Search, Sender<bool>) {
+        let (resume_tx, resume) = crossbeam_channel::unbounded();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let search = Search {
+            roots,
+            query: query.into(),
+            case: false,
+            whole_word: true,
+            separators: " ;=".into(),
+            context: 1,
+            ignore: vec!["skipped".into()],
+            open,
+            generation: 1,
+            asked,
+            resume,
+        };
+        (search, resume_tx)
     }
 
-    /// Preserving the case is the other answer to the same question: the
-    /// replacement goes in wearing the capitals of the match it lands on,
-    /// which is what makes a rename of `fooBar` to `bazQux` leave `FooBar` as
-    /// `BazQux` and `FOOBAR` as `BAZQUX` rather than as three spellings of one
-    /// name.
-    #[test]
-    fn preserving_the_case_dresses_each_replacement_like_what_it_replaced() {
-        let (out, count) = replace_in("foo Foo FOO fOo", "foo", "bar", false, true).unwrap();
-        assert_eq!(out, "bar Bar BAR bar", "the shape it cannot name goes in as typed");
-        assert_eq!(count, 4);
+    fn answers(rx: &Receiver<Action>) -> Vec<FileHits> {
+        let mut files = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("no reply") {
+                Action::SearchResults { files: batch, done, .. } => {
+                    files.extend(batch);
+                    if done {
+                        return files;
+                    }
+                }
+                _ => panic!("not an answer about a search"),
+            }
+        }
+    }
 
-        // Capitals counting is a question about the *match*; what a
-        // replacement then wears is a separate one, and both can be on.
-        let (out, count) = replace_in("Foo foo", "Foo", "bar", true, true).unwrap();
-        assert_eq!(out, "Bar foo");
-        assert_eq!(count, 1);
+    /// An open file is searched as its buffer holds it, a closed one as its
+    /// disk does, and a name in the ignore list is not walked into.
+    #[test]
+    fn a_search_reads_the_buffer_the_user_has() {
+        let root = crate::testing::temp_root().join(format!("te-search-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("skipped")).unwrap();
+        std::fs::write(root.join("open.rs"), "nothing on disk\n").unwrap();
+        std::fs::write(root.join("closed.rs"), "one\nlet needle = 1;\nneedles\nthree\n").unwrap();
+        std::fs::write(root.join("skipped/x.rs"), "needle\n").unwrap();
+        let open = HashMap::from([(root.join("open.rs"), Rope::from_str("a needle\n"))]);
+        let (request, _resume) = asking(vec![root.clone()], "Needle", open);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        search(request, tx);
+        let mut files = answers(&rx);
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(files.len(), 2, "{files:?}");
+        let closed = &files[0];
+        assert_eq!(closed.path, root.join("closed.rs"));
+        assert_eq!(closed.matches, 1, "`needles` is not the word");
+        let lines: Vec<(usize, &str, Option<usize>)> =
+            closed.lines.iter().map(|l| (l.line, l.text.as_str(), l.col)).collect();
+        assert_eq!(lines, [(0, "one", None), (1, "let needle = 1;", Some(4)), (2, "needles", None)]);
+        assert_eq!(files[1].path, root.join("open.rs"));
+        assert_eq!(files[1].lines[0].text, "a needle");
+        let _ = delete::dir_all(&root);
+    }
+
+    /// Past every `PAUSE_EVERY` matches the walk asks before going on, and
+    /// what it found by then is already on its way.
+    #[test]
+    fn a_long_search_asks_before_going_on() {
+        let root = crate::testing::temp_root().join(format!("te-pause-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("many.txt"), "a ".repeat(PAUSE_EVERY + 1)).unwrap();
+        let (request, resume) = asking(vec![root.clone()], "a", HashMap::new());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let walk = std::thread::spawn(move || search(request, tx));
+        let first = rx.recv_timeout(Duration::from_secs(10)).expect("no reply");
+        assert!(matches!(first, Action::SearchResults { done: false, ref files, .. } if files.len() == 1));
+        let paused = rx.recv_timeout(Duration::from_secs(10)).expect("no reply");
+        assert!(matches!(paused, Action::SearchPaused { matches, .. } if matches == PAUSE_EVERY + 1));
+        resume.send(true).unwrap();
+        assert!(answers(&rx).is_empty());
+        walk.join().unwrap();
+        let _ = delete::dir_all(&root);
+    }
+
+    /// A line is written only where the file still says what was found, and
+    /// the file keeps its own line endings.
+    #[test]
+    fn a_line_is_written_back_only_where_it_was_found() {
+        let root = crate::testing::temp_root().join(format!("te-rewrite-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("file.rs");
+        std::fs::write(&path, "one\r\ntwo\r\nthree\r\n").unwrap();
+        let change = |line: usize, was: &str, now: &str| Change { line, was: was.into(), now: now.into() };
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let doc = crate::state::document::DocId::default();
+        rewrite(
+            doc,
+            &path,
+            &[change(0, "one", "ONE"), change(1, "moved on", "TWO"), change(9, "x", "y")],
+            &tx,
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ONE\r\ntwo\r\nthree\r\n");
+        let reply = rx.try_iter().find(|a| matches!(a, Action::Rewritten { .. })).expect("no reply");
+        let Action::Rewritten { applied, conflicts, error, .. } = reply else { unreachable!() };
+        assert_eq!(applied, [change(0, "one", "ONE")]);
+        assert_eq!(conflicts, [1, 9]);
+        assert!(error.is_none());
+        let _ = delete::dir_all(&root);
     }
 }
 

@@ -1154,16 +1154,6 @@ pub fn tail_eq(a: &Path, b: &Path, take: usize) -> bool {
     names(a, take).eq(names(b, take))
 }
 
-/// One line of one file that matched a contents search. What is written into
-/// the tab under the shelf that asked — the path, where in it, and the line
-/// itself, so the answer can be read without opening anything.
-#[derive(Clone, Debug)]
-pub struct SearchHit {
-    pub path: PathBuf,
-    pub line: usize,
-    pub col: usize,
-    pub text: String,
-}
 
 #[cfg(test)]
 mod tests {

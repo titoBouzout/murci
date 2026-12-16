@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use crate::state::document::{Correction, DocId, Diagnostic, Severity};
-use crate::state::filetree::{DirListing, SearchHit, SelectMode};
+use crate::state::filetree::{DirListing, SelectMode};
 use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
@@ -812,11 +812,12 @@ pub enum Action {
 
     // ---- search ----------------------------------------------------------
     /// Open — or come back to — the tab that answers "what is in these files",
-    /// scoped to a folder or to every folder on show. The question is the shelf
-    /// above it, and the answer is the document under it, one hit a line.
+    /// scoped to the folders and files picked, or to every folder on show when
+    /// none were. The question is the shelf above it, and the answer is the
+    /// document under it, a block of lines per file.
     /// What a file is *called* is `FindFilesNamed`, which is a different
     /// question with a different answer and no replacement.
-    StartSearch { scope: Option<PathBuf> },
+    StartSearch { scopes: Vec<PathBuf> },
     /// Open — or come back to — the tab that answers "which files are called
     /// something like this", scoped to a folder or to every folder on show. The
     /// question is the shelf above it; the answer is the document under it.
@@ -852,10 +853,18 @@ pub enum Action {
     /// wants it, which is the one place that knows the answer on hand is no
     /// longer about the text on screen.
     FindMatches { view: TabId },
-    /// Rewrite every match this shelf's search would find, on the fs worker.
-    /// Everything it uses is on the row: the query, the replacement, the
-    /// folders — never a search that is no longer on screen.
+    /// Replace every match the row is about. Over a file it is done at once;
+    /// over folders it is asked first, since it rewrites files on disk, and
+    /// only for hits found for the question the row is asking now.
     ReplaceAll { view: TabId },
+    /// The answer to that question: every match in the tab of results is
+    /// replaced, and the tab is written back.
+    ConfirmReplaceAll { view: TabId },
+    /// Whether a walk that has found a great many matches goes on.
+    ResumeSearch { view: TabId, go: bool },
+    /// Search again even though the tab of results has edits not yet written
+    /// back: the answer to being asked about losing them.
+    SearchAgain { view: TabId },
 
     // ---- worker replies --------------------------------------------------
     /// Every match in one document, for one version of it and one question.
@@ -933,7 +942,20 @@ pub enum Action {
     #[cfg(unix)]
     RaiseWindow,
     FsChanged(Vec<PathBuf>),
-    SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },
+    /// Files that hold the query, with their lines, in walk order.
+    SearchResults { generation: u64, files: Vec<crate::state::found::FileHits>, done: bool },
+    /// The walk has found this many matches and waits to be told whether to
+    /// go on.
+    SearchPaused { generation: u64, matches: usize },
+    /// Lines written back to a file nobody has open, and those that were not
+    /// because the file no longer said what was found there.
+    Rewritten {
+        doc: crate::state::document::DocId,
+        path: PathBuf,
+        applied: Vec<crate::state::found::Change>,
+        conflicts: Vec<usize>,
+        error: Option<String>,
+    },
     /// Paths whose name matched, relative to the folder walked, in walk order.
     /// `generation` is which run they belong to: an answer to a question that
     /// has been retyped is dropped rather than appended under the new one.

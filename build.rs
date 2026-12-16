@@ -90,10 +90,15 @@ const EXTRA: &str = "https://github.com/sharkdp/bat";
 /// that a cache filled by the build before it is refetched exactly once.
 const STAMP_SHAPE: &str = "+metadata";
 
+/// The layout of a Find in Files tab, which no package ships in a form the set
+/// can read.
+const OURS_FIND_RESULTS: &str = include_str!("src/syntax/Find Results.sublime-syntax");
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
     println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
+    println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_OFFLINE");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
 
@@ -186,6 +191,11 @@ fn main() {
         println!("cargo:warning=syntaxes: {e}");
     }
 
+    // The editor's own, last so nothing it names is taken for one of theirs.
+    match SyntaxDefinition::load_from_str(OURS_FIND_RESULTS, Some("Find Results")) {
+        Ok(definition) => builder.add(definition),
+        Err(e) => println!("cargo:warning=syntaxes: Find Results: {e:?}"),
+    }
     let set = builder.build();
     // What every language calls a comment and how it indents, out of the
     // `.tmPreferences` staged beside the definitions. `build` merged them

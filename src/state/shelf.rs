@@ -59,12 +59,13 @@ pub enum Kind {
     /// Files whose path matches what is typed in the field. The tab under it
     /// is the answer — one path a line — and the row is the question.
     Files(Files),
-    /// Text found *inside* the files under the folders searched, and what it
-    /// is to be replaced with. The other half of the same gesture: `Files`
-    /// asks what a file is called, this asks what is in it.
+    /// Text found *inside* the files and folders searched, and what it is to
+    /// be replaced with. The other half of the same gesture: `Files` asks
+    /// what a file is called, this asks what is in it.
     ///
     /// It is a shelf and not a sidebar panel because the answer is a document
-    /// — one place a line, exactly as a compiler writes them — and a document
+    /// — a file's path, then its lines, editable and saved back to the files
+    /// (`state::found`) — and a document
     /// belongs in a tab, under the row that asked for it. That is what the
     /// panel could never be: a list eighteen characters wide beside the text,
     /// holding lines of code that had to be cropped to fit it.
@@ -130,23 +131,31 @@ pub struct Origin {
 pub struct Find {
     /// Whether the capitals in the query have to be the capitals in the file.
     pub case: bool,
+    /// Whether a match has to be a whole word.
+    pub whole_word: bool,
     /// Whether a replacement wears the capitals of the match it lands on.
     pub preserve: bool,
-    /// The folders looked through, empty meaning the folders the window shows
-    /// — resolved when the search runs rather than remembered here, exactly as
-    /// [`Files::roots`] is.
+    /// The folders and files looked through, empty meaning the folders the
+    /// window shows — resolved when the search runs rather than remembered
+    /// here, exactly as [`Files::roots`] is.
     pub roots: Vec<std::path::PathBuf>,
     /// Bumped per run and unique across the editor: hits carry it, and it is
     /// what finds the tab they belong to.
     pub generation: u64,
-    /// How many hits have arrived for this run.
+    /// How many matches have arrived for this run.
     pub found: usize,
-    /// Whether the walk stopped because it had found all a person can read.
-    pub truncated: bool,
+    /// How many files they are in.
+    pub files: usize,
     /// Which question the walk behind this shelf should still be answering.
     /// The walk reads it between files and stops the moment it is not the
     /// generation it was sent with — which is what Stop does.
     pub asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Where a walk that has stopped to ask whether to go on waits for the
+    /// answer. Replaced per run, so the walk before it is woken and ends.
+    pub resume: Option<crossbeam_channel::Sender<bool>>,
+    /// Replace All was pressed before there were hits for this question, so it
+    /// is asked again when the walk is done.
+    pub then_replace: bool,
 }
 
 /// The question a find-files shelf is asking.

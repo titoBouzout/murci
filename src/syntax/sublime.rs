@@ -1665,6 +1665,18 @@ mod tests {
     /// is the whole of what the status bar's menu and a pinned extension do.
     /// A name nothing answers to falls through rather than leaving the file
     /// uncoloured: a definition can be taken back out of the user folder.
+    /// A Find in Files tab names the editor's own definition, which is in the
+    /// set but never offered as a language for a file.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_find_results_layout_is_in_the_set_and_off_the_menu() {
+        let syntaxes = syntaxes();
+        let found = syntaxes.resolve(Some("Find Results"), Language::PlainText, None, "");
+        assert_eq!(found.syntax.name, "Find Results");
+        assert_eq!(found.syntax.scope.build_string(), "text.find-in-files");
+        assert!(!syntaxes.names().iter().any(|s| &*s.name == "Find Results"));
+    }
+
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_named_syntax_wins_and_an_unknown_one_gets_out_of_the_way() {

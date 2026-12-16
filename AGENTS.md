@@ -853,9 +853,9 @@ the gate that does, which is what workflow rule 4 already asks for.
   is never overwritten.
 - **Something to say beside a tab — a search, a job, a question:** a shelf, not
   a sidebar panel. `src/state/shelf.rs` is the row under the tab bar and the
-  answer goes in a *tab*, where it is a document: a list of paths, a list of
-  hits written `path:line:col: text` the way every compiler writes them, output
-  from an install. That is what a panel could never be — a column eighteen
+  answer goes in a *tab*, where it is a document: a list of paths, a find in
+  files laid out as Sublime Text lays it out and saved back to the files it
+  came from (`src/state/found.rs`), output from an install. That is what a panel could never be — a column eighteen
   characters wide holding cropped lines of code, reachable only by clicking one
   pixel of it. The sidebar is the file tree, and there is nothing to switch it
   to.

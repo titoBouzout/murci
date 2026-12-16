@@ -1,0 +1,30 @@
+%YAML 1.2
+---
+# The editor's own: the layout of a Find in Files tab, in the scopes Sublime
+# Text gives its own Find Results, so a colour scheme that knows them colours it.
+name: Find Results
+scope: text.find-in-files
+hidden: true
+contexts:
+  main:
+    - match: '^(Searching for )(".*")( in )(.*)$'
+      captures:
+        1: comment.line.find-in-files
+        2: string.quoted.double.find-in-files
+        3: comment.line.find-in-files
+        4: entity.name.filename.find-in-files
+    - match: '^(\S.*)(:)$'
+      captures:
+        1: entity.name.filename.find-in-files
+        2: punctuation.separator.find-in-files
+    - match: '^ +(\d+)(:)(?= |$)'
+      captures:
+        1: constant.numeric.line-number.match.find-in-files
+        2: punctuation.separator.find-in-files
+    - match: '^ +(\d+)(?=  |$)'
+      captures:
+        1: constant.numeric.line-number.find-in-files
+    - match: '^ +\.\.$'
+      scope: punctuation.separator.ellipsis.find-in-files
+    - match: '^\d+ match(es)? in \d+ files?$'
+      scope: comment.line.find-in-files

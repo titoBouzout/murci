@@ -5,6 +5,7 @@ pub mod derived;
 pub mod dialog;
 pub mod document;
 pub mod filetree;
+pub mod found;
 pub mod fold;
 pub mod history;
 pub mod jumps;
@@ -599,6 +600,8 @@ pub struct AppState {
     /// questions — a name half remembered is remembered without its capitals,
     /// and a word looked for in code usually has the ones it was typed with.
     pub search_case: bool,
+    /// And whether a match there has to be a whole word.
+    pub search_whole_word: bool,
     /// And the same three answers for the search that is about *one file*:
     /// whether capitals count, whether a match has to be a whole word, and
     /// whether a replacement wears the capitals of what it lands on. Kept for
@@ -1038,6 +1041,7 @@ impl Default for AppState {
             find_mode: shelf::Match::Plain,
             find_case: false,
             search_case: false,
+            search_whole_word: false,
             buffer_case: false,
             buffer_whole_word: false,
             preserve_case: false,
@@ -2391,6 +2395,15 @@ impl AppState {
                     Some(path) => {
                         self.close_after_save.entry(path).or_default().push(view);
                         self.save_tab(index, w, false, true);
+                    }
+                    // A tab of find results: saving it is writing it back, and
+                    // it closes once what could be written here was. Lines a
+                    // worker writes to disk report on the status line.
+                    None if self.results_doc(view).is_some() => {
+                        self.apply_found(view, w);
+                        if self.doc_of(view).is_some_and(|d| !d.is_dirty()) {
+                            self.apply(Action::CloseView(view), w);
+                        }
                     }
                     // Untitled: it has nowhere to go until the user says where,
                     // and cancelling that dialog cancels the close with it.
@@ -3852,8 +3865,11 @@ impl AppState {
             }
 
             // ---- search --------------------------------------------------
-            Action::StartSearch { scope } => self.start_find(scope, w),
+            Action::StartSearch { scopes } => self.start_find(scopes, w),
             Action::ReplaceAll { view } => self.replace_all(view, w),
+            Action::ConfirmReplaceAll { view } => self.confirm_replace_all(view, w),
+            Action::ResumeSearch { view, go } => self.resume_search(view, go),
+            Action::SearchAgain { view } => self.run_find_in_files(view, w),
 
             Action::FindFilesNamed { scopes } => self.find_files_named(scopes, w),
             Action::FindInFile { view } => self.find_in_file(view),
@@ -3871,10 +3887,8 @@ impl AppState {
                 // still the right hits.
                 self.rebuild_shelf_row(view);
             }
-            Action::ToggleWholeWord { view } => {
-                if let Some(shelf::Kind::Buffer(buffer)) =
-                    self.shelves.get_mut(&view).map(|s| &mut s.kind)
-                {
+            Action::ToggleWholeWord { view } => match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                Some(shelf::Kind::Buffer(buffer)) => {
                     buffer.whole_word = !buffer.whole_word;
                     self.buffer_whole_word = buffer.whole_word;
                     // What a match *is* has changed, so what is banded, marked
@@ -3884,7 +3898,18 @@ impl AppState {
                     self.rebuild_shelf_row(view);
                     self.seek(view);
                 }
-            }
+                // Asked again, as the capitals box does: the hits on screen
+                // were found under the other rule.
+                Some(shelf::Kind::Find(find)) => {
+                    find.whole_word = !find.whole_word;
+                    self.search_whole_word = find.whole_word;
+                    self.rebuild_find_shelf(view, false);
+                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
+                        self.research(view, w);
+                    }
+                }
+                _ => {}
+            },
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
             Action::Matched { view, version, matches } => {
@@ -3980,7 +4005,7 @@ impl AppState {
                     self.search_case = find.case;
                     self.rebuild_find_shelf(view, false);
                     if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_in_files(view, w);
+                        self.research(view, w);
                     }
                 }
                 // And once more for the file under the row. Nothing is asked
@@ -4747,12 +4772,13 @@ impl AppState {
                     self.list_dir(dir, w);
                 }
             }
-            Action::SearchResults {
-                generation,
-                hits,
-                done,
-                truncated,
-            } => self.found_in_files(generation, hits, done, truncated),
+            Action::SearchResults { generation, files, done } => {
+                self.found_in_files(generation, files, done)
+            }
+            Action::SearchPaused { generation, matches } => self.search_paused(generation, matches),
+            Action::Rewritten { doc, path, applied, conflicts, error } => {
+                self.rewritten(doc, path, applied, conflicts, error)
+            }
             Action::FilesNamed {
                 generation,
                 paths,
@@ -6174,6 +6200,28 @@ impl AppState {
                         },
                     ));
                 }
+                // A clean find-in-files answer, the same way. One with edits not
+                // yet written back is kept as its text below, like any unsaved
+                // buffer: the search could not give those back.
+                if let Some(find) = self.shelves.get(&t.id).and_then(|shelf| shelf.find())
+                    && !doc.is_dirty()
+                {
+                    let shelf = &self.shelves[&t.id];
+                    return Some((
+                        index,
+                        session::TabSession {
+                            search: Some(session::SearchSession {
+                                query: shelf.query().to_string(),
+                                replacement: shelf.replacement().to_string(),
+                                case: find.case,
+                                whole_word: find.whole_word,
+                                roots: find.roots.clone(),
+                            }),
+                            view,
+                            ..session::TabSession::default()
+                        },
+                    ));
+                }
                 // Composed documents — what a server said, shown in a tab —
                 // have no file and nothing to come back to. Nor does a commit
                 // message: it is a commit half-made, and a restart is not the
@@ -6199,6 +6247,7 @@ impl AppState {
                         view,
                         git: None,
                         find: None,
+                        search: None,
                     },
                 ))
             })
@@ -6525,6 +6574,10 @@ impl AppState {
                     self.restore_find_tab(find, &tab.view, w);
                     continue;
                 }
+                if let Some(search) = tab.search {
+                    self.restore_search_tab(search, w);
+                    continue;
+                }
                 // The scroll and the carets go in before the open, because the
                 // read is asynchronous and by the time the file lands nothing
                 // else remembers where this tab was looking. A buffer with no
@@ -6645,6 +6698,32 @@ impl AppState {
         }
         if !find.query.is_empty() {
             self.run_find_files(id, w);
+        }
+    }
+
+    /// A find-in-files tab from the session: the row, and the walk asked again,
+    /// so what comes back is what the files say now. Where it was scrolled is
+    /// not put back: the answer is new, and its lines are not the old ones.
+    fn restore_search_tab(&mut self, search: session::SearchSession, w: &Workers) {
+        let find = shelf::Find {
+            case: search.case,
+            whole_word: search.whole_word,
+            preserve: self.preserve_case,
+            roots: search.roots,
+            generation: 0,
+            found: 0,
+            files: 0,
+            asked: std::sync::Arc::default(),
+            resume: None,
+            then_replace: false,
+        };
+        // No grab, for the reason a find-files tab takes none.
+        let shelf = self.find_shelf(&find, search.query.clone(), search.replacement, false, false);
+        let Some(id) = self.open_shelf_tab(find_title(&search.query), shelf, w) else {
+            return;
+        };
+        if !search.query.is_empty() {
+            self.run_find_in_files(id, w);
         }
     }
 
@@ -8593,6 +8672,11 @@ impl AppState {
     fn open_under_cursors(&mut self, view: TabId, w: &Workers) {
         use crate::state::paths;
 
+        if self.results_doc(view).is_some() {
+            self.open_found(view, w);
+            return;
+        }
+
         let Some(doc) = self.doc_of(view) else { return };
         let Some(v) = self.views.get(&view) else { return };
         let len = doc.len_chars();
@@ -9289,6 +9373,12 @@ impl AppState {
         // it, and asking where to put it would be the wrong question.
         if doc.commit.is_some() {
             self.git_commit_buffer(doc_id, w);
+            return;
+        }
+        // A tab of find results is saved by writing its lines back to the
+        // files they came from. Save As still writes the tab itself.
+        if doc.found.is_some() && !force_dialog {
+            self.apply_found(tab, w);
             return;
         }
 
@@ -12971,7 +13061,7 @@ impl AppState {
             // one".
             None if shelf.buffer().is_some() => self.find_step(view, true, w),
             None => match shelf.find().is_some() {
-                true => self.run_find_in_files(view, w),
+                true => self.research(view, w),
                 false => self.run_find_files(view, w),
             },
             Some(shelf::Job::Server(language)) => {
@@ -13432,7 +13522,7 @@ impl AppState {
             query,
             files.mode,
             files.case,
-            self.find_settings.find_named_patterns_ignore.clone(),
+            self.find_settings.ignore.clone(),
             generation,
             files.asked.clone(),
         );
@@ -13545,33 +13635,24 @@ impl AppState {
     /// characters wide holding lines of code, every one of them cropped, with
     /// no way to take a hit anywhere else.
     ///
-    /// A hit is written the way every compiler in the world writes one,
-    /// `path:line:col: text`, so the editor's own "open what is under the
-    /// cursor" opens it and a link under the pointer is a link: nothing here is
-    /// a widget that answers to being clicked in the one place it happens to be.
-    fn start_find(&mut self, scope: Option<PathBuf>, w: &Workers) {
-        // A file that was right-clicked scopes to the folder holding it, the
-        // way find-files does: the question is about what is under somewhere,
-        // and a file is not a somewhere. Which of the two it is comes from the
-        // tree, which already said so when it put the row on screen.
-        let roots: Vec<PathBuf> = scope
-            .map(|path| match self.tree_cache.is_dir(&path) {
-                true => path,
-                false => path.parent().map(|p| p.to_path_buf()).unwrap_or(path),
-            })
-            .into_iter()
-            .collect();
-        // How the row was last left is how the next one comes up, for the
-        // reason find-files gives: somebody who searched with the capitals is
-        // usually about to do it again.
+    /// A hit is written the way Sublime Text writes one: the file's path on a
+    /// line of its own, then `number: text` for each line in it. The text is
+    /// the line as it is, so the tab can be edited and saved back
+    /// (`apply_found`), and "open what is under the cursor" on a line opens it.
+    fn start_find(&mut self, scopes: Vec<PathBuf>, w: &Workers) {
+        // Files as well as folders: a file picked in the tree is searched
+        // itself, not the folder around it.
         let find = shelf::Find {
             case: self.search_case,
+            whole_word: self.search_whole_word,
             preserve: self.preserve_case,
-            roots,
+            roots: scopes,
             generation: 0,
             found: 0,
-            truncated: false,
+            files: 0,
             asked: std::sync::Arc::default(),
+            resume: None,
+            then_replace: false,
         };
         // Ctrl+F on the tab that is already asking this is the caret going
         // back into the field, not a second tab: the chord is pressed far more
@@ -13591,7 +13672,7 @@ impl AppState {
             let existing = shelf.find().unwrap();
             let scoped = shelf::Find {
                 // Where it looks is the one thing this chord may have changed:
-                // pressed over a folder in the tree it means *that* folder.
+                // pressed over the tree it means what was picked there.
                 roots: match find.roots.is_empty() {
                     true => existing.roots.clone(),
                     false => find.roots,
@@ -13632,11 +13713,14 @@ impl AppState {
         // Case, then the search, then the thing that rewrites files — on the
         // replacement's own row, and never the answer the keyboard starts on:
         // the row goes up over what somebody was reading, and Replace All is
-        // the one button here that cannot be taken back.
+        // the one button here that changes files.
         let mut buttons = vec![
             shelf::Button::new("Aa", Command::ShelfCase)
                 .check(find.case)
                 .hinted("match capitals"),
+            shelf::Button::new("Word", Command::ShelfWholeWord)
+                .check(find.whole_word)
+                .hinted("match whole words only"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(find.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
@@ -13648,7 +13732,7 @@ impl AppState {
         });
         buttons.push(
             shelf::Button::new("Replace All", Command::ReplaceAll)
-                .hinted("rewrite every match on disk")
+                .hinted("replace every match in the results, after asking")
                 .replacing(),
         );
         shelf::Shelf {
@@ -13689,6 +13773,30 @@ impl AppState {
         self.shelves.insert(view, rebuilt);
     }
 
+    /// The tab of results under a view, when it is one.
+    fn results_doc(&self, view: TabId) -> Option<DocId> {
+        let doc = self.views.get(&view)?.doc;
+        self.docs.get(doc)?.found.is_some().then_some(doc)
+    }
+
+    /// Search again, unless that would throw away edits in the tab not yet
+    /// written back — then ask first.
+    fn research(&mut self, view: TabId, w: &Workers) {
+        let edited = self
+            .results_doc(view)
+            .and_then(|doc| self.docs.get(doc))
+            .is_some_and(|doc| doc.is_dirty());
+        if !edited {
+            self.run_find_in_files(view, w);
+            return;
+        }
+        self.ask(dialog::Dialog::confirm(
+            "Search again?",
+            "This tab has edits that have not been saved back to their files. Searching again replaces them with the new results.",
+            dialog::Button::new("Search Again", Action::SearchAgain { view }),
+        ));
+    }
+
     /// Ask again, with what the field says now. The generation is bumped first,
     /// for the reason [`AppState::run_find_files`] gives: two answers
     /// interleaved is a list that is true of neither.
@@ -13717,11 +13825,15 @@ impl AppState {
         }
         self.search_generation += 1;
         let generation = self.search_generation;
+        // A channel per run: replacing the last one's sender wakes a walk that
+        // was waiting to be told whether to go on, and it ends.
+        let (resume, resumed) = crossbeam_channel::unbounded();
         let find = shelf::Find {
             roots: roots.clone(),
             generation,
             found: 0,
-            truncated: false,
+            files: 0,
+            resume: Some(resume),
             ..find
         };
         // Asking supersedes: the walk still out there is told to stop rather
@@ -13732,123 +13844,455 @@ impl AppState {
         self.shelves.insert(view, rebuilt);
         // The hits on screen answered the last question, and go now rather than
         // when the first of the new ones arrives.
+        if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
+            doc.syntax_choice = Some(std::sync::Arc::from("Find Results"));
+        }
         self.empty_answer_tab(view, find_title(&query));
-        self.set_status(format!("looking through {}…", self.scope_words(&find.roots)));
+        let scope = self.scope_words(&find.roots);
+        if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
+            doc.apply_edit(&Edit {
+                start: 0,
+                removed: String::new(),
+                inserted: found::head(&query, &scope),
+            });
+            doc.history.mark_saved();
+            doc.found = Some(Box::new(found::Found::new(found::Asked {
+                query: query.clone(),
+                case: find.case,
+                whole_word: find.whole_word,
+                roots: roots.clone(),
+            })));
+        }
+        self.set_status(format!("looking through {scope}…"));
         // One list of questions for the editor, whichever box was typed in:
         // somebody who searched a tree for a word is as likely to look for it
         // in a file next as the other way round.
         self.remember_search(query.clone());
-        w.fs.search(roots, query, find.case, generation, find.asked.clone());
+        // The open documents under the roots are searched as they are, saved
+        // or not: bounded by what is open, and a rope is a refcount.
+        let open = self
+            .docs
+            .values()
+            .filter_map(|doc| Some((doc.path.clone()?, doc)))
+            .filter(|(path, _)| roots.iter().any(|root| path.starts_with(root)))
+            .map(|(path, doc)| (path, doc.text.clone()))
+            .collect();
+        w.fs.search(crate::workers::fs::Search {
+            roots,
+            query,
+            case: find.case,
+            whole_word: find.whole_word,
+            separators: self.settings().word_separators.clone(),
+            context: self.find_settings.context(),
+            ignore: self.find_settings.ignore.clone(),
+            open,
+            generation,
+            asked: find.asked.clone(),
+            resume: resumed,
+        });
     }
 
-    /// Hits, appended as they are found — in batches, for the reason
+    /// Files, appended as they are found — in batches, for the reason
     /// [`AppState::files_named`] appends rather than rebuilds.
-    ///
-    /// Each one a line of the shape everything else in this editor already
-    /// knows how to open, and the path relative to the folder it is in, which
-    /// is what the user calls it.
-    fn found_in_files(
-        &mut self,
-        generation: u64,
-        hits: Vec<crate::state::filetree::SearchHit>,
-        done: bool,
-        truncated: bool,
-    ) {
+    fn found_in_files(&mut self, generation: u64, files: Vec<found::FileHits>, done: bool) {
         // The tab asking this question — not "the find tab", of which there may
         // be several, each waiting on a walk of its own.
         let Some(view) = self.find_view(generation) else {
             return;
         };
-        let found = self
+        let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
+            return;
+        };
+        let context = self.find_settings.context() > 0;
+        let (mut matches, mut count) = self
             .shelves
             .get(&view)
             .and_then(|s| s.find())
-            .map(|f| f.found + hits.len())
-            .unwrap_or(0);
-        let lines: Vec<String> = hits
-            .iter()
-            .map(|hit| {
-                format!(
-                    "{}:{}:{}: {}",
-                    self.relative_path(&hit.path).display(),
-                    hit.line + 1,
-                    hit.col + 1,
-                    hit.text.trim()
-                )
-            })
-            .collect();
-        if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
-            find.found = found;
-            find.truncated |= truncated;
+            .map_or((0, 0), |f| (f.found, f.files));
+        let mut text = String::new();
+        for file in &files {
+            matches += file.matches;
+            count += 1;
+            text.push_str(&found::block(file, context));
         }
-        if !lines.is_empty()
-            && let Some(doc) = self.views.get(&view).map(|v| v.doc).and_then(|d| self.docs.get_mut(d))
-            {
-                let at = doc.len_chars();
-                let mut text = lines.join("\n");
-                if at > 0 {
-                    text.insert(0, '\n');
+        if done {
+            text.push_str(&found::foot(matches, count));
+        }
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            if let Some(kept) = doc.found.as_mut() {
+                for file in &files {
+                    kept.add(file);
                 }
+            }
+            if !text.is_empty() {
+                // Not through the history: what the walk wrote is not an edit
+                // anybody made, and undo must not take a file's hits away.
+                let saved = doc.history.is_saved();
                 doc.apply_edit(&Edit {
-                    start: at,
+                    start: doc.len_chars(),
                     removed: String::new(),
                     inserted: text,
                 });
+                if saved {
+                    doc.history.mark_saved();
+                }
             }
+        }
+        let then_replace = match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            Some(shelf::Kind::Find(find)) => {
+                find.found = matches;
+                find.files = count;
+                done && std::mem::take(&mut find.then_replace)
+            }
+            _ => false,
+        };
         self.rebuild_find_shelf(view, !done);
-        // The count, where counts go. Capped, unlike find-files: the walk stops
-        // at what a person can read, and a number that is really "at least this
-        // many" says so rather than being reported as the answer.
-        let capped = self
-            .shelves
-            .get(&view)
-            .and_then(|s| s.find())
-            .is_some_and(|f| f.truncated);
-        self.set_status(match (done, found, capped) {
-            (false, found, _) => format!("{found} hits…"),
-            (true, 0, _) => "nothing found".to_string(),
-            (true, 1, false) => "1 hit".to_string(),
-            (true, found, false) => format!("{found} hits"),
-            (true, found, true) => format!("{found} hits — as many as are shown"),
+        self.set_status(match (done, matches) {
+            (false, matches) => format!("{matches} matches…"),
+            (true, 0) => "nothing found".to_string(),
+            (true, _) => found::foot(matches, count).trim().to_string(),
+        });
+        if then_replace {
+            self.ask_replace_all(view);
+        }
+    }
+
+    /// The walk has found a great many matches: keep going, or stop with what
+    /// is there. Stop is the answer Enter gives, since it loses nothing.
+    fn search_paused(&mut self, generation: u64, matches: usize) {
+        let Some(view) = self.find_view(generation) else {
+            return;
+        };
+        self.ask(dialog::Dialog {
+            title: "Keep searching?".into(),
+            message: format!("{matches} matches found so far. The tab gets heavier to edit as it grows."),
+            buttons: vec![
+                dialog::Button::new("Continue", Action::ResumeSearch { view, go: true }),
+                dialog::Button::new("Stop", Action::ResumeSearch { view, go: false }),
+            ],
+            paths: Vec::new(),
+            default: 1,
+            cancel: 1,
         });
     }
 
-    /// Rewrite every match under the shelf's folders, on disk.
-    ///
-    /// The one thing on the row that changes files, so it is what the row says
-    /// it is: the query in the field, the text in the box beside it, the
-    /// folders the message names — never something remembered from an earlier
-    /// search that is no longer on screen.
-    fn replace_all(&mut self, view: TabId, w: &Workers) {
-        let Some(shelf) = self.shelves.get(&view) else {
-            return;
-        };
-        // Two rows can replace, and Replace All means the one on screen: the
-        // file under it, or every file under the folders it names.
-        if shelf.buffer().is_some() {
-            self.replace_in_file(view, w);
+    fn resume_search(&mut self, view: TabId, go: bool) {
+        if !go {
+            self.stop_shelf(view);
             return;
         }
-        let Some(find) = shelf.find().cloned() else {
+        let Some(find) = self.shelves.get(&view).and_then(|s| s.find()) else {
             return;
         };
-        let query = shelf.query().to_string();
-        let replacement = shelf.replacement().to_string();
+        // A walk that has gone (asked again, stopped) has dropped its end of
+        // the channel, and then there is nothing left to tell.
+        if find.resume.as_ref().is_some_and(|resume| resume.send(true).is_ok()) {
+            self.set_status(format!("{} matches…", find.found));
+        }
+    }
+
+    /// The question Replace All answers, as the row asks it now.
+    fn find_asked(&self, view: TabId) -> Option<found::Asked> {
+        let shelf = self.shelves.get(&view)?;
+        let find = shelf.find()?;
         let mut roots = find.roots.clone();
         if roots.is_empty() {
             roots.extend(self.folders());
         }
-        if query.is_empty() {
+        Some(found::Asked {
+            query: shelf.query().to_string(),
+            case: find.case,
+            whole_word: find.whole_word,
+            roots,
+        })
+    }
+
+    /// Replace every match the row is about.
+    ///
+    /// Over one file it is done at once: the buffer's undo takes it back. Over
+    /// folders it rewrites files, so it is only ever done to the hits on screen
+    /// — searched first when they are not the answer to the question on the
+    /// row — and only after asking.
+    fn replace_all(&mut self, view: TabId, w: &Workers) {
+        let Some(shelf) = self.shelves.get(&view) else {
+            return;
+        };
+        if shelf.buffer().is_some() {
+            self.replace_in_file(view, w);
+            return;
+        }
+        if shelf.find().is_none() {
+            return;
+        }
+        if shelf.query().is_empty() {
             self.set_status("nothing to replace");
             return;
         }
-        if roots.is_empty() {
-            self.apply(Action::AskForFolder(Box::new(Action::ReplaceAll { view })), w);
+        let busy = shelf.busy;
+        let answered = self
+            .results_doc(view)
+            .and_then(|doc| self.docs[doc].found.as_ref())
+            .is_some_and(|found| Some(&found.asked) == self.find_asked(view).as_ref());
+        if busy || !answered {
+            if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                find.then_replace = true;
+            }
+            if !busy || !answered {
+                self.research(view, w);
+            }
+            self.set_status("searching first: Replace All asks when the results are in");
             return;
         }
-        w.fs.replace(roots, query.clone(), replacement, find.case, find.preserve);
-        self.remember_search(query);
-        self.set_status("replacing…");
+        self.ask_replace_all(view);
+    }
+
+    fn ask_replace_all(&mut self, view: TabId) {
+        let Some(shelf) = self.shelves.get(&view) else {
+            return;
+        };
+        let Some(find) = shelf.find() else {
+            return;
+        };
+        if find.found == 0 {
+            self.set_status("nothing to replace");
+            return;
+        }
+        let edited = self
+            .results_doc(view)
+            .and_then(|doc| self.docs.get(doc))
+            .is_some_and(|doc| doc.is_dirty());
+        let mut message = format!(
+            "Replace {} with \"{}\" in {}? Files that are open are changed in their tabs and left unsaved; the others are written to disk.",
+            found::foot(find.found, find.files).trim(),
+            shelf.replacement(),
+            self.scope_words(&find.roots),
+        );
+        if edited {
+            message.push_str(" Lines already edited in this tab are written too.");
+        }
+        self.ask(dialog::Dialog::confirm(
+            "Replace in files?",
+            message,
+            dialog::Button::new("Replace All", Action::ConfirmReplaceAll { view }),
+        ));
+    }
+
+    /// Replace every match in the tab of results, then write the tab back: one
+    /// way for a line to reach its file, whether a hand or Replace All
+    /// changed it.
+    fn confirm_replace_all(&mut self, view: TabId, w: &Workers) {
+        let Some(doc_id) = self.results_doc(view) else {
+            return;
+        };
+        let Some(asked) = self.find_asked(view) else {
+            return;
+        };
+        // The row may have changed under the dialog.
+        if self.docs[doc_id].found.as_ref().map(|f| &f.asked) != Some(&asked) {
+            self.set_status("the results are for another question: search again first");
+            return;
+        }
+        let entries = match found::parse(&self.docs[doc_id].text) {
+            Ok(entries) => entries,
+            Err(rows) => return self.refuse_found(&rows, "is not a line of a file"),
+        };
+        let Some(shelf) = self.shelves.get(&view) else {
+            return;
+        };
+        let replacement = shelf.replacement().to_string();
+        let preserve = shelf.find().is_some_and(|f| f.preserve);
+        let needle = Needle::new(
+            &asked.query,
+            asked.case,
+            asked.whole_word,
+            &self.settings().word_separators,
+        );
+        let text = &self.docs[doc_id].text;
+        let splices: Vec<crate::workers::format::Splice> = entries
+            .iter()
+            .filter(|entry| entry.matched)
+            .filter_map(|entry| {
+                let now = found::replaced(&entry.text, &needle, &replacement, preserve)?;
+                // The row ends with the line's text, after its number.
+                let (_, end) = found::content_range(text, entry.row);
+                Some(crate::workers::format::Splice {
+                    start: end - entry.text.chars().count(),
+                    end,
+                    text: now,
+                })
+            })
+            .collect();
+        self.apply_splices(doc_id, &splices, w);
+        self.apply_found(view, w);
+    }
+
+    /// Say why a tab of results was not written back, naming its first bad
+    /// line — and write nothing, since there is no telling what was meant.
+    fn refuse_found(&mut self, rows: &[usize], why: &str) {
+        if let Some(row) = rows.first() {
+            self.set_status(format!("line {} of the results {why}: nothing written", row + 1));
+        }
+    }
+
+    /// Write the lines changed in a tab of results back to their files.
+    ///
+    /// A file that is open is changed in its buffer — one undo step, left
+    /// unsaved, every view of it following — and one nobody has open is
+    /// rewritten on disk by the fs worker. Either way a line is only written
+    /// where it still says what the search found there; one that moved on is
+    /// a conflict, said and left alone.
+    fn apply_found(&mut self, view: TabId, w: &Workers) {
+        let Some(doc_id) = self.results_doc(view) else {
+            return;
+        };
+        let changes = {
+            let doc = &self.docs[doc_id];
+            let Some(kept) = doc.found.as_ref() else {
+                return;
+            };
+            let entries = match found::parse(&doc.text) {
+                Ok(entries) => entries,
+                Err(rows) => return self.refuse_found(&rows, "is not a line of a file"),
+            };
+            match kept.changes(&entries) {
+                Ok(changes) => changes,
+                Err(rows) => return self.refuse_found(&rows, "names a line the search did not show"),
+            }
+        };
+        if changes.is_empty() {
+            self.docs[doc_id].history.mark_saved();
+            self.set_status("nothing to write back");
+            return;
+        }
+        let (mut lines, mut buffers, mut disk, mut conflicts) = (0usize, 0usize, 0usize, 0usize);
+        for (path, list) in changes {
+            let Some(target) = self.doc_by_path(&path) else {
+                lines += list.len();
+                disk += 1;
+                w.fs.rewrite(doc_id, path, list);
+                continue;
+            };
+            let text = &self.docs[target].text;
+            let mut splices = Vec::new();
+            let mut settled = Vec::new();
+            for change in list {
+                if change.line >= text.len_lines() {
+                    conflicts += 1;
+                    continue;
+                }
+                let (start, end) = found::content_range(text, change.line);
+                let now: String = text.slice(start..end).chars().collect();
+                if now == change.was {
+                    splices.push(crate::workers::format::Splice { start, end, text: change.now.clone() });
+                } else if now != change.now {
+                    conflicts += 1;
+                    continue;
+                }
+                settled.push(change);
+            }
+            lines += settled.len();
+            buffers += usize::from(!splices.is_empty());
+            self.apply_splices(target, &splices, w);
+            if let Some(kept) = self.docs[doc_id].found.as_mut() {
+                for change in &settled {
+                    kept.settle(&path, change.line, &change.now);
+                }
+            }
+        }
+        let doc = &mut self.docs[doc_id];
+        match conflicts {
+            0 => doc.history.mark_saved(),
+            _ => doc.history.never_saved(),
+        }
+        let mut said = vec![format!("{lines} lines written back")];
+        if buffers > 0 {
+            said.push(format!("{buffers} open files changed, unsaved"));
+        }
+        if disk > 0 {
+            said.push(format!("{disk} files on disk"));
+        }
+        if conflicts > 0 {
+            said.push(format!("{conflicts} lines left alone: their files changed since the search"));
+        }
+        self.set_status(said.join(", "));
+    }
+
+    /// Open the line each caret of a tab of results is on, at its first match.
+    /// Every caret's line is opened; the primary's last, so it is the one in
+    /// front.
+    fn open_found(&mut self, view: TabId, w: &Workers) {
+        let Some(doc) = self.results_doc(view).and_then(|doc| self.docs.get(doc)) else {
+            return;
+        };
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let primary = editor.cursor();
+        let mut rows: Vec<usize> = editor
+            .carets()
+            .iter()
+            .map(|caret| doc.text.char_to_line(caret.cursor.min(doc.len_chars())))
+            .collect();
+        let first = doc.text.char_to_line(primary.min(doc.len_chars()));
+        rows.retain(|row| *row != first);
+        rows.dedup();
+        rows.push(first);
+        let places: Vec<(PathBuf, usize, usize)> = rows
+            .into_iter()
+            .filter_map(|row| found::location(&doc.text, row))
+            .map(|(path, line)| {
+                let col = doc
+                    .found
+                    .as_ref()
+                    .and_then(|kept| kept.line(&path, line))
+                    .and_then(|found| found.col)
+                    .unwrap_or(0);
+                (path, line, col)
+            })
+            .collect();
+        if places.is_empty() {
+            self.set_status("not on a line of a file");
+            return;
+        }
+        for (path, line, col) in places {
+            self.apply(
+                Action::RevealLocation { path, line, col, utf16: false, from: None },
+                w,
+            );
+        }
+    }
+
+    /// The fs worker's answer about one file a tab of results was written to.
+    fn rewritten(
+        &mut self,
+        doc: DocId,
+        path: PathBuf,
+        applied: Vec<found::Change>,
+        conflicts: Vec<usize>,
+        error: Option<String>,
+    ) {
+        let Some(results) = self.docs.get_mut(doc) else {
+            return;
+        };
+        if let Some(kept) = results.found.as_mut() {
+            for change in &applied {
+                kept.settle(&path, change.line, &change.now);
+            }
+        }
+        if error.is_none() && conflicts.is_empty() {
+            return;
+        }
+        // The tab still says something its file does not.
+        results.history.never_saved();
+        let why = match error {
+            Some(error) => format!("{}: {error}", path.display()),
+            None => format!(
+                "{}: lines {} changed since the search and were left alone",
+                path.display(),
+                conflicts.iter().map(|l| (l + 1).to_string()).collect::<Vec<_>>().join(", ")
+            ),
+        };
+        self.set_status(why);
     }
 
     // ---- the search that is about one file ---------------------------------
@@ -14500,6 +14944,11 @@ impl AppState {
             Some(shelf::Kind::Find(find)) => {
                 let found = find.found;
                 let asked = find.asked.clone();
+                // A walk waiting to be told whether to go on is told no; one
+                // still walking sees the generation move.
+                if let Some(resume) = &find.resume {
+                    let _ = resume.send(false);
+                }
                 self.search_generation += 1;
                 let generation = self.search_generation;
                 asked.store(generation, std::sync::atomic::Ordering::Relaxed);
@@ -14509,7 +14958,7 @@ impl AppState {
                     find.generation = generation;
                 }
                 self.rebuild_find_shelf(view, false);
-                self.set_status(format!("stopped at {found} hits"));
+                self.set_status(format!("stopped at {found} matches"));
             }
             _ => {}
         }
@@ -28903,17 +29352,16 @@ fn main(el: DOMElement)
     }
 
     /// Find and replace is a shelf and a tab, not a panel: two boxes on the
-    /// row, the hits in the document under it, and every hit a line the
-    /// editor's own "open what is under the cursor" can open.
+    /// row, and the hits in the document under it, laid out the way Sublime
+    /// Text lays them out — the file's path, then a line each.
     #[test]
     fn finding_text_asks_on_the_shelf_and_answers_in_the_tab() {
         use crate::keymap::command::Command;
-        use crate::state::filetree::SearchHit;
         let (mut state, w, tab) = with_a_file();
         state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         let tabs = state.win().tabs.len();
 
-        state.apply(Action::StartSearch { scope: None }, &w);
+        state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
         assert_eq!(state.win().tabs.len(), tabs + 1, "the answer is a tab of its own");
         let view = state.active_tab_id().unwrap();
         assert_ne!(view, tab);
@@ -28924,7 +29372,7 @@ fn main(el: DOMElement)
         assert!(!shelf.replace.as_ref().expect("nowhere to replace").grab);
         // Replace All is on the row, and it is last: the row goes up over
         // whatever somebody was reading, and it is the one button here that
-        // cannot be taken back.
+        // changes files.
         assert_eq!(
             shelf.buttons.last().map(|b| b.command.clone()),
             Some(Command::ReplaceAll)
@@ -28936,70 +29384,53 @@ fn main(el: DOMElement)
             Action::SetShelfReplacement { view, text: "pin".into() },
             &w,
         );
-        assert_eq!(state.shelves[&view].query(), "needle");
-        assert_eq!(state.shelves[&view].replacement(), "pin");
         assert_eq!(state.shelves[&view].find().unwrap().generation, 0);
 
         state.apply(Action::RunShelf { view }, &w);
         let find = state.shelves[&view].find().unwrap();
-        assert_eq!(find.generation, 1);
+        let generation = find.generation;
         assert_eq!(find.roots, [PathBuf::from("/p")], "the folders on show, resolved at the ask");
         assert!(state.shelves[&view].busy);
-        assert_eq!(
-            state.docs[state.views[&view].doc].label.as_deref(),
-            Some("Text: needle")
-        );
+        let doc = state.views[&view].doc;
+        assert_eq!(state.docs[doc].label.as_deref(), Some("Text: needle"));
+        assert_eq!(state.docs[doc].text.to_string(), "Searching for \"needle\" in p\n");
 
-        // A hit is a line of the shape every compiler writes, with the path as
-        // the user would say it — which is what makes it openable.
+        let hits = found::FileHits {
+            path: PathBuf::from("/p/src/main.rs"),
+            lines: vec![found::Line { line: 41, text: "    let needle = 1;".into(), col: Some(8) }],
+            matches: 1,
+        };
         state.apply(
-            Action::SearchResults {
-                generation: 1,
-                hits: vec![SearchHit {
-                    path: PathBuf::from("/p/src/main.rs"),
-                    line: 41,
-                    col: 4,
-                    text: "    let needle = 1;".into(),
-                }],
-                done: true,
-                truncated: false,
-            },
+            Action::SearchResults { generation, files: vec![hits.clone()], done: true },
             &w,
         );
         assert_eq!(
-            state.docs[state.views[&view].doc].text.to_string(),
-            "src/main.rs:42:5: let needle = 1;"
+            state.docs[doc].text.to_string(),
+            "Searching for \"needle\" in p\n\n/p/src/main.rs:\n   42:     let needle = 1;\n\n1 match in 1 file\n"
         );
+        assert!(!state.docs[doc].is_dirty(), "what the walk wrote is not an edit");
         assert!(!state.shelves[&view].busy);
-        assert_eq!(state.win().status, "1 hit");
-        assert_eq!(state.shelves[&view].message, "in p");
-        // And that line really is a name this editor can resolve — the whole
-        // reason the answer is a document.
-        let spec = crate::state::paths::spec_at("src/main.rs:42:5: let needle = 1;", 0)
-            .expect("a hit names a file");
-        assert_eq!(spec.text, "src/main.rs");
-        assert_eq!((spec.line, spec.col), (Some(42), Some(5)));
+        assert_eq!(state.win().status, "1 match in 1 file");
+        // The line under the caret opens its file at the match.
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(
+            state.docs[doc].text.line_to_char(3) + 2,
+        )]);
+        state.apply(Action::OpenUnderCursors(view), &w);
+        assert_eq!(
+            state.pending_goto,
+            Some((PathBuf::from("/p/src/main.rs"), 41, 8, false))
+        );
 
         // An answer to a question that has been retyped since is dropped, not
         // appended under the new one.
+        state.apply(Action::SelectTab(tabs), &w);
         state.apply(Action::SetShelfQuery { view, text: "thread".into() }, &w);
         state.apply(Action::RunShelf { view }, &w);
-        assert_eq!(state.docs[state.views[&view].doc].text.len_chars(), 0);
         state.apply(
-            Action::SearchResults {
-                generation: 1,
-                hits: vec![SearchHit {
-                    path: PathBuf::from("/p/src/main.rs"),
-                    line: 0,
-                    col: 0,
-                    text: "old".into(),
-                }],
-                done: true,
-                truncated: false,
-            },
+            Action::SearchResults { generation, files: vec![hits], done: true },
             &w,
         );
-        assert_eq!(state.docs[state.views[&view].doc].text.len_chars(), 0);
+        assert_eq!(state.docs[doc].text.to_string(), "Searching for \"thread\" in p\n");
         assert_eq!(state.shelves[&view].find().unwrap().found, 0);
         // What is typed to replace with survives the row being said again: it
         // is the answer to a question the search did not change.
@@ -29015,32 +29446,126 @@ fn main(el: DOMElement)
             state.shelves[&view].find().unwrap().generation
         );
 
-        // And the case box is about the search on this row.
+        // And the boxes are about the search on this row.
         assert!(!state.shelves[&view].find().unwrap().case);
         state.apply(Action::ToggleShelfCase { view }, &w);
         assert!(state.shelves[&view].find().unwrap().case);
         assert!(state.search_case, "and the next search comes up that way");
+        state.apply(Action::ToggleWholeWord { view }, &w);
+        assert!(state.shelves[&view].find().unwrap().whole_word);
 
         // The chord again, on the tab already asking this, is the caret going
         // back into the field — not a second tab, and not a question that
         // forgot what was typed in it.
         let tabs = state.win().tabs.len();
         let generation = state.shelves[&view].find().unwrap().generation;
-        state.apply(Action::StartSearch { scope: None }, &w);
+        state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
         assert_eq!(state.win().tabs.len(), tabs);
         assert_eq!(state.active_tab_id(), Some(view));
         assert_eq!(state.shelves[&view].query(), "thread");
         assert_eq!(state.shelves[&view].replacement(), "pin");
         assert!(state.shelves[&view].field.as_ref().unwrap().grab);
-        // And it is the same question: a walk out there is still stoppable and
-        // its answers still find this row.
         assert_eq!(state.shelves[&view].find().unwrap().generation, generation);
 
-        // Somewhere else, it is a new question and a tab of its own.
+        // Somewhere else, it is a new question and a tab of its own — scoped to
+        // what was picked, a file as much as a folder.
         state.apply(Action::SelectTab(0), &w);
-        state.apply(Action::StartSearch { scope: None }, &w);
+        state.apply(
+            Action::StartSearch { scopes: vec![PathBuf::from("/p/a.rs"), PathBuf::from("/p/src")] },
+            &w,
+        );
         assert_eq!(state.win().tabs.len(), tabs + 1);
-        assert_ne!(state.active_tab_id(), Some(view));
+        let other = state.active_tab_id().unwrap();
+        assert_ne!(other, view);
+        assert_eq!(
+            state.shelves[&other].find().unwrap().roots,
+            [PathBuf::from("/p/a.rs"), PathBuf::from("/p/src")]
+        );
+    }
+
+    /// A tab of results is saved by writing its changed lines back: into the
+    /// buffer of a file that is open, left unsaved, and onto the disk of one
+    /// that is not — each line only where its file still says what was found.
+    #[test]
+    fn saving_a_tab_of_results_writes_its_lines_back() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let opened = state.docs.insert(Document::new(
+            Some(crate::testing::temp_path("results-open.rs")),
+            Rope::from_str("fn main() {}\n"),
+        ));
+        state.open_doc_tab(opened);
+        let tab = state.active_tab_id().unwrap();
+        let root = crate::testing::temp_root().join(format!("te-apply-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let closed = root.join("closed.rs");
+        std::fs::write(&closed, "let needle = 1;\nkeep\n").unwrap();
+        let open = state.doc_of(tab).and_then(|d| d.path.clone()).unwrap();
+        let open_doc = state.views[&tab].doc;
+
+        state.apply(Action::StartSearch { scopes: vec![root.clone()] }, &w);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::SetShelfQuery { view, text: "needle".into() }, &w);
+        state.apply(Action::SetShelfReplacement { view, text: "pin".into() }, &w);
+        // Not through the worker: the open file lives outside the root, and
+        // the hits here are the ones under test.
+        state.shelves.get_mut(&view).unwrap().field.as_mut().unwrap().text = "needle".into();
+        state.run_find_in_files(view, &w);
+        let generation = state.shelves[&view].find().unwrap().generation;
+        state.apply(
+            Action::SearchResults {
+                generation,
+                files: vec![
+                    found::FileHits {
+                        path: open.clone(),
+                        lines: vec![found::Line { line: 0, text: "fn main() {}".into(), col: Some(0) }],
+                        matches: 1,
+                    },
+                    found::FileHits {
+                        path: closed.clone(),
+                        lines: vec![found::Line { line: 0, text: "let needle = 1;".into(), col: Some(4) }],
+                        matches: 1,
+                    },
+                ],
+                done: true,
+            },
+            &w,
+        );
+
+        // Replace All asks first, with Cancel under the keyboard.
+        state.apply(Action::ReplaceAll { view }, &w);
+        let dialog = state.win_mut().dialog.take().expect("Replace All asked nothing");
+        assert_eq!(dialog.buttons[dialog.default].caption, "Cancel");
+        assert!(dialog.message.contains("2 matches in 2 files"), "{}", dialog.message);
+
+        // An edit by hand, saved: the open file's buffer changes and stays
+        // unsaved; the closed file is written on disk.
+        let doc = state.views[&view].doc;
+        let text = state.docs[doc].text.to_string()
+            .replace("1: fn main() {}", "1: fn main() { edited }")
+            .replace("let needle = 1;", "let pin = 1;");
+        let len = state.docs[doc].len_chars();
+        state.apply_splices(doc, &[crate::workers::format::Splice { start: 0, end: len, text }], &w);
+        assert!(state.docs[doc].is_dirty());
+        state.apply(Action::Save { format: true }, &w);
+        assert_eq!(state.docs[open_doc].text.to_string(), "fn main() { edited }\n");
+        assert!(state.docs[open_doc].is_dirty(), "an open file is left unsaved");
+        let reply = loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(action @ Action::Rewritten { .. }) => break action,
+                Ok(_) => continue,
+                Err(_) => panic!("the closed file was not written"),
+            }
+        };
+        state.apply(reply, &w);
+        assert_eq!(std::fs::read_to_string(&closed).unwrap(), "let pin = 1;\nkeep\n");
+        assert!(!state.docs[doc].is_dirty(), "everything landed");
+
+        // Saving again writes nothing more.
+        state.apply(Action::Save { format: true }, &w);
+        assert_eq!(state.win().status, "nothing to write back");
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// Find files named is a tab with the question on the row above it: one
@@ -31448,7 +31973,7 @@ fn main(el: DOMElement)
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
         assert!(state.folders().is_empty());
-        state.apply(Action::StartSearch { scope: None }, &w);
+        state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
         let view = state.active_tab_id().expect("the search opened a tab");
         state.apply(
             Action::SetShelfQuery {

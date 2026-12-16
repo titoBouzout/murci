@@ -282,6 +282,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "place_lines" => (1.0, 100_000.0),
         "place_dwell_ms" => (0.0, 3_600_000.0),
         "scroll_off" => (0.0, 100.0),
+        "context_lines" => (0.0, crate::user::find::MAX_CONTEXT as f64),
         "sidebar_width" => (140.0, 800.0),
         "minimap_width" => (30.0, 600.0),
         "picker_width" => (160.0, 900.0),

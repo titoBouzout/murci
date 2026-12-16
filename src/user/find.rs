@@ -1,9 +1,10 @@
-//! `settings/find.json`: what a search leaves out.
+//! `settings/find.json`: what a search leaves out, and how much it shows.
 //!
-//! Finding a file by name is a walk of the project, and a project is not only
-//! the user's own files: `node_modules`, `target`, `dist` and the rest are
-//! thousands of paths that answer to any query and bury the handful that were
-//! being looked for. This file is the list of names those folders go by.
+//! Finding a file by name, or text in files, is a walk of the project, and a
+//! project is not only the user's own files: `node_modules`, `target`, `dist`
+//! and the rest are thousands of paths that answer to any query and bury the
+//! handful that were being looked for. This file is the list of names those
+//! folders go by, and both walks read it.
 //!
 //! **Empty by default, on purpose.** A search that quietly skipped somewhere
 //! would be a search whose answer cannot be trusted — "it is not in the
@@ -23,9 +24,14 @@ pub const DEFAULT_FIND: &str = include_str!("../../assets/settings/find.json");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Find {
-    /// Names that find-files walks past, folder and file alike.
-    pub find_named_patterns_ignore: Vec<String>,
+    /// Names both searches walk past, folder and file alike.
+    pub ignore: Vec<String>,
+    /// Lines shown above and below each match in a find in files.
+    pub context_lines: usize,
 }
+
+/// The most context a match is shown with; the settings page offers the same.
+pub const MAX_CONTEXT: usize = 20;
 
 impl Find {
     pub fn load() -> Find {
@@ -47,9 +53,11 @@ impl Find {
     /// the pattern stands for any run of characters, and is the whole of the
     /// glob there is: patterns here are names, and a name is not a path.
     pub fn skips(&self, name: &str) -> bool {
-        self.find_named_patterns_ignore
-            .iter()
-            .any(|pattern| matches(pattern, name))
+        self.ignore.iter().any(|pattern| matches(pattern, name))
+    }
+
+    pub fn context(&self) -> usize {
+        self.context_lines.min(MAX_CONTEXT)
     }
 }
 
@@ -99,17 +107,24 @@ impl Find {
     }
 }
 
-/// The one entry, and the line above it. Read by the settings window as well
-/// as by the test below.
-pub const DOCS: &[(&str, &str)] = &[(
-    "find_named_patterns_ignore",
-    "Names that Find Files Named walks past, folders and files alike — for example [\"node_modules\", \"dist\", \".git\"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. Empty means nothing is skipped, and the shelf says when something was.",
-)];
+/// Every entry, and the line above it. Read by the settings window as well as
+/// by the test below.
+pub const DOCS: &[(&str, &str)] = &[
+    (
+        "ignore",
+        "Names that Find in Files and Find Files Named walk past, folders and files alike — for example [\"node_modules\", \"dist\", \".git\"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. Empty means nothing is skipped.",
+    ),
+    (
+        "context_lines",
+        "Lines shown above and below each match in a Find in Files tab. They can be edited and saved back like the matches.",
+    ),
+];
 
-/// Where the settings window puts a heading in this file. One entry, so one
-/// heading — which the page still needs, since a file's first entry has to
-/// start a section for the list down the left to reach it.
-pub const SECTIONS: &[(&str, &str)] = &[("find_named_patterns_ignore", "What a Walk Goes Past")];
+/// Where the settings window puts a heading in this file.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("ignore", "What a Walk Goes Past"),
+    ("context_lines", "What a Result Shows"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -145,11 +160,12 @@ mod tests {
     #[test]
     fn a_name_is_a_name_and_a_star_is_anything() {
         let find = Find {
-            find_named_patterns_ignore: vec![
+            ignore: vec![
                 "node_modules".into(),
                 "*.min.js".into(),
                 "build*".into(),
             ],
+            ..Find::default()
         };
         assert!(find.skips("node_modules"));
         assert!(!find.skips("node_modules_of_mine"), "a name is the whole name");

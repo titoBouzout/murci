@@ -8,7 +8,7 @@
   { "caption": "-" },
   { "caption": "Compare", "command": "compare_files" },
   { "caption": "-" },
-  { "caption": "Find and Replace…", "command": "find_and_replace" },
+  { "caption": "Find and Replace…", "command": "find_in_files" },
   { "caption": "Find Files Named…", "command": "find_files_named" },
   { "caption": "-" },
   { "caption": "Cut", "command": "cut_files" },

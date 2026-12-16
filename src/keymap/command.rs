@@ -2045,21 +2045,21 @@ impl Command {
             Command::ToggleWordWrap => Action::ToggleWordWrap,
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),
             Command::RefreshTree => Action::RefreshTree,
-            // Scoped to the folder that was right-clicked, and to the whole
-            // folders on show when the chord was pressed with nothing under it.
+            // Scoped to what was picked in the tree — folders and files alike,
+            // all of them — and to the folders on show from anywhere else: a
+            // chord in a file is not a request to search that one file.
             Command::Find => Action::StartSearch {
-                // One scope, so the first of a selection — searching several
-                // unrelated folders at once is a different feature.
-                scope: match target {
-                    Target::Paths(paths) => paths.first().cloned(),
-                    _ => None,
+                scopes: match target {
+                    Target::Paths(paths) => paths.clone(),
+                    Target::Row(place) => vec![place.path.clone()],
+                    Target::Selection => state.tree().targets(),
+                    _ => Vec::new(),
                 },
             },
             // Every folder that was picked, not the first of them: two rows
             // in the sidebar are two places to look, and looking in both is
             // one question with one answer — which is exactly the tab this
-            // opens. (`Find` above takes one, because a *content* search that
-            // replaces across two unrelated trees is a different feature.)
+            // opens.
             Command::FindFilesNamed => Action::FindFilesNamed {
                 scopes: match target {
                     Target::Paths(paths) => paths.clone(),
@@ -2075,7 +2075,7 @@ impl Command {
                 mode: *mode,
             },
             Command::ShelfCase => Action::ToggleShelfCase { view: query_shelf(state)? },
-            Command::ShelfWholeWord => Action::ToggleWholeWord { view: buffer_shelf(state)? },
+            Command::ShelfWholeWord => Action::ToggleWholeWord { view: replacing_shelf(state)? },
             Command::ShelfPreserveCase => {
                 Action::TogglePreserveCase { view: replacing_shelf(state)? }
             }
