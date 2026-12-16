@@ -17746,8 +17746,8 @@ const KEPT_ON_RESET: &[&str] = &["zoom", "font_size"];
 /// of them in a strip have nothing else to tell them apart.
 fn find_title(query: &str) -> String {
     match query.is_empty() {
-        true => "Text:".to_string(),
-        false => format!("Text: {query}"),
+        true => "Find:".to_string(),
+        false => format!("Find: {query}"),
     }
 }
 
@@ -29450,7 +29450,7 @@ fn main(el: DOMElement)
         assert_eq!(find.roots, [PathBuf::from("/p")], "the folders on show, resolved at the ask");
         assert!(state.shelves[&view].busy);
         let doc = state.views[&view].doc;
-        assert_eq!(state.docs[doc].label.as_deref(), Some("Text: needle"));
+        assert_eq!(state.docs[doc].label.as_deref(), Some("Find: needle"));
         assert_eq!(state.docs[doc].text.to_string(), "Searching for \"needle\" in p\n");
 
         let hits = found::FileHits {
