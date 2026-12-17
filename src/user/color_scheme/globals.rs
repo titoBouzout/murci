@@ -184,7 +184,14 @@ impl Globals {
                 }
             }
         };
-        let background = said("background").unwrap_or(Color32::WHITE);
+        // The page is opaque: everything else is flattened onto it, and the
+        // window behind it is not part of the scheme.
+        let background = said("background")
+            .map(|c| {
+                let [r, g, b, _] = rgba(c);
+                Color32::from_rgb(r, g, b)
+            })
+            .unwrap_or(Color32::WHITE);
         let bg = rgba(background);
         // Text and lines drawn over the page are flattened onto it, as Sublime
         // reports them; fills keep their alpha and are drawn over.
