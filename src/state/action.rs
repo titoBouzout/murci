@@ -875,9 +875,9 @@ pub enum Action {
     /// Every match in one document, for one version of it and one question.
     /// Dropped when either has moved on.
     Matched { view: TabId, version: u64, matches: crate::state::tab::Matches },
-    /// The first match from where the row's look started, for one version of
-    /// the document and one question; `None` when there is none anywhere.
-    Sought { view: TabId, version: u64, query: crate::state::needle::Query, hit: Option<(usize, usize)> },
+    /// The first match from `from`, where the row's look started, for one
+    /// version of the document and one question; `None` when there is none.
+    Sought { view: TabId, version: u64, query: crate::state::needle::Query, from: usize, hit: Option<(usize, usize)> },
     DirListed { path: PathBuf, listing: DirListing },
     /// The face `settings.font` names, read off the UI thread. `data` is
     /// `None` when the name answers to nothing, which leaves the built-in

@@ -8,7 +8,7 @@ Dependencies of ours, and what each one carries.
   `wl_data_device` it never had, which is the whole of drag-and-drop on
   Wayland — into the window, and out of it. Two new modules and a handful of
   small edits, described below.
-- **`plist`** — a *patch* of two lines: a CDATA section is read as text.
+- **`plist`** — a small *patch*: a CDATA section is read as text.
   Described below.
 - **`syntect`** — upstream's master with the open PRs worth having merged,
   and commits of ours on top (`next` in the upstream clone), byte for byte, so each one that
@@ -490,6 +490,6 @@ when this came in.
 
 When rust-plist releases #226, drop the folder and the `[patch]` line, and
 `the_vendored_plist_is_still_patched` with them. Until then, re-vendor from the
-version `Cargo.lock` resolves and re-apply the two marked sites. The published
+version `Cargo.lock` resolves and re-apply the marked sites. The published
 crate leaves out some of upstream's test data, so its own `cargo test --lib`
 fails on missing files; `cdata_content` is the test that matters.

@@ -100,6 +100,10 @@ pub struct MetadataItems {
     /// with a key beginning: `TM_COMMENT_START` that doesn't have a
     /// corresponding `TM_COMMENT_END`.
     pub line_comment: Option<String>,
+    /// The `TM_COMMENT_DISABLE_INDENT` beside `line_comment`'s marker: it goes
+    /// at the margin rather than at the line's indentation.
+    #[serde(default)]
+    pub line_comment_disables_indent: bool,
     /// The first pair of `TM_COMMENT_START` and `TM_COMMENT_END` items in
     /// `shell_variables`, if they exist.
     pub block_comment: Option<(String, String)>,
@@ -334,10 +338,11 @@ impl MetadataSet {
             return Err(format!("skipping {}", path));
         }
 
-        let line_comment = settings
+        let line = settings
             .get("shellVariables")
             .and_then(|v| v.as_object())
-            .and_then(MetadataSet::get_line_comment_marker);
+            .and_then(|vars| line_comment(|key| vars.get(key).map(Settings::as_str)))
+            .map(|c| (c.start.to_string(), c.disable_indent));
         let block_comment = settings
             .get("shellVariables")
             .and_then(|v| v.as_object())
@@ -353,7 +358,8 @@ impl MetadataSet {
 
         let mut items: MetadataItems =
             serde_json::from_value(settings.into()).map_err(|e| format!("{}: {:?}", path, e))?;
-        items.line_comment = line_comment;
+        items.line_comment_disables_indent = line.as_ref().is_some_and(|(_, at_margin)| *at_margin);
+        items.line_comment = line.map(|(start, _)| start);
         items.block_comment = block_comment;
         for pattern in [
             items.increase_indent_pattern.as_ref(),
@@ -382,10 +388,6 @@ impl MetadataSet {
             selector,
             items,
         })
-    }
-
-    fn get_line_comment_marker(vars: &Dict) -> Option<String> {
-        line_comment(|key| vars.get(key).map(Settings::as_str)).map(|c| c.start.to_string())
     }
 
     fn get_block_comment_markers(vars: &Dict) -> Option<(String, String)> {
@@ -534,11 +536,7 @@ impl<'a> ScopedMetadata<'a> {
         self.items
             .iter()
             .find(|m| m.1.items.line_comment.is_some())
-            .and_then(|m| {
-                let vars = &m.1.items.shell_variables;
-                line_comment(|key| vars.get(key).map(|value| Some(value.as_str())))
-            })
-            .is_some_and(|comment| comment.disable_indent)
+            .is_some_and(|m| m.1.items.line_comment_disables_indent)
     }
 
     pub fn block_comment(&self) -> Option<(&str, &str)> {
@@ -889,6 +887,22 @@ mod tests {
                 .line_comment_disables_indent(),
             "the flag beside the block comment is not the line comment's"
         );
+
+        // A start whose end is not a string is neither comment, and its flag
+        // is not the one beside the marker given.
+        let read = set(serde_json::json!({
+            "TM_COMMENT_START": "#",
+            "TM_COMMENT_END": true,
+            "TM_COMMENT_DISABLE_INDENT": "yes",
+            "TM_COMMENT_START_2": "# ",
+        }));
+        assert_eq!(read.items.line_comment.as_deref(), Some("# "));
+        let metadata = Metadata {
+            scoped_metadata: vec![read],
+        };
+        assert!(!metadata
+            .metadata_for_scope(&[scope])
+            .line_comment_disables_indent());
     }
 
     #[test]

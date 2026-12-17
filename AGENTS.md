@@ -252,15 +252,17 @@ holder.
    `make test`, and the syntax tests when relevant. **No test may touch the
    clipboard** outside `make clipboard`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
-   files on the clipboard) and `vendor/winit` (Wayland `wl_data_device` both
-   ways, `xdg-session-management-v1`) are upstream plus changes marked
+   files on the clipboard), `vendor/winit` (Wayland `wl_data_device` both
+   ways, `xdg-session-management-v1`) and `vendor/plist` (CDATA read as text)
+   are upstream plus changes marked
    `MURCI PATCH`; `vendor/syntect` is upstream master plus merged PRs plus ours
    (`vendor/syntect/FORK.md`). Losing any of them is silent. When upgrading:
    - re-vendor and re-apply by hand per `vendor/PATCH.md`;
    - match the version `eframe` resolves (`cargo tree -i winit`, `-i
      egui-winit`) or the patch does nothing;
-   - `the_vendored_backend_is_still_patched` /
-     `the_vendored_windowing_is_still_patched` guard the markers — never delete
+   - `the_vendored_backend_is_still_patched`,
+     `the_vendored_windowing_is_still_patched` and
+     `the_vendored_plist_is_still_patched` guard the markers — never delete
      one to pass;
    - run `make clipboard`, and state the versions moved from and to.
 5. **Changing `vendor/syntect`**: commit it on `next` in the clone first and
@@ -298,7 +300,7 @@ assets/         templates, laid out exactly like the user folder
   desktop/      Linux desktop entry and icon
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
-vendor/         egui-winit, winit, syntect (see workflow 4); PATCH.md
+vendor/         egui-winit, winit, plist, syntect (see workflow 4); PATCH.md
 ```
 
 ## The user folder

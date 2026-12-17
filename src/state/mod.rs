@@ -3989,7 +3989,7 @@ impl AppState {
                 }
                 self.report_matches(view);
             }
-            Action::Sought { view, version, query, hit } => self.sought(view, version, query, hit),
+            Action::Sought { view, version, query, from, hit } => self.sought(view, version, query, from, hit),
             Action::SetShelfQuery { view, text } => {
                 if let Some(shelf) = self.shelves.get_mut(&view) {
                     if let Some(field) = shelf.field.as_mut() {
@@ -5308,15 +5308,18 @@ impl AppState {
         };
         if reading.again {
             self.reload_user_file(kind, w);
-        } else if reading.held == self.held(kind) {
+        } else {
             match read {
                 Some(read) => {
-                    self.put_user_read(*read, w);
-                    // Only a complaint is worth the status line here: this runs
-                    // on a file being saved, and "settings: 214 bindings" over
-                    // the top of what the user was told a moment ago is noise.
-                    if let Some(first) = self.first_settings_error() {
-                        self.set_status(format!("settings: {first}"));
+                    if let Some(read) = self.unmoved(kind, *read, reading.held) {
+                        self.put_user_read(read, w);
+                        // Only a complaint is worth the status line here: this
+                        // runs on a file being saved, and "settings: 214
+                        // bindings" over the top of what the user was told a
+                        // moment ago is noise.
+                        if let Some(first) = self.first_settings_error() {
+                            self.set_status(format!("settings: {first}"));
+                        }
                     }
                 }
                 None => self.set_status(format!("settings: reading {kind:?} failed")),
@@ -5326,6 +5329,24 @@ impl AppState {
             && let Some(say) = self.reload_asked.take()
         {
             self.settings_reloaded(say, w);
+        }
+    }
+
+    /// A read as it may be put on. Whole, when what it replaces has not moved
+    /// since it was asked for. When it has, the user's change is newer and on
+    /// its way to the file, so the read is dropped — except the checker's,
+    /// whose kind is three files written apart: only the parts that moved stay.
+    fn unmoved(&self, kind: crate::user::UserFile, read: crate::user::Read, held: Held) -> Option<crate::user::Read> {
+        use crate::user::Read;
+        let now = self.held(kind);
+        if held == now {
+            return Some(read);
+        }
+        match (read, held, now) {
+            (Read::LanguageTool(read), Held::LanguageTool(held), Held::LanguageTool(now)) => {
+                Some(Read::LanguageTool(read.over(&held, &now)))
+            }
+            _ => None,
         }
     }
 
@@ -14817,14 +14838,15 @@ impl AppState {
     }
 
     /// The worker's answer to a look: gone to, if it is about the text on
-    /// screen and the question in the box, and the look is still wanted.
-    fn sought(&mut self, view: TabId, version: u64, query: needle::Query, hit: Option<(usize, usize)>) {
+    /// screen, the question in the box and the place the look starts from, and
+    /// the look is still wanted.
+    fn sought(&mut self, view: TabId, version: u64, query: needle::Query, from: usize, hit: Option<(usize, usize)>) {
         let current = self
             .views
             .get(&view)
             .and_then(|editor| self.docs.get(editor.doc))
             .is_some_and(|doc| doc.version == version);
-        if !current || self.buffer_query(view) != Some(query) || self.seek_from(view).is_none() {
+        if !current || self.buffer_query(view) != Some(query) || self.seek_from(view) != Some(from) {
             return;
         }
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
@@ -34372,6 +34394,21 @@ fn main(el: DOMElement)
         assert_eq!(state.views[&tab].primary().range(), (0, 6), "round past the end");
         settle_find(&mut state, &w, &rx, tab);
         assert_eq!(state.views[&tab].primary().range(), (0, 6), "and the look's answer does not undo it");
+    }
+
+    /// An answer about where an earlier look started is not this look's.
+    #[test]
+    fn a_look_answered_from_somewhere_else_is_not_gone_to() {
+        let (mut state, w, rx, tab) = with_text("needle\nx\nneedle\n");
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        let version = state.doc_of(tab).unwrap().version;
+        let query = state.buffer_query(tab).unwrap();
+        let from = state.seek_from(tab).unwrap();
+        state.apply(Action::Sought { view: tab, version, query, from: from + 1, hit: Some((9, 15)) }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (0, 0), "a reply for another start is dropped");
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.views[&tab].primary().range(), (0, 6), "and the look is asked again from here");
     }
 
     #[test]

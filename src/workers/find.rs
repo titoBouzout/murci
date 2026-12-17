@@ -74,7 +74,7 @@ fn run(rx: Receiver<Request>, actions: Sender<Action>) {
         let pattern = query.pattern(&separators).ok();
         if let Some(from) = from {
             let hit = pattern.as_ref().and_then(|pattern| pattern.next(&text, from.min(text.len_chars())));
-            if actions.send(Action::Sought { view, version, query: query.clone(), hit }).is_err() {
+            if actions.send(Action::Sought { view, version, query: query.clone(), from, hit }).is_err() {
                 break;
             }
         }

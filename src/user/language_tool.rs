@@ -363,6 +363,25 @@ impl Default for LanguageTool {
 }
 
 impl LanguageTool {
+    /// This, as read, with whatever moved in memory since the read was asked
+    /// for (`held` then, `now` since) kept from memory: the settings, the
+    /// ignored words and the skipped files are three files, each written on
+    /// its own, so a change to one is no reason to drop what was read of another.
+    pub fn over(self, held: &LanguageTool, now: &LanguageTool) -> LanguageTool {
+        let settings = |c: &LanguageTool| LanguageTool { ignored_words: Vec::new(), skipped_files: Vec::new(), ..c.clone() };
+        let mut out = match settings(held) == settings(now) {
+            true => self,
+            false => LanguageTool { ignored_words: self.ignored_words, skipped_files: self.skipped_files, ..now.clone() },
+        };
+        if held.ignored_words != now.ignored_words {
+            out.ignored_words = now.ignored_words.clone();
+        }
+        if held.skipped_files != now.skipped_files {
+            out.skipped_files = now.skipped_files.clone();
+        }
+        out
+    }
+
     /// The template, then the user's file on top of it, then the two lists
     /// that are files of their own. A file that will not parse loses only
     /// itself.
@@ -580,6 +599,28 @@ pub fn names_syntax(list: &[String], syntax: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read lands after the user ignored a word: the file's settings come
+    /// from the read, and the word list from memory, where the word is.
+    #[test]
+    fn a_read_keeps_what_moved_in_memory_meanwhile() {
+        let held = LanguageTool::default();
+        let mut now = held.clone();
+        now.ignored_words.push("murci".into());
+        let mut read = held.clone();
+        read.picky = !held.picky;
+        let out = read.over(&held, &now);
+        assert_eq!(out.picky, !held.picky, "the file's change is put on");
+        assert_eq!(out.ignored_words, ["murci"], "and the word ignored meanwhile stays");
+
+        let mut now = held.clone();
+        now.picky = !held.picky;
+        let mut read = held.clone();
+        read.ignored_words.push("other".into());
+        let out = read.over(&held, &now);
+        assert_eq!(out.picky, now.picky, "a setting changed in memory stays");
+        assert_eq!(out.ignored_words, ["other"], "and the list comes from the read");
+    }
 
     /// Which files are looked at at all. Prose out of the box, code only when
     /// somebody says so — a comment is written in the shorthand of the code
