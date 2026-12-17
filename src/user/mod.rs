@@ -606,9 +606,10 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     // the editor is colouring with right now, so saving it has to reach the
     // screen the way editing `theme.json` does. Only a scheme: the folder also
     // holds the note saying what to put in it, and editing that is not a
-    // reason to re-colour every document on screen.
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tmTheme"))
-        && syntax_colors::dir().is_some_and(|d| path.parent() == Some(d.as_path()))
+    // reason to re-colour every document on screen. Its overrides are the scheme.
+    if path.extension().is_some_and(|e| {
+        e.eq_ignore_ascii_case("tmTheme") || e.eq_ignore_ascii_case(syntax_colors::OVERRIDES)
+    }) && syntax_colors::dir().is_some_and(|d| path.parent() == Some(d.as_path()))
     {
         return Some(UserFile::SyntaxColors);
     }

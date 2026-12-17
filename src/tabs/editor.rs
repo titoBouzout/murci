@@ -2505,12 +2505,12 @@ fn draw(
     // the same way. It stays up while the buffer is edited under it — that is
     // what it is doing — so it is placed against the range it holds rather
     // than against anything looked up again.
-    if let Some(pick) = state.win().picker.filter(|p| p.view == tab) {
+    if let Some(pick) = state.win().picker.as_ref().filter(|p| p.view == tab) {
         let caret = layout
-            .caret(&m, pick.start.min(doc.len_chars()))
+            .caret(&m, pick.anchor().min(doc.len_chars()))
             .map(|(index, x)| (x, top + index as f32 * row_h - frac * row_h));
         let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
-        actions.extend(crate::ui::color::show(state, ui, &pick, anchor));
+        actions.extend(crate::ui::color::show(state, ui, pick, anchor));
     }
 
     // And the list of what could be typed, which hangs off the first character

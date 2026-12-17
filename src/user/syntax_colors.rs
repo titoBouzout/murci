@@ -39,12 +39,18 @@
 //!
 //! Nothing here runs at start-up beyond reading the one scheme in force, and
 //! the folder is listed only when the switcher is opened.
+//!
+//! **Customising one is Sublime's way**: `<scheme>.sublime-color-scheme` beside
+//! the schemes holds `variables` and `rules` laid over the scheme of that name,
+//! built-in or not. The scope colour picker writes its rules there.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use egui::Color32;
-use syntect::highlighting::{Highlighter, Theme, ThemeSet};
+use syntect::highlighting::{
+    Highlighter, ScopeSelectors, StyleModifier, Theme, ThemeItem, ThemeSet,
+};
 use syntect::parsing::{Scope, ScopeStack};
 
 /// The prefix a scheme (or a syntax) out of the user's own folder is written
@@ -53,6 +59,8 @@ pub const USER_PREFIX: &str = "user: ";
 
 /// Where the user drops schemes of their own.
 pub const DIR: &str = "syntaxes-colors";
+/// The extension of a scheme's overrides, as Sublime names them.
+pub const OVERRIDES: &str = "sublime-color-scheme";
 pub const README: &str = "syntaxes-colors/README.md";
 
 /// The scheme the editor comes up in when nothing says otherwise.
@@ -76,6 +84,12 @@ pub struct Entry {
 pub struct SyntaxColors {
     /// The name it goes by, which is what `editor.json` stores.
     pub name: String,
+    /// The scheme as it was read, before the overrides.
+    base: Theme,
+    /// What the user laid over it, as the overrides file holds it.
+    pub overrides: Overrides,
+    /// `base` with `overrides` resolved on top: what a `Highlighter` is built
+    /// from, rebuilt whenever either is replaced.
     theme: Theme,
     /// What the handful of scopes the *interface* names come to — an icon
     /// beside a completion, which has a kind and no text under it to read a
@@ -120,8 +134,10 @@ impl Default for SyntaxColors {
                 SyntaxColors::from_theme(
                     DEFAULT.to_string(),
                     built_in(DEFAULT).unwrap_or_default(),
+                    Overrides::default(),
                     0,
                 )
+                .0
             })
             .clone()
     }
@@ -134,30 +150,36 @@ impl SyntaxColors {
     /// default in force and says so — the editor has to stay readable enough
     /// to fix whichever of the two it was.
     pub fn load(name: &str, rev: u64) -> (SyntaxColors, Vec<String>) {
-        let mut errors = Vec::new();
-        // The user's first, so dropping `Dracula.tmTheme` in is how you
-        // replace a built-in rather than having to invent a name.
-        if let Some(path) = user_path(name) {
-            match ThemeSet::get_theme(&path) {
-                Ok(theme) => return (SyntaxColors::from_theme(name.to_string(), theme, rev), errors),
-                Err(err) => errors.push(format!("{}: {err}", path.display())),
-            }
-        }
-        // Already decoded by the first window, which is dressed in it before
-        // the settings are read.
-        if name == DEFAULT {
-            return (SyntaxColors { key: key_of(name, rev), ..SyntaxColors::default() }, errors);
-        }
-        match built_in(name) {
-            Some(theme) => (SyntaxColors::from_theme(name.to_string(), theme, rev), errors),
-            None => {
-                errors.push(format!("no syntax colours called `{name}`"));
-                (SyntaxColors::default(), errors)
-            }
-        }
+        let (name, base, mut errors) = base_theme(name);
+        let (overrides, more) = Overrides::read(name);
+        errors.extend(more);
+        let (colors, more) = SyntaxColors::from_theme(name.to_string(), base, overrides, rev);
+        errors.extend(more);
+        (colors, errors)
     }
 
-    fn from_theme(name: String, theme: Theme, rev: u64) -> SyntaxColors {
+    /// The same scheme with `scope` drawn in `rgba`: the rule for exactly that
+    /// selector replaced, or added last so it wins a tie as in Sublime.
+    pub fn with_rule(&self, scope: &str, rgba: [u8; 4], rev: u64) -> (SyntaxColors, Vec<String>) {
+        let mut overrides = self.overrides.clone();
+        overrides.set_foreground(scope, rgba);
+        SyntaxColors::from_theme(self.name.clone(), self.base.clone(), overrides, rev)
+    }
+
+    /// The colour this stack is drawn in, and `None` where the scheme says
+    /// nothing. For a single question; a window of them goes through `palette`.
+    pub fn of_scopes(&self, stack: &[Scope]) -> Option<Color32> {
+        of_stack(&Highlighter::new(&self.theme), stack)
+    }
+
+    fn from_theme(
+        name: String,
+        base: Theme,
+        overrides: Overrides,
+        rev: u64,
+    ) -> (SyntaxColors, Vec<String>) {
+        let mut theme = base.clone();
+        let errors = overrides.lay_over(&mut theme, &name);
         let highlighter = Highlighter::new(&theme);
         let named = NAMED
             .iter()
@@ -170,12 +192,15 @@ impl SyntaxColors {
             })
             .collect();
         drop(highlighter);
-        SyntaxColors {
+        let colors = SyntaxColors {
             key: key_of(&name, rev),
             name,
+            base,
+            overrides,
             named,
             theme,
-        }
+        };
+        (colors, errors)
     }
 
     /// What each of these stacks comes to, and `None` for a stack this scheme
@@ -217,6 +242,166 @@ impl SyntaxColors {
     pub fn of_named(&self, scope: &str) -> Option<Color32> {
         self.named.get(scope).copied().flatten()
     }
+}
+
+/// The scheme this name asks for, before any overrides, and the name it
+/// answers to.
+///
+/// A name nothing answers to, or a file that will not parse, leaves the
+/// default in force and says so — the editor has to stay readable enough to
+/// fix whichever of the two it was.
+fn base_theme(name: &str) -> (&str, Theme, Vec<String>) {
+    let mut errors = Vec::new();
+    // The user's first, so dropping `Dracula.tmTheme` in is how you replace a
+    // built-in rather than having to invent a name.
+    if let Some(path) = user_path(name) {
+        match ThemeSet::get_theme(&path) {
+            Ok(theme) => return (name, theme, errors),
+            Err(err) => errors.push(format!("{}: {err}", path.display())),
+        }
+    }
+    // Already decoded by the first window, which is dressed in it before the
+    // settings are read.
+    if name == DEFAULT {
+        return (name, SyntaxColors::default().base, errors);
+    }
+    match built_in(name) {
+        Some(theme) => (name, theme, errors),
+        None => {
+            errors.push(format!("no syntax colours called `{name}`"));
+            (DEFAULT, SyntaxColors::default().base, errors)
+        }
+    }
+}
+
+/// A `.sublime-color-scheme` laid over a scheme: Sublime's "Customize Color
+/// Scheme" file. Only `variables` and `rules` mean anything here — a scheme
+/// never colours the chrome — and a rule's other keys are kept as they were
+/// so rewriting the file loses nothing but its comments.
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Overrides {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, String>,
+    pub rules: Vec<Rule>,
+    /// `name`, `globals` and anything else, kept for the next write.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Rule {
+    pub scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<String>,
+    /// `name`, `background`, `font_style` and the rest, kept for the next write.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Overrides {
+    /// The overrides of the scheme of this name, and what is wrong with them.
+    /// No file is no overrides, and nothing to say.
+    fn read(name: &str) -> (Overrides, Vec<String>) {
+        let Some(path) = overrides_path(name) else {
+            return (Overrides::default(), Vec::new());
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return (Overrides::default(), Vec::new());
+            }
+            Err(err) => return (Overrides::default(), vec![format!("{}: {err}", path.display())]),
+        };
+        match super::jsonc::from_str(&text) {
+            Ok(overrides) => (overrides, Vec::new()),
+            Err(err) => (Overrides::default(), vec![format!("{}: {err}", path.display())]),
+        }
+    }
+
+    /// Append every rule to `theme`, after its own: Sublime's order, so on an
+    /// equal score the override wins (syntect's sort is stable).
+    fn lay_over(&self, theme: &mut Theme, name: &str) -> Vec<String> {
+        let mut errors = Vec::new();
+        for rule in &self.rules {
+            let Some(text) = rule.foreground.as_deref() else {
+                continue;
+            };
+            let selector = match rule.scope.parse::<ScopeSelectors>() {
+                Ok(selector) => selector,
+                Err(err) => {
+                    errors.push(format!("{name}.{OVERRIDES}: `{}`: {err}", rule.scope));
+                    continue;
+                }
+            };
+            let Some([r, g, b, a]) = self.resolve(text) else {
+                errors.push(format!("{name}.{OVERRIDES}: `{}` is not a colour: {text}", rule.scope));
+                continue;
+            };
+            theme.scopes.push(ThemeItem {
+                scope: selector,
+                style: StyleModifier {
+                    foreground: Some(syntect::highlighting::Color { r, g, b, a }),
+                    background: None,
+                    font_style: None,
+                },
+            });
+        }
+        errors
+    }
+
+    /// A colour as Sublime writes one: CSS, or `var(name)` out of `variables`.
+    fn resolve(&self, text: &str) -> Option<[u8; 4]> {
+        let text = text.trim();
+        let text = match text.strip_prefix("var(").and_then(|t| t.strip_suffix(')')) {
+            Some(var) => self.variables.get(var.trim())?.as_str(),
+            None => text,
+        };
+        Some(csscolorparser::parse(text).ok()?.to_rgba8())
+    }
+
+    /// Give the rule for exactly `scope` this foreground, or add one.
+    fn set_foreground(&mut self, scope: &str, [r, g, b, _]: [u8; 4]) {
+        // Opaque, because a colour without full alpha reads as an ANSI index
+        // (`of_stack`) and would draw nothing.
+        let hex = format!("#{r:02x}{g:02x}{b:02x}");
+        match self.rules.iter_mut().rev().find(|rule| rule.scope.trim() == scope) {
+            Some(rule) => rule.foreground = Some(hex),
+            None => self.rules.push(Rule {
+                scope: scope.to_string(),
+                foreground: Some(hex),
+                rest: serde_json::Map::new(),
+            }),
+        }
+    }
+
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self)
+            .map(|text| text + "\n")
+            .map_err(|err| err.to_string())
+    }
+
+    /// Write them as the overrides of the scheme of this name, and hand back
+    /// what was written so our own write is recognised as ours.
+    pub fn save(&self, name: &str) -> Result<(PathBuf, String), String> {
+        let path = overrides_path(name).ok_or("no config directory")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let text = self.to_json()?;
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((path, text))
+    }
+}
+
+/// Where the overrides of the scheme of this name live.
+pub fn overrides_path(name: &str) -> Option<PathBuf> {
+    // A scheme name is a file stem, never a path.
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return None;
+    }
+    Some(dir()?.join(format!("{name}.{OVERRIDES}")))
 }
 
 /// What the scheme in force has said about each scope stack it was asked about,
@@ -389,6 +574,61 @@ pub fn acknowledgements() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An override wins over the scheme's own rule for the same scope, as in
+    /// Sublime, and a variable is a colour.
+    #[test]
+    fn an_override_is_laid_over_the_scheme() {
+        let stack: Vec<Scope> = "source.rust string.quoted.double.rust"
+            .parse::<ScopeStack>()
+            .unwrap()
+            .as_slice()
+            .to_vec();
+        let (plain, _) = SyntaxColors::load(DEFAULT, 0);
+        let mut overrides: Overrides = crate::user::jsonc::from_str(
+            r##"{
+                // a comment, as Sublime allows
+                "variables": { "green": "#00ff00" },
+                "rules": [{ "scope": "string", "foreground": "var(green)", "font_style": "bold" }]
+            }"##,
+        )
+        .unwrap();
+        let (colors, errors) =
+            SyntaxColors::from_theme(DEFAULT.into(), plain.base.clone(), overrides.clone(), 1);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(colors.of_scopes(&stack), Some(Color32::from_rgb(0, 255, 0)));
+
+        // The wheel replaces the rule for exactly its scope and adds one for
+        // any other, keeping what it does not understand.
+        overrides.set_foreground("string", [1, 2, 3, 255]);
+        overrides.set_foreground("string.quoted.double.rust", [4, 5, 6, 128]);
+        assert_eq!(overrides.rules.len(), 2);
+        assert_eq!(overrides.rules[0].foreground.as_deref(), Some("#010203"));
+        assert_eq!(overrides.rules[1].foreground.as_deref(), Some("#040506"));
+        let again: Overrides = crate::user::jsonc::from_str(&overrides.to_json().unwrap()).unwrap();
+        assert_eq!(again, overrides);
+        assert!(again.rules[0].rest.contains_key("font_style"));
+
+        let (bad, errors) = SyntaxColors::from_theme(
+            DEFAULT.into(),
+            plain.base.clone(),
+            Overrides {
+                rules: vec![Rule { scope: "string".into(), foreground: Some("var(nope)".into()), ..Rule::default() }],
+                ..Overrides::default()
+            },
+            2,
+        );
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(bad.of_scopes(&stack), plain.of_scopes(&stack));
+    }
+
+    /// A scheme name is a file stem, so it cannot reach out of the folder.
+    #[test]
+    fn an_overrides_path_stays_in_the_folder() {
+        for name in ["", "../x", "a/b", "a\\b", ".hidden"] {
+            assert_eq!(overrides_path(name), None, "{name}");
+        }
+    }
 
     /// The default has to be a scheme that exists, or the editor comes up
     /// grey and says so about itself.

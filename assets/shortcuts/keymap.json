@@ -73,6 +73,7 @@
   { "keys": "ctrl+shift+backspace", "command": "last_edit" },
 
   { "keys": "ctrl+alt+shift+p", "command": "show_scope" },
+  { "keys": "ctrl+alt+shift+c", "command": "pick_scope_color" },
 
   { "keys": "ctrl+i", "command": "hover" },
 

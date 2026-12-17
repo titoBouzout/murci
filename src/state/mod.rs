@@ -29,6 +29,7 @@ use slotmap::SlotMap;
 use crate::keymap::Keymap;
 use crate::keymap::command::Command;
 use crate::syntax::{Language, Segment};
+use crate::state::popup::PickTarget;
 use crate::tabs::editor::{Chrome, EditorTab};
 use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
@@ -4891,6 +4892,10 @@ impl AppState {
             Action::ShowScope { view, at } => {
                 self.ask_scope(view, at, crate::state::action::ScopeAsk::Show, w)
             }
+            Action::PickScopeColor { view, at } => {
+                self.ask_scope(view, at, crate::state::action::ScopeAsk::PickColor, w)
+            }
+            Action::CustomizeColorScheme => self.customize_color_scheme(w),
             Action::ScopeAt {
                 doc,
                 version,
@@ -4905,6 +4910,9 @@ impl AppState {
                 }
                 crate::state::action::ScopeAsk::SkipProse => {
                     self.skip_prose_scope(doc, version, &scopes, w)
+                }
+                crate::state::action::ScopeAsk::PickColor => {
+                    self.pick_scope_color(doc, version, view, at, &scopes)
                 }
                 crate::state::action::ScopeAsk::ProseScopes => {
                     self.hold_scopes(doc, version, view, at, scopes)
@@ -4955,7 +4963,7 @@ impl AppState {
             }
             Action::CloseReport => self.win_mut().report = None,
             Action::PickColor { view, at, pointer } => self.pick_color(view, at, pointer),
-            Action::ColorPicked { rgba } => self.write_color(rgba, w),
+            Action::ColorPicked { rgba } => self.color_picked(rgba, w),
             Action::ClosePicker => self.close_picker(),
             Action::ToggleLanguageTool => {
                 let mut config = (*self.language_tool).clone();
@@ -5318,6 +5326,16 @@ impl AppState {
     /// Put a named scheme on the editor, whether the settings name it yet or
     /// not — which is what a preview in the palette is.
     fn show_scheme(&mut self, name: &str) {
+        // A picked colour still on its clock belongs to the scheme being let
+        // go of, and reading that scheme back before it is written loses it.
+        if self.user_files_touched.remove(&crate::user::UserFile::SyntaxColors) {
+            match self.syntax.overrides.save(&self.syntax.name) {
+                Ok((path, text)) => {
+                    self.user_marks.insert(path, crate::workers::fs::mark(&text));
+                }
+                Err(err) => self.set_status(format!("{}: {err}", self.syntax.name)),
+            }
+        }
         self.scheme_rev += 1;
         let (syntax, errors) = SyntaxColors::load(name, self.scheme_rev);
         self.syntax = syntax;
@@ -5699,8 +5717,18 @@ impl AppState {
         let git = self.git_settings.clone();
         let find = self.find_settings.clone();
         let format = self.format_settings.clone();
+        let scheme = (self.syntax.name.clone(), self.syntax.overrides.clone());
         std::thread::spawn(move || {
             let (name, path, written) = match file {
+                UserFile::SyntaxColors => {
+                    match scheme.1.save(&scheme.0) {
+                        Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
+                        Err(err) => {
+                            let _ = tx.send(Action::Error(format!("{}: {err}", scheme.0)));
+                        }
+                    }
+                    return;
+                }
                 UserFile::Lsp => ("lsp.json", crate::user::lsp_path(), lsp.save()),
                 UserFile::LanguageTool => (
                     "language-tool.json",
@@ -5717,7 +5745,7 @@ impl AppState {
                     format.save(),
                 ),
                 // Nothing else is ever put in the set: the files above are the
-                // ones the settings window edits and no chord touches.
+                // ones the settings window and the colour wheel edit.
                 _ => return,
             };
             match written {
@@ -5762,6 +5790,7 @@ impl AppState {
             UserFile::Git => self.git_settings.save(),
             UserFile::Find => self.find_settings.save(),
             UserFile::Format => self.format_settings.save(),
+            UserFile::SyntaxColors => self.syntax.overrides.save(&self.syntax.name).map(|(_, text)| text),
             _ => return None,
         })
     }
@@ -16170,21 +16199,103 @@ impl AppState {
         }
         self.win_mut().picker = Some(crate::state::popup::ColorPick {
             view,
-            doc: doc_id,
-            start,
-            end,
             rgba: value.rgba,
-            notation: value.notation,
             pointer,
+            target: PickTarget::Text {
+                doc: doc_id,
+                start,
+                end,
+                notation: value.notation,
+            },
         });
+    }
+
+    /// Open the wheel on the colour the scheme draws the innermost scope at a
+    /// character in — `text` where it says nothing, which is what is on screen.
+    ///
+    /// The innermost scope because it is the one thing the stack names exactly:
+    /// widening the rule is a matter of editing the overrides file, which
+    /// `customize_color_scheme` opens.
+    fn pick_scope_color(&mut self, doc: DocId, version: u64, view: TabId, at: usize, scopes: &[String]) {
+        if self.docs.get(doc).is_none_or(|d| d.version != version) {
+            return;
+        }
+        let Some(scope) = scopes.last() else {
+            self.set_status("no scope here".to_string());
+            return;
+        };
+        let stack: Vec<syntect::parsing::Scope> =
+            scopes.iter().filter_map(|s| syntect::parsing::Scope::new(s).ok()).collect();
+        let color = self.syntax.of_scopes(&stack).unwrap_or(self.theme.colors.text);
+        if let Some(window) = self.window_of_view(view) {
+            self.window = window;
+        }
+        self.win_mut().picker = Some(crate::state::popup::ColorPick {
+            view,
+            rgba: color.to_srgba_unmultiplied(),
+            pointer: None,
+            target: PickTarget::Scope {
+                scope: std::sync::Arc::from(scope.as_str()),
+                at,
+            },
+        });
+        self.set_status(format!("colour of {scope} in {}", self.syntax.name));
+    }
+
+    /// Open the scheme's overrides, as Sublime's "Customize Color Scheme" does.
+    /// A missing file is written first, so the tab has a path to save to.
+    fn customize_color_scheme(&mut self, w: &Workers) {
+        let name = self.syntax.name.clone();
+        let overrides = self.syntax.overrides.clone();
+        let tx = w.actions.clone();
+        std::thread::spawn(move || {
+            let Some(path) = crate::user::syntax_colors::overrides_path(&name) else {
+                let _ = tx.send(Action::Error(format!("{name}: no overrides file")));
+                return;
+            };
+            if !path.exists() {
+                match overrides.save(&name) {
+                    Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
+                    Err(err) => {
+                        let _ = tx.send(Action::Error(format!("{name}: {err}")));
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Action::OpenPath(path));
+        });
+    }
+
+    /// The wheel moved: write the colour wherever it is pointing.
+    fn color_picked(&mut self, rgba: [u8; 4], w: &Workers) {
+        let Some(pick) = self.win().picker.clone() else { return };
+        match pick.target {
+            PickTarget::Text { .. } => self.write_color(rgba, w),
+            PickTarget::Scope { scope, .. } => {
+                if pick.rgba == rgba {
+                    return;
+                }
+                self.scheme_rev += 1;
+                let (syntax, errors) = self.syntax.with_rule(&scope, rgba, self.scheme_rev);
+                self.syntax = syntax;
+                self.scheme_errors = errors;
+                self.repaint_highlights();
+                self.user_file_touched(crate::user::UserFile::SyntaxColors);
+                if let Some(picker) = self.win_mut().picker.as_mut() {
+                    picker.rgba = rgba;
+                }
+            }
+        }
     }
 
     /// Put the wheel away, and with it the run of rewrites it was making: the
     /// next turn of a wheel opened again is a step of its own, however soon
     /// after this one it comes.
     fn close_picker(&mut self) {
-        let doc = self.win().picker.map(|pick| pick.doc);
-        self.win_mut().picker = None;
+        let doc = match self.win_mut().picker.take().map(|pick| pick.target) {
+            Some(PickTarget::Text { doc, .. }) => Some(doc),
+            _ => None,
+        };
         if let Some(document) = doc.and_then(|doc| self.docs.get_mut(doc)) {
             document.history.end_run();
         }
@@ -16198,29 +16309,32 @@ impl AppState {
     /// that was. The highlight map is no help here: it is a frame behind by
     /// design, and this happens sixty times a second.
     fn write_color(&mut self, rgba: [u8; 4], w: &Workers) {
-        let Some(pick) = self.win().picker else { return };
+        let Some(pick) = self.win().picker.clone() else { return };
+        let PickTarget::Text { doc: doc_id, start, end, notation } = pick.target else {
+            return;
+        };
         if pick.rgba == rgba {
             return;
         }
-        let Some(text) = crate::syntax::color::format(rgba, pick.notation) else {
+        let Some(text) = crate::syntax::color::format(rgba, notation) else {
             return;
         };
-        let (tab, doc_id) = (pick.view, pick.doc);
+        let tab = pick.view;
         let Some(doc) = self.docs.get(doc_id) else { return };
         // The buffer moved out from under the picker — undone, reloaded,
         // edited in another view. Nothing is written over text nobody has
         // looked at.
-        if pick.end > doc.len_chars() {
+        if end > doc.len_chars() {
             self.close_picker();
             return;
         }
-        let removed = doc.text.slice(pick.start..pick.end).to_string();
+        let removed = doc.text.slice(start..end).to_string();
         if removed == text {
             self.win_mut().picker = Some(crate::state::popup::ColorPick { rgba, ..pick });
             return;
         }
         let edit = Edit {
-            start: pick.start,
+            start,
             removed,
             inserted: text.clone(),
         };
@@ -16250,7 +16364,12 @@ impl AppState {
         );
         self.win_mut().picker = Some(crate::state::popup::ColorPick {
             rgba,
-            end: pick.start + text.chars().count(),
+            target: PickTarget::Text {
+                doc: doc_id,
+                start,
+                end: start + text.chars().count(),
+                notation,
+            },
             ..pick
         });
         self.request_highlight(doc_id, w);
@@ -26851,8 +26970,8 @@ mod tests {
             Action::PickColor { view: tab, at: 12, pointer: None },
             &w,
         );
-        let pick = state.win().picker.expect("the wheel opened on the value");
-        assert_eq!((pick.start, pick.end), (11, 15));
+        let pick = state.win().picker.clone().expect("the wheel opened on the value");
+        assert!(matches!(pick.target, PickTarget::Text { start: 11, end: 15, .. }));
 
         // A colour the short form can still say stays short.
         state.apply(Action::ColorPicked { rgba: [255, 255, 255, 255] }, &w);
@@ -26862,8 +26981,8 @@ mod tests {
         // what the next turn of the wheel writes over.
         state.apply(Action::ColorPicked { rgba: [1, 2, 3, 255] }, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a { color: #010203; }\n");
-        let pick = state.win().picker.expect("still picking");
-        assert_eq!((pick.start, pick.end), (11, 18));
+        let pick = state.win().picker.clone().expect("still picking");
+        assert!(matches!(pick.target, PickTarget::Text { start: 11, end: 18, .. }));
 
         // The whole drag is one undo, not one per turn of the wheel.
         state.apply(Action::Undo { tab }, &w);
@@ -27302,6 +27421,56 @@ aaaa bbbb cccc dddd";
             state.docs[doc].corrections.get().is_none_or(|marks| marks.is_empty()),
             "the marks go with the switch",
         );
+    }
+
+    /// The scope wheel recolours the innermost scope in place, and the rule is
+    /// the scheme's overrides' to write — not the document's.
+    #[test]
+    fn the_scope_wheel_writes_a_rule_for_the_innermost_scope() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        let text = state.docs[doc].text.to_string();
+        let scopes: Vec<String> = vec!["source.rust".into(), "keyword.other.fn.rust".into()];
+        state.apply(
+            Action::ScopeAt {
+                doc,
+                version,
+                view: tab,
+                at: 0,
+                syntax: None,
+                scopes: scopes.clone(),
+                ask: crate::state::action::ScopeAsk::PickColor,
+            },
+            &w,
+        );
+        let pick = state.win().picker.clone().expect("the wheel opened on the scope");
+        assert!(matches!(&pick.target, PickTarget::Scope { scope, at: 0 } if &**scope == "keyword.other.fn.rust"));
+
+        state.apply(Action::ColorPicked { rgba: [1, 2, 3, 255] }, &w);
+        state.apply(Action::ColorPicked { rgba: [4, 5, 6, 255] }, &w);
+        let stack: Vec<syntect::parsing::Scope> =
+            scopes.iter().map(|s| syntect::parsing::Scope::new(s).expect("a scope")).collect();
+        assert_eq!(state.syntax.of_scopes(&stack), Some(egui::Color32::from_rgb(4, 5, 6)));
+        // One rule however long the drag, and it is on its way to the file.
+        assert_eq!(state.syntax.overrides.rules.len(), 1);
+        assert!(state.unwritten_user_files().contains(&crate::user::UserFile::SyntaxColors));
+        assert_eq!(state.docs[doc].text.to_string(), text, "the document is not touched");
+        // Answered after the text moved on, it opens nothing.
+        state.apply(Action::ClosePicker, &w);
+        state.apply(
+            Action::ScopeAt {
+                doc,
+                version: version + 1,
+                view: tab,
+                at: 0,
+                syntax: None,
+                scopes,
+                ask: crate::state::action::ScopeAsk::PickColor,
+            },
+            &w,
+        );
+        assert!(state.win().picker.is_none());
     }
 
     /// The stack the colourer answers with is held by the report that asked

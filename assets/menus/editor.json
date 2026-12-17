@@ -21,6 +21,7 @@
   { "caption": "Lower Case", "command": "lowercase" },
   { "caption": "-" },
   { "caption": "Pick Colour…", "command": "pick_color" },
+  { "caption": "Pick Scope Colour…", "command": "pick_scope_color" },
   { "caption": "-" },
   { "caption": "Language Tool", "command": "toggle_language_tool" },
   { "caption": "Check This Syntax", "command": "toggle_syntax_checked" },

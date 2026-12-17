@@ -459,6 +459,10 @@ pub enum Command {
     /// from. The one way to find out why a piece of text is the colour it is,
     /// and the name to write a rule about in a colour scheme.
     ShowScope,
+    /// Open the colour wheel on what the scheme draws the innermost scope under
+    /// the caret in, and write what is picked as a rule in the scheme's
+    /// overrides — Sublime's `.sublime-color-scheme` beside it.
+    PickScopeColor,
 
     // ---- spelling and grammar ----------------------------------------------
     /// Turn the prose checker on or off. A checkbox in the editor's menu:
@@ -583,6 +587,9 @@ pub enum Command {
     /// commands. Not a setting to type by hand — the point of a switcher is
     /// seeing the names you have.
     SyntaxColors,
+    /// Open the overrides of the scheme in force — Sublime's "Customize Color
+    /// Scheme" — creating an empty one first.
+    CustomizeColorScheme,
     /// The settings window: the four files the editor keeps about itself —
     /// what it does, how it is laid out, what it is drawn in — as one page of
     /// checkboxes, numbers and colours. A window of its own, with no tabs and
@@ -931,6 +938,7 @@ impl Command {
                 Command::SetLineEnding(crate::state::document::LineEnding::Cr),
             ),
             ("Show Scope Name".into(), Command::ShowScope),
+            ("Pick Scope Colour…".into(), Command::PickScopeColor),
             ("Language Tool".into(), Command::ToggleLanguageTool),
             ("Pick Colour…".into(), Command::PickColor),
             ("Spelling and Grammar Report".into(), Command::ShowReport),
@@ -1024,6 +1032,7 @@ impl Command {
             ("Open User Folder".into(), Command::OpenUserFolder),
             ("Acknowledgements".into(), Command::Acknowledgements),
             ("Syntax Colours…".into(), Command::SyntaxColors),
+            ("Customize Colour Scheme".into(), Command::CustomizeColorScheme),
             ("Syntax…".into(), Command::SyntaxPalette),
             (
                 "Open This Extension As…".into(),
@@ -1532,6 +1541,7 @@ impl Command {
                 Command::OpenUnderCursor
             }
             "show_scope" | "show_scope_name" | "scope" => Command::ShowScope,
+            "pick_scope_color" | "pick_scope_colour" => Command::PickScopeColor,
 
             "toggle_language_tool" | "language_tool" | "toggle_spellcheck" => {
                 Command::ToggleLanguageTool
@@ -1614,6 +1624,9 @@ impl Command {
             "close_palette" | "close_command_palette" => Command::ClosePalette,
 
             "syntax_colors" | "syntax_colours" => Command::SyntaxColors,
+            "customize_color_scheme" | "customise_colour_scheme" => {
+                Command::CustomizeColorScheme
+            }
             "syntax" | "syntax_palette" | "set_syntax_palette" => Command::SyntaxPalette,
             "pin_syntax_palette" | "open_extension_as" => Command::PinSyntaxPalette,
             "set_syntax_indent" => Command::SetSyntaxIndent {
@@ -2341,6 +2354,10 @@ impl Command {
                 view: view?,
                 at: at(),
             },
+            Command::PickScopeColor => Action::PickScopeColor {
+                view: view?,
+                at: at(),
+            },
 
             // The value pointed at, and only if it is one: a command that
             // resolves to nothing here is a menu entry that is not drawn, so
@@ -2519,6 +2536,7 @@ impl Command {
                 true => Action::ClosePalette,
                 false => Action::OpenPalette(crate::state::palette::Kind::Command),
             },
+            Command::CustomizeColorScheme => Action::CustomizeColorScheme,
             Command::SyntaxColors => {
                 Action::OpenPalette(crate::state::palette::Kind::SyntaxColors)
             }
@@ -2733,6 +2751,8 @@ mod tests {
             ("open_colours", Command::OpenColors),
             ("syntax_colors", Command::SyntaxColors),
             ("syntax_colours", Command::SyntaxColors),
+            ("customize_color_scheme", Command::CustomizeColorScheme),
+            ("pick_scope_color", Command::PickScopeColor),
             ("acknowledgements", Command::Acknowledgements),
         ] {
             assert_eq!(

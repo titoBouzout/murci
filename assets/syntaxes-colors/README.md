@@ -26,6 +26,25 @@ A file here called `Dracula.tmTheme` *replaces* the built-in `Dracula` rather
 than sitting beside it — which is how you change the scheme you already use
 without having to invent a name for your version of it.
 
+To change a few colours of a scheme without copying it, do what Sublime Text
+does: `Dracula.sublime-color-scheme` here holds rules laid over `Dracula`,
+built-in or not, and wins wherever it says the same thing.
+
+```jsonc
+{
+  "variables": { "green": "#a6e22e" },
+  "rules": [
+    { "scope": "string", "foreground": "var(green)" },
+    { "scope": "keyword.other.fn.rust", "foreground": "#ff79c6" }
+  ]
+}
+```
+
+**Customize Colour Scheme** opens that file for the scheme in force, and
+**Pick Scope Colour…** (Ctrl+Alt+Shift+C) puts a colour wheel on the scope
+under the caret and writes the rule for you. Only `foreground` colours here: a
+scheme never colours backgrounds or the editor's chrome.
+
 The window's own colours follow whichever scheme is in force, unless
 `theme/colors.json` says otherwise: picking a light scheme gives a light
 window, and picking a dark one gives a dark window, with nothing to keep in

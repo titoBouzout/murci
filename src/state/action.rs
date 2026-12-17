@@ -55,6 +55,9 @@ pub enum ScopeAsk {
     /// the report opened — the stack describes the text as it was, and text
     /// typed over since is text this answer says nothing about.
     SkipProse,
+    /// Open the colour wheel on the innermost scope, writing what is picked
+    /// into the scheme's overrides.
+    PickColor,
     /// Hand the stack to the report that is open on that word, so its "Disable
     /// Scope" button can offer the terms it is made of by name. Asked when the
     /// report opens, which is the one case where holding the stack is safe:
@@ -1018,6 +1021,11 @@ pub enum Action {
     /// Ask the colourer what the caret is standing inside of. Answered by
     /// `ScopeAt`, and by a popup at that character.
     ShowScope { view: TabId, at: Option<usize> },
+    /// Open the wheel on the colour of the innermost scope there, the caret's
+    /// when `at` is `None`.
+    PickScopeColor { view: TabId, at: Option<usize> },
+    /// Open the scheme's overrides file, creating it if there is none.
+    CustomizeColorScheme,
     /// What the colourer says the caret is standing inside of: the scope stack
     /// a `.sublime-syntax` built at that character, outermost first.
     ScopeAt {
