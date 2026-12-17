@@ -962,7 +962,12 @@ fn paint_tab(
         // from the one that closes it. So a squeezed tab shows the cross only
         // when the pointer is actually on the cross, where the plate behind it
         // says what a click will do.
-        cross(painter, close_center, theme.text_dim);
+        // On the tab in force it sits on the color scheme's page.
+        let dim = match active {
+            true => state.scheme().globals().gutter_foreground,
+            false => theme.text_dim,
+        };
+        cross(painter, close_center, dim);
     }
 
     if let Some(hover) = tab.content.tooltip(&cx) {

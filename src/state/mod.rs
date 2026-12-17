@@ -8061,11 +8061,16 @@ impl AppState {
                 }
             }
         }
-        // The scheme's globals go back to what the scheme says: its
-        // customization loses every one it held.
+        // The scheme's globals go back to what the scheme says, each one that
+        // says something else.
         if wanted(SettingsGroup::ColorScheme) {
-            let said: Vec<String> = self.scheme.custom.globals.keys().cloned().collect();
-            for name in said {
+            let moved: Vec<String> = crate::user::color_scheme::Globals::DOCS
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| self.scheme.globals_written().get(name) != self.scheme.own_globals().get(name))
+                .map(str::to_string)
+                .collect();
+            for name in moved {
                 self.set_setting(SettingsGroup::ColorScheme, name, serde_json::Value::Null, w);
             }
         }

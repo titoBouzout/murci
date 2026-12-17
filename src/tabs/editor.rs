@@ -1830,8 +1830,13 @@ fn draw(
     // the thumb is a match, and a mark the thumb covered would disappear
     // exactly where the reader is looking.
     if let Some(found) = found {
+        // The match the primary caret has selected, marked in the scheme's
+        // `scroll_selected_highlight`.
+        let (start, end) = view.primary().range();
+        let current = (end == start + found.width && found.at.binary_search(&start).is_ok()).then_some(start);
+        let colors = (g.scroll_highlight, g.scroll_selected_highlight);
         for rail in [map.as_ref(), bar.as_ref()].into_iter().flatten() {
-            draw_match_marks(&full_painter, g.scroll_highlight, rail, doc, folds, visible_count, found);
+            draw_match_marks(&full_painter, colors, current, rail, doc, folds, visible_count, found);
         }
     }
 
@@ -4977,9 +4982,11 @@ impl Rail {
 /// the bar is the whole file at once. With both on screen the map says where
 /// the matches are in what you are reading and the bar says where they are in
 /// the file.
+#[allow(clippy::too_many_arguments)]
 fn draw_match_marks(
     painter: &egui::Painter,
-    color: Color32,
+    (color, selected): (Color32, Color32),
+    current: Option<usize>,
     rail: &Rail,
     doc: &Document,
     folds: &Folds,
@@ -4997,14 +5004,16 @@ fn draw_match_marks(
     let mut mark = |(from, to): (usize, usize), y: f32, height: f32| {
         // Two marks a pixel apart are one mark: at a thousand lines to a
         // hundred pixels every row would otherwise be painted ten times over.
-        if y < painted + 1.0 || found.touching(from, to).is_empty() {
+        // The selected match is drawn wherever it falls.
+        let here = current.is_some_and(|at| at >= from && at < to.max(from + 1));
+        if (y < painted + 1.0 && !here) || found.touching(from, to).is_empty() {
             return;
         }
         painted = y;
         painter.rect_filled(
             Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + height)),
             0.0,
-            color,
+            if here { selected } else { color },
         );
     };
     if rail.minimap {
