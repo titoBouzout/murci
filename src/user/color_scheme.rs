@@ -1044,6 +1044,7 @@ mod tests {
         assert_eq!(scheme.globals().tags_options.underline, Underline::Plain);
         assert_eq!(scheme.globals().find_highlight, Color32::from_rgb(0x5c, 0x4a, 0x1e));
         assert_eq!(scheme.globals().find_highlight_foreground.a(), 0);
+        assert_eq!(scheme.globals().selection_border.a(), 0, "no line round a selection");
     }
 
     /// Sublime's own licence is compiled in, and it is the primary set's: the

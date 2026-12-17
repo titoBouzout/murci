@@ -183,7 +183,6 @@ fn field(
     }) else {
         return actions;
     };
-    let theme = state.theme();
     let size = state.ui_font_size();
     // The widget edits a scratch copy and the shelf keeps the answer, exactly
     // as every other field in the editor does: state is changed by an action
@@ -197,7 +196,12 @@ fn field(
     // text, so colouring it as machinery would be saying something untrue
     // about the `.` somebody typed to mean a full stop.
     let regex = which == Which::Query
-        && shelf.files().is_some_and(|f| f.mode == crate::state::shelf::Match::Regex);
+        && (shelf.files().is_some_and(|f| f.mode == crate::state::shelf::Match::Regex)
+            || shelf.find().is_some_and(|f| f.regex)
+            || shelf.buffer().is_some_and(|b| b.regex));
+    // A field is a line of text typed onto the scheme's page, in its colours,
+    // so a pattern's colours read on any scheme.
+    let page = state.scheme().globals();
     let mut painter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
         let mut job = match regex {
             true => pattern(state, text.as_str(), size),
@@ -206,7 +210,7 @@ fn field(
                 job.append(
                     text.as_str(),
                     0.0,
-                    egui::TextFormat::simple(egui::FontId::proportional(size), theme.text),
+                    egui::TextFormat::simple(egui::FontId::proportional(size), page.foreground),
                 );
                 job
             }
@@ -222,6 +226,9 @@ fn field(
         .scope(|ui| {
             let visuals = ui.visuals_mut();
             visuals.selection.stroke = egui::Stroke::NONE;
+            visuals.extreme_bg_color = page.background;
+            visuals.override_text_color = Some(page.foreground);
+            visuals.selection.bg_fill = page.selection;
             visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
             visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
             visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
@@ -232,7 +239,7 @@ fn field(
                     .desired_width(width)
                     .font(egui::FontId::proportional(size))
                     .layouter(&mut painter)
-                    .hint_text(egui::RichText::new(&field.hint).size(size).color(theme.text_dim)),
+                    .hint_text(egui::RichText::new(&field.hint).size(size).color(page.gutter_foreground)),
             )
         })
         .inner;
@@ -377,9 +384,9 @@ fn message(state: &AppState, ui: &mut egui::Ui, shelf: &crate::state::shelf::She
 fn pattern(state: &AppState, text: &str, size: f32) -> egui::text::LayoutJob {
     let theme = state.theme();
     let colors = state.scheme();
-    let literal = theme.text;
-    let escape = colors.of_named("constant").unwrap_or(theme.text);
-    let class = colors.of_named("string").unwrap_or(theme.text);
+    let literal = colors.globals().foreground;
+    let escape = colors.of_named("constant").unwrap_or(literal);
+    let class = colors.of_named("string").unwrap_or(literal);
     let operator = colors.of_named("keyword.operator").unwrap_or(theme.accent);
     let group = colors.of_named("keyword").unwrap_or(theme.accent);
 

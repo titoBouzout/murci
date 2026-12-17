@@ -871,13 +871,12 @@ fn draw(
     // and the reason a document with forty thousand matches in it costs a
     // paint pass no more than one with four.
     let found = state.find_matches(tab);
-    let matched: &[usize] = found
+    let matched: &[(usize, usize)] = found
         .map(|found| {
             let (from, to) = layout.span();
             found.touching(from, to)
         })
         .unwrap_or(&[]);
-    let match_width = found.map(|found| found.width).unwrap_or(0);
     // A popup answers what its own preference says, because what it shows is
     // read rather than edited: a band across a hover is a caret nobody put
     // there.
@@ -1050,7 +1049,7 @@ fn draw(
         let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
         let row_matches: Vec<(usize, usize)> = matched
             .iter()
-            .map(|&at| (at, at + match_width))
+            .copied()
             .filter(|&(at, end)| end > abs_start && at <= abs_end)
             .collect();
         let runs = text_runs(&RowText {
@@ -1097,7 +1096,7 @@ fn draw(
         if let Some(found) = doc.found.as_deref()
             && let Some(text_at) = crate::state::found::text_start(&doc.text, line.line)
         {
-            let (_, line_end) = crate::state::found::content_range(&doc.text, line.line);
+            let (_, line_end) = crate::state::needle::content_range(&doc.text, line.line);
             // A window around the row rather than the whole line: a result can
             // be a minified file's whole line, and only the row is drawn. A
             // match longer than the reach, cut by the window, is marked short.
@@ -1839,7 +1838,7 @@ fn draw(
         // The match the primary caret has selected, marked in the scheme's
         // `scroll_selected_highlight`.
         let (start, end) = view.primary().range();
-        let current = (end == start + found.width && found.at.binary_search(&start).is_ok()).then_some(start);
+        let current = found.at.binary_search(&(start, end)).is_ok().then_some(start);
         let colors = (g.scroll_highlight, g.scroll_selected_highlight);
         for rail in [map.as_ref(), bar.as_ref()].into_iter().flatten() {
             draw_match_marks(&full_painter, colors, current, rail, doc, folds, visible_count, found);

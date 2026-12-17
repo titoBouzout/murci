@@ -95,6 +95,9 @@ pub struct Buffer {
     /// Whether a match has to be a whole word — what `\b` means, without a
     /// pattern language to say it in.
     pub whole_word: bool,
+    /// Whether the query is an Oniguruma pattern rather than text, as in the
+    /// find-in-files row.
+    pub regex: bool,
     /// Whether a replacement wears the capitals of the match it replaces
     /// rather than its own. See [`crate::state::needle::preserving`].
     pub preserve: bool,
@@ -108,6 +111,18 @@ pub struct Buffer {
     /// takes back; taking something up on purpose is not, and closing the row
     /// afterwards leaves the reader where the search took them.
     pub origin: Option<Origin>,
+}
+
+impl Buffer {
+    /// The question this row asks of what is typed in it.
+    pub fn query(&self, text: &str) -> crate::state::needle::Query {
+        crate::state::needle::Query {
+            text: text.to_string(),
+            case: self.case,
+            whole_word: self.whole_word,
+            regex: self.regex,
+        }
+    }
 }
 
 /// A place in a view, whole: every caret and where the text was scrolled to.
@@ -531,6 +546,7 @@ mod tests {
         let buffer = shelf(Kind::Buffer(Buffer {
             case: true,
             whole_word: false,
+            regex: false,
             preserve: false,
             origin: None,
         }));

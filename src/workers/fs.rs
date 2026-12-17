@@ -1578,7 +1578,7 @@ fn search(search: Search, actions: Sender<Action>) {
     }
     // A pattern that will not compile is refused before the walk is asked
     // for (`AppState::run_find_in_files`); this is the belt to those braces.
-    let Ok(pattern) = found::Pattern::new(&query, regex, case, whole_word, &separators) else {
+    let Ok(pattern) = crate::state::needle::Pattern::new(&query, regex, case, whole_word, &separators) else {
         send(Vec::new(), true);
         return;
     };
@@ -1662,7 +1662,7 @@ fn read_text(path: &Path) -> Option<Rope> {
 }
 
 /// The lines of `text` that hold a match, and `context` lines around each.
-fn hits_in(path: &Path, text: &Rope, pattern: &found::Pattern, context: usize) -> Option<FileHits> {
+fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, context: usize) -> Option<FileHits> {
     let at = pattern.in_text(text);
     if at.is_empty() {
         return None;
@@ -1686,7 +1686,7 @@ fn hits_in(path: &Path, text: &Rope, pattern: &found::Pattern, context: usize) -
         .into_iter()
         .map(|row| found::Line {
             line: row,
-            text: found::row_text(text, row),
+            text: crate::state::needle::row_text(text, row),
             col: matched.get(&row).copied(),
         })
         .collect();
@@ -1979,7 +1979,7 @@ fn rewrite(doc: crate::state::document::DocId, path: &Path, changes: &[Change], 
             conflicts.push(change.line);
             continue;
         }
-        let (start, end) = found::content_range(&rope, change.line);
+        let (start, end) = crate::state::needle::content_range(&rope, change.line);
         let now: String = rope.slice(start..end).chars().collect();
         if now == change.now {
             applied.push(change.clone());

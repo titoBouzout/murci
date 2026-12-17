@@ -171,7 +171,8 @@ pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) 
     };
     let shape = Shape {
         style: settings.caret_style,
-        colour: state.theme().text,
+        // The field's own text colour, which is the page's in a field on it.
+        colour: ui.visuals().text_color(),
         over: Rect::from_min_size(row.min, Vec2::new(width, row.height())),
         lead,
         under: glyph.map(|glyph| Under {

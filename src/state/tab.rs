@@ -107,14 +107,10 @@ pub struct Occurrences {
 /// ago is dropped by comparing these, not by the version, which has not moved.
 #[derive(Clone, Debug, Default)]
 pub struct Matches {
-    pub query: String,
-    pub case: bool,
-    pub whole_word: bool,
-    /// Character offsets where the query starts, in document order.
-    pub at: Vec<usize>,
-    /// Characters one match is wide — the query's length, kept so the paint
-    /// pass does not count it again per match.
-    pub width: usize,
+    pub query: crate::state::needle::Query,
+    /// Where each match starts and ends, in characters and document order:
+    /// disjoint, and of any width, since a pattern's matches are.
+    pub at: Vec<(usize, usize)>,
     /// Whether the worker stopped at [`crate::workers::find::MAX`] matches.
     /// The bands and the marks are then true of the part of the file they are
     /// in, and the count says "at least".
@@ -124,16 +120,16 @@ pub struct Matches {
 impl Matches {
     /// Whether this answer is about the question being asked now. The version
     /// guard is `Derived`'s; this is the other half of it.
-    pub fn asks(&self, query: &str, case: bool, whole_word: bool) -> bool {
-        self.query == query && self.case == case && self.whole_word == whole_word
+    pub fn asks(&self, query: &crate::state::needle::Query) -> bool {
+        self.query == *query
     }
 
     /// The matches inside `from..to`, as a slice: they are sorted and disjoint,
     /// so what a window touches is contiguous and found by two binary
     /// searches — the same shape `carets_touching` has, for the same reason.
-    pub fn touching(&self, from: usize, to: usize) -> &[usize] {
-        let first = self.at.partition_point(|start| start + self.width <= from);
-        let last = self.at.partition_point(|start| *start < to);
+    pub fn touching(&self, from: usize, to: usize) -> &[(usize, usize)] {
+        let first = self.at.partition_point(|&(_, end)| end <= from);
+        let last = self.at.partition_point(|&(start, _)| start < to);
         &self.at[first..last.max(first)]
     }
 }

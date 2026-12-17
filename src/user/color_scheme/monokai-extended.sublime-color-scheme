@@ -5,6 +5,7 @@
     "background": "#1e2024",
     "foreground": "#c8ccd4",
     "selection": "#2f4c6d",
+    "selection_border": "#00000000",
     "gutter": "#1b1d21",
     "gutter_foreground": "#4b515b",
     "gutter_foreground_highlight": "#a9b1bd",

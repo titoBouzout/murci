@@ -62,7 +62,7 @@ use popup::{Popup, PopupKind};
 use shelf::Job;
 use settings_page::Group as SettingsGroup;
 use window::{Pane, Window, WindowId};
-use needle::{preserving, Needle};
+use needle::Needle;
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
@@ -617,6 +617,7 @@ pub struct AppState {
     /// buffer and a tree.
     pub buffer_case: bool,
     pub buffer_whole_word: bool,
+    pub buffer_regex: bool,
     pub preserve_case: bool,
     /// What has been searched for, most recent first, without repeats — what
     /// Up in a query box walks back through.
@@ -1048,6 +1049,7 @@ impl Default for AppState {
             search_regex: false,
             buffer_case: false,
             buffer_whole_word: false,
+            buffer_regex: false,
             preserve_case: false,
             searches: Vec::new(),
             find_generation: 0,
@@ -3906,8 +3908,8 @@ impl AppState {
                 }
                 _ => {}
             },
-            Action::ToggleRegex { view } => {
-                if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            Action::ToggleRegex { view } => match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                Some(shelf::Kind::Find(find)) => {
                     find.regex = !find.regex;
                     self.search_regex = find.regex;
                     // Asked again, as the other boxes do: the hits on screen
@@ -3917,7 +3919,16 @@ impl AppState {
                         self.research(view, w);
                     }
                 }
-            }
+                // What a match *is* has changed: back to the first match of
+                // the question as it now stands, as the other boxes do.
+                Some(shelf::Kind::Buffer(buffer)) => {
+                    buffer.regex = !buffer.regex;
+                    self.buffer_regex = buffer.regex;
+                    self.rebuild_shelf_row(view);
+                    self.seek(view);
+                }
+                _ => {}
+            },
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
             Action::Matched { view, version, matches } => {
@@ -3937,14 +3948,10 @@ impl AppState {
                 // says whether it is about the question in the box. A reply for
                 // the query typed two keystrokes ago is about text that never
                 // changed, so only the second one catches it.
-                let asking = self
-                    .shelves
-                    .get(&view)
-                    .and_then(|s| s.buffer().map(|b| (s.query().to_string(), b.case, b.whole_word)));
-                let Some((query, case, whole_word)) = asking else {
+                let Some(query) = self.buffer_query(view) else {
                     return;
                 };
-                if !matches.asks(&query, case, whole_word) {
+                if !matches.asks(&query) {
                     return;
                 }
                 if let Some(editor) = self.views.get_mut(&view) {
@@ -11753,7 +11760,7 @@ impl AppState {
         let doc = self.docs.get(editor.doc)?;
         let found = editor.matches.get()?;
         let asking = !shelf.query().is_empty()
-            && found.asks(shelf.query(), buffer.case, buffer.whole_word)
+            && found.asks(&buffer.query(shelf.query()))
             && !editor.matches.is_stale(doc.version);
         asking.then_some(found)
     }
@@ -13906,7 +13913,7 @@ impl AppState {
         // Compiled here rather than on the walk: a pattern that will not
         // compile is an answer the user needs now, in the row they typed it in.
         let separators = self.settings().word_separators.clone();
-        let pattern = match found::Pattern::new(&query, find.regex, find.case, find.whole_word, &separators) {
+        let pattern = match needle::Pattern::new(&query, find.regex, find.case, find.whole_word, &separators) {
             Ok(pattern) => pattern,
             Err(error) => {
                 self.set_status(format!("not a regex: {error}"));
@@ -14211,9 +14218,9 @@ impl AppState {
             .iter()
             .filter(|entry| entry.matched)
             .filter_map(|entry| {
-                let now = found::replaced(&entry.text, &pattern, &replacement, preserve)?;
+                let now = needle::replaced(&entry.text, &pattern, &replacement, preserve)?;
                 // The row ends with the line's text, after its number.
-                let (_, end) = found::content_range(text, entry.row);
+                let (_, end) = needle::content_range(text, entry.row);
                 Some(crate::workers::format::Splice {
                     start: end - entry.text.chars().count(),
                     end,
@@ -14279,7 +14286,7 @@ impl AppState {
                     conflicts += 1;
                     continue;
                 }
-                let (start, end) = found::content_range(text, change.line);
+                let (start, end) = needle::content_range(text, change.line);
                 let now: String = text.slice(start..end).chars().collect();
                 if now == change.was {
                     splices.push(crate::workers::format::Splice { start, end, text: change.now.clone() });
@@ -14434,6 +14441,7 @@ impl AppState {
         let buffer = shelf::Buffer {
             case: self.buffer_case,
             whole_word: self.buffer_whole_word,
+            regex: self.buffer_regex,
             preserve: self.preserve_case,
             // Where the reader is, before a keystroke in the field moves them.
             origin: Some(shelf::Origin {
@@ -14477,6 +14485,9 @@ impl AppState {
             shelf::Button::new("Word", Command::ShelfWholeWord)
                 .check(buffer.whole_word)
                 .hinted("only where the query is a whole word"),
+            shelf::Button::new(".*", Command::ShelfRegex)
+                .check(buffer.regex)
+                .hinted("the query is a regular expression; $1 in the replacement is its first group"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(buffer.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
@@ -14537,20 +14548,25 @@ impl AppState {
         }
     }
 
-    /// What the row over this view is looking for, as a needle — `None` when
-    /// there is no row, or nothing typed in it.
-    fn buffer_needle(&self, view: TabId) -> Option<Needle> {
+    /// What the row over this view is asking — `None` when there is no row,
+    /// or nothing typed in it.
+    fn buffer_query(&self, view: TabId) -> Option<needle::Query> {
         let shelf = self.shelves.get(&view)?;
         let buffer = shelf.buffer()?;
-        let query = shelf.query();
-        (!query.is_empty()).then(|| {
-            Needle::new(
-                query,
-                buffer.case,
-                buffer.whole_word,
-                &self.settings().word_separators,
-            )
-        })
+        (!shelf.query().is_empty()).then(|| buffer.query(shelf.query()))
+    }
+
+    /// The same, as a matcher. A pattern that does not compile is said on the
+    /// status line, once, here, and then there is nothing to look for.
+    fn buffer_pattern(&mut self, view: TabId) -> Option<needle::Pattern> {
+        let query = self.buffer_query(view)?;
+        match query.pattern(&self.settings().word_separators) {
+            Ok(pattern) => Some(pattern),
+            Err(err) => {
+                self.set_status(format!("not a pattern: {err}"));
+                None
+            }
+        }
     }
 
     /// Put the reader back where the row went up over them: every caret, and
@@ -14619,20 +14635,20 @@ impl AppState {
         let Some(buffer) = shelf.buffer() else {
             return;
         };
-        // Nothing to look for: the row is empty again, so the reader goes back
-        // to where they were rather than being left at the last thing a
-        // half-typed query happened to match.
-        let Some(needle) = self.buffer_needle(view) else {
-            if let Some(origin) = buffer.origin.clone() {
+        let origin = buffer.origin.clone();
+        let from = origin
+            .as_ref()
+            .and_then(|origin| origin.carets.iter().find(|c| c.primary))
+            .map(|caret| caret.range().0);
+        // Nothing to look for — the row is empty again, or holds a pattern
+        // half typed — so the reader goes back to where they were rather than
+        // being left at the last thing a half-typed query happened to match.
+        let Some(pattern) = self.buffer_pattern(view) else {
+            if let Some(origin) = origin {
                 self.restore(view, origin);
             }
             return;
         };
-        let from = buffer
-            .origin
-            .as_ref()
-            .and_then(|origin| origin.carets.iter().find(|c| c.primary))
-            .map(|caret| caret.range().0);
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -14640,10 +14656,9 @@ impl AppState {
         let Some(doc) = self.docs.get(editor.doc) else {
             return;
         };
-        match needle.next(&doc.text, from.min(doc.len_chars())) {
-            Some(at) => {
-                let width = needle.width();
-                self.select_match(view, at, width);
+        match pattern.next(&doc.text, from.min(doc.len_chars())) {
+            Some((start, end)) => {
+                self.select_match(view, start, end);
                 self.report_matches(view);
             }
             // Said, and nothing moved: a query with a typo in it leaves the
@@ -14660,7 +14675,7 @@ impl AppState {
     /// old carets still standing would leave a selection over there and the
     /// screen over here. The carets that were there are not lost — they are in
     /// the row's origin, and Escape puts every one of them back.
-    fn select_match(&mut self, view: TabId, at: usize, width: usize) {
+    fn select_match(&mut self, view: TabId, at: usize, end: usize) {
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -14679,7 +14694,7 @@ impl AppState {
         };
         editor.set_carets(vec![Caret {
             anchor: at,
-            cursor: at + width,
+            cursor: end,
             goal_col: None,
             primary: true,
         }]);
@@ -14699,14 +14714,23 @@ impl AppState {
     /// the primary stays the primary so the view still follows one place.
     fn find_step(&mut self, view: TabId, forward: bool, w: &Workers) {
         let separators = self.settings().word_separators.clone();
+        let asked = self.buffer_query(view).is_some();
+        let from_row = match asked {
+            true => self.buffer_pattern(view),
+            false => None,
+        };
+        // A row asking a pattern that does not compile has said so; nothing moves.
+        if asked && from_row.is_none() {
+            return;
+        }
         let Some(editor) = self.views.get(&view) else {
             return;
         };
         let Some(doc) = self.docs.get(editor.doc) else {
             return;
         };
-        let needle = match self.buffer_needle(view) {
-            Some(needle) => needle,
+        let pattern = match from_row {
+            Some(pattern) => pattern,
             None => {
                 // What the caret is on: the selection when there is one, and
                 // the word it is standing in when there is not. Capitals count
@@ -14723,10 +14747,9 @@ impl AppState {
                 }
                 let whole_word = word_bounded(&doc.text, start, end, &separators)
                     && doc.text.slice(start..end).chars().all(|c| is_word_char(c, &separators));
-                Needle::of(&doc.text, start, end, true, whole_word, &separators)
+                needle::Pattern::Plain(Needle::of(&doc.text, start, end, true, whole_word, &separators))
             }
         };
-        let width = needle.width();
         // Per caret, each from its own end of its own selection: forwards is
         // "past what is selected", backwards is "before it", which is what
         // makes pressing one and then the other come back to where it started.
@@ -14734,16 +14757,16 @@ impl AppState {
         for caret in editor.carets() {
             let (start, end) = caret.range();
             let found = match forward {
-                true => needle.next(&doc.text, end.min(doc.len_chars())),
-                false => needle.previous(&doc.text, start.min(doc.len_chars())),
+                true => pattern.next(&doc.text, end.min(doc.len_chars())),
+                false => pattern.previous(&doc.text, start.min(doc.len_chars())),
             };
-            let Some(at) = found else {
+            let Some((at, to)) = found else {
                 self.set_status("no match");
                 return;
             };
             carets.push(Caret {
                 anchor: at,
-                cursor: at + width,
+                cursor: to,
                 goal_col: None,
                 primary: caret.primary,
             });
@@ -14770,7 +14793,7 @@ impl AppState {
     /// on one. So the gesture is *look, then replace*, and there is no press of
     /// it that can rewrite text nobody was shown.
     fn replace_next(&mut self, view: TabId, w: &Workers) {
-        let Some(needle) = self.buffer_needle(view) else {
+        let Some(pattern) = self.buffer_pattern(view) else {
             return;
         };
         let replacement = self.shelves.get(&view).map(|s| s.replacement().to_string()).unwrap_or_default();
@@ -14781,7 +14804,6 @@ impl AppState {
         let Some(doc) = self.docs.get(editor.doc) else {
             return;
         };
-        let width = needle.width();
         // Which carets are on a match, and what each of them is to become. A
         // selection is on one when it is exactly a match — the same characters
         // in the same place — so a selection that merely overlaps one is not
@@ -14790,17 +14812,13 @@ impl AppState {
         let mut fills: Vec<String> = Vec::new();
         for caret in editor.carets() {
             let (start, end) = caret.range();
-            if end - start != width || end > doc.len_chars() {
+            if end <= start || end > doc.len_chars() {
                 continue;
             }
-            if needle.find_in(&doc.text, start, end, 1).first() != Some(&start) {
+            let Some(fill) = pattern.replacement_at(&doc.text, start, end, &replacement, preserve) else {
                 continue;
-            }
-            let was: String = doc.text.slice(start..end).chars().collect();
-            fills.push(match preserve {
-                true => preserving(&was, &replacement),
-                false => replacement.clone(),
-            });
+            };
+            fills.push(fill);
             on.push(*caret);
         }
         if on.is_empty() {
@@ -14825,8 +14843,11 @@ impl AppState {
     /// than as anybody types. Every match becomes a caret, so it is one edit,
     /// one undo step, and the carets end up where the replacements are.
     fn replace_in_file(&mut self, view: TabId, w: &Workers) {
-        let Some(needle) = self.buffer_needle(view) else {
+        if self.buffer_query(view).is_none() {
             self.set_status("nothing to replace");
+            return;
+        }
+        let Some(pattern) = self.buffer_pattern(view) else {
             return;
         };
         let replacement = self.shelves.get(&view).map(|s| s.replacement().to_string()).unwrap_or_default();
@@ -14837,32 +14858,22 @@ impl AppState {
         let Some(doc) = self.docs.get(editor.doc) else {
             return;
         };
-        let width = needle.width();
-        let found = needle.find_in(&doc.text, 0, doc.len_chars(), usize::MAX);
+        let found = pattern.replacements(&doc.text, &replacement, preserve, usize::MAX);
         if found.is_empty() {
             self.set_status("nothing found");
             return;
         }
-        let fills: Vec<String> = match preserve {
-            true => found
-                .iter()
-                .map(|at| {
-                    let was: String = doc.text.slice(*at..at + width).chars().collect();
-                    preserving(&was, &replacement)
-                })
-                .collect(),
-            false => vec![replacement.clone(); found.len()],
-        };
         let carets: Vec<Caret> = found
             .iter()
             .enumerate()
-            .map(|(index, at)| Caret {
+            .map(|(index, ((at, end), _))| Caret {
                 anchor: *at,
-                cursor: at + width,
+                cursor: *end,
                 goal_col: None,
                 primary: index == 0,
             })
             .collect();
+        let fills: Vec<String> = found.into_iter().map(|(_, fill)| fill).collect();
         let count = carets.len();
         if let Some(editor) = self.views.get_mut(&view) {
             editor.set_carets(carets);
@@ -14952,10 +14963,7 @@ impl AppState {
             return false;
         };
         editor.matches.is_stale(doc.version)
-            || !editor
-                .matches
-                .get()
-                .is_some_and(|m| m.asks(shelf.query(), buffer.case, buffer.whole_word))
+            || !editor.matches.get().is_some_and(|m| m.asks(&buffer.query(shelf.query())))
     }
 
     /// Ask the find worker where every match in this document is.
@@ -14967,11 +14975,7 @@ impl AppState {
         if !self.wants_matches(view) {
             return;
         }
-        let Some((query, case, whole_word)) = self
-            .shelves
-            .get(&view)
-            .and_then(|s| s.buffer().map(|b| (s.query().to_string(), b.case, b.whole_word)))
-        else {
+        let Some(query) = self.buffer_query(view) else {
             return;
         };
         let separators = self.settings().word_separators.clone();
@@ -14988,8 +14992,6 @@ impl AppState {
             version: doc.version,
             text: doc.text.clone(),
             query,
-            case,
-            whole_word,
             separators,
         };
         if let Some(editor) = self.views.get_mut(&view) {
@@ -15021,11 +15023,16 @@ impl AppState {
             return;
         };
         if found.at.is_empty() {
-            self.set_status("no match");
+            // A pattern that does not compile finds nothing, and has already
+            // said why; "no match" would say something else.
+            let broken = found.query.pattern(&self.settings().word_separators).is_err();
+            if !broken {
+                self.set_status("no match");
+            }
             return;
         }
         let total = found.at.len();
-        let index = found.at.partition_point(|start| *start < at) + 1;
+        let index = found.at.partition_point(|&(start, _)| start < at) + 1;
         let index = index.min(total);
         self.set_status(match found.truncated {
             true => format!("{index} of at least {total}"),
@@ -34140,6 +34147,28 @@ fn main(el: DOMElement)
         assert!(state.shelves[&tab].history.is_none());
     }
 
+    /// The row over a file takes a pattern: a match is as wide as what it
+    /// matched, a replacement names its groups, and a pattern that does not
+    /// compile is said rather than searched for.
+    #[test]
+    fn the_find_row_takes_a_pattern() {
+        let (mut state, w, tab) = with_text("a=1 b=22\n");
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::ToggleRegex { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: r"(\w)=(\d+)".into() }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (0, 3), "the first match, whole");
+        state.apply(Action::FindStep { view: tab, forward: true }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (4, 8));
+
+        state.apply(Action::SetShelfReplacement { view: tab, text: "$2$1".into() }, &w);
+        state.apply(Action::ReplaceAll { view: tab }, &w);
+        let doc = state.views[&tab].doc;
+        assert_eq!(state.docs[doc].text.to_string(), "1a 22b\n");
+
+        state.apply(Action::SetShelfQuery { view: tab, text: "(".into() }, &w);
+        assert!(state.win().status.starts_with("not a pattern"), "{}", state.win().status);
+    }
+
     /// The marks come from the worker, and only while they are about this text
     /// and this question: an answer for a query two keystrokes old is dropped,
     /// and an edit takes the bands away until the next answer arrives.
@@ -34152,11 +34181,8 @@ fn main(el: DOMElement)
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
 
         let answer = |query: &str, at: Vec<usize>| tab::Matches {
-            query: query.into(),
-            case: false,
-            whole_word: false,
-            width: query.chars().count(),
-            at,
+            query: needle::Query { text: query.into(), ..Default::default() },
+            at: at.into_iter().map(|start| (start, start + query.chars().count())).collect(),
             truncated: false,
         };
         // The question that is no longer being asked.
@@ -34171,8 +34197,8 @@ fn main(el: DOMElement)
             &w,
         );
         let found = state.find_matches(tab).expect("the answer to what was asked");
-        assert_eq!(found.at, [0, 7]);
-        assert_eq!(found.touching(7, 13), [7], "what a window touches is a slice of it");
+        assert_eq!(found.at, [(0, 6), (7, 13)]);
+        assert_eq!(found.touching(7, 13), [(7, 13)], "what a window touches is a slice of it");
 
         // An edit moves every offset after it, so what is on hand describes
         // text that is gone and nothing is drawn from it.
@@ -34276,11 +34302,8 @@ fn main(el: DOMElement)
                 view: tab,
                 version,
                 matches: tab::Matches {
-                    query: "nee".into(),
-                    case: false,
-                    whole_word: false,
-                    width: 3,
-                    at: vec![6, 20],
+                    query: needle::Query { text: "nee".into(), ..Default::default() },
+                    at: vec![(6, 9), (20, 23)],
                     truncated: false,
                 },
             },
@@ -34307,11 +34330,8 @@ fn main(el: DOMElement)
                 view: tab,
                 version,
                 matches: tab::Matches {
-                    query: "needle".into(),
-                    case: false,
-                    whole_word: false,
-                    width: 6,
-                    at: vec![0, 7, 14],
+                    query: needle::Query { text: "needle".into(), ..Default::default() },
+                    at: vec![(0, 6), (7, 13), (14, 20)],
                     truncated: false,
                 },
             },

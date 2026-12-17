@@ -8,7 +8,7 @@
 //! So it is paid for the way the colours are — a snapshot handed to a worker,
 //! an `Action` back, a `Derived` that says which text and which question the
 //! answer was for. The UI thread scans a document for exactly one thing: the
-//! *next* hit, which stops at the first one it finds (`Needle::next`). It never
+//! *next* hit, which stops at the first one it finds (`Pattern::next`). It never
 //! reads a file to the end to draw a frame.
 //!
 //! A rope snapshot is a refcount, not a copy — that is what makes handing the
@@ -23,7 +23,7 @@ use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
 
 use crate::state::action::Action;
-use crate::state::needle::Needle;
+use crate::state::needle::Query;
 use crate::state::tab::{Matches, TabId};
 
 /// Matches found before the search gives up on a document.
@@ -41,9 +41,7 @@ pub struct Request {
     /// that has since been typed over is dropped rather than drawn.
     pub version: u64,
     pub text: Rope,
-    pub query: String,
-    pub case: bool,
-    pub whole_word: bool,
+    pub query: Query,
     pub separators: String,
 }
 
@@ -68,17 +66,13 @@ pub fn spawn(actions: Sender<Action>) -> FindHandle {
 
 fn run(rx: Receiver<Request>, actions: Sender<Action>) {
     while let Ok(request) = rx.recv() {
-        let Request { view, version, text, query, case, whole_word, separators } = request;
-        let needle = Needle::new(&query, case, whole_word, &separators);
-        let at = needle.find_in(&text, 0, text.len_chars(), MAX);
-        let matches = Matches {
-            truncated: at.len() >= MAX,
-            at,
-            width: needle.width(),
-            query,
-            case,
-            whole_word,
-        };
+        let Request { view, version, text, query, separators } = request;
+        // A pattern that does not compile finds nothing; the row says why.
+        let at = query
+            .pattern(&separators)
+            .map(|pattern| pattern.find_in(&text, 0, text.len_chars(), MAX))
+            .unwrap_or_default();
+        let matches = Matches { truncated: at.len() >= MAX, at, query };
         if actions.send(Action::Matched { view, version, matches }).is_err() {
             break;
         }
@@ -100,17 +94,44 @@ mod tests {
     /// this, so a document of one repeated character is what the cap is for.
     #[test]
     fn the_list_stops_and_says_that_it_did() {
-        let needle = Needle::new("ab", false, false, " \n");
+        let pattern = query("ab", false, false, false).pattern(" \n").unwrap();
         let text = Rope::from_str(&"ab".repeat(MAX + 10));
-        let at = needle.find_in(&text, 0, text.len_chars(), MAX);
+        let at = pattern.find_in(&text, 0, text.len_chars(), MAX);
         assert_eq!(at.len(), MAX);
-        assert!(at.len() >= MAX, "which is what `truncated` is read from");
 
-        // Under the cap it is exact, and `truncated` says so.
+        // Under the cap it is exact.
         let text = Rope::from_str("ab ab ab\n");
-        let at = needle.find_in(&text, 0, text.len_chars(), MAX);
-        assert_eq!(at, [0, 3, 6]);
-        assert!(at.len() < MAX);
+        let at = pattern.find_in(&text, 0, text.len_chars(), MAX);
+        assert_eq!(at, [(0, 2), (3, 5), (6, 8)]);
+    }
+
+    fn query(text: &str, case: bool, whole_word: bool, regex: bool) -> Query {
+        Query { text: text.into(), case, whole_word, regex }
+    }
+
+    /// A pattern's matches are as wide as what they matched, and one that does
+    /// not compile finds nothing rather than taking the worker down.
+    #[test]
+    fn a_pattern_finds_matches_of_its_own_width() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        for (asked, expected) in [
+            (query(r"fo+", true, false, true), vec![(0, 2), (4, 8)]),
+            (query("(", true, false, true), vec![]),
+        ] {
+            handle.matches(Request {
+                view: TabId(1),
+                version: 1,
+                text: Rope::from_str("fo, fooo\n"),
+                query: asked,
+                separators: " \n".into(),
+            });
+            let Action::Matched { matches, .. } = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply")
+            else {
+                panic!("not an answer about a search");
+            };
+            assert_eq!(matches.at, expected);
+        }
     }
 
     /// A reply is about a document version and a question, and carries both
@@ -127,9 +148,7 @@ mod tests {
             view: TabId(1),
             version: 42,
             text: Rope::from_str("needle needle\n"),
-            query: "needle".into(),
-            case: false,
-            whole_word: false,
+            query: query("needle", false, false, false),
             separators: " \n".into(),
         });
         let action = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply");
@@ -137,19 +156,16 @@ mod tests {
             panic!("not an answer about a search");
         };
         assert_eq!(version, 42, "the text it was about");
-        assert_eq!(matches.at, [0, 7]);
-        assert_eq!(matches.width, 6);
+        assert_eq!(matches.at, [(0, 6), (7, 13)]);
         assert!(!matches.truncated);
-        assert!(
-            matches.asks("needle", false, false),
-            "and the question it was about"
-        );
-        assert!(!matches.asks("needl", false, false));
-        assert!(!matches.asks("needle", true, false), "capitals are part of the question");
+        assert!(matches.asks(&query("needle", false, false, false)), "and the question it was about");
+        assert!(!matches.asks(&query("needl", false, false, false)));
+        assert!(!matches.asks(&query("needle", true, false, false)), "capitals are part of the question");
+        assert!(!matches.asks(&query("needle", false, false, true)), "and so is being a pattern");
     }
 
     /// Capitals and whole words reach the worker and decide what it finds —
-    /// the same two answers `Needle` is built with, carried across the thread.
+    /// the same answers a `Pattern` is built with, carried across the thread.
     #[test]
     fn the_worker_is_asked_the_same_question_the_caret_is() {
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -158,16 +174,14 @@ mod tests {
             view: TabId(1),
             version: 1,
             text: Rope::from_str("Foo food foo\n"),
-            query: "foo".into(),
-            case,
-            whole_word,
+            query: query("foo", case, whole_word, false),
             separators: " \n".into(),
         };
         let answer = |rx: &Receiver<Action>| match rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("no reply")
         {
-            Action::Matched { matches, .. } => matches.at,
+            Action::Matched { matches, .. } => matches.at.into_iter().map(|(start, _)| start).collect::<Vec<_>>(),
             _ => panic!("not an answer about a search"),
         };
 
