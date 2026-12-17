@@ -1,5 +1,5 @@
 {
-  // Behind the settings page, and inside a field you type into. The page a document is on is the color scheme's `background`.
+  // Behind the settings page, and inside the fields of dialogs, the palette and the settings. A document's page, and the find fields typed onto it, are the color scheme's `background`.
   "bg": "#1e2024",
 
   // Behind the shell: menus, dialogs, the status line.

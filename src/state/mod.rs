@@ -13811,7 +13811,7 @@ impl AppState {
             shelf::Button::new("Word", Command::ShelfWholeWord)
                 .check(find.whole_word)
                 .hinted("match whole words only"),
-            shelf::Button::new(".*", Command::ShelfRegex)
+            shelf::Button::new("Regexp", Command::ShelfRegex)
                 .check(find.regex)
                 .hinted("the query is a regex, a line at a time; $1 in the replacement is its first group"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
@@ -14485,7 +14485,7 @@ impl AppState {
             shelf::Button::new("Word", Command::ShelfWholeWord)
                 .check(buffer.whole_word)
                 .hinted("only where the query is a whole word"),
-            shelf::Button::new(".*", Command::ShelfRegex)
+            shelf::Button::new("Regexp", Command::ShelfRegex)
                 .check(buffer.regex)
                 .hinted("the query is a regular expression; $1 in the replacement is its first group"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)

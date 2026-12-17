@@ -910,7 +910,7 @@ impl Command {
             // had rows — the "Aa" button was the only way to reach it.
             ("Match Case".into(), Command::ShelfCase),
             ("Match Whole Words".into(), Command::ShelfWholeWord),
-            ("Find: Regex".into(), Command::ShelfRegex),
+            ("Find: Regexp".into(), Command::ShelfRegex),
             ("Preserve Case on Replace".into(), Command::ShelfPreserveCase),
             ("Find in Files…".into(), Command::Find),
             ("Find Files Named…".into(), Command::FindFilesNamed),

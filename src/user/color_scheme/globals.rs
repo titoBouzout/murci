@@ -214,7 +214,8 @@ impl Globals {
             line_highlight: said("line_highlight").unwrap_or(Color32::from_gray(0xe5)),
             invisibles: said("invisibles").map(flat).unwrap_or_else(|| mix(foreground, background, 0.35)),
             misspelling: said("misspelling").unwrap_or(Color32::from_rgb(0xff, 0, 0)),
-            gutter: said("gutter").unwrap_or(background),
+            // Solid: text scrolled sideways passes under it.
+            gutter: said("gutter").map(|c| color(over(rgba(c), bg))).unwrap_or(background),
             gutter_foreground: said("gutter_foreground")
                 .map(flat)
                 .unwrap_or_else(|| mix(foreground, background, 0.5)),

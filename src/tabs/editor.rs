@@ -1257,7 +1257,7 @@ fn draw(
                 }
                 let over = run_text(a2, b2);
                 let at = Pos2::new(m.text_x0 + (a2 as f32 - base) * char_w, y + lead);
-                glyphs(&painter, at, Align2::LEFT_TOP, &over, &font, color, Font { bold: true, ..style });
+                glyphs(&painter, at, Align2::LEFT_TOP, &over, &font, color, Font { bold: true, glow: false, ..style });
             }
         }
 

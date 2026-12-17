@@ -91,7 +91,7 @@ macro_rules! colors {
 }
 
 colors! {
-    bg = "bg", "Behind the settings page, and inside a field you type into. The page a document is on is the color scheme's `background`.", 0x1e 0x20 0x24;
+    bg = "bg", "Behind the settings page, and inside the fields of dialogs, the palette and the settings. A document's page, and the find fields typed onto it, are the color scheme's `background`.", 0x1e 0x20 0x24;
     chrome = "chrome", "Behind the shell: menus, dialogs, the status line.", 0x25 0x28 0x2d;
     chrome_active = "chrome_active", "The same, for the piece of chrome under the pointer or in force.", 0x2e 0x32 0x38;
     sidebar = "sidebar", "Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.", 0x1a 0x1c 0x20;
