@@ -561,6 +561,14 @@ fn sha512(bytes: &[u8]) -> [u8; 64] {
 /// CRC-32/ISO-HDLC — the one zip, gzip and PNG mean by "the CRC". The table is
 /// built per call: 256 entries against a checksum of a selection, which is
 /// nothing beside the digests above.
+/// A version 4 uuid out of sixteen random bytes, in its usual lowercase form.
+pub fn uuid_v4(mut bytes: [u8; 16]) -> String {
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = hex_encode(&bytes);
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let table: Vec<u32> = (0u32..256)
         .map(|i| {
@@ -581,6 +589,13 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_uuid_says_it_is_version_4_and_rfc_variant() {
+        let text = uuid_v4([0xff; 16]);
+        assert_eq!(text, "ffffffff-ffff-4fff-bfff-ffffffffffff");
+        assert_eq!(uuid_v4([0; 16]), "00000000-0000-4000-8000-000000000000");
+    }
+
     use super::*;
 
     #[test]

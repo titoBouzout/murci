@@ -364,6 +364,9 @@ pub enum Command {
     /// by name, a few times a week, and a menu with sixteen of them in it is a
     /// menu nobody can find anything else in.
     Transform(Transform),
+    /// Type a fresh random uuid (version 4) at every caret, a different one at
+    /// each, over whatever is selected there.
+    InsertUuid,
     /// Sort the selected lines and drop the repeats; the whole file when
     /// nothing is selected.
     SortLines,
@@ -867,6 +870,7 @@ impl Command {
             ("SHA-256 Hash".into(), Command::Transform(Transform::Sha256)),
             ("SHA-512 Hash".into(), Command::Transform(Transform::Sha512)),
             ("CRC32 Checksum".into(), Command::Transform(Transform::Crc32)),
+            ("Insert UUID".into(), Command::InsertUuid),
             (
                 "Add Caret Above".into(),
                 Command::AddCaretVertical { down: false },
@@ -1241,16 +1245,7 @@ impl Command {
                     Some(syntax) => syntax.clone(),
                     None => state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
                 };
-                let here = state.settings().auto_edits(Some(&syntax));
-                match setting.as_str() {
-                    crate::user::settings::AutoEdits::INDENT => here.indent,
-                    crate::user::settings::AutoEdits::DEDENT => here.dedent,
-                    crate::user::settings::AutoEdits::CLOSE_BLOCKS => here.close_blocks,
-                    crate::user::settings::AutoEdits::BRACKETS => here.brackets,
-                    crate::user::settings::AutoEdits::REINDENT_PASTE => here.reindent_paste,
-                    crate::user::settings::AutoEdits::LISTS => here.lists,
-                    _ => return None,
-                }
+                state.settings().auto_edits(Some(&syntax)).get(setting)?
             }
             Command::ToggleSidebar => state.settings().sidebar_visible,
             Command::ToggleFolding => Self::view_prefs(state, view)?.folding(state.settings()),
@@ -1618,6 +1613,7 @@ impl Command {
             "sha1" | "sha1_hash" => Command::Transform(Transform::Sha1),
             "sha256" | "sha256_hash" => Command::Transform(Transform::Sha256),
             "sha512" | "sha512_hash" => Command::Transform(Transform::Sha512),
+            "insert_uuid" | "uuid" => Command::InsertUuid,
             "crc32" | "crc32_checksum" => Command::Transform(Transform::Crc32),
 
             "command_palette" | "show_command_palette" | "commands" => Command::CommandPalette,
@@ -2180,6 +2176,7 @@ impl Command {
             Command::PastePlain => Action::PasteInto(view?, Some(false)),
             Command::Recase(case) => edit(EditOp::Case(*case))?,
             Command::Transform(what) => edit(EditOp::Transform(*what))?,
+            Command::InsertUuid => Action::InsertUuid(view?),
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
             Command::DeleteLine => edit(EditOp::DeleteLines)?,
             Command::SortLines => edit(EditOp::SortLines)?,

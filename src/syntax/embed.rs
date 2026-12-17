@@ -13,6 +13,8 @@
 //!   left to it.
 //! - **A `language=sql` comment** before a string, the convention JetBrains
 //!   reads: on the line above it, or before it on the same line.
+//! - **A JSDoc type**, the `{…}` after a block tag, read as a TypeScript type
+//!   behind a `type _ = ` nobody sees; Sublime leaves it comment text.
 //!
 //! Each region is handed, line by line, to a parser of its own (an
 //! [`Injection`]) that the highlight worker carries in its checkpoints, so a
@@ -37,6 +39,8 @@ use super::sublime::Syntaxes;
 pub struct Embeds {
     /// `doc_examples` in `editor.json`.
     pub doc_examples: bool,
+    /// `jsdoc_types` in `editor.json`.
+    pub jsdoc_types: bool,
     /// `language_comments` in `editor.json`.
     pub language_comments: bool,
     /// `template_tags` in `editor.json`: `tag=Syntax`, one per entry.
@@ -410,6 +414,9 @@ pub struct Read {
     /// How many characters of `fed` are the line's; past them is the language
     /// a bare fence was named with, which nobody can see.
     pub chars: usize,
+    /// How many characters at the front of `fed` are not the line's: what
+    /// puts the parser in the right context, which nobody can see.
+    pub skip: usize,
     /// What the parser was given.
     pub fed: String,
     pub output: ParseLineOutput,
@@ -443,6 +450,8 @@ pub struct Reader<'s> {
     tag: Option<&'s str>,
     tags: &'s [String],
     language_comments: bool,
+    /// What a JSDoc type is read with, in a JavaScript or TypeScript host.
+    types: Option<&'s SyntaxReference>,
 }
 
 impl<'s> Reader<'s> {
@@ -451,7 +460,13 @@ impl<'s> Reader<'s> {
         let markdown = embeds
             .doc_examples
             .then(|| syntaxes.resolve(None, super::Language::Markdown, None, "").syntax);
-        if markdown.is_none() && !embeds.language_comments && embeds.template_tags.is_empty() {
+        let family = host.scope.build_string();
+        let types = (embeds.jsdoc_types
+            && ["source.js", "source.ts", "source.jsx", "source.tsx"]
+                .iter()
+                .any(|root| family == *root || family.starts_with(&format!("{root}."))))
+        .then(|| syntaxes.resolve(None, super::Language::TypeScript, None, "").syntax);
+        if markdown.is_none() && types.is_none() && !embeds.language_comments && embeds.template_tags.is_empty() {
             return None;
         }
         Some(Reader {
@@ -462,6 +477,7 @@ impl<'s> Reader<'s> {
             tag: host.file_extensions.first().map(String::as_str),
             tags: &embeds.template_tags,
             language_comments: embeds.language_comments,
+            types,
         })
     }
 
@@ -577,7 +593,17 @@ impl<'s> Reader<'s> {
     /// stack: the caller does that, as it does the host's, because it is also
     /// where they become spans.
     pub fn line(&self, carry: &mut Carry, before: &ScopeStack, line: &str, ops: &[(usize, ScopeStackOp)]) -> Line {
-        let doc = self.markdown.and_then(|_| doc_text(&self.marks, before, line, ops));
+        let doc = (self.markdown.is_some() || self.types.is_some())
+            .then(|| doc_text(&self.marks, before, line, ops))
+            .flatten();
+        let types: Vec<Read> = match (&doc, self.types) {
+            (Some(text), Some(syntax)) => jsdoc_types(&line[text.start..text.end])
+                .into_iter()
+                .filter_map(|(from, to)| self.read_type(syntax, line, text.start + from, text.start + to))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let doc = doc.filter(|_| self.markdown.is_some());
         let open_string = matches!(carry.open.as_ref().map(|r| &r.kind), Some(Kind::Str { done: false, .. }));
         let scanning = open_string
             || (!self.tags.is_empty() && line.contains('`'))
@@ -656,7 +682,21 @@ impl<'s> Reader<'s> {
                 out.reads.push(read);
             }
         }
+        // Before an opened read, which goes last.
+        let at = out.reads.len() - usize::from(out.reads.last().is_some_and(|r| r.role == Role::Opened));
+        out.reads.splice(at..at, types);
         out
+    }
+
+    /// Read `line[start..end]` as a TypeScript type, on a parser of its own.
+    fn read_type(&self, syntax: &SyntaxReference, line: &str, start: usize, end: usize) -> Option<Read> {
+        const PRIME: &str = "type _ = ";
+        let mut reading = Injection::new(syntax, Kind::Str { depth: 0, done: true });
+        let body = &line[start..end];
+        let mut read = self.parse(&mut reading, line, start, body.chars().count(), format!("{PRIME}{body}"))?;
+        read.skip = PRIME.len();
+        read.role = Role::Closed;
+        Some(read)
     }
 
     /// File a read by whose parser it was: a fresh one that goes on past the
@@ -734,6 +774,7 @@ impl<'s> Reader<'s> {
         Some(Read {
             column: line[..start].chars().count(),
             chars,
+            skip: 0,
             fed,
             output,
             count: reading.count,
@@ -742,16 +783,57 @@ impl<'s> Reader<'s> {
     }
 }
 
+/// The types in one line of doc text, as byte ranges inside their braces: a
+/// `{` straight after a block tag (`@param {…}`), closed on the same line.
+/// Not `{@link …}`, which no tag stands in front of.
+fn jsdoc_types(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(found) = text[at..].find('@') {
+        let tag = at + found;
+        at = tag + 1;
+        if tag > 0 && !bytes[tag - 1].is_ascii_whitespace() {
+            continue;
+        }
+        let name = text[at..].bytes().take_while(|b| b.is_ascii_alphanumeric()).count();
+        let after = at + name;
+        let open = after + text[after..].bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
+        if name == 0 || open == after || bytes.get(open) != Some(&b'{') {
+            continue;
+        }
+        let mut depth = 0usize;
+        let close = text[open..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(open + i);
+                    }
+                }
+                _ => {}
+            }
+            None
+        });
+        if let Some(close) = close {
+            out.push((open + 1, close));
+            at = close + 1;
+        }
+    }
+    out
+}
+
 /// Spans of the text a region's parser was given, moved to where that text is
 /// on the line and cut at what the line holds.
 pub fn placed(spans: &[Span], read: &Read) -> Box<[Span]> {
-    let (column, chars) = (read.column as u32, read.chars as u32);
+    let (column, chars, skip) = (read.column as u32, read.chars as u32, read.skip as u32);
     spans
         .iter()
-        .filter(|s| s.start < chars)
+        .filter(|s| s.start < skip + chars && s.end > skip)
         .map(|s| Span {
-            start: s.start + column,
-            end: s.end.min(chars) + column,
+            start: s.start.max(skip) - skip + column,
+            end: s.end.min(skip + chars) - skip + column,
             scope: s.scope,
         })
         .collect()
@@ -825,6 +907,7 @@ mod tests {
         let read = Read {
             column: 3,
             chars: 3,
+            skip: 0,
             fed: "```js\n".into(),
             output: ParseLineOutput::default(),
             count: 1,
@@ -842,6 +925,31 @@ mod tests {
         assert_eq!(tag_of("const B = styled.input.attrs({ a: f(1) })"), Some(Tag::Name("styled.input.attrs")));
         assert_eq!(tag_of("const q = /* graphql */ "), Some(Tag::Comment("graphql")));
         assert_eq!(tag_of("const q = "), None);
+    }
+
+    #[test]
+    fn a_jsdoc_type_is_the_braces_after_a_block_tag() {
+        let text = "@param {string|Map<K, {a: 1}>} name see {@link Foo}";
+        let found = jsdoc_types(text);
+        assert_eq!(found.iter().map(|&(a, b)| &text[a..b]).collect::<Vec<_>>(), ["string|Map<K, {a: 1}>"]);
+        assert_eq!(jsdoc_types("@returns {Promise<void"), Vec::new());
+        assert_eq!(jsdoc_types("a@b {c}"), Vec::new());
+        assert_eq!(jsdoc_types("@type{x}"), Vec::new(), "a tag and its type are two words");
+    }
+
+    #[test]
+    fn a_primed_read_loses_its_prime() {
+        let read = Read {
+            column: 10,
+            chars: 6,
+            skip: 9,
+            fed: "type _ = string\n".into(),
+            output: ParseLineOutput::default(),
+            count: 1,
+            role: Role::Closed,
+        };
+        let out = placed(&[span(0, 4, 0), span(9, 15, 1), span(15, 16, 2)], &read);
+        assert_eq!(triples(&out), vec![(10, 16, 1)]);
     }
 
     #[test]

@@ -1026,6 +1026,8 @@ pub enum Action {
     PickScopeColor { view: TabId, at: Option<usize> },
     /// Open the scheme's overrides file, creating it if there is none.
     CustomizeColorScheme,
+    /// A fresh uuid at every caret of this view.
+    InsertUuid(TabId),
     /// What the colourer says the caret is standing inside of: the scope stack
     /// a `.sublime-syntax` built at that character, outermost first.
     ScopeAt {

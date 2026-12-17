@@ -591,6 +591,7 @@ fn caption_of(setting: &str) -> String {
         AutoEdits::INDENT => "Auto Indent",
         AutoEdits::DEDENT => "Auto Dedent",
         AutoEdits::CLOSE_BLOCKS => "Close Blocks on Return",
+        AutoEdits::PAIRS => "Close Brackets and Quotes",
         AutoEdits::BRACKETS => "Indent After a Bracket",
         AutoEdits::REINDENT_PASTE => "Reindent Pasted Text",
         AutoEdits::LISTS => "Continue Lists",

@@ -2988,17 +2988,9 @@ impl AppState {
                 // and a language that agreed in writing would stop following it
                 // the day it moved.
                 let on = self.settings().auto_edits(Some(&syntax));
-                let currently = match setting.as_str() {
-                    crate::user::settings::AutoEdits::INDENT => on.indent,
-                    crate::user::settings::AutoEdits::DEDENT => on.dedent,
-                    crate::user::settings::AutoEdits::CLOSE_BLOCKS => on.close_blocks,
-                    crate::user::settings::AutoEdits::BRACKETS => on.brackets,
-                    crate::user::settings::AutoEdits::REINDENT_PASTE => on.reindent_paste,
-                    crate::user::settings::AutoEdits::LISTS => on.lists,
-                    _ => {
-                        self.set_status(format!("no such setting: {setting}"));
-                        return;
-                    }
+                let Some(currently) = on.get(&setting) else {
+                    self.set_status(format!("no such setting: {setting}"));
+                    return;
                 };
                 let off = self.settings_mut().auto_edits_off.entry(syntax.clone()).or_default();
                 match currently {
@@ -4896,6 +4888,7 @@ impl AppState {
                 self.ask_scope(view, at, crate::state::action::ScopeAsk::PickColor, w)
             }
             Action::CustomizeColorScheme => self.customize_color_scheme(w),
+            Action::InsertUuid(view) => self.insert_uuid(view, w),
             Action::ScopeAt {
                 doc,
                 version,
@@ -16266,6 +16259,24 @@ impl AppState {
         });
     }
 
+    /// A different random uuid at each caret, over its selection.
+    fn insert_uuid(&mut self, view: TabId, w: &Workers) {
+        let Some(count) = self.views.get(&view).map(|v| v.carets().len()) else {
+            return;
+        };
+        let uuids: Result<Vec<String>, getrandom::Error> = (0..count)
+            .map(|_| {
+                let mut bytes = [0u8; 16];
+                getrandom::fill(&mut bytes)?;
+                Ok(codec::uuid_v4(bytes))
+            })
+            .collect();
+        match uuids {
+            Ok(uuids) => self.edit(view, EditOp::Fill(uuids), w),
+            Err(err) => self.set_status(format!("no randomness for a uuid: {err}")),
+        }
+    }
+
     /// The wheel moved: write the colour wherever it is pointing.
     fn color_picked(&mut self, rgba: [u8; 4], w: &Workers) {
         let Some(pick) = self.win().picker.clone() else { return };
@@ -18656,6 +18667,11 @@ fn apply_at_carets(
         let keep_selection = caret.has_selection()
             && matches!(op, EditOp::Indent | EditOp::Outdent)
             && line_scoped(op, doc, &caret);
+        // A selection typed over with a bracket or quote is wrapped, and stays
+        // selected inside the pair, so a second one wraps it again.
+        let wraps = caret.has_selection()
+            && prefs.auto.pairs
+            && matches!(op, EditOp::Insert(s) if single_char(s).and_then(closer_of).is_some());
         let Some((built, cursor)) =
             build_edits(doc, &caret, op, prefs)
         else {
@@ -18682,6 +18698,14 @@ fn apply_at_carets(
                 goal_col: None,
                 primary: caret.primary,
             },
+            _ if wraps => {
+                let (start, end) = caret.range();
+                let (anchor, cursor) = match caret.cursor >= caret.anchor {
+                    true => (start + 1, end + 1),
+                    false => (end + 1, start + 1),
+                };
+                Caret { anchor, cursor, goal_col: None, primary: caret.primary }
+            }
             _ if keep_selection => {
                 // The same span, where the indentation left it. A selection
                 // pinned to the start of a line stays there — `map_position`
@@ -18820,6 +18844,72 @@ fn line_blocks(
     out
 }
 
+/// The closer of a bracket or quote that pairs as it is typed.
+fn closer_of(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '"' | '\'' | '`' => Some(open),
+        _ => None,
+    }
+}
+
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
+/// Whether a string in quote `c` is open at `at`: an odd number of unescaped
+/// ones before it on its line.
+fn quote_open_before(text: &Rope, at: usize, c: char) -> bool {
+    let line_start = text.line_to_char(text.char_to_line(at));
+    let mut open = false;
+    let mut escaped = false;
+    for ch in text.slice(line_start..at).chars() {
+        if ch == c && !escaped {
+            open = !open;
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    open
+}
+
+/// What typing `typed` over `start..end` does when brackets and quotes pair:
+/// wrap a selection, step over the closer already there, or write the pair.
+/// `None` is an ordinary keystroke.
+///
+/// Read off the text, as `auto_close_tags` is: a quote is inside a string when
+/// an odd number of unescaped ones stand before it on its line.
+fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str) -> Option<(Vec<Edit>, usize)> {
+    let c = single_char(typed)?;
+    let len = text.len_chars();
+    let insert = |at: usize, what: String| Edit { start: at, removed: String::new(), inserted: what };
+    if end > start {
+        let close = closer_of(c)?;
+        // Bottom-up, so the opener's offset is still true when it lands.
+        return Some((vec![insert(end, close.to_string()), insert(start, c.to_string())], end + 1));
+    }
+    let next = (start < len).then(|| text.char(start));
+    let prev = (start > 0).then(|| text.char(start - 1));
+    let quote = matches!(c, '"' | '\'' | '`');
+    if !quote && matches!(c, ')' | ']' | '}') && next == Some(c) {
+        return Some((Vec::new(), start + 1));
+    }
+    let close = closer_of(c)?;
+    if quote {
+        if quote_open_before(text, start, c) {
+            return (next == Some(c)).then_some((Vec::new(), start + 1));
+        }
+        // After a word it is an apostrophe; after `<` or `&` a lifetime.
+        if prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || matches!(p, '"' | '\'' | '`') || (c == '\'' && matches!(p, '<' | '&'))) {
+            return None;
+        }
+    }
+    let free = next.is_none_or(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | '>' | ';' | ',' | ':'));
+    free.then(|| (vec![insert(start, format!("{c}{close}"))], start + 1))
+}
+
 /// Build the edits one caret's worth of an operation needs, plus where that
 /// caret ends up. Multi-line edits are emitted bottom-up so earlier offsets
 /// stay valid as they are applied.
@@ -18885,6 +18975,12 @@ fn build_edits(
                     }],
                     after,
                 ));
+            }
+            if auto.pairs
+                && matches!(op, EditOp::Insert(_))
+                && let Some(paired) = pair_on_type(text, sel_start, sel_end, s)
+            {
+                return Some(paired);
             }
             let edit = Edit {
                 start: sel_start,
@@ -18972,6 +19068,23 @@ fn build_edits(
             } else {
                 if cursor_before == 0 {
                     return None;
+                }
+                // Between an empty pair: both go, the way they came.
+                let open = text.char(cursor_before - 1);
+                if auto.pairs
+                    && cursor_before < len
+                    && closer_of(open) == Some(text.char(cursor_before))
+                    && (open != text.char(cursor_before) || !quote_open_before(text, cursor_before - 1, open))
+                {
+                    let start = cursor_before - 1;
+                    return Some((
+                        vec![Edit {
+                            start,
+                            removed: slice(start, cursor_before + 1),
+                            inserted: String::new(),
+                        }],
+                        start,
+                    ));
                 }
                 // Unindent by a whole tab stop when only spaces precede.
                 let line = text.char_to_line(cursor_before);
@@ -20884,6 +20997,76 @@ mod tests {
     fn return_copies_the_indent_when_the_language_has_no_rule() {
         let (text, _) = at_carets_of("    plain\n", &[(9, 9)], EditOp::Newline, None);
         assert_eq!(text, "    plain\n    \n");
+    }
+
+    fn typed(text: &str, at: usize, c: &str) -> (String, Vec<(usize, usize)>) {
+        at_carets(text, &[(at, at)], EditOp::Insert(c.into()))
+    }
+
+    #[test]
+    fn a_bracket_or_quote_is_typed_in_pairs() {
+        assert_eq!(typed("f\n", 1, "("), ("f()\n".into(), vec![(2, 2)]));
+        assert_eq!(typed("a = ;\n", 4, "\""), ("a = \"\";\n".into(), vec![(5, 5)]));
+        // Before a word it is one character: the pair would split the word.
+        assert_eq!(typed("f x\n", 2, "(").0, "f (x\n");
+        // After a word a quote is an apostrophe, and after `&` a lifetime.
+        assert_eq!(typed("don\n", 3, "'").0, "don'\n");
+        assert_eq!(typed("&\n", 1, "'").0, "&'\n");
+        // Inside a string open on the line, a quote closes it.
+        assert_eq!(typed("\"ab \n", 4, "\"").0, "\"ab \"\n");
+        assert_eq!(typed("\"a\\\" \n", 5, "\"").0, "\"a\\\" \"\n", "an escaped quote opens nothing");
+        // Off, nothing pairs.
+        let off = crate::user::settings::AutoEdits { pairs: false, ..crate::user::settings::AutoEdits::ALL };
+        assert_eq!(at_carets_auto("f\n", &[(1, 1)], EditOp::Insert("(".into()), None, off).0, "f(\n");
+    }
+
+    #[test]
+    fn a_closer_already_there_is_stepped_over() {
+        assert_eq!(typed("f()\n", 2, ")"), ("f()\n".into(), vec![(3, 3)]));
+        assert_eq!(typed("\"ab\"\n", 3, "\""), ("\"ab\"\n".into(), vec![(4, 4)]));
+        assert_eq!(typed("f(]\n", 2, ")").0, "f()]\n");
+    }
+
+    #[test]
+    fn backspace_between_an_empty_pair_takes_both() {
+        assert_eq!(at_carets("f()\n", &[(2, 2)], EditOp::Backspace), ("f\n".into(), vec![(1, 1)]));
+        assert_eq!(at_carets("\"\"\n", &[(1, 1)], EditOp::Backspace).0, "\n");
+        // Between two strings it is one quote: `"a"|"b"`.
+        assert_eq!(at_carets("\"a\"\"b\"\n", &[(3, 3)], EditOp::Backspace).0, "\"a\"b\"\n");
+        assert_eq!(at_carets("(x)\n", &[(2, 2)], EditOp::Backspace).0, "()\n");
+    }
+
+    #[test]
+    fn a_selection_typed_over_with_a_bracket_is_wrapped_at_every_caret() {
+        let (text, carets) =
+            at_carets("ab cd\n", &[(0, 2), (5, 3)], EditOp::Insert("(".into()));
+        assert_eq!(text, "(ab) (cd)\n");
+        // Still selected inside.
+        assert_eq!(carets, vec![(1, 3), (6, 8)]);
+        let (text, _) = at_carets("ab\n", &[(0, 2)], EditOp::Insert("x".into()));
+        assert_eq!(text, "x\n", "a letter still replaces");
+    }
+
+    #[test]
+    fn every_caret_gets_its_own_uuid() {
+        let (mut state, w, tab) = with_a_file();
+        if let Some(view) = state.views.get_mut(&tab) {
+            view.set_carets(vec![
+                Caret { anchor: 0, cursor: 0, goal_col: None, primary: true },
+                Caret { anchor: 3, cursor: 7, goal_col: None, primary: false },
+            ]);
+        }
+        state.apply(Action::InsertUuid(tab), &w);
+        let doc = state.views[&tab].doc;
+        let text = state.docs[doc].text.to_string();
+        let first = &text[..36];
+        let second = &text[39..75];
+        assert_ne!(first, second);
+        for uuid in [first, second] {
+            assert_eq!(uuid.as_bytes()[14], b'4', "{uuid}");
+            assert_eq!(uuid.matches('-').count(), 4, "{uuid}");
+        }
+        assert!(text.ends_with("() {}\n"), "the selection was replaced: {text}");
     }
 
     #[test]

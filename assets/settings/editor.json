@@ -47,6 +47,9 @@
   // Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour.
   "doc_examples": true,
 
+  // Colour the type in braces after a JSDoc block tag — `@param {string|Foo} name`, `@returns {Promise<T>}` — as a TypeScript type, in JavaScript and TypeScript files alike. A type that does not close on its own line stays the comment's colour.
+  "jsdoc_types": true,
+
   // Colour a string as the language a `language=sql` comment names, when the comment is on the line above the string or before it on the same line — the convention JetBrains editors read.
   "language_comments": true,
 
@@ -85,6 +88,9 @@
 
   // Whether typing a token that closes a block moves the line to the column it belongs in — a }, a case, an else, whatever this language calls one. The half of the indentation that happens under the hand rather than on Return.
   "auto_dedent": true,
+
+  // Whether typing ( [ { or a quote writes its closer after the caret, typing the closer steps over one already there, Backspace between an empty pair takes both, and typing one over a selection wraps it. A quote pairs only where it starts a string: not after a word, and not inside a string already open on the line.
+  "auto_close_brackets": true,
 
   // Whether Return pressed between a pair gives the closing one a line of its own, the body opening between them. The other half of what the language's decrease pattern is for, on a different key from the dedent: this is Return between { and }, that is a } typed at the front of a line.
   "auto_close_blocks": true,

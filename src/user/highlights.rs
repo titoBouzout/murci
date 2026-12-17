@@ -163,6 +163,7 @@ fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved<&HighlightMap>) {
     }
     put_bytes(out, saved.color_scopes.as_bytes());
     out.push(u8::from(saved.embeds.doc_examples));
+    out.push(u8::from(saved.embeds.jsdoc_types));
     out.push(u8::from(saved.embeds.language_comments));
     put(out, saved.embeds.template_tags.len() as u64);
     for tag in saved.embeds.template_tags.iter() {
@@ -238,12 +239,13 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
     };
     let color_scopes = std::str::from_utf8(r.bytes_of()?).ok()?.to_string();
     let doc_examples = r.u8()? != 0;
+    let jsdoc_types = r.u8()? != 0;
     let language_comments = r.u8()? != 0;
     let tags = r.counted()?;
     let template_tags = (0..tags)
         .map(|_| Some(std::str::from_utf8(r.bytes_of()?).ok()?.to_string()))
         .collect::<Option<Vec<_>>>()?;
-    let embeds = crate::syntax::embed::Embeds { doc_examples, language_comments, template_tags: template_tags.into() };
+    let embeds = crate::syntax::embed::Embeds { doc_examples, jsdoc_types, language_comments, template_tags: template_tags.into() };
     let count = r.counted()?;
     let mut swatches = Vec::with_capacity(count);
     let mut line = 0usize;

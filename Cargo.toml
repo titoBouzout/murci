@@ -85,6 +85,8 @@ skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 ignore = "0.4.35"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
+# A uuid's randomness. Already in the tree, under eframe.
+getrandom = "0.4.4"
 rfd = "0.18.0"
 ropey = "1.6.1"
 # The hash behind every per-token lookup on the highlight worker: a scope stack

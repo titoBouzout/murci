@@ -107,6 +107,9 @@ pub struct Settings {
     /// docstring — is coloured as the code it is. The rest of the comment,
     /// fences and prose alike, stays the comment.
     pub doc_examples: bool,
+    /// Whether the `{type}` after a JSDoc block tag is coloured as a
+    /// TypeScript type.
+    pub jsdoc_types: bool,
     /// Whether a string after a `language=sql` comment — on the line above it,
     /// or before it on its own line — is coloured as that language.
     pub language_comments: bool,
@@ -280,6 +283,13 @@ pub struct Settings {
     /// Off, Return there is an ordinary Return — indented, with the closing
     /// token still on the line below.
     pub auto_close_blocks: bool,
+    /// Whether typing an opening bracket or quote writes its closer after the
+    /// caret, typing the closer steps over one already there, Backspace between
+    /// an empty pair takes both, and either typed over a selection wraps it.
+    ///
+    /// Textual, like `auto_close_tags`: a quote pairs only where it starts a
+    /// string — not after a word or inside an open one on the line.
+    pub auto_close_brackets: bool,
     /// Whether an unclosed bracket at the end of a line indents the line after
     /// it — `indentParens` and `indentSquareBrackets`, the half of the
     /// indentation that is counted rather than matched.
@@ -504,6 +514,7 @@ impl Default for Settings {
             syntax_colors: super::syntax_colors::DEFAULT.to_string(),
             warm_syntaxes: ["JavaScript", "CSS"].map(String::from).to_vec(),
             doc_examples: true,
+            jsdoc_types: true,
             language_comments: true,
             template_tags: [
                 "gql=GraphQL",
@@ -542,6 +553,7 @@ impl Default for Settings {
             auto_indent: true,
             auto_dedent: true,
             auto_close_blocks: true,
+            auto_close_brackets: true,
             indent_brackets: true,
             reindent_paste: true,
             continue_lists: true,
@@ -701,6 +713,8 @@ pub struct AutoEdits {
     pub dedent: bool,
     /// Return between a pair gives the closing one a line of its own.
     pub close_blocks: bool,
+    /// Brackets and quotes typed in pairs, stepped over and wrapped round.
+    pub pairs: bool,
     /// An unclosed bracket at the end of a line indents the line after it.
     pub brackets: bool,
     /// Text laid out for where it lands is laid out by the language's rules.
@@ -717,6 +731,7 @@ impl AutoEdits {
     pub const INDENT: &'static str = "auto_indent";
     pub const DEDENT: &'static str = "auto_dedent";
     pub const CLOSE_BLOCKS: &'static str = "auto_close_blocks";
+    pub const PAIRS: &'static str = "auto_close_brackets";
     pub const BRACKETS: &'static str = "indent_brackets";
     pub const REINDENT_PASTE: &'static str = "reindent_paste";
     pub const LISTS: &'static str = "continue_lists";
@@ -727,9 +742,23 @@ impl AutoEdits {
     /// here rather than once per place that offers them.
     pub const GROUPS: &'static [&'static [&'static str]] = &[
         &[Self::INDENT, Self::BRACKETS, Self::CLOSE_BLOCKS, Self::LISTS],
-        &[Self::DEDENT],
+        &[Self::DEDENT, Self::PAIRS],
         &[Self::REINDENT_PASTE],
     ];
+
+    /// The answer for the switch of this name, `None` for a name that is none.
+    pub fn get(&self, name: &str) -> Option<bool> {
+        Some(match name {
+            Self::INDENT => self.indent,
+            Self::DEDENT => self.dedent,
+            Self::CLOSE_BLOCKS => self.close_blocks,
+            Self::PAIRS => self.pairs,
+            Self::BRACKETS => self.brackets,
+            Self::REINDENT_PASTE => self.reindent_paste,
+            Self::LISTS => self.lists,
+            _ => return None,
+        })
+    }
 
     /// Everything on: what the editor does until something says otherwise, and
     /// what every test that is not about this wants. Only the tests name it —
@@ -739,6 +768,7 @@ impl AutoEdits {
         indent: true,
         dedent: true,
         close_blocks: true,
+        pairs: true,
         brackets: true,
         reindent_paste: true,
         lists: true,
@@ -750,6 +780,7 @@ impl Settings {
     pub fn embeds(&self) -> crate::syntax::embed::Embeds {
         crate::syntax::embed::Embeds {
             doc_examples: self.doc_examples,
+            jsdoc_types: self.jsdoc_types,
             language_comments: self.language_comments,
             template_tags: self.template_tags.as_slice().into(),
         }
@@ -789,6 +820,7 @@ impl Settings {
             indent: on(AutoEdits::INDENT, self.auto_indent),
             dedent: on(AutoEdits::DEDENT, self.auto_dedent),
             close_blocks: on(AutoEdits::CLOSE_BLOCKS, self.auto_close_blocks),
+            pairs: on(AutoEdits::PAIRS, self.auto_close_brackets),
             brackets: on(AutoEdits::BRACKETS, self.indent_brackets),
             reindent_paste: on(AutoEdits::REINDENT_PASTE, self.reindent_paste),
             lists: on(AutoEdits::LISTS, self.continue_lists),
@@ -1059,6 +1091,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("syntax_colors", "Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise."),
     ("warm_syntaxes", "Syntaxes kept ready from the start, by the name the status bar gives them, so the first file opened in one is coloured at once rather than after its patterns compile — a few milliseconds each, on the first file only. Each costs a megabyte or two for as long as the editor runs."),
     ("doc_examples", "Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour."),
+    ("jsdoc_types", "Colour the type in braces after a JSDoc block tag — `@param {string|Foo} name`, `@returns {Promise<T>}` — as a TypeScript type, in JavaScript and TypeScript files alike. A type that does not close on its own line stays the comment's colour."),
     ("language_comments", "Colour a string as the language a `language=sql` comment names, when the comment is on the line above the string or before it on the same line — the convention JetBrains editors read."),
     ("template_tags", "Which tagged templates are coloured as which language, `tag=Syntax` each, by the name the status bar gives the syntax. The tag is the word before the backtick, or the first word of a chain such as `styled.div` or `styled(Button)`. A `/* graphql */` comment in front of the backtick is a tag too. Templates Sublime's JavaScript colours itself — css, html, js, json, sql — are left to it."),
     ("scroll_past_end", "Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer."),
@@ -1072,6 +1105,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("paste_indents", "Which of the two pastes Ctrl+V is. On, it lays the text out for where it lands: the block keeps its own shape and its first line takes the indentation of the line it arrives on. Off, it puts back exactly what was copied. Paste And Indent and Paste Plain are commands either way, so whichever this is not is still a name away."),
     ("auto_indent", "Whether Return follows the language's own indentation rules: the patterns out of its .tmPreferences, the unclosed bracket, and the closing brace that takes a line of its own when Return is pressed between a pair. Off, the new line starts where the one above it starts."),
     ("auto_dedent", "Whether typing a token that closes a block moves the line to the column it belongs in — a }, a case, an else, whatever this language calls one. The half of the indentation that happens under the hand rather than on Return."),
+    ("auto_close_brackets", "Whether typing ( [ { or a quote writes its closer after the caret, typing the closer steps over one already there, Backspace between an empty pair takes both, and typing one over a selection wraps it. A quote pairs only where it starts a string: not after a word, and not inside a string already open on the line."),
     ("auto_close_blocks", "Whether Return pressed between a pair gives the closing one a line of its own, the body opening between them. The other half of what the language's decrease pattern is for, on a different key from the dedent: this is Return between { and }, that is a } typed at the front of a line."),
     ("indent_brackets", "Whether an unclosed bracket at the end of a line indents the line after it. The half of the indentation that is counted rather than matched — no pattern can count brackets — and which brackets count is the language's to say."),
     ("reindent_paste", "Whether text that arrives laid out for where it lands is laid out by the language's rules. Off, such a paste puts back exactly what was copied. What the language says about preserving what it came with is read either way; this decides whether it is asked at all."),

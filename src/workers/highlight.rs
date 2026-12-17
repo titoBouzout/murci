@@ -3666,6 +3666,25 @@ mod tests {
         assert!(!has(&map, 7, "markdown"), "{:?}", runs(&map, 7));
     }
 
+    /// A JSDoc type is a TypeScript type, in JavaScript and TypeScript alike;
+    /// the tag, the braces, the name and `{@link}` stay the comment's.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_jsdoc_type_is_coloured_as_a_type() {
+        for language in [Language::JavaScript, Language::TypeScript] {
+            let source = "/**\n * @param {string|Array<number>} name see {@link Foo}\n * @returns {void}\n */\nlet x = 1\n";
+            let map = map_of(source, language, (0, 5));
+            assert!(has(&map, 1, "support.type.primitive"), "{language:?}: {:?}", runs(&map, 1));
+            assert!(has(&map, 2, "support.type"), "{language:?}: {:?}", runs(&map, 2));
+            assert!(!runs(&map, 1).iter().any(|run| run.contains("storage.type") || run.contains("entity.name.type")), "the prime shows: {:?}", runs(&map, 1));
+            assert!(runs(&map, 1)[0].contains("comment.block.documentation"), "{:?}", runs(&map, 1));
+            let mut worker = Worker::new();
+            worker.embeds.jsdoc_types = false;
+            let off = worker.ask(source, language, (0, 5), 0);
+            assert!(!has(&off, 1, "support.type"), "turned off: {:?}", runs(&off, 1));
+        }
+    }
+
     /// A fence that names no language is the file's: rustdoc reads it as Rust.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
