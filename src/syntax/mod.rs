@@ -4,7 +4,7 @@
 //!
 //! Nothing here knows a colour either, apart from the column a window's scheme
 //! leaves on a map: the colourer says what each run of text *is*, in scopes,
-//! and what that comes to is `user::syntax_colors`.
+//! and what that comes to is `user::color_scheme`.
 
 /// Upstream's own syntax tests, which are the only thing that says what these
 /// definitions are *supposed* to produce. Tests only — the corpus is not
@@ -20,8 +20,9 @@ pub mod untangle;
 
 use std::path::Path;
 
-use egui::Color32;
 use syntect::parsing::Scope;
+
+use crate::user::color_scheme::Style;
 
 /// A run of characters within a single line that share a scope, in *character*
 /// columns.
@@ -125,8 +126,7 @@ pub struct HighlightMap {
     /// with a later map, which is the point — an index means one thing, in one
     /// map, and there is no table on the far side that could have drifted.
     pub stacks: Vec<Box<[Scope]>>,
-    /// What those stacks come to in colour, for each set of syntax colours
-    /// that has asked.
+    /// What those stacks are drawn like, for each scheme that has asked.
     ///
     /// A map belongs to a *document* and the colours belong to a *window*, so
     /// this is where the two meet: one column per distinct palette among the
@@ -137,7 +137,7 @@ pub struct HighlightMap {
     /// Private, and empty when the worker hands the map over: what a map
     /// *is* comes off the worker, and what it looks like is decided on the UI
     /// thread, where the windows are.
-    pub(crate) palettes: Vec<(u64, Vec<Option<Color32>>)>,
+    pub(crate) palettes: Vec<(u64, Vec<Style>)>,
     /// Where the last line's spans stop, in characters, when the colourer
     /// stopped inside it: it reads a long line only as far as the editor draws.
     /// `None` when every line is whole.
@@ -180,12 +180,10 @@ impl HighlightMap {
     /// The colours this map's scopes come to under one palette, if that
     /// palette has been worked out for it.
     ///
-    /// `None` is a map that arrived on the frame a window changed its scheme —
-    /// the caller draws it in the editor's own `text` rather than in a colour
-    /// from the scheme before last, and the next frame has the column. A
-    /// `None` *inside* the column is a scope this scheme says nothing about,
-    /// which is the same answer for a different reason.
-    pub fn palette(&self, key: u64) -> Option<&[Option<Color32>]> {
+    /// `None` is a map that arrived on the frame a window changed its scheme:
+    /// the caller draws it plain rather than in the scheme before last, and the
+    /// next frame has the column.
+    pub fn palette(&self, key: u64) -> Option<&[Style]> {
         self.palettes
             .iter()
             .find(|(k, _)| *k == key)
@@ -197,7 +195,7 @@ impl HighlightMap {
     pub fn resolve(
         &mut self,
         key: u64,
-        colors: impl FnOnce(&[Box<[Scope]>]) -> Vec<Option<Color32>>,
+        colors: impl FnOnce(&[Box<[Scope]>]) -> Vec<Style>,
     ) {
         if self.palettes.iter().any(|(k, _)| *k == key) {
             return;
@@ -483,9 +481,18 @@ impl Language {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Color32;
 
     fn stack(text: &str) -> Box<[Scope]> {
         Box::from(text.parse::<syntect::parsing::ScopeStack>().unwrap().as_slice())
+    }
+
+    fn red() -> Style {
+        Style { fg: Color32::RED, ..Style::default() }
+    }
+
+    fn blue() -> Style {
+        Style { fg: Color32::BLUE, ..Style::default() }
     }
 
     fn map_of(stacks: Vec<Box<[Scope]>>) -> HighlightMap {
@@ -507,10 +514,10 @@ mod tests {
         let mut map = map_of(vec![stack("source.rust"), stack("source.rust keyword")]);
         assert!(map.palette(1).is_none(), "nothing has been worked out yet");
 
-        map.resolve(1, |stacks| vec![Some(Color32::RED); stacks.len()]);
-        map.resolve(2, |stacks| vec![Some(Color32::BLUE); stacks.len()]);
-        assert_eq!(map.palette(1), Some(&[Some(Color32::RED), Some(Color32::RED)][..]));
-        assert_eq!(map.palette(2), Some(&[Some(Color32::BLUE), Some(Color32::BLUE)][..]));
+        map.resolve(1, |stacks| vec![red(); stacks.len()]);
+        map.resolve(2, |stacks| vec![blue(); stacks.len()]);
+        assert_eq!(map.palette(1), Some(&[red(), red()][..]));
+        assert_eq!(map.palette(2), Some(&[blue(), blue()][..]));
         assert!(map.palette(3).is_none());
     }
 
@@ -523,7 +530,7 @@ mod tests {
         for _ in 0..5 {
             map.resolve(1, |stacks| {
                 ran += 1;
-                vec![Some(Color32::RED); stacks.len()]
+                vec![red(); stacks.len()]
             });
         }
         assert_eq!(ran, 1);
@@ -534,7 +541,7 @@ mod tests {
     #[test]
     fn forgetting_the_palettes_leaves_the_scopes_alone() {
         let mut map = map_of(vec![stack("source.rust")]);
-        map.resolve(1, |stacks| vec![Some(Color32::RED); stacks.len()]);
+        map.resolve(1, |stacks| vec![red(); stacks.len()]);
         map.forget_palettes();
         assert!(map.palette(1).is_none());
         assert_eq!(map.stacks.len(), 1, "what the text is has not changed");

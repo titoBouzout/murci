@@ -1,7 +1,7 @@
 //! `theme.json`: every gap in the interface, as a number you can change.
 //!
 //! Colours are not here — the interface's are `colors.json` beside this and
-//! the code's are a scheme in `syntaxes-colors/`, because you pick those and
+//! the code's are a scheme in `color-schemes/`, because you pick those and
 //! you tune these. What is here
 //! is the geometry: how much air is inside a tab, how far a folder's children
 //! are indented, how tall a row in the sidebar is, what a popup's corner
@@ -844,7 +844,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("tooltip_padding", "Tooltips"),
     ("dialog_width", "Dialogs"),
     ("report_width", "Spelling Report"),
-    ("picker_width", "Colour Picker"),
+    ("picker_width", "Color Picker"),
 ];
 
 #[cfg(test)]

@@ -1,0 +1,9 @@
+//probe: probe.nothing
+{
+ "name": "MurciSchemeMinimalLight",
+ "globals": {
+  "background": "#fafafa",
+  "foreground": "#202020"
+ },
+ "rules": []
+}

@@ -30,7 +30,7 @@ use crate::state::action::Action;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Kind {
     Command,
-    SyntaxColors,
+    ColorScheme,
     /// What to colour *this* file with, and — the other question with the same
     /// list of answers — what to colour every file with its extension with.
     /// Both were a menu hanging off the status bar's syntax button, which meant
@@ -89,7 +89,7 @@ impl Kind {
     pub fn hint(&self) -> String {
         match self {
             Kind::Command => "run a command".to_string(),
-            Kind::SyntaxColors => "pick the colours of the code".to_string(),
+            Kind::ColorScheme => "pick the colours of the code".to_string(),
             Kind::Syntax => "colour this file with…".to_string(),
             Kind::SyntaxPin(key) => format!("open every {key} as…"),
             Kind::Folder => "open a folder you have worked in".to_string(),
@@ -242,7 +242,7 @@ impl Row {
     pub fn action(&self) -> Action {
         match &self.value {
             Value::Command(command) => Action::RunCommand(command.clone()),
-            Value::Scheme(name) => Action::SetSyntaxColors(name.clone()),
+            Value::Scheme(name) => Action::SetColorScheme(name.clone()),
             Value::Folder(path) => Action::AddTreeRoot(path.clone()),
             Value::Git { op, paths, branch } => Action::GitRun {
                 op: op.with_text(branch),
@@ -431,8 +431,8 @@ impl Palette {
 
     /// Every set of syntax colours there is, opened at the one in force — so
     /// the chord and Escape leave you exactly where you were.
-    pub fn syntax_colors(current: &str) -> Palette {
-        let rows: Vec<Row> = crate::user::syntax_colors::list()
+    pub fn color_scheme(current: &str) -> Palette {
+        let rows: Vec<Row> = crate::user::color_scheme::list()
             .into_iter()
             .map(|entry| Row::plain(entry.caption, Value::Scheme(entry.name)))
             .collect();
@@ -442,7 +442,7 @@ impl Palette {
             .unwrap_or(0);
         // The one palette that shows you the answer as you walk past it.
         Palette::new(
-            Kind::SyntaxColors,
+            Kind::ColorScheme,
             rows,
             String::new(),
             selected,

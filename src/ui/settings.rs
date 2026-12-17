@@ -96,10 +96,17 @@ const FILES: &[File] = &[
     },
     File {
         group: Group::Colors,
-        title: "Colours",
+        title: "Colors",
         name: "colors.json",
         docs: crate::user::colors::Colors::DOCS,
         sections: crate::user::colors::SECTIONS,
+    },
+    File {
+        group: Group::ColorScheme,
+        title: "Color Scheme",
+        name: "<scheme>.sublime-color-scheme",
+        docs: crate::user::color_scheme::Globals::DOCS,
+        sections: crate::user::color_scheme::SECTIONS,
     },
     File {
         group: Group::Lsp,
@@ -179,6 +186,13 @@ enum Kind {
 
 fn kind(group: Group, name: &str, value: &Value) -> Kind {
     if group == Group::Colors {
+        return Kind::Color;
+    }
+    // A scheme's globals are colours, but for the two lists of marks and a
+    // width, which their values' own types say.
+    if group == Group::ColorScheme
+        && value.as_str().is_some_and(|v| crate::user::colors::parse(v).is_some())
+    {
         return Kind::Color;
     }
     match name {
@@ -289,6 +303,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "dialog_paths_height" => (40.0, 2000.0),
         "menu_rounding" | "menu_row_gap" => (0.0, 20.0),
         "menu_font_scale" => (0.6, 1.0),
+        "selection_border_width" => (0.0, 4.0),
         // `lsp.json`, at the limits `Lsp::clamped` enforces. `0` is a real
         // answer in three of them — never, and wait for ever — which is why
         // the floor is 0 and the clamp lifts anything between.
@@ -305,10 +320,16 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
     })
 }
 
-/// The editor's own answers, serialised once for the life of the process:
-/// they are constants, and the page compares every row against them to decide
-/// whether it can be put back.
-fn defaults(group: Group) -> &'static Value {
+/// What a row goes back to: the editor's own answers, serialised once for the
+/// life of the process, and for the scheme's globals what the scheme alone says.
+fn defaults(state: &AppState, group: Group) -> &Value {
+    match group {
+        Group::ColorScheme => state.scheme().own_globals(),
+        _ => built_in_defaults(group),
+    }
+}
+
+fn built_in_defaults(group: Group) -> &'static Value {
     use std::sync::OnceLock;
     static SETTINGS: OnceLock<Value> = OnceLock::new();
     static THEME: OnceLock<Value> = OnceLock::new();
@@ -318,6 +339,7 @@ fn defaults(group: Group) -> &'static Value {
     static GIT: OnceLock<Value> = OnceLock::new();
     static FIND: OnceLock<Value> = OnceLock::new();
     static FORMAT: OnceLock<Value> = OnceLock::new();
+    static SCHEME: OnceLock<Value> = OnceLock::new();
     match group {
         Group::Settings => SETTINGS.get_or_init(|| {
             serde_json::to_value(crate::user::settings::Settings::default()).unwrap_or_default()
@@ -343,6 +365,9 @@ fn defaults(group: Group) -> &'static Value {
         }),
         Group::Format => FORMAT.get_or_init(|| {
             serde_json::to_value(crate::user::format::Format::default()).unwrap_or_default()
+        }),
+        Group::ColorScheme => SCHEME.get_or_init(|| {
+            crate::user::color_scheme::ColorScheme::default().own_globals().clone()
         }),
     }
 }
@@ -459,7 +484,7 @@ fn shown(
 /// What the files say right now. Seven serialisations of seven small structs,
 /// once per frame in one window — and it is what lets every row be built from
 /// the tables rather than written out by hand.
-fn live_values(state: &AppState) -> [Value; 8] {
+fn live_values(state: &AppState) -> [Value; 9] {
     [
         serde_json::to_value(state.settings()).unwrap_or_default(),
         serde_json::to_value(state.metrics()).unwrap_or_default(),
@@ -469,10 +494,11 @@ fn live_values(state: &AppState) -> [Value; 8] {
         serde_json::to_value(&*state.git_settings).unwrap_or_default(),
         serde_json::to_value(&*state.find_settings).unwrap_or_default(),
         serde_json::to_value(&*state.format_settings).unwrap_or_default(),
+        state.scheme().globals_written().clone(),
     ]
 }
 
-fn live(values: &[Value; 8], group: Group) -> &Value {
+fn live(values: &[Value; 9], group: Group) -> &Value {
     match group {
         Group::Settings => &values[0],
         Group::Theme => &values[1],
@@ -482,6 +508,7 @@ fn live(values: &[Value; 8], group: Group) -> &Value {
         Group::Git => &values[5],
         Group::Find => &values[6],
         Group::Format => &values[7],
+        Group::ColorScheme => &values[8],
     }
 }
 
@@ -979,7 +1006,7 @@ fn page(
     win: u64,
     marks: &Marks,
     search: &str,
-    values: &[Value; 8],
+    values: &[Value; 9],
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
@@ -1166,7 +1193,7 @@ fn row(
     if matches!(kind, Kind::Skip) {
         return actions;
     }
-    let default = defaults(group).get(name);
+    let default = defaults(state, group).get(name);
     // The two that cannot be previewed are shown as what Save will make them,
     // not as what the editor is doing — otherwise the checkbox would spring
     // back the moment it was clicked.
@@ -1559,7 +1586,7 @@ mod tests {
     /// a sentence for rather than a blank.
     #[test]
     fn a_search_leaves_what_it_names() {
-        let of = |group| defaults(group).clone();
+        let of = |group| built_in_defaults(group).clone();
         let values = [
             of(Group::Settings),
             of(Group::Theme),
@@ -1569,6 +1596,7 @@ mod tests {
             of(Group::Git),
             of(Group::Find),
             of(Group::Format),
+            of(Group::ColorScheme),
         ];
         let all = |needle: &str| -> Vec<&'static str> {
             FILES
@@ -1610,7 +1638,7 @@ mod tests {
             UserFile::Settings,
             UserFile::Theme,
             UserFile::Colors,
-            UserFile::SyntaxColors,
+            UserFile::ColorScheme,
             UserFile::Keymap,
             UserFile::Menus,
             UserFile::LanguageTool,
@@ -1629,15 +1657,14 @@ mod tests {
                 UserFile::Git => &["git.json"],
                 UserFile::Find => &["find.json"],
                 UserFile::Format => &["format.json"],
+                // Its `globals`; its rules are scope selectors, which answer
+                // for themselves and are written by the scope picker.
+                UserFile::ColorScheme => &["<scheme>.sublime-color-scheme"],
                 // Not answers. A chord is a grammar and a menu is a tree,
-                // both of them written in a file and opened by name; a scheme
-                // is a list of scope selectors that answers for itself; and
-                // the folders on offer are where you have been, not a
-                // preference about anything.
-                UserFile::Keymap
-                | UserFile::Menus
-                | UserFile::SyntaxColors
-                | UserFile::Folders => &[],
+                // both of them written in a file and opened by name; and the
+                // folders on offer are where you have been, not a preference
+                // about anything.
+                UserFile::Keymap | UserFile::Menus | UserFile::Folders => &[],
             };
             for name in names {
                 assert!(
@@ -1662,6 +1689,7 @@ mod tests {
             serde_json::to_value(crate::user::git::Git::default()).unwrap(),
             serde_json::to_value(crate::user::find::Find::default()).unwrap(),
             serde_json::to_value(crate::user::format::Format::default()).unwrap(),
+            crate::user::color_scheme::ColorScheme::default().globals_written().clone(),
         ];
         let mut skipped = Vec::new();
         for file in FILES {

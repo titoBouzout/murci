@@ -99,7 +99,9 @@ the platform's config directory is used only when the install folder cannot be
 written to.
 
 The rest is drop-in: a `.sublime-syntax` in `user/syntaxes/` adds a language
-with no rebuild, a `.tmTheme` in `user/syntaxes-colors/` colours the code, and
+with no rebuild, a `.tmTheme` or `.sublime-color-scheme` in
+`user/color-schemes/` colours the code and its page (customize one the way
+Sublime Text does, with a file of the same name), and
 a font in `user/fonts/`.
 
 ## Environment

@@ -13,6 +13,7 @@ use crate::state::fold::Folds;
 use crate::state::tab::{Caret, EditOp, EditorView, Matches, Motion, TabId};
 use crate::ui::caret;
 use crate::ui::theme::Theme;
+use crate::user::color_scheme::{Font, Style, Underline};
 use crate::ui::Ctx;
 
 use super::TabContent;
@@ -418,6 +419,15 @@ fn draw(
 ) -> Vec<Action> {
     let state = cx.state;
     let theme: &Theme = state.theme();
+    // The editing area is the scheme's to colour; the window around it is the theme's.
+    let scheme = state.scheme();
+    let g = scheme.globals();
+    let severity_color = |s: Severity| scheme.severity(s).unwrap_or(theme.severity(s));
+    // Whether typing lands here: a view that is not is drawn with the scheme's
+    // inactive selection, and its caret holds still.
+    let has_keyboard = cx.is_active_tab
+        && ui.ctx().input(|i| i.viewport().focused).unwrap_or(true)
+        && state.win().pane == crate::state::window::Pane::Editor;
     let mut actions: Vec<Action> = Vec::new();
     // How *this* view draws, which is what it has said for itself and the
     // settings everywhere it has not. Read once: it is asked for all over the
@@ -571,7 +581,7 @@ fn draw(
         scrollbar: metrics.scrollbar_width,
     };
 
-    full_painter.rect_filled(rect, 0.0, theme.bg);
+    full_painter.rect_filled(rect, 0.0, g.background);
 
     // How far this view may scroll, decided here because it is the height of
     // *this* window that says where the end of the file lands — the same
@@ -1018,7 +1028,7 @@ fn draw(
                         Pos2::new(rect.right(), y1),
                     ),
                     corners,
-                    theme.severity(band.severity).gamma_multiply(BAND_WASH),
+                    severity_color(band.severity).gamma_multiply(BAND_WASH),
                 );
             }
         }
@@ -1030,17 +1040,41 @@ fn draw(
                     Vec2::new(rect.width() - gutter_edge, row_h),
                 ),
                 0.0,
-                theme.current_line,
+                g.line_highlight,
             );
         }
 
-        // The other places the search matches, banded under the text. Under,
-        // and in a colour of the theme's own, for the reason the occurrence
-        // underlines are the colour they are: the code keeps its own colours,
-        // and the thing that changes is what is *behind* it. The match the
-        // carets are on is not drawn here at all — it is a selection, and the
-        // loop below draws it as one, so "where I am" and "where else it is"
-        // never look the same.
+        // What each run of this row is drawn like. Worked out before anything
+        // is painted under the text, because a rule's background goes under the
+        // selection and its foreground over it.
+        let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
+        let runs = text_runs(&RowText {
+            scheme,
+            doc,
+            line,
+            spans: highlights.map(|h| h.line(line.line)).unwrap_or(&[]),
+            palette: highlights.and_then(|h| h.palette(scheme.key)),
+            row: (row_start, row_end),
+            selections: &selections,
+            selection_fg: match has_keyboard {
+                true => g.selection_foreground,
+                false => g.inactive_selection_foreground,
+            },
+            brackets: &brackets,
+            tags: &tag_names,
+        });
+        for run in &runs {
+            if let Some(bg) = run.drawn.bg {
+                let (x1, x2) = (x_of(run.from), x_of(run.to));
+                painter.rect_filled(Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)), 0.0, bg);
+            }
+        }
+
+        // The other places the search matches, outlined in the scheme's
+        // `highlight` as Sublime's "Highlight matches" does: the code keeps its
+        // own colours. The match the carets are on is not drawn here at all —
+        // it is a selection, and the loop below draws it as one, so "where I
+        // am" and "where else it is" never look the same.
         for at in matched.iter().copied() {
             let end = at + match_width;
             if end <= abs_start || at > abs_end {
@@ -1049,10 +1083,11 @@ fn draw(
             let x1 = x_of(at.clamp(abs_start, abs_end) - line.start);
             let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
             if x2 > x1 {
-                painter.rect_filled(
+                painter.rect_stroke(
                     Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
                     0.0,
-                    theme.find_match,
+                    Stroke::new(1.0, g.highlight),
+                    egui::StrokeKind::Inside,
                 );
             }
         }
@@ -1079,10 +1114,11 @@ fn draw(
                     let x1 = x_of(start.clamp(abs_start, abs_end) - line.start);
                     let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
                     if x2 > x1 {
-                        painter.rect_filled(
+                        painter.rect_stroke(
                             Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
                             0.0,
-                            theme.find_match,
+                            Stroke::new(1.0, g.highlight),
+                            egui::StrokeKind::Inside,
                         );
                     }
                 }
@@ -1091,8 +1127,11 @@ fn draw(
 
         // Selection bands, one per caret. A selection that continues past this
         // row covers the break, so extend it by one cell for a continuous look.
-        for caret in touching {
-            let (sel_start, sel_end) = caret.range();
+        let (fill, border) = match has_keyboard {
+            true => (g.selection, g.selection_border),
+            false => (g.inactive_selection, g.selection_border),
+        };
+        for &(sel_start, sel_end) in &selections {
             if sel_end <= abs_start || sel_start > abs_end {
                 continue;
             }
@@ -1104,11 +1143,16 @@ fn draw(
                 x2 += char_w * 0.5;
             }
             if x2 > x1 {
-                painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
-                    0.0,
-                    theme.selection,
-                );
+                let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
+                painter.rect_filled(band, 0.0, fill);
+                if border.a() > 0 && g.selection_border_width > 0.0 {
+                    painter.rect_stroke(
+                        band,
+                        0.0,
+                        Stroke::new(g.selection_border_width, border),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             }
         }
 
@@ -1137,46 +1181,29 @@ fn draw(
                 let x = (m.text_x0 + (col as f32 - base) * char_w).round() + 0.5;
                 painter.line_segment(
                     [Pos2::new(x, y), Pos2::new(x, y + row_h)],
-                    Stroke::new(1.0, theme.indent_guide),
+                    Stroke::new(1.0, g.guide),
                 );
                 col += tab_stop;
             }
         }
 
-        // The matched brackets, marked under the text rather than around it: an
-        // outline drawn at one character's width sits between the glyph and the
-        // ones either side of it, and at small sizes that is a smear. `brackets`
-        // holds at most two per caret on screen.
-        for at in brackets.iter().copied() {
-            if at < abs_start || at >= abs_end {
-                continue;
-            }
-            let s = at - line.start;
-            let x1 = x_of(s);
-            let x2 = x_of(s + 1);
-            if x2 > x1 {
-                painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
-                    0.0,
-                    theme.bracket_match,
-                );
+        // The matched brackets, marked as the scheme's `brackets_options` say:
+        // an underline here, a colour or a weight in the text pass below.
+        if g.brackets_options.underline != Underline::None {
+            for at in brackets.iter().copied() {
+                if at < abs_start || at >= abs_end {
+                    continue;
+                }
+                let s = at - line.start;
+                let (x1, x2) = (x_of(s), x_of(s + 1));
+                if x2 > x1 {
+                    underline_at(&painter, x1, x2, y + row_h - lead - 1.0, g.brackets_foreground, g.brackets_options.underline);
+                }
             }
         }
 
-        // Text, one draw call per contiguous style run, clipped to this row.
-        let spans = highlights.map(|h| h.line(line.line)).unwrap_or(&[]);
-        // What those spans come to in colour, under this window's syntax
-        // scheme. Worked out when the map arrived, never here: a frame is not
-        // the place to run a scheme's seventy selectors over a scope stack.
-        let palette = highlights.and_then(|h| h.palette(state.syntax().key));
-        // A scheme colours the code it recognises; everything else — text it
-        // says nothing about, and text on a frame where the column has not
-        // been worked out yet — is the editor's own colour for ordinary text.
-        let color_of = |scope: u32| {
-            palette
-                .and_then(|p| p.get(scope as usize).copied().flatten())
-                .unwrap_or(theme.text)
-        };
+        // Text, one draw call per run drawn alike, clipped to this row.
+        //
         // The runs this line wants heavier — a hover's emphasis, and nothing
         // at all in a file. Found by binary search, so a row pays for its own.
         let strong = doc.emphasis_on(line.line);
@@ -1189,17 +1216,17 @@ fn draw(
                 .map(|&c| if c == CLUSTERED { ' ' } else { c })
                 .collect()
         };
-        let emit = |from: usize, to: usize, color: Color32, painter: &egui::Painter| {
-            let from = from.clamp(row_start, row_end);
-            let to = to.clamp(row_start, row_end);
+        for run in &runs {
+            let (from, to) = (run.from, run.to);
             let (a, b) = (line.col(from) as usize, line.col(to) as usize);
             if b <= a || a >= chars.len() {
-                return;
+                continue;
             }
+            let Drawn { fg: color, font: style, .. } = run.drawn;
             let text = run_text(a, b);
+            let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y + lead);
             if !text.trim().is_empty() {
-                let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y + lead);
-                painter.text(at, Align2::LEFT_TOP, text, font.clone(), color);
+                glyphs(&painter, at, Align2::LEFT_TOP, &text, &font, color, style);
             }
             // Each in the middle of its columns, in the run's colour — which a
             // colour emoji keeps its own colours through.
@@ -1207,21 +1234,16 @@ fn draw(
             let first = clusters.partition_point(|c| (c.col as usize) < a);
             for cluster in clusters[first..].iter().take_while(|c| (c.col as usize) < b) {
                 let mid = cluster.col as f32 + cluster.width as f32 / 2.0 - base;
-                painter.text(
-                    Pos2::new(m.text_x0 + mid * char_w, y + lead),
-                    Align2::CENTER_TOP,
-                    &cluster.text,
-                    font.clone(),
-                    color,
-                );
+                glyphs(&painter, Pos2::new(m.text_x0 + mid * char_w, y + lead), Align2::CENTER_TOP, &cluster.text, &font, color, style);
             }
-            // Bold, without a bold font: the same glyphs a hair to the right,
-            // which is what a monospace layout can afford — a real bold face
-            // would be a different advance width, and every column here is
-            // measured in characters.
-            for run in strong {
-                let (s, e) = ((run.start as usize).max(from), (run.end as usize).min(to));
-                if e <= s {
+            if style.underline != Underline::None {
+                let x2 = m.text_x0 + (b as f32 - base) * char_w;
+                underline_at(&painter, at.x, x2, y + row_h - lead - 1.0, color, style.underline);
+            }
+            // Emphasis without a bold font, the way `glyphs` draws bold.
+            for emphasis in strong {
+                let (s, e) = ((emphasis.start as usize).max(from), (emphasis.end as usize).min(to));
+                if e <= s || style.bold {
                     continue;
                 }
                 let (a2, b2) = (line.col(s) as usize, line.col(e) as usize);
@@ -1229,64 +1251,10 @@ fn draw(
                     continue;
                 }
                 let over = run_text(a2, b2);
-                painter.text(
-                    Pos2::new(
-                        m.text_x0 + (a2 as f32 - base) * char_w + 0.4,
-                        y + lead,
-                    ),
-                    Align2::LEFT_TOP,
-                    over,
-                    font.clone(),
-                    color,
-                );
+                let at = Pos2::new(m.text_x0 + (a2 as f32 - base) * char_w, y + lead);
+                glyphs(&painter, at, Align2::LEFT_TOP, &over, &font, color, Font { bold: true, ..style });
             }
-        };
-        // One draw call per run of *one colour*, not per span. A span is a run
-        // of one scope, and neighbouring scopes are usually the same colour —
-        // a string and the quotes round it, a comment and its `//`, every
-        // bracket in a line of punctuation. Merging here is what keeps a line
-        // costing a handful of galleys rather than one per token, which is
-        // what the colourer used to do by merging on the style slot instead.
-        let mut col = row_start;
-        let mut run: Option<(usize, Color32)> = None;
-        let flush = |run: &mut Option<(usize, Color32)>, to: usize| {
-            if let Some((from, color)) = run.take() {
-                emit(from, to, color, &painter);
-            }
-        };
-        // Carry on if this is the colour already being drawn; otherwise draw
-        // what there is and start again here.
-        let extend = |run: &mut Option<(usize, Color32)>, at: usize, color: Color32| {
-            match run {
-                Some((_, current)) if *current == color => {}
-                _ => {
-                    flush(run, at);
-                    *run = Some((at, color));
-                }
-            }
-        };
-        let plain = theme.text;
-        for span in spans {
-            let s = (span.start as usize).max(row_start);
-            let e = (span.end as usize).min(row_end);
-            if e <= row_start || (span.start as usize) >= row_end {
-                continue;
-            }
-            // A gap between two spans is text no scope claimed: the plain
-            // foreground, which is a colour like any other and merges too.
-            if s > col {
-                extend(&mut run, col, plain);
-            }
-            if e > s {
-                extend(&mut run, s, color_of(span.scope));
-            }
-            col = e.max(col);
         }
-        if col < row_end {
-            extend(&mut run, col, plain);
-            col = row_end;
-        }
-        flush(&mut run, col);
 
         // What the text pass left blank: the name of a character that draws
         // nothing, and the dots and arrows standing in for whitespace when
@@ -1319,7 +1287,7 @@ fn draw(
                     font.clone(),
                     match mark.kind {
                         MarkKind::Named => theme.invisible,
-                        MarkKind::Blank => theme.whitespace,
+                        MarkKind::Blank => g.invisibles,
                     },
                 );
             }
@@ -1375,7 +1343,7 @@ fn draw(
                 };
                 let x1 = x_of(s);
                 let x2 = x_of(e);
-                let color = theme.severity(item.severity);
+                let color = severity_color(item.severity);
                 painter.line_segment(
                     [
                         Pos2::new(x1, y + row_h - lead - 1.5),
@@ -1402,7 +1370,7 @@ fn draw(
                         Pos2::new(x_of(s), y + row_h - lead - 1.0),
                         Pos2::new(x_of(e), y + row_h - lead - 1.0),
                     ],
-                    Stroke::new(1.0, theme.text_dim.gamma_multiply(0.8)),
+                    Stroke::new(1.0, g.gutter_foreground),
                 );
             }
         }
@@ -1424,7 +1392,7 @@ fn draw(
                 let x1 = x_of(s);
                 let x2 = x_of(e).max(x1 + char_w);
                 let color = match item.misspelling {
-                    true => theme.spelling,
+                    true => g.misspelling,
                     false => theme.grammar,
                 };
                 // Dotted rather than solid: a squiggle from a language server
@@ -1468,13 +1436,13 @@ fn draw(
                 Pos2::new(x, y + lead * 0.5 + 1.0),
                 Vec2::new(w, (row_h - lead - 2.0).max(4.0)),
             );
-            painter.rect_filled(mark, 3.0, theme.selection);
+            painter.rect_filled(mark, 3.0, g.selection);
             painter.text(
                 mark.center(),
                 Align2::CENTER_CENTER,
                 "…",
                 font.clone(),
-                theme.text_dim,
+                g.gutter_foreground,
             );
             fold_marks.push((mark, line.line));
         }
@@ -1496,7 +1464,7 @@ fn draw(
                     Pos2::new(rect.left() + gutter_w, y),
                     Pos2::new(text_right, y),
                 ],
-                Stroke::new(1.0, theme.border),
+                Stroke::new(1.0, g.guide),
             );
         }
     }
@@ -1515,7 +1483,7 @@ fn draw(
             }
             done = row.line;
             for (start, end, _) in doc.links_on(layout.lines[row.line].line) {
-                underline(&painter, &m, &layout, (start, end), theme.accent);
+                underline(&painter, &m, &layout, (start, end), theme.accent, Underline::Plain);
             }
         }
     }
@@ -1532,17 +1500,16 @@ fn draw(
     // above, and each one is drawn per visual row it covers so a name that
     // wraps is still one underline.
     for range in occurrences {
-        underline(&painter, &m, &layout, *range, theme.occurrence);
+        underline(&painter, &m, &layout, *range, theme.occurrence, Underline::Plain);
     }
 
-    // The tag the caret is standing in and the one that answers it, in
-    // `tag_match`. Underlined for the same reason the occurrences are: a name
-    // is several characters wide, and a block behind it would read as a second
-    // selection in the middle of the text where a hairline under it says
-    // "these two are a pair" and leaves the colouring alone. Two ranges at
-    // most, each drawn per visual row it covers.
-    for range in tag_names.iter().copied() {
-        underline(&painter, &m, &layout, range, theme.tag_match);
+    // The tag the caret is standing in and the one that answers it, marked as
+    // the scheme's `tags_options` say. Two ranges at most, each drawn per
+    // visual row it covers.
+    if g.tags_options.underline != Underline::None {
+        for range in tag_names.iter().copied() {
+            underline(&painter, &m, &layout, range, g.tags_foreground, g.tags_options.underline);
+        }
     }
 
     // Gutter, painted last so text scrolled horizontally slides under it.
@@ -1550,7 +1517,7 @@ fn draw(
         painter.rect_filled(
             Rect::from_min_size(rect.left_top(), Vec2::new(gutter_edge, rect.height())),
             0.0,
-            theme.gutter,
+            g.gutter,
         );
         // The worst thing the server has to say about each line on screen, one
         // entry per laid-out line. Built once for the whole gutter rather than
@@ -1587,7 +1554,7 @@ fn draw(
         }
         // How much of its colour a mark in the gutter keeps while the line it
         // is on is not in play. The arrows have two colours to say that with —
-        // `gutter_text` and `gutter_text_active` — and a diagnostic has one of
+        // `gutter_foreground` and `gutter_foreground_highlight` — and a diagnostic has one of
         // its own, which is the whole point of it, so it says the same thing by
         // being drawn faint. Taken from the pair rather than picked here, so a
         // theme that dims its numbers gently dims its marks gently too, and one
@@ -1596,9 +1563,9 @@ fn draw(
             let level = |c: Color32| {
                 (c.r() as f32 + c.g() as f32 + c.b() as f32) / (3.0 * 255.0)
             };
-            let active = level(theme.gutter_text_active);
+            let active = level(g.gutter_foreground_highlight);
             match active > 0.0 {
-                true => (level(theme.gutter_text) / active).clamp(0.2, 1.0),
+                true => (level(g.gutter_foreground) / active).clamp(0.2, 1.0),
                 false => 1.0,
             }
         };
@@ -1616,12 +1583,12 @@ fn draw(
             if banding && in_play(carets, entry.start, entry.end) {
                 let band =
                     Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(gutter_edge, row_h));
-                // The editor's own background under it first: `current_line` is
-                // usually translucent, and over the gutter's darker fill the
-                // same colour would come out a different one — two shades of
-                // "this line" across one band.
-                painter.rect_filled(band, 0.0, theme.bg);
-                painter.rect_filled(band, 0.0, theme.current_line);
+                // The page under it first: `line_highlight` is usually
+                // translucent, and over the gutter's own fill the same colour
+                // would come out a different one — two shades of "this line"
+                // across one band.
+                painter.rect_filled(band, 0.0, g.background);
+                painter.rect_filled(band, 0.0, g.line_highlight);
             }
             // What the server said about this line, at the gutter's left edge.
             // On the first row of a line, like the number and the arrow: a
@@ -1655,8 +1622,8 @@ fn draw(
                     // what brings it up, which is the same answer the number
                     // and the arrow give.
                     match active {
-                        true => theme.severity(severity),
-                        false => theme.severity(severity).gamma_multiply(mark_dim),
+                        true => severity_color(severity),
+                        false => severity_color(severity).gamma_multiply(mark_dim),
                     },
                 );
             }
@@ -1677,9 +1644,9 @@ fn draw(
                     let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + row_h * 0.5);
                     let on_it = fold_hover == Some(entry.line);
                     let color = if folded || on_it || active {
-                        theme.gutter_text_active
+                        g.gutter_foreground_highlight
                     } else {
-                        theme.gutter_text
+                        g.gutter_foreground
                     };
                     // Pointing down at the block it would swallow, and to the
                     // right — at the line it left behind — once it has.
@@ -1711,9 +1678,9 @@ fn draw(
             }
             let line = entry.line;
             let color = if active {
-                theme.gutter_text_active
+                g.gutter_foreground_highlight
             } else {
-                theme.gutter_text
+                g.gutter_foreground
             };
             painter.text(
                 Pos2::new(
@@ -1733,6 +1700,7 @@ fn draw(
             &painter,
             rect.left() + gutter_edge,
             theme.metrics.shadow_width,
+            g.shadow,
             egui::Rangef::new(rect.top(), rect.bottom()),
         );
     }
@@ -1753,8 +1721,6 @@ fn draw(
         // keyboard — a ring on a row and a blinking caret — is the interface
         // lying to whichever of them the user is not in. The caret stays,
         // solid, saying where you were.
-        let has_keyboard = ui.ctx().input(|i| i.viewport().focused).unwrap_or(true)
-            && state.win().pane == crate::state::window::Pane::Editor;
         // Every caret blinks on the same beat: out of phase they read as
         // separate cursors rather than one multi-caret edit.
         //
@@ -1810,13 +1776,18 @@ fn draw(
                 let at = caret.cursor.min(doc.len_chars());
                 let shape = caret::Shape {
                     style: state.settings().caret_style,
-                    colour: theme.cursor,
+                    // A block is Sublime's `block_caret`, with the text over it
+                    // in the page's own foreground.
+                    colour: match state.settings().caret_style {
+                        crate::user::settings::CaretStyle::Block => g.block_caret,
+                        _ => g.caret,
+                    },
                     over: Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)),
                     lead,
                     under: (at < doc.len_chars()).then(|| caret::Under {
                         ch: doc.text.char(at),
                         font: font.clone(),
-                        colour: theme.bg,
+                        colour: g.foreground,
                     }),
                 };
                 caret::paint(&painter, &shape, alpha);
@@ -1842,13 +1813,14 @@ fn draw(
             &full_painter,
             tab,
             theme,
+            g,
             rail,
             doc,
             folds,
             state.tab_width(doc),
             carets,
             banding,
-            doc.highlights.get().and_then(|h| h.palette(state.syntax().key)),
+            doc.highlights.get().and_then(|h| h.palette(state.scheme().key)),
         );
     }
     if let Some(rail) = &bar {
@@ -1859,7 +1831,7 @@ fn draw(
     // exactly where the reader is looking.
     if let Some(found) = found {
         for rail in [map.as_ref(), bar.as_ref()].into_iter().flatten() {
-            draw_match_marks(&full_painter, theme, rail, doc, folds, visible_count, found);
+            draw_match_marks(&full_painter, g.scroll_highlight, rail, doc, folds, visible_count, found);
         }
     }
 
@@ -1946,7 +1918,7 @@ fn draw(
         &mut actions,
     );
     if let Some((start, end, _)) = &link {
-        underline(&painter, &m, &layout, (*start, *end), theme.accent);
+        underline(&painter, &m, &layout, (*start, *end), theme.accent, Underline::Plain);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
@@ -1958,7 +1930,7 @@ fn draw(
     // would make a stylesheet awkward to edit.
     let swatch = swatch_under(state, ui, &response, doc, &layout, &m, gutter_w);
     if let Some((start, end)) = swatch {
-        underline(&painter, &m, &layout, (start, end), theme.accent);
+        underline(&painter, &m, &layout, (start, end), theme.accent, Underline::Plain);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
@@ -3134,6 +3106,7 @@ fn underline(
     layout: &Layout,
     range: (usize, usize),
     color: egui::Color32,
+    kind: Underline,
 ) {
     for (index, row) in layout.rows.iter().enumerate() {
         let line = &layout.lines[row.line];
@@ -3144,13 +3117,198 @@ fn underline(
             continue;
         }
         let y = m.top + (index + 1) as f32 * m.row_h - m.frac * m.row_h - m.lead - 1.5;
-        painter.line_segment(
-            [
-                Pos2::new(layout.x_of(m, row, from), y),
-                Pos2::new(layout.x_of(m, row, to), y),
-            ],
-            Stroke::new(1.0, color),
-        );
+        underline_at(painter, layout.x_of(m, row, from), layout.x_of(m, row, to), y, color, kind);
+    }
+}
+
+/// One line under text from `x1` to `x2`, in any of the ways Sublime draws one.
+fn underline_at(painter: &egui::Painter, x1: f32, x2: f32, y: f32, color: Color32, kind: Underline) {
+    let stroke = Stroke::new(1.0, color);
+    match kind {
+        Underline::None => {}
+        Underline::Plain => {
+            painter.line_segment([Pos2::new(x1, y), Pos2::new(x2, y)], stroke);
+        }
+        Underline::Stippled => {
+            let mut x = x1;
+            while x < x2 {
+                painter.line_segment([Pos2::new(x, y), Pos2::new((x + 1.5).min(x2), y)], stroke);
+                x += 3.0;
+            }
+        }
+        Underline::Squiggly => {
+            let mut points = Vec::new();
+            let mut x = x1;
+            let mut up = true;
+            while x < x2 {
+                points.push(Pos2::new(x, if up { y - 1.0 } else { y + 1.0 }));
+                x += 2.0;
+                up = !up;
+            }
+            points.push(Pos2::new(x2, if up { y - 1.0 } else { y + 1.0 }));
+            painter.add(egui::Shape::line(points, stroke));
+        }
+    }
+}
+
+/// What a run of text is drawn like once the scheme, the selection and the
+/// marked brackets and tags have all had their say.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Drawn {
+    fg: Color32,
+    bg: Option<Color32>,
+    font: Font,
+}
+
+/// A run of one row drawn alike, in character offsets into its line.
+struct Run {
+    from: usize,
+    to: usize,
+    drawn: Drawn,
+}
+
+/// What `text_runs` needs to know about one row.
+struct RowText<'a> {
+    scheme: &'a crate::user::color_scheme::ColorScheme,
+    doc: &'a Document,
+    line: &'a LineLayout,
+    spans: &'a [crate::syntax::Span],
+    palette: Option<&'a [Style]>,
+    /// The row, in character offsets into its line.
+    row: (usize, usize),
+    /// Selections reaching the row, absolute.
+    selections: &'a [(usize, usize)],
+    /// The scheme's own selection foreground; transparent says none.
+    selection_fg: Color32,
+    /// Marked brackets, and marked tag names, absolute.
+    brackets: &'a [usize],
+    tags: &'a [(usize, usize)],
+}
+
+/// The runs of a row, each drawn alike, neighbours of one look merged: a
+/// string and the quotes round it are one draw call. Cut wherever a
+/// selection, a marked bracket or a marked tag starts or stops, since each can
+/// change how the text under it is drawn.
+fn text_runs(row: &RowText) -> Vec<Run> {
+    let RowText { scheme, doc, line, spans, palette, .. } = *row;
+    let g = scheme.globals();
+    let (row_start, row_end) = row.row;
+    let plain = Style { fg: g.foreground, ..Style::default() };
+    let style_of = |scope: u32| palette.and_then(|p| p.get(scope as usize).copied()).unwrap_or(plain);
+    let brackets_marked = g.brackets_options.foreground || g.brackets_options.bold || g.brackets_options.italic;
+    let local = |abs: usize| abs.saturating_sub(line.start).clamp(row_start, row_end);
+    let mut cuts: Vec<usize> = Vec::new();
+    for &(s, e) in row.selections {
+        cuts.extend([local(s), local(e)]);
+    }
+    if brackets_marked {
+        for &at in row.brackets {
+            cuts.extend([local(at), local(at + 1)]);
+        }
+    }
+    if g.tags_options.foreground {
+        for &(s, e) in row.tags {
+            cuts.extend([local(s), local(e)]);
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    // The pieces the spans make, gaps between them in the plain style, each
+    // with the whole token it is part of.
+    struct Piece {
+        from: usize,
+        to: usize,
+        style: Style,
+        token: Option<(usize, usize)>,
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut col = row_start;
+    for span in spans {
+        let (s, e) = ((span.start as usize).max(row_start), (span.end as usize).min(row_end));
+        if e <= row_start || (span.start as usize) >= row_end {
+            continue;
+        }
+        if s > col {
+            pieces.push(Piece { from: col, to: s, style: plain, token: None });
+        }
+        if e > s {
+            let token = Some((span.start as usize, span.end as usize));
+            pieces.push(Piece { from: s, to: e, style: style_of(span.scope), token });
+        }
+        col = e.max(col);
+    }
+    if col < row_end {
+        pieces.push(Piece { from: col, to: row_end, style: plain, token: None });
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    for Piece { from, to, style, token } in pieces {
+        // A hashed foreground is picked by the whole token's text, not by the
+        // part of it this row shows.
+        let fg = match (style.hashed, token) {
+            (Some(at), Some((s, e))) => {
+                let token: String = doc.text.slice(line.start + s..line.start + e).chars().collect();
+                scheme.hashed(at, &token)
+            }
+            _ => style.fg,
+        };
+        let mut at = from;
+        let first = cuts.partition_point(|&c| c <= from);
+        for &cut in cuts[first..].iter().take_while(|&&c| c < to).chain(std::iter::once(&to)) {
+            let abs = line.start + at;
+            let mut drawn = Drawn { fg, bg: style.bg, font: style.font };
+            if row.selections.iter().any(|&(s, e)| abs >= s && abs < e) {
+                let own = style.selection_fg.or((row.selection_fg.a() > 0).then_some(row.selection_fg));
+                if let Some(c) = own {
+                    drawn.fg = c;
+                }
+            }
+            if brackets_marked && row.brackets.contains(&abs) {
+                let marks = g.brackets_options;
+                if marks.foreground {
+                    drawn.fg = g.brackets_foreground;
+                }
+                drawn.font.bold |= marks.bold;
+                drawn.font.italic |= marks.italic;
+            }
+            if g.tags_options.foreground && row.tags.iter().any(|&(s, e)| abs >= s && abs < e) {
+                drawn.fg = g.tags_foreground;
+            }
+            match runs.last_mut() {
+                Some(last) if last.to == at && last.drawn == drawn => last.to = cut,
+                _ => runs.push(Run { from: at, to: cut, drawn }),
+            }
+            at = cut;
+        }
+    }
+    runs
+}
+
+/// Glyphs in a font style: italic as egui slants it, bold as the same glyphs a
+/// hair to the right (a bold face would change the advance, and every column
+/// here is measured in characters), glow as a faint halo.
+fn glyphs(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, font: &FontId, color: Color32, style: Font) {
+    let draw = |at: Pos2, color: Color32| {
+        if style.italic {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font.clone(), color);
+            if let Some(section) = job.sections.first_mut() {
+                section.format.italics = true;
+            }
+            let galley = painter.layout_job(job);
+            let rect = align.anchor_size(at, galley.size());
+            painter.galley(rect.min, galley, color);
+        } else {
+            painter.text(at, align, text, font.clone(), color);
+        }
+    };
+    if style.glow {
+        let halo = color.gamma_multiply(0.25);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            draw(at + Vec2::new(dx, dy), halo);
+        }
+    }
+    draw(at, color);
+    if style.bold {
+        draw(at + Vec2::new(0.4, 0.0), color);
     }
 }
 
@@ -4821,7 +4979,7 @@ impl Rail {
 /// the file.
 fn draw_match_marks(
     painter: &egui::Painter,
-    theme: &Theme,
+    color: Color32,
     rail: &Rail,
     doc: &Document,
     folds: &Folds,
@@ -4834,7 +4992,6 @@ fn draw_match_marks(
     // What one pixel row of the strip stands for, in the lines the folds
     // leave visible: a row of the map, or a slice of the whole file.
     let rows = (rail.rect.height().floor().max(1.0)) as usize;
-    let color = theme.find_match;
     let (x0, x1) = (rail.rect.left() + 2.0, rail.rect.right() - 1.0);
     let mut painted = f32::NEG_INFINITY;
     let mut mark = |(from, to): (usize, usize), y: f32, height: f32| {
@@ -4892,6 +5049,7 @@ fn draw_minimap(
     painter: &egui::Painter,
     tab: TabId,
     theme: &Theme,
+    g: &crate::user::color_scheme::Globals,
     rail: &Rail,
     doc: &Document,
     folds: &Folds,
@@ -4901,13 +5059,14 @@ fn draw_minimap(
     // What this window's scheme makes of the map's scopes, worked out where
     // the map arrived. The diagram is the same colours as the text it is a
     // diagram of, so it is handed the same column rather than looking one up.
-    palette: Option<&[Option<Color32>]>,
+    palette: Option<&[Style]>,
 ) {
-    painter.rect_filled(rail.rect, 0.0, theme.bg);
+    painter.rect_filled(rail.rect, 0.0, g.background);
     crate::ui::shadow_x(
         painter,
         rail.rect.left(),
         -theme.metrics.shadow_width,
+        g.shadow,
         rail.rect.y_range(),
     );
 
@@ -4930,7 +5089,7 @@ fn draw_minimap(
                         Vec2::new(rail.rect.width() - 2.0, rail.row),
                     ),
                     0.0,
-                    theme.current_line,
+                    g.line_highlight,
                 );
             }
         }
@@ -4942,9 +5101,9 @@ fn draw_minimap(
     if !rail.window.rows.is_empty() && height > 0 {
         let highlights = doc.highlights.get();
         let spans = |line: usize| highlights.map(|h| h.line(line)).unwrap_or(&[]);
-        let keys = map_keys(folds, &rail.window.rows, &spans, palette, theme.text, tab_width, &grid);
+        let keys = map_keys(folds, &rail.window.rows, &spans, palette, g.foreground, tab_width, &grid);
         let texture = map_texture(painter.ctx(), tab, &keys, &grid, height, |i, texels| {
-            map_row_texels(doc, folds, &rail.window.rows[i], &spans, palette, theme.text, tab_width, texels)
+            map_row_texels(doc, folds, &rail.window.rows[i], &spans, palette, g.foreground, tab_width, texels)
         });
         // On whole pixels, or nearest sampling would move a row's edge by one
         // as the map scrolls.
@@ -4985,7 +5144,7 @@ fn map_keys<'a>(
     folds: &Folds,
     rows: &[MapRow],
     spans: &impl Fn(usize) -> &'a [crate::syntax::Span],
-    palette: Option<&[Option<Color32>]>,
+    palette: Option<&[Style]>,
     text: Color32,
     tab_width: usize,
     grid: &MapGrid,
@@ -5028,7 +5187,7 @@ fn map_row_texels<'a>(
     folds: &Folds,
     map_row: &MapRow,
     spans: &impl Fn(usize) -> &'a [crate::syntax::Span],
-    palette: Option<&[Option<Color32>]>,
+    palette: Option<&[Style]>,
     text: Color32,
     tab_width: usize,
     texels: &mut [Color32],
@@ -5061,7 +5220,7 @@ fn map_row_texels<'a>(
             _ => None,
         };
         texels[col] = scope
-            .and_then(|scope| palette?.get(scope as usize).copied().flatten())
+            .and_then(|scope| palette?.get(scope as usize).map(|style| style.fg))
             .unwrap_or(text)
             .gamma_multiply(MAP_DIM);
         col += 1;

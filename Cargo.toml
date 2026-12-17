@@ -126,7 +126,7 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "regex-ferroni",
     # `.tmTheme` is a plist, and it is the format every colour scheme on the
     # internet is written in — so this is what lets somebody drop one into
-    # `syntaxes-colors/` instead of asking us to ship it.
+    # `color-schemes/` instead of asking us to ship it.
     "plist-load",
     # `.tmPreferences`: what a language calls a comment, and how it indents.
     # Sublime ships one per language and `build.rs` compiles them into a dump

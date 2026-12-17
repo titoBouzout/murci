@@ -123,11 +123,9 @@ fn carried_hint(state: &AppState, ui: &egui::Ui) {
     );
 }
 
-/// How dark a surface drawn over the document shades what it covers. Fixed
-/// rather than a colour in the scheme: a shadow is what light does, not a
-/// choice about the palette, and black at a low alpha darkens a light scheme
-/// and a dark one the same way — which a colour picked to sit against one of
-/// them would not.
+/// How strongly a surface drawn over the document shades what it covers: the
+/// hue is the scheme's `shadow`, the strength is fixed so an edge's shade stays
+/// a hairline's worth of dark on a light page and a dark one alike.
 const SHADOW_ALPHA: u8 = 48;
 
 /// How dark the shadow under a raised surface is at its darkest, directly
@@ -172,13 +170,14 @@ pub fn shadow(metrics: &crate::user::theme::Metrics) -> egui::epaint::Shadow {
 /// `edge` is the x the covering surface ends at, `width` how far the shadow
 /// reaches, signed: negative falls to the left, which is what a strip against
 /// the right of the window casts onto the text beside it. One mesh of two
-/// triangles, so a gradient costs what a line does.
-pub fn shadow_x(painter: &egui::Painter, edge: f32, width: f32, y: egui::Rangef) {
+/// triangles, so a gradient costs what a line does. `color` is the scheme's
+/// `shadow`, at the strength an edge's shade is drawn with here.
+pub fn shadow_x(painter: &egui::Painter, edge: f32, width: f32, color: egui::Color32, y: egui::Rangef) {
     if width == 0.0 {
         return;
     }
+    let dark = color.gamma_multiply(SHADOW_ALPHA as f32 / 255.0);
     let mut mesh = egui::Mesh::default();
-    let dark = egui::Color32::from_black_alpha(SHADOW_ALPHA);
     // Premultiplied, so this is "black, fully faded" rather than "white with no
     // alpha": interpolating towards it across the mesh keeps the shadow black
     // all the way out instead of washing through grey.
@@ -358,7 +357,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     }
 
     let document_area = egui::CentralPanel::no_frame()
-        .frame(egui::Frame::NONE.fill(theme.bg))
+        .frame(egui::Frame::NONE.fill(state.scheme().globals().background))
         .show(ui, |ui| match state.win().active_tab.and_then(|i| state.win().tabs.get(i)) {
             Some(tab) => {
                 let cx = Ctx {
@@ -380,7 +379,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 actions.extend(tab.content.ui(&cx, ui));
             }
             None => {
-                ui.painter().rect_filled(ui.max_rect(), 0.0, theme.bg);
+                ui.painter().rect_filled(ui.max_rect(), 0.0, state.scheme().globals().background);
                 ui.centered_and_justified(|ui| {
                     ui.label(
                         egui::RichText::new("No tabs open — Ctrl+N or Ctrl+O")

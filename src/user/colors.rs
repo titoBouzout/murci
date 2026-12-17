@@ -3,7 +3,7 @@
 //! caret, the band under the line you are on, the hairlines between one
 //! section and the next, and the page the document sits on.
 //!
-//! Not the colours of the code, which are a scheme in `syntaxes-colors/`.
+//! Not the colours of the code, which are a scheme in `color-schemes/`.
 //! That is the whole point of the split, and it runs one way only: a scheme
 //! colours the text it recognises inside a document and inside a popup showing
 //! code, and it has no opinion whatsoever about the window around it. Picking
@@ -91,35 +91,24 @@ macro_rules! colors {
 }
 
 colors! {
-    bg = "bg", "Behind the text of a document.", 0x1e 0x20 0x24;
+    bg = "bg", "Behind the settings page, and inside a field you type into. The page a document is on is the color scheme's `background`.", 0x1e 0x20 0x24;
     chrome = "chrome", "Behind the shell: menus, dialogs, the status line.", 0x25 0x28 0x2d;
     chrome_active = "chrome_active", "The same, for the piece of chrome under the pointer or in force.", 0x2e 0x32 0x38;
     sidebar = "sidebar", "Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.", 0x1a 0x1c 0x20;
     tabbar = "tabbar", "Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.", 0x18 0x1a 0x1e;
     tooltip = "tooltip", "Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.", 0x36 0x3b 0x42;
     border = "border", "The hairline between one section and the next.", 0x14 0x16 0x19;
-    text = "text", "Ordinary text, in the document and in the chrome.", 0xc8 0xcc 0xd4;
+    text = "text", "Ordinary text in the chrome. Text in a document is the color scheme's `foreground`.", 0xc8 0xcc 0xd4;
     text_dim = "text_dim", "Text that is there for reference rather than to be read.", 0x7d 0x84 0x90;
     accent = "accent", "What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.", 0x56 0x9c 0xd6;
-    gutter = "gutter", "Behind the line numbers. A notch under `bg`, so the strip reads as a column beside the text rather than the first few characters of it.", 0x1b 0x1d 0x21;
-    gutter_text = "gutter_text", "A line number.", 0x4b 0x51 0x5b;
-    gutter_text_active = "gutter_text_active", "The line number of a line a caret is on.", 0xa9 0xb1 0xbd;
-    current_line = "current_line", "The band across the line a caret is on.", 0x26 0x29 0x2f;
-    selection = "selection", "Behind selected text.", 0x2f 0x4c 0x6d;
-    cursor = "cursor", "The caret itself.", 0xd8 0xdd 0xe4;
-    bracket_match = "bracket_match", "Behind the bracket the caret is touching, and behind the one that closes it.", 0x40 0x50 0x60;
-    error = "error", "An error, wherever one is shown.", 0xe0 0x6c 0x75;
+    selection = "selection", "Behind the picked row of a list, and behind text selected in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d;
+    error = "error", "An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as it does for Sublime's LSP package; the other three likewise, with `region.yellowish` and `region.bluish`.", 0xe0 0x6c 0x75;
     warning = "warning", "A warning.", 0xe5 0xc0 0x7b;
     info = "info", "An informational diagnostic.", 0x61 0xaf 0xef;
     hint = "hint", "A hint — the quietest of the four.", 0x7d 0x84 0x90;
-    indent_guide = "indent_guide", "The hairline down each level of indentation.", 0x33 0x37 0x3e;
-    whitespace = "whitespace", "The dot standing in for a space and the arrow for a tab, while those are shown.", 0x45 0x4a 0x54;
     invisible = "invisible", "The name a character with no glyph of its own is drawn under, like a zero-width space.", 0xb9 0x7d 0x4a;
-    spelling = "spelling", "The dotted mark under a word the prose checker cannot spell.", 0xb0 0x7c 0xd8;
-    grammar = "grammar", "The same, for a matter of grammar, style or punctuation rather than spelling.", 0x5c 0xa8 0x9e;
+    grammar = "grammar", "The dotted mark under a matter of grammar, style or punctuation the prose checker raises. A misspelling is the color scheme's `misspelling`.", 0x5c 0xa8 0x9e;
     occurrence = "occurrence", "The line under the other places the name the caret is in is used.", 0xa6 0xe2 0x2e;
-    find_match = "find_match", "Behind every other place the search on the row under the tab bar matches — and the mark for it in the minimap and down the scrollbar. The one the caret is on is drawn as the selection, because it is one.", 0x5c 0x4a 0x1e;
-    tag_match = "tag_match", "The line under the tag name the caret is in and under the name of the tag that answers it.", 0x6f 0xc3 0xdf;
 }
 
 impl Colors {
@@ -248,10 +237,9 @@ pub fn to_hex(color: Color32) -> String {
 pub const SECTIONS: &[(&str, &str)] = &[
     ("bg", "Surfaces"),
     ("text", "Text"),
-    ("gutter", "The Gutter"),
-    ("selection", "The Text"),
+    ("selection", "Lists and Fields"),
     ("error", "What the Server Said"),
-    ("indent_guide", "Marks in the Text"),
+    ("invisible", "Marks in the Text"),
 ];
 
 #[cfg(test)]

@@ -1,11 +1,10 @@
 //! What the *editor* looks like: the colours of the interface and the geometry
 //! it is laid out with, together, because a look is the two of them at once.
 //!
-//! The colours of the **code** are not here and are deliberately not reachable
-//! from here — they are a scheme in `syntaxes-colors/`, held beside this on the
-//! window as `Window::syntax`, and swapping one is not a statement about the
-//! sidebar. A widget that has a `Theme` cannot accidentally paint a menu in a
-//! scheme's colour, because it has no scheme.
+//! The colours of the **code**, and of the page it is on, are not here: they
+//! are the color scheme (`AppState::scheme`), and swapping one is not a
+//! statement about the sidebar. A widget that has a `Theme` cannot
+//! accidentally paint a menu in a scheme's colour, because it has no scheme.
 
 use std::ops::Deref;
 

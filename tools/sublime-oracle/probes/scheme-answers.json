@@ -1,0 +1,699 @@
+{
+ "MurciSchemeGlobals.sublime-color-scheme": {
+  "globals": {
+   "accent": "#00000000",
+   "active_guide": "#6f4e4e",
+   "background": "#330000",
+   "block_caret": "#ffffff20",
+   "block_caret_border": "#ffff007f",
+   "block_caret_underline": "#ffff00",
+   "bluish": "#00000000",
+   "caret": "#ffff00",
+   "cyanish": "#00000000",
+   "find_area_highlight": "#ffe792",
+   "find_highlight": "#ffe792",
+   "find_highlight_foreground": "#000000",
+   "foreground": "#e0e0e0",
+   "greenish": "#00000000",
+   "guide": "#4c2121",
+   "gutter": "#101010",
+   "gutter_foreground": "#998080",
+   "gutter_foreground_highlight": "#c6bebe",
+   "highlight": "#ccbf00",
+   "inactive_selection": "#997f7f8f",
+   "inactive_selection_border": "#997f7f8f",
+   "inactive_selection_foreground": "#00000000",
+   "invisibles": "#593030",
+   "line_highlight": "#e0e0e01a",
+   "minimap_border": "#997f00",
+   "misspelling": "#ff0000",
+   "orangish": "#00000000",
+   "pinkish": "#00000000",
+   "purplish": "#00000000",
+   "redish": "#00000000",
+   "rulers": "#5e3838",
+   "scroll_highlight": "#ccbf00",
+   "scroll_selected_highlight": "#ffe792",
+   "selection": "#ffffff20",
+   "selection_border": "#bfbfbf20",
+   "selection_foreground": "#00000000",
+   "shadow": "#190000",
+   "stack_guide": "#6f4e4e",
+   "yellowish": "#00000000"
+  },
+  "scopes": {
+   "probe.nothing": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   }
+  }
+ },
+ "MurciSchemeMinimalDark.sublime-color-scheme": {
+  "globals": {
+   "accent": "#00000000",
+   "active_guide": "#636363",
+   "background": "#202020",
+   "block_caret": "#0000ff",
+   "block_caret_border": "#0000007f",
+   "block_caret_underline": "#000000",
+   "bluish": "#00000000",
+   "caret": "#000000",
+   "cyanish": "#00000000",
+   "find_area_highlight": "#ffe792",
+   "find_highlight": "#ffe792",
+   "find_highlight_foreground": "#000000",
+   "foreground": "#e0e0e0",
+   "greenish": "#00000000",
+   "guide": "#3c3c3c",
+   "gutter": "#202020",
+   "gutter_foreground": "#808080",
+   "gutter_foreground_highlight": "#c3c3c3",
+   "highlight": "#080808",
+   "inactive_selection": "#999999",
+   "inactive_selection_border": "#0000cc",
+   "inactive_selection_foreground": "#00000000",
+   "invisibles": "#636363",
+   "line_highlight": "#e5e5e5",
+   "minimap_border": "#101010",
+   "misspelling": "#ff0000",
+   "orangish": "#00000000",
+   "pinkish": "#00000000",
+   "purplish": "#00000000",
+   "redish": "#00000000",
+   "rulers": "#505050",
+   "scroll_highlight": "#080808",
+   "scroll_selected_highlight": "#ffe792",
+   "selection": "#0000ff",
+   "selection_border": "#0000cc",
+   "selection_foreground": "#00000000",
+   "shadow": "#101010",
+   "stack_guide": "#636363",
+   "yellowish": "#00000000"
+  },
+  "scopes": {
+   "probe.nothing": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   }
+  }
+ },
+ "MurciSchemeMinimalLight.sublime-color-scheme": {
+  "globals": {
+   "accent": "#00000000",
+   "active_guide": "#adadad",
+   "background": "#fafafa",
+   "block_caret": "#0000ff",
+   "block_caret_border": "#0000007f",
+   "block_caret_underline": "#000000",
+   "bluish": "#00000000",
+   "caret": "#000000",
+   "cyanish": "#00000000",
+   "find_area_highlight": "#ffe792",
+   "find_highlight": "#ffe792",
+   "find_highlight_foreground": "#000000",
+   "foreground": "#202020",
+   "greenish": "#00000000",
+   "guide": "#d9d9d9",
+   "gutter": "#fafafa",
+   "gutter_foreground": "#8d8d8d",
+   "gutter_foreground_highlight": "#404040",
+   "highlight": "#3e3e3e",
+   "inactive_selection": "#999999",
+   "inactive_selection_border": "#0000cc",
+   "inactive_selection_foreground": "#00000000",
+   "invisibles": "#adadad",
+   "line_highlight": "#e5e5e5",
+   "minimap_border": "#7d7d7d",
+   "misspelling": "#ff0000",
+   "orangish": "#00000000",
+   "pinkish": "#00000000",
+   "purplish": "#00000000",
+   "redish": "#00000000",
+   "rulers": "#c3c3c3",
+   "scroll_highlight": "#3e3e3e",
+   "scroll_selected_highlight": "#ffe792",
+   "selection": "#0000ff",
+   "selection_border": "#0000cc",
+   "selection_foreground": "#00000000",
+   "shadow": "#7d7d7d",
+   "stack_guide": "#adadad",
+   "yellowish": "#00000000"
+  },
+  "scopes": {
+   "probe.nothing": {
+    "bold": false,
+    "foreground": "#202020",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   }
+  }
+ },
+ "MurciSchemeRules.sublime-color-scheme": {
+  "globals": {
+   "accent": "#0000ff80",
+   "active_guide": "#636363",
+   "background": "#202020",
+   "block_caret": "#0000ff",
+   "block_caret_border": "#0000007f",
+   "block_caret_underline": "#000000",
+   "bluish": "#0000ff80",
+   "caret": "#000000",
+   "cyanish": "#00ff0080",
+   "find_area_highlight": "#ffe792",
+   "find_highlight": "#ffe792",
+   "find_highlight_foreground": "#000000",
+   "foreground": "#e0e0e0",
+   "greenish": "#00ff0080",
+   "guide": "#3c3c3c",
+   "gutter": "#202020",
+   "gutter_foreground": "#808080",
+   "gutter_foreground_highlight": "#c3c3c3",
+   "highlight": "#080808",
+   "inactive_selection": "#999999",
+   "inactive_selection_border": "#0000cc",
+   "inactive_selection_foreground": "#00000000",
+   "invisibles": "#636363",
+   "line_highlight": "#e5e5e5",
+   "minimap_border": "#101010",
+   "misspelling": "#ff0000",
+   "orangish": "#ff0000",
+   "pinkish": "#ff00ff",
+   "purplish": "#663399",
+   "redish": "#ff0000",
+   "rulers": "#505050",
+   "scroll_highlight": "#080808",
+   "scroll_selected_highlight": "#ffe792",
+   "selection": "#0000ff",
+   "selection_border": "#0000cc",
+   "selection_foreground": "#00000000",
+   "shadow": "#101010",
+   "stack_guide": "#636363",
+   "yellowish": "#00ff0080"
+  },
+  "scopes": {
+   "probe.a_pct": {
+    "bold": false,
+    "foreground": "#8f0f0f",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 117
+   },
+   "probe.adjust": {
+    "background": "#404040",
+    "bold": false,
+    "foreground": "#ffffff",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.adjust probe.child2": {
+    "background": "#404040",
+    "bold": false,
+    "foreground": "#b3b3b3",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 227
+   },
+   "probe.adjust.x": {
+    "background": "#404040",
+    "bold": false,
+    "foreground": "#ffffff",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.alpha": {
+    "bold": false,
+    "foreground": "#8f0f0f",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 113
+   },
+   "probe.bgonly": {
+    "background": "#333333",
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.bgtrans": {
+    "background": "#8f0f0f",
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.blend25": {
+    "bold": false,
+    "foreground": "#4000bf",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 85
+   },
+   "probe.blend75": {
+    "bold": false,
+    "foreground": "#bf0040",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 89
+   },
+   "probe.blend_hsl": {
+    "bold": false,
+    "foreground": "#ff00ff",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 93
+   },
+   "probe.blend_hwb": {
+    "bold": false,
+    "foreground": "#ff00ff",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 97
+   },
+   "probe.blend_keeps_alpha": {
+    "bold": false,
+    "foreground": "#500f50",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 105
+   },
+   "probe.blenda": {
+    "bold": false,
+    "foreground": "#680768",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 101
+   },
+   "probe.blenda_both": {
+    "bold": false,
+    "foreground": "#2a1551",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 109
+   },
+   "probe.c1": {
+    "bold": false,
+    "foreground": "#0e0e0e",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 290
+   },
+   "probe.c2.x": {
+    "bold": false,
+    "foreground": "#0e0e0e",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 290
+   },
+   "probe.chain": {
+    "bold": false,
+    "foreground": "#500f50",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 153
+   },
+   "probe.combo.inner": {
+    "background": "#010101",
+    "bold": false,
+    "foreground": "#020202",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 242
+   },
+   "probe.deep.er.x": {
+    "bold": false,
+    "foreground": "#080808",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 262
+   },
+   "probe.deep.x": {
+    "bold": false,
+    "foreground": "#070707",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 266
+   },
+   "probe.ex": {
+    "bold": false,
+    "foreground": "#0d0d0d",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 286
+   },
+   "probe.fontstyles": {
+    "bold": true,
+    "foreground": "#111111",
+    "italic": true,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 197,
+    "underline": true
+   },
+   "probe.fs.b": {
+    "bold": true,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.fsnone.x": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.glow": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "glow": true,
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.hashed": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.hex4": {
+    "bold": false,
+    "foreground": "#960e0e",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 185
+   },
+   "probe.hsla": {
+    "bold": false,
+    "foreground": "#0f8f0f",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 169
+   },
+   "probe.hwb": {
+    "bold": false,
+    "foreground": "#0000ff",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 177
+   },
+   "probe.l_minus": {
+    "bold": false,
+    "foreground": "#676767",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 133
+   },
+   "probe.l_mul": {
+    "bold": false,
+    "foreground": "#202020",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 137
+   },
+   "probe.l_plus": {
+    "bold": false,
+    "foreground": "#9a9a9a",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 129
+   },
+   "probe.l_set_frac": {
+    "bold": false,
+    "foreground": "#202020",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 125
+   },
+   "probe.l_set_pct": {
+    "bold": false,
+    "foreground": "#333333",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 121
+   },
+   "probe.minc": {
+    "bold": false,
+    "foreground": "#ffffff",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 157
+   },
+   "probe.minc_dark": {
+    "bold": false,
+    "foreground": "#aaaaaa",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 161
+   },
+   "probe.minc_ok": {
+    "bold": false,
+    "foreground": "#ffffff",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 165
+   },
+   "probe.mix.y": {
+    "background": "#141414",
+    "bold": false,
+    "foreground": "#161616",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 315
+   },
+   "probe.named": {
+    "bold": false,
+    "foreground": "#663399",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 181
+   },
+   "probe.no probe.ex": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.nothing": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.outer probe.combo2": {
+    "background": "#030303",
+    "bold": false,
+    "foreground": "#040404",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 250
+   },
+   "probe.p1.a probe.p2": {
+    "bold": false,
+    "foreground": "#111111",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 298
+   },
+   "probe.q1 probe.q2.z": {
+    "bold": false,
+    "foreground": "#131313",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 306
+   },
+   "probe.r1 probe.r2 probe.r3": {
+    "bold": false,
+    "foreground": "#181818",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 323
+   },
+   "probe.r2 probe.r1 probe.r3": {
+    "bold": false,
+    "foreground": "#171717",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 319
+   },
+   "probe.rgba": {
+    "bold": false,
+    "foreground": "#0f0f8f",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 173
+   },
+   "probe.s_mul": {
+    "bold": false,
+    "foreground": "#202020",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 149
+   },
+   "probe.s_plus": {
+    "bold": false,
+    "foreground": "#cc3333",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 141
+   },
+   "probe.s_set": {
+    "bold": false,
+    "foreground": "#996666",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 145
+   },
+   "probe.selfg": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "selection_foreground": "#00ff00",
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1
+   },
+   "probe.squiggly": {
+    "bold": false,
+    "foreground": "#e0e0e0",
+    "italic": false,
+    "source_column": -1,
+    "source_file": "",
+    "source_line": -1,
+    "squiggly_underline": true
+   },
+   "probe.tie": {
+    "bold": false,
+    "foreground": "#060606",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 258
+   },
+   "probe.trans_over": {
+    "background": "#0000ff",
+    "bold": false,
+    "foreground": "#8f0f0f",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 344
+   },
+   "probe.translucent": {
+    "bold": false,
+    "foreground": "#8f0f0f",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 189
+   },
+   "probe.v_mod": {
+    "bold": false,
+    "foreground": "#8f0f0f",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 81
+   },
+   "probe.v_nested": {
+    "bold": false,
+    "foreground": "#ff0000",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 77
+   },
+   "probe.var_in_color": {
+    "bold": false,
+    "foreground": "#ff3333",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 193
+   },
+   "source.s probe.anc": {
+    "bold": false,
+    "foreground": "#090909",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 270
+   },
+   "source.s.longer.name probe.m": {
+    "bold": false,
+    "foreground": "#0b0b0b",
+    "italic": false,
+    "source_column": 17,
+    "source_file": "Packages/murci-oracle/MurciSchemeRules.sublime-color-scheme",
+    "source_line": 278
+   }
+  }
+ }
+}

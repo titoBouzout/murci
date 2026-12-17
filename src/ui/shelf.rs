@@ -376,7 +376,7 @@ fn message(state: &AppState, ui: &mut egui::Ui, shelf: &crate::state::shelf::She
 /// which is the mistake a pattern is typed with (a dot that meant a dot).
 fn pattern(state: &AppState, text: &str, size: f32) -> egui::text::LayoutJob {
     let theme = state.theme();
-    let colors = state.syntax();
+    let colors = state.scheme();
     let literal = theme.text;
     let escape = colors.of_named("constant").unwrap_or(theme.text);
     let class = colors.of_named("string").unwrap_or(theme.text);

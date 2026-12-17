@@ -221,7 +221,7 @@ fn rows(
     ui.label(
         egui::RichText::new(what(correction)).size(size - 2.0).color(
             match correction.misspelling {
-                true => theme.spelling,
+                true => state.scheme().globals().misspelling,
                 false => theme.grammar,
             },
         ),

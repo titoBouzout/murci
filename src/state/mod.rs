@@ -35,7 +35,7 @@ use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
 use crate::user::settings::Settings;
-use crate::user::syntax_colors::SyntaxColors;
+use crate::user::color_scheme::ColorScheme;
 
 use action::{ClipOp, Landing};
 
@@ -471,10 +471,10 @@ pub struct AppState {
     pub theme: Theme,
     /// And what *code* is coloured with, which is a different question and so
     /// a different field: nothing that draws the window can reach it.
-    pub syntax: SyntaxColors,
+    pub scheme: ColorScheme,
     /// What `syntax` has said about each scope stack, so a map that arrives is
     /// coloured by lookup rather than by matching the scheme again.
-    stack_colors: crate::user::syntax_colors::StackColors,
+    stack_colors: crate::user::color_scheme::StackColors,
 
     /// What the keyboard's modifiers were when this frame's input was read,
     /// set once a pass before anything is drawn or applied. A handful of
@@ -1089,7 +1089,7 @@ impl Default for AppState {
             shown_told: HashMap::new(),
             warm_told: Vec::new(),
             theme: Theme::default(),
-            syntax: SyntaxColors::default(),
+            scheme: ColorScheme::default(),
             stack_colors: Default::default(),
             settings_touched: None,
             metrics_known: crate::user::theme::Metrics::default(),
@@ -1199,8 +1199,8 @@ impl AppState {
     /// What *code* is coloured with. A separate answer from the theme on
     /// purpose: the two are different questions, and a widget drawing the
     /// window cannot reach this one.
-    pub fn syntax(&self) -> &SyntaxColors {
-        &self.syntax
+    pub fn scheme(&self) -> &ColorScheme {
+        &self.scheme
     }
 
     /// The geometry the interface lays itself out with: `theme.json`, plus
@@ -1696,7 +1696,7 @@ impl AppState {
                     dir.join("session"),
                     dir.join("shortcuts"),
                     dir.join("menus"),
-                    dir.join(crate::user::syntax_colors::DIR),
+                    dir.join(crate::user::color_scheme::DIR),
                 ]
             })
             .collect();
@@ -2050,8 +2050,8 @@ impl AppState {
                     palette::Kind::Command => {
                         palette::Palette::commands(self.win().last_command.as_ref())
                     }
-                    palette::Kind::SyntaxColors => {
-                        palette::Palette::syntax_colors(&self.settings().syntax_colors)
+                    palette::Kind::ColorScheme => {
+                        palette::Palette::color_scheme(&self.settings().color_scheme)
                     }
                     // The definitions the highlight worker actually loaded,
                     // the user's own included: the enum knows twenty names and
@@ -2105,16 +2105,16 @@ impl AppState {
                 };
                 self.win_mut().palette = Some(palette);
             }
-            Action::SetSyntaxColors(name) => {
+            Action::SetColorScheme(name) => {
                 // Through the settings, not around them: the scheme in force
                 // *is* `editor.json`'s answer, and writing it anywhere else
                 // would leave the file disagreeing with the window.
                 self.win_mut().palette = None;
-                self.settings_mut().syntax_colors = name.clone();
+                self.settings_mut().color_scheme = name.clone();
                 self.show_own_colors();
                 let message = match self.scheme_errors.first() {
-                    Some(first) => format!("syntax colours: {first}"),
-                    None => format!("syntax colours: {}", self.syntax.name),
+                    Some(first) => format!("color scheme: {first}"),
+                    None => format!("color scheme: {}", self.scheme.name),
                 };
                 self.set_status(message);
             }
@@ -2135,7 +2135,7 @@ impl AppState {
                     self.show_own_colors();
                 }
             }
-            Action::PreviewSyntaxColors(name) => {
+            Action::PreviewColorScheme(name) => {
                 // A look, not an answer: nothing is written, so `editor.json`
                 // never hears about the schemes passed on the way to the one
                 // that is kept, and the scheme goes back to what the settings
@@ -2658,7 +2658,7 @@ impl AppState {
                 std::thread::spawn(move || {
                     let _ = tx.send(Action::ShowText {
                         label: "Acknowledgements".to_string(),
-                        text: crate::user::syntax_colors::acknowledgements(),
+                        text: crate::user::color_scheme::acknowledgements(),
                         syntax: Some(std::sync::Arc::from("Markdown")),
                     });
                 });
@@ -5211,7 +5211,7 @@ impl AppState {
             UserFile::Colors => self.reload_colors(),
             // A scheme edited on disk is a statement about the code and about
             // nothing else — the one read that re-colours every document.
-            UserFile::SyntaxColors => self.reload_scheme(),
+            UserFile::ColorScheme => self.reload_scheme(),
             UserFile::Keymap => {
                 self.keymap = Keymap::load();
                 self.tree_keymap = Keymap::load_tree();
@@ -5312,7 +5312,7 @@ impl AppState {
     /// is re-coloured — so the cost is paid when the answer to "what colour is
     /// this scope" actually changed, and at no other read of any other file.
     fn reload_scheme(&mut self) {
-        let name = self.settings.syntax_colors.clone();
+        let name = self.settings.color_scheme.clone();
         self.show_scheme(&name);
     }
 
@@ -5321,17 +5321,17 @@ impl AppState {
     fn show_scheme(&mut self, name: &str) {
         // A picked colour still on its clock belongs to the scheme being let
         // go of, and reading that scheme back before it is written loses it.
-        if self.user_files_touched.remove(&crate::user::UserFile::SyntaxColors) {
-            match self.syntax.overrides.save(&self.syntax.name) {
+        if self.user_files_touched.remove(&crate::user::UserFile::ColorScheme) {
+            match self.scheme.custom.save(&self.scheme.name) {
                 Ok((path, text)) => {
                     self.user_marks.insert(path, crate::workers::fs::mark(&text));
                 }
-                Err(err) => self.set_status(format!("{}: {err}", self.syntax.name)),
+                Err(err) => self.set_status(format!("{}: {err}", self.scheme.name)),
             }
         }
         self.scheme_rev += 1;
-        let (syntax, errors) = SyntaxColors::load(name, self.scheme_rev);
-        self.syntax = syntax;
+        let (syntax, errors) = ColorScheme::load(name, self.scheme_rev);
+        self.scheme = syntax;
         self.scheme_errors = errors;
         self.repaint_highlights();
     }
@@ -5343,7 +5343,7 @@ impl AppState {
     /// different reasons: picking a scheme changes the first, and picking a
     /// colour in the settings window changes the second.
     pub fn style_key(&self) -> (u64, u64) {
-        (self.syntax.key, self.theme_rev)
+        (self.scheme.key, self.theme_rev)
     }
 
     /// Put back the scheme the settings name.
@@ -5377,7 +5377,7 @@ impl AppState {
         for doc in self.docs.values_mut() {
             if let Some(map) = doc.highlights.get_mut() {
                 map.forget_palettes();
-                map.resolve(self.syntax.key, |stacks| self.syntax.palette(&mut self.stack_colors, stacks));
+                map.resolve(self.scheme.key, |stacks| self.scheme.palette(&mut self.stack_colors, stacks));
             }
         }
     }
@@ -5499,7 +5499,7 @@ impl AppState {
         let Some(map) = self.docs.get_mut(doc).and_then(|d| d.highlights.get_mut()) else {
             return;
         };
-        map.resolve(self.syntax.key, |stacks| self.syntax.palette(&mut self.stack_colors, stacks));
+        map.resolve(self.scheme.key, |stacks| self.scheme.palette(&mut self.stack_colors, stacks));
     }
 
     /// The file has been read (or read again): this is what the editor is.
@@ -5597,7 +5597,7 @@ impl AppState {
         }
         self.settings_read = true;
         // Colours and geometry come from files of their own: `theme.json`,
-        // `colors.json`, and a scheme in `syntaxes-colors/`. On the way up
+        // `colors.json`, and a scheme in `color-schemes/`. On the way up
         // this is the moment all three are first read; afterwards, this file
         // has one thing to say about them — *which* scheme — so the scheme is
         // re-read when that answer moved and the other two are left alone.
@@ -5606,7 +5606,7 @@ impl AppState {
             self.reload_theme();
             self.reload_colors();
         }
-        if first || was.syntax_colors != self.settings.syntax_colors {
+        if first || was.color_scheme != self.settings.color_scheme {
             self.reload_scheme();
         }
         // Nothing to push at the views: they read the answer through `pref`,
@@ -5710,10 +5710,10 @@ impl AppState {
         let git = self.git_settings.clone();
         let find = self.find_settings.clone();
         let format = self.format_settings.clone();
-        let scheme = (self.syntax.name.clone(), self.syntax.overrides.clone());
+        let scheme = (self.scheme.name.clone(), self.scheme.custom.clone());
         std::thread::spawn(move || {
             let (name, path, written) = match file {
-                UserFile::SyntaxColors => {
+                UserFile::ColorScheme => {
                     match scheme.1.save(&scheme.0) {
                         Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
                         Err(err) => {
@@ -5783,7 +5783,7 @@ impl AppState {
             UserFile::Git => self.git_settings.save(),
             UserFile::Find => self.find_settings.save(),
             UserFile::Format => self.format_settings.save(),
-            UserFile::SyntaxColors => self.syntax.overrides.save(&self.syntax.name).map(|(_, text)| text),
+            UserFile::ColorScheme => self.scheme.custom.save(&self.scheme.name).map(|(_, text)| text),
             _ => return None,
         })
     }
@@ -7851,6 +7851,7 @@ impl AppState {
                 git: (*self.git_settings).clone(),
                 find: (*self.find_settings).clone(),
                 format: (*self.format_settings).clone(),
+                scheme: (self.scheme.name.clone(), self.scheme.custom.globals.clone()),
             },
         );
         if let Some(win) = self.win_by_mut(id) {
@@ -7927,7 +7928,7 @@ impl AppState {
                     // the answer is to change nothing.
                     return;
                 };
-                let scheme = next.syntax_colors != self.settings.syntax_colors;
+                let scheme = next.color_scheme != self.settings.color_scheme;
                 let colourer = |s: &Settings| (s.embeds(), s.color_preview, s.color_scopes.clone());
                 let recolour = colourer(&next) != colourer(&self.settings);
                 self.settings = next.clamped();
@@ -8012,6 +8013,18 @@ impl AppState {
                 self.format_settings = std::sync::Arc::new(next.clamped());
                 self.user_file_touched(crate::user::UserFile::Format);
             }
+            // Into the customization of the scheme in force, as Sublime's
+            // "Customize Color Scheme" would have it; `null` leaves it to the
+            // scheme again.
+            SettingsGroup::ColorScheme => {
+                self.scheme_rev += 1;
+                let (scheme, errors) =
+                    self.scheme.with_global(&name, Some(value).filter(|v| !v.is_null()), self.scheme_rev);
+                self.scheme = scheme;
+                self.scheme_errors = errors;
+                self.repaint_highlights();
+                self.user_file_touched(crate::user::UserFile::ColorScheme);
+            }
         }
         self.touch_setting(group, name);
     }
@@ -8046,6 +8059,14 @@ impl AppState {
                 if now.get(name) != Some(value) {
                     self.set_setting(SettingsGroup::Theme, name.clone(), value.clone(), w);
                 }
+            }
+        }
+        // The scheme's globals go back to what the scheme says: its
+        // customization loses every one it held.
+        if wanted(SettingsGroup::ColorScheme) {
+            let said: Vec<String> = self.scheme.custom.globals.keys().cloned().collect();
+            for name in said {
+                self.set_setting(SettingsGroup::ColorScheme, name, serde_json::Value::Null, w);
             }
         }
         if wanted(SettingsGroup::Colors) {
@@ -8155,7 +8176,17 @@ impl AppState {
                 let git = serde_json::to_value(&page.was.git).unwrap_or_default();
                 let find = serde_json::to_value(&page.was.find).unwrap_or_default();
                 let format = serde_json::to_value(&page.was.format).unwrap_or_default();
+                // Only while the scheme is the one the window opened on: the
+                // globals it held belong to that scheme's file.
+                let scheme = (page.was.scheme.0 == self.scheme.name).then_some(&page.was.scheme.1);
                 for (group, name) in &page.touched {
+                    if *group == SettingsGroup::ColorScheme {
+                        if let Some(said) = scheme {
+                            let was = said.get(name).cloned().unwrap_or(serde_json::Value::Null);
+                            self.set_setting(*group, name.clone(), was, w);
+                        }
+                        continue;
+                    }
                     let was = match group {
                         SettingsGroup::Settings => settings.get(name),
                         SettingsGroup::Theme => metrics.get(name),
@@ -8165,6 +8196,7 @@ impl AppState {
                         SettingsGroup::Git => git.get(name),
                         SettingsGroup::Find => find.get(name),
                         SettingsGroup::Format => format.get(name),
+                        SettingsGroup::ColorScheme => None,
                     };
                     if let Some(was) = was.cloned() {
                         self.set_setting(*group, name.clone(), was, w);
@@ -16219,7 +16251,7 @@ impl AppState {
         };
         let stack: Vec<syntect::parsing::Scope> =
             scopes.iter().filter_map(|s| syntect::parsing::Scope::new(s).ok()).collect();
-        let color = self.syntax.of_scopes(&stack).unwrap_or(self.theme.colors.text);
+        let color = self.scheme.of_scopes(&stack).fg;
         if let Some(window) = self.window_of_view(view) {
             self.window = window;
         }
@@ -16232,17 +16264,17 @@ impl AppState {
                 at,
             },
         });
-        self.set_status(format!("colour of {scope} in {}", self.syntax.name));
+        self.set_status(format!("color of {scope} in {}", self.scheme.name));
     }
 
     /// Open the scheme's overrides, as Sublime's "Customize Color Scheme" does.
     /// A missing file is written first, so the tab has a path to save to.
     fn customize_color_scheme(&mut self, w: &Workers) {
-        let name = self.syntax.name.clone();
-        let overrides = self.syntax.overrides.clone();
+        let name = self.scheme.name.clone();
+        let overrides = self.scheme.custom.clone();
         let tx = w.actions.clone();
         std::thread::spawn(move || {
-            let Some(path) = crate::user::syntax_colors::overrides_path(&name) else {
+            let Some(path) = crate::user::color_scheme::custom_path(&name) else {
                 let _ = tx.send(Action::Error(format!("{name}: no overrides file")));
                 return;
             };
@@ -16287,11 +16319,11 @@ impl AppState {
                     return;
                 }
                 self.scheme_rev += 1;
-                let (syntax, errors) = self.syntax.with_rule(&scope, rgba, self.scheme_rev);
-                self.syntax = syntax;
+                let (syntax, errors) = self.scheme.with_rule(&scope, rgba, self.scheme_rev);
+                self.scheme = syntax;
                 self.scheme_errors = errors;
                 self.repaint_highlights();
-                self.user_file_touched(crate::user::UserFile::SyntaxColors);
+                self.user_file_touched(crate::user::UserFile::ColorScheme);
                 if let Some(picker) = self.win_mut().picker.as_mut() {
                     picker.rgba = rgba;
                 }
@@ -26995,34 +27027,34 @@ mod tests {
     fn the_colour_palette_shows_a_scheme_before_it_is_chosen() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let original = state.settings().syntax_colors.clone();
+        let original = state.settings().color_scheme.clone();
         // A second window, working on another file type: what a scheme does to
         // *that* is half of what is being looked at, and a scheme is the
         // editor's, so both show it.
         state.apply(Action::NewWindow, &w);
-        state.apply(Action::OpenPalette(palette::Kind::SyntaxColors), &w);
-        let was = state.syntax.name.clone();
+        state.apply(Action::OpenPalette(palette::Kind::ColorScheme), &w);
+        let was = state.scheme.name.clone();
 
         // Landing on a row is that scheme on screen, and nothing in the
         // settings: `editor.json` never hears about it.
-        state.apply(Action::PreviewSyntaxColors("Nord".to_string()), &w);
-        assert_ne!(state.syntax.name, was, "the palette shows Nord");
-        assert_eq!(state.settings().syntax_colors, original, "and nothing was kept");
+        state.apply(Action::PreviewColorScheme("Nord".to_string()), &w);
+        assert_ne!(state.scheme.name, was, "the palette shows Nord");
+        assert_eq!(state.settings().color_scheme, original, "and nothing was kept");
 
         // Escape, a click past it, anything that closes it unanswered: back to
         // the scheme the settings name.
         state.apply(Action::ClosePalette, &w);
-        assert_eq!(state.syntax.name, was, "the scheme it opened on is back");
-        assert_eq!(state.settings().syntax_colors, original);
+        assert_eq!(state.scheme.name, was, "the scheme it opened on is back");
+        assert_eq!(state.settings().color_scheme, original);
 
         // Answering it keeps what was being shown, and writes it, which is
         // what makes it survive a restart.
-        state.apply(Action::OpenPalette(palette::Kind::SyntaxColors), &w);
-        state.apply(Action::PreviewSyntaxColors("Nord".to_string()), &w);
-        state.apply(Action::SetSyntaxColors("Nord".to_string()), &w);
+        state.apply(Action::OpenPalette(palette::Kind::ColorScheme), &w);
+        state.apply(Action::PreviewColorScheme("Nord".to_string()), &w);
+        state.apply(Action::SetColorScheme("Nord".to_string()), &w);
         assert!(state.win().palette.is_none());
-        assert_eq!(state.settings().syntax_colors, "Nord");
-        assert_eq!(state.syntax.name, "Nord");
+        assert_eq!(state.settings().color_scheme, "Nord");
+        assert_eq!(state.scheme.name, "Nord");
     }
 
     /// Text the editor made is one tab, however many times it is asked for:
@@ -27080,7 +27112,7 @@ mod tests {
             &w,
         );
 
-        let key = state.syntax.key;
+        let key = state.scheme.key;
         let colors = state.docs[doc]
             .highlights
             .get()
@@ -27092,8 +27124,8 @@ mod tests {
 
         // And picking a different scheme is a different set of colours for
         // the same map: the text did not change, so it is not read again.
-        state.apply(Action::SetSyntaxColors("Nord".to_string()), &w);
-        let nord = state.syntax.key;
+        state.apply(Action::SetColorScheme("Nord".to_string()), &w);
+        let nord = state.scheme.key;
         assert_ne!(nord, key, "a different scheme is a different palette");
         let after = state.docs[doc]
             .highlights
@@ -27634,10 +27666,10 @@ aaaa bbbb cccc dddd";
         state.apply(Action::ColorPicked { rgba: [4, 5, 6, 255] }, &w);
         let stack: Vec<syntect::parsing::Scope> =
             scopes.iter().map(|s| syntect::parsing::Scope::new(s).expect("a scope")).collect();
-        assert_eq!(state.syntax.of_scopes(&stack), Some(egui::Color32::from_rgb(4, 5, 6)));
+        assert_eq!(state.scheme.of_scopes(&stack).fg, egui::Color32::from_rgb(4, 5, 6));
         // One rule however long the drag, and it is on its way to the file.
-        assert_eq!(state.syntax.overrides.rules.len(), 1);
-        assert!(state.unwritten_user_files().contains(&crate::user::UserFile::SyntaxColors));
+        assert_eq!(state.scheme.custom.rules.len(), 1);
+        assert!(state.unwritten_user_files().contains(&crate::user::UserFile::ColorScheme));
         assert_eq!(state.docs[doc].text.to_string(), text, "the document is not touched");
         // Answered after the text moved on, it opens nothing.
         state.apply(Action::ClosePicker, &w);
@@ -32714,7 +32746,7 @@ fn main(el: DOMElement)
         assert!(state.theme_rev > theme, "which the interface is drawn in");
 
         let theme = state.theme_rev;
-        state.reload_user_file(crate::user::UserFile::SyntaxColors, &w);
+        state.reload_user_file(crate::user::UserFile::ColorScheme, &w);
         assert!(state.scheme_rev > scheme, "the scheme is the one read that re-colours");
         assert_eq!(state.theme_rev, theme, "and it says nothing about the window");
     }
@@ -32735,7 +32767,7 @@ fn main(el: DOMElement)
         assert_eq!(state.scheme_rev, scheme, "the same scheme is the same scheme");
 
         let mut other = state.settings().clone();
-        other.syntax_colors = "base16-ocean.dark".to_string();
+        other.color_scheme = "base16-ocean.dark".to_string();
         state.apply_settings(other);
         assert!(state.scheme_rev > scheme, "a different one is read");
     }

@@ -1,0 +1,963 @@
+//! The colours of the *code* and of the page it is on: a colour scheme, as
+//! Sublime Text means one, in `color-schemes/`.
+//!
+//! A scheme answers two questions. Its `rules` say what a scope stack is drawn
+//! like — foreground, background, font style — and its `globals` say what the
+//! editing area is drawn in: the page, the caret, the selection, the gutter,
+//! the guides. The window around it (sidebar, tab strip, menus, status line)
+//! is `theme/colors.json`, and no scheme reaches it — the line Sublime draws
+//! between a color scheme and a theme.
+//!
+//! Two formats, read into one shape ([`Source`]):
+//!
+//! - **`.tmTheme`**: compiled in (the set curated by the `bat` project, with
+//!   `syntect`'s own underneath — `build.rs`, `schemes`) or dropped into
+//!   `color-schemes/` in the user folder.
+//! - **`.sublime-color-scheme`**: JSON with `variables`, `globals` and
+//!   `rules`, colours in CSS or minihtml's `color()` (`expr`).
+//!
+//! **Customising one is Sublime's way**: `<scheme>.sublime-color-scheme` beside
+//! a scheme of that name is laid over it — `variables` and `globals` merged,
+//! `rules` appended. With no scheme of that name, the file is a scheme of its
+//! own and customising it edits it. The scope picker and the settings page
+//! write there.
+//!
+//! Nothing here runs at start-up beyond reading the one scheme in force, and
+//! the folder is listed only when the switcher is opened.
+
+mod expr;
+mod globals;
+mod style;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use egui::Color32;
+use serde_json::Value;
+use syntect::highlighting::{FontStyle, Theme, ThemeSet, UnderlineOption};
+use syntect::parsing::{Scope, ScopeStack};
+
+pub use globals::{Globals, Underline, SECTIONS};
+pub use style::{Font, Style};
+
+use crate::state::document::Severity;
+use expr::Eval;
+use style::{Rules, Stated};
+
+/// The prefix a scheme (or a syntax) out of the user's own folder is written
+/// with, everywhere one is named.
+pub const USER_PREFIX: &str = "user: ";
+
+/// Where the user drops schemes of their own.
+pub const DIR: &str = "color-schemes";
+
+/// A scheme, or the customization of one, as Sublime names it.
+pub const EXTENSION: &str = "sublime-color-scheme";
+
+pub const README: &str = "color-schemes/README.md";
+
+/// The scheme the editor comes up in when nothing says otherwise.
+pub const DEFAULT: &str = "Monokai Extended";
+
+/// One scheme the switcher can offer.
+pub struct Entry {
+    /// What the switcher shows — `user: solarized` for one of the user's.
+    pub caption: String,
+    /// What `color_scheme` is set to.
+    pub name: String,
+}
+
+/// The scheme in force, read and resolved.
+///
+/// One for the editor, because a scheme is a preference (the eighth rule).
+/// Cheap to clone: what is big is behind an `Arc`.
+#[derive(Clone)]
+pub struct ColorScheme {
+    /// The name it goes by, which is what `editor.json` stores.
+    pub name: String,
+    /// The scheme as it was read, before the customization.
+    base: Arc<Source>,
+    /// The customization, as its file holds it — or the scheme itself when it
+    /// is one of the user's `.sublime-color-scheme` files.
+    pub custom: SchemeFile,
+    globals: Globals,
+    /// `globals` as written, and as the scheme alone says them: what the
+    /// settings page shows, and what a row goes back to.
+    written: Value,
+    own: Value,
+    rules: Arc<Rules>,
+    /// What the scopes the interface names come to (`NAMED`): an icon beside a
+    /// completion has no text under it to read a scope stack off.
+    named: HashMap<&'static str, Option<Color32>>,
+    /// What each severity of diagnostic is drawn in, where the scheme says.
+    severity: [Option<Color32>; 4],
+    /// Which palette this is, for the columns a [`crate::syntax::HighlightMap`]
+    /// keeps: the name and the revision it was read at.
+    pub key: u64,
+}
+
+/// The scopes the interface asks about by name, because there is no text under
+/// them to read a stack off: the icon beside a symbol or a completion is a
+/// protocol *kind*, and the colour it should wear is the colour that kind's
+/// text is drawn in.
+pub const NAMED: &[&str] = &[
+    "entity.name.function",
+    "entity.name.type",
+    "entity.name.namespace",
+    "variable",
+    "variable.other.member",
+    "constant",
+    "constant.numeric",
+    "string",
+    "keyword",
+    "keyword.operator",
+];
+
+/// The scopes Sublime's LSP package draws each severity under, in
+/// `Severity` order; a scheme that colours `region.redish` colours errors.
+const SEVERITY_SCOPES: [&str; 4] = [
+    "region.redish markup.error.lsp",
+    "region.yellowish markup.warning.lsp",
+    "region.bluish markup.info.lsp",
+    "region.bluish markup.info.hint.lsp",
+];
+
+/// A `.sublime-color-scheme`: a scheme, or the customization of one. What is
+/// not understood is kept, so rewriting the file loses nothing but comments.
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SchemeFile {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub globals: BTreeMap<String, Value>,
+    pub rules: Vec<RuleFile>,
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RuleFile {
+    pub scope: String,
+    /// A colour, or a list of them for a hashed foreground.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_foreground: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground_adjust: Option<String>,
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, Value>,
+}
+
+/// A scheme as stated, before any colour in it is read.
+#[derive(Clone, Default)]
+struct Source {
+    variables: BTreeMap<String, String>,
+    globals: BTreeMap<String, Value>,
+    rules: Vec<Stated>,
+}
+
+impl Default for ColorScheme {
+    /// The default scheme, read once: every window is dressed in it before the
+    /// settings have been read.
+    fn default() -> ColorScheme {
+        static DEFAULT_SCHEME: std::sync::OnceLock<ColorScheme> = std::sync::OnceLock::new();
+        DEFAULT_SCHEME
+            .get_or_init(|| {
+                let base = built_in(DEFAULT).map(|t| Source::from_theme(&t)).unwrap_or_default();
+                ColorScheme::from_source(DEFAULT.to_string(), Arc::new(base), SchemeFile::default(), 0).0
+            })
+            .clone()
+    }
+}
+
+impl ColorScheme {
+    /// The scheme this name asks for, at this revision of the user folder.
+    ///
+    /// A name nothing answers to, or a file that will not parse, leaves the
+    /// default in force and says so — the editor has to stay readable enough
+    /// to fix whichever of the two it was.
+    pub fn load(name: &str, rev: u64) -> (ColorScheme, Vec<String>) {
+        let (name, base, mut errors) = base_source(name);
+        let (custom, more) = SchemeFile::read(&name);
+        errors.extend(more);
+        let (scheme, more) = ColorScheme::from_source(name, base, custom, rev);
+        errors.extend(more);
+        (scheme, errors)
+    }
+
+    /// The same scheme with `scope` drawn in `rgba`: the rule for exactly that
+    /// selector replaced, or added last so it wins a tie as in Sublime.
+    pub fn with_rule(&self, scope: &str, rgba: [u8; 4], rev: u64) -> (ColorScheme, Vec<String>) {
+        let mut custom = self.custom.clone();
+        custom.set_foreground(scope, rgba);
+        ColorScheme::from_source(self.name.clone(), self.base.clone(), custom, rev)
+    }
+
+    /// The same scheme with one global said, or — `None`, or what the scheme
+    /// says anyway — left to the scheme.
+    pub fn with_global(&self, name: &str, value: Option<Value>, rev: u64) -> (ColorScheme, Vec<String>) {
+        let mut custom = self.custom.clone();
+        match value.filter(|v| self.own.get(name) != Some(v)) {
+            Some(value) => {
+                custom.globals.insert(name.to_string(), value);
+            }
+            None => {
+                custom.globals.remove(name);
+            }
+        }
+        ColorScheme::from_source(self.name.clone(), self.base.clone(), custom, rev)
+    }
+
+    fn from_source(name: String, base: Arc<Source>, custom: SchemeFile, rev: u64) -> (ColorScheme, Vec<String>) {
+        let mut errors = Vec::new();
+        let label = format!("{name}.{EXTENSION}");
+        let merged = base.with(&custom, &label, &mut errors);
+        let (globals, rules) = resolve(&merged, &name, &mut errors);
+        let own = {
+            let mut quiet = Vec::new();
+            resolve(&base, &name, &mut quiet).0.written()
+        };
+        let named = NAMED
+            .iter()
+            .map(|scope| {
+                let (style, stated) = rules.style(&stack_of(scope));
+                (*scope, stated.then_some(style.fg))
+            })
+            .collect();
+        let severity = SEVERITY_SCOPES.map(|scopes| {
+            let (style, stated) = rules.style(&stack_of(scopes));
+            stated.then_some(style.fg)
+        });
+        let scheme = ColorScheme {
+            key: key_of(&name, rev),
+            name,
+            base,
+            custom,
+            written: globals.written(),
+            own,
+            globals,
+            rules: Arc::new(rules),
+            named,
+            severity,
+        };
+        (scheme, errors)
+    }
+
+    /// What the editing area is drawn in.
+    pub fn globals(&self) -> &Globals {
+        &self.globals
+    }
+
+    /// The globals as the settings page shows them, and as the scheme alone
+    /// says them.
+    pub fn globals_written(&self) -> &Value {
+        &self.written
+    }
+
+    pub fn own_globals(&self) -> &Value {
+        &self.own
+    }
+
+    /// What this stack is drawn like. For a single question; a window of them
+    /// goes through `palette`.
+    pub fn of_scopes(&self, stack: &[Scope]) -> Style {
+        self.rules.style(stack).0
+    }
+
+    /// What each of these stacks comes to.
+    ///
+    /// Through `memo`, because every map that arrives — one a keystroke — is
+    /// mostly the stacks the last one had, and matching them against the
+    /// scheme's selectors again was a sixth of the frame loop's time.
+    pub fn palette(&self, memo: &mut StackColors, stacks: &[Box<[Scope]>]) -> Vec<Style> {
+        if memo.key != Some(self.key) || memo.styles.len() > StackColors::MAX {
+            memo.styles.clear();
+            memo.key = Some(self.key);
+        }
+        stacks
+            .iter()
+            .map(|stack| {
+                *memo
+                    .styles
+                    .entry(stack.clone())
+                    .or_insert_with(|| self.rules.style(stack).0)
+            })
+            .collect()
+    }
+
+    /// The colour a hashed foreground gives this text.
+    pub fn hashed(&self, at: u16, text: &str) -> Color32 {
+        self.rules.hashed(at, text)
+    }
+
+    /// The colour of a scope the interface named — see [`NAMED`]. `None` for a
+    /// scope this scheme has no rule for, and for one not on the list.
+    pub fn of_named(&self, scope: &str) -> Option<Color32> {
+        self.named.get(scope).copied().flatten()
+    }
+
+    /// What a diagnostic of this severity is drawn in, where the scheme says.
+    pub fn severity(&self, severity: Severity) -> Option<Color32> {
+        self.severity[severity as usize]
+    }
+}
+
+fn stack_of(scopes: &str) -> Vec<Scope> {
+    scopes
+        .parse::<ScopeStack>()
+        .map(|stack| stack.as_slice().to_vec())
+        .unwrap_or_default()
+}
+
+/// A scheme's colours worked out: its globals, then its rules over them.
+fn resolve(source: &Source, name: &str, errors: &mut Vec<String>) -> (Globals, Rules) {
+    let eval = Eval { variables: &source.variables };
+    let mut said = Vec::new();
+    let globals = Globals::resolve(&source.globals, &eval, &mut said);
+    let rules = Rules::resolve(&source.rules, &eval, globals.background, globals.foreground, &mut said);
+    errors.extend(said.into_iter().map(|err| format!("{name}: {err}")));
+    (globals, rules)
+}
+
+/// The scheme this name asks for, before any customization, and the name it
+/// answers to.
+fn base_source(name: &str) -> (String, Arc<Source>, Vec<String>) {
+    let mut errors = Vec::new();
+    // The user's first, so dropping `Dracula.tmTheme` in is how you replace a
+    // built-in rather than having to invent a name.
+    if let Some(path) = user_path(name) {
+        match ThemeSet::get_theme(&path) {
+            Ok(theme) => return (name.to_string(), Arc::new(Source::from_theme(&theme)), errors),
+            Err(err) => errors.push(format!("{}: {err}", path.display())),
+        }
+    }
+    if name == DEFAULT {
+        return (name.to_string(), ColorScheme::default().base, errors);
+    }
+    if let Some(theme) = built_in(name) {
+        return (name.to_string(), Arc::new(Source::from_theme(&theme)), errors);
+    }
+    // A `.sublime-color-scheme` with no scheme under it is a scheme itself.
+    if custom_path(name).is_some_and(|path| path.is_file()) {
+        return (name.to_string(), Arc::new(Source::default()), errors);
+    }
+    errors.push(format!("no color scheme called `{name}`"));
+    (DEFAULT.to_string(), ColorScheme::default().base, errors)
+}
+
+impl Source {
+    /// A `.tmTheme`, said the way a `.sublime-color-scheme` says it.
+    fn from_theme(theme: &Theme) -> Source {
+        let s = &theme.settings;
+        let hex = |c: syntect::highlighting::Color| Value::String(format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a));
+        let mut globals = BTreeMap::new();
+        for (name, color) in [
+            ("background", s.background),
+            ("foreground", s.foreground),
+            ("caret", s.caret),
+            ("block_caret", s.block_caret),
+            ("line_highlight", s.line_highlight),
+            ("invisibles", s.invisibles),
+            ("misspelling", s.misspelling),
+            ("gutter", s.gutter),
+            ("gutter_foreground", s.gutter_foreground),
+            ("gutter_foreground_highlight", s.gutter_foreground_highlight),
+            ("selection", s.selection),
+            ("selection_foreground", s.selection_foreground),
+            ("selection_border", s.selection_border),
+            ("inactive_selection", s.inactive_selection),
+            ("inactive_selection_foreground", s.inactive_selection_foreground),
+            ("highlight", s.highlight),
+            ("find_highlight", s.find_highlight),
+            ("scroll_highlight", s.scroll_highlight),
+            ("scroll_selected_highlight", s.scroll_selected_highlight),
+            ("guide", s.guide),
+            ("brackets_foreground", s.brackets_foreground),
+            ("tags_foreground", s.tags_foreground),
+            ("shadow", s.shadow),
+        ] {
+            if let Some(color) = color {
+                globals.insert(name.to_string(), hex(color));
+            }
+        }
+        for (name, option) in [("brackets_options", &s.brackets_options), ("tags_options", &s.tags_options)] {
+            let word = match option {
+                Some(UnderlineOption::None) => "",
+                Some(UnderlineOption::Underline) => "underline",
+                Some(UnderlineOption::StippledUnderline) => "stippled_underline",
+                Some(UnderlineOption::SquigglyUnderline) => "squiggly_underline",
+                None => continue,
+            };
+            globals.insert(name.to_string(), Value::String(word.to_string()));
+        }
+        if let Some(width) = s.selection_border_width {
+            globals.insert("selection_border_width".to_string(), serde_json::json!(width));
+        }
+        let rules = theme
+            .scopes
+            .iter()
+            .map(|item| Stated {
+                selector: item.scope.clone(),
+                scope: String::new(),
+                foreground: item.style.foreground.map(hex),
+                background: item.style.background.map(|c| hex(c).as_str().unwrap_or_default().to_string()),
+                selection_foreground: None,
+                font_style: item.style.font_style.map(font_style_text),
+                foreground_adjust: None,
+            })
+            .collect();
+        Source { variables: BTreeMap::new(), globals, rules }
+    }
+
+    /// This, with a `.sublime-color-scheme` laid over it as Sublime lays a
+    /// customization: variables and globals merged, rules appended.
+    fn with(&self, file: &SchemeFile, label: &str, errors: &mut Vec<String>) -> Source {
+        let mut out = self.clone();
+        out.variables.extend(file.variables.clone());
+        out.globals.extend(file.globals.clone());
+        for rule in &file.rules {
+            match rule.scope.parse() {
+                Ok(selector) => out.rules.push(Stated {
+                    selector,
+                    scope: rule.scope.clone(),
+                    foreground: rule.foreground.clone(),
+                    background: rule.background.clone(),
+                    selection_foreground: rule.selection_foreground.clone(),
+                    font_style: rule.font_style.clone(),
+                    foreground_adjust: rule.foreground_adjust.clone(),
+                }),
+                Err(err) => errors.push(format!("{label}: `{}`: {err}", rule.scope)),
+            }
+        }
+        out
+    }
+}
+
+fn font_style_text(style: FontStyle) -> String {
+    let mut words = Vec::new();
+    for (flag, word) in [
+        (FontStyle::BOLD, "bold"),
+        (FontStyle::ITALIC, "italic"),
+        (FontStyle::UNDERLINE, "underline"),
+    ] {
+        if style.contains(flag) {
+            words.push(word);
+        }
+    }
+    words.join(" ")
+}
+
+impl SchemeFile {
+    /// The `.sublime-color-scheme` of this name, and what is wrong with it.
+    /// No file is nothing laid over, and nothing to say.
+    fn read(name: &str) -> (SchemeFile, Vec<String>) {
+        let Some(path) = custom_path(name) else {
+            return (SchemeFile::default(), Vec::new());
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return (SchemeFile::default(), Vec::new());
+            }
+            Err(err) => return (SchemeFile::default(), vec![format!("{}: {err}", path.display())]),
+        };
+        match super::jsonc::from_str(&text) {
+            Ok(file) => (file, Vec::new()),
+            Err(err) => (SchemeFile::default(), vec![format!("{}: {err}", path.display())]),
+        }
+    }
+
+    /// Give the rule for exactly `scope` this foreground, or add one.
+    fn set_foreground(&mut self, scope: &str, [r, g, b, _]: [u8; 4]) {
+        let hex = Value::String(format!("#{r:02x}{g:02x}{b:02x}"));
+        match self.rules.iter_mut().rev().find(|rule| rule.scope.trim() == scope) {
+            Some(rule) => rule.foreground = Some(hex),
+            None => self.rules.push(RuleFile {
+                scope: scope.to_string(),
+                foreground: Some(hex),
+                ..RuleFile::default()
+            }),
+        }
+    }
+
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self)
+            .map(|text| text + "\n")
+            .map_err(|err| err.to_string())
+    }
+
+    /// Write it as the `.sublime-color-scheme` of this name, and hand back what
+    /// was written so our own write is recognised as ours.
+    pub fn save(&self, name: &str) -> Result<(PathBuf, String), String> {
+        let path = custom_path(name).ok_or("no config directory")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let text = self.to_json()?;
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((path, text))
+    }
+}
+
+/// Where the `.sublime-color-scheme` of this name lives.
+pub fn custom_path(name: &str) -> Option<PathBuf> {
+    // A scheme name is a file stem, never a path.
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return None;
+    }
+    Some(dir()?.join(format!("{name}.{EXTENSION}")))
+}
+
+/// What the scheme in force has said about each scope stack it was asked about,
+/// kept for the scheme it was worked out under (`key`) and dropped when that moves.
+#[derive(Default)]
+pub struct StackColors {
+    key: Option<u64>,
+    styles: HashMap<Box<[Scope]>, Style>,
+}
+
+impl StackColors {
+    /// Past this many stacks the memo starts again rather than growing with
+    /// every construct a long session has ever coloured.
+    const MAX: usize = 1 << 14;
+}
+
+/// A scheme's identity as one number: which one, and when it was read.
+fn key_of(name: &str, rev: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    rev.hash(&mut hasher);
+    hasher.finish()
+}
+
+// `SCHEMES`: every scheme compiled in, by name, sorted as the switcher lists
+// them, each its own compressed dump (`build.rs`, `schemes`).
+include!(concat!(env!("OUT_DIR"), "/schemes.rs"));
+
+/// Every licence those schemes and definitions asked to travel with, as one
+/// gzipped document. Compressed in the binary and decompressed only in
+/// [`acknowledgements`] — it is half a megabyte of licence text, wanted once,
+/// by somebody who asked to read it.
+static LICENCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licences.gz"));
+
+/// The compiled-in scheme of this name, decoded now: only the one in force is
+/// ever read, so startup pays for one scheme rather than every one there is.
+fn built_in(name: &str) -> Option<Theme> {
+    let (_, bytes) = SCHEMES.iter().find(|(n, _)| *n == name)?;
+    Some(syntect::dumps::from_binary(bytes))
+}
+
+/// Every scheme there is, the built-ins first and then the user's, each sorted
+/// by name. One directory listing, and only when the switcher is opened.
+pub fn list() -> Vec<Entry> {
+    let mut out: Vec<Entry> = SCHEMES
+        .iter()
+        .map(|(name, _)| Entry {
+            caption: name.to_string(),
+            name: name.to_string(),
+        })
+        .collect();
+    let themes = user_files("tmTheme");
+    // A `.sublime-color-scheme` is a scheme of its own unless there is a
+    // scheme of its name for it to be laid over.
+    let own = user_files(EXTENSION).into_iter().filter(|(name, _)| {
+        !SCHEMES.iter().any(|(n, _)| n == name) && !themes.iter().any(|(n, _)| n == name)
+    });
+    let mut user: Vec<Entry> = themes
+        .iter()
+        .cloned()
+        .chain(own)
+        .map(|(name, _)| Entry {
+            caption: format!("{USER_PREFIX}{name}"),
+            name,
+        })
+        .collect();
+    user.sort_by_key(|entry| entry.name.to_lowercase());
+    out.extend(user);
+    out
+}
+
+/// Where the user's schemes live.
+pub fn dir() -> Option<PathBuf> {
+    super::dir().map(|d| d.join(DIR))
+}
+
+/// The files in it with this extension, in any case, by the name they go
+/// under — the file name without its extension.
+fn user_files(extension: &str) -> Vec<(String, PathBuf)> {
+    let Some(dir) = dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.extension()?.eq_ignore_ascii_case(extension) {
+                return None;
+            }
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            Some((name, path))
+        })
+        .collect()
+}
+
+/// The user's file for this name, if there is one.
+///
+/// The obvious spelling first, which is one stat and the answer almost always
+/// — and then the folder, because the switcher lists a `.tmtheme` as readily
+/// as a `.tmTheme` and a name that can be picked has to be a name that can be
+/// loaded. Two code paths that have to agree about what a scheme file is, so
+/// the second one asks the first.
+fn user_path(name: &str) -> Option<PathBuf> {
+    let path = dir()?.join(format!("{name}.tmTheme"));
+    if path.exists() {
+        return Some(path);
+    }
+    pick(name, user_files("tmTheme"))
+}
+
+/// The file out of a listing that goes by this name. Split out so that the
+/// half which has to agree with [`user_files`] can be asked without a
+/// folder to put files in — the user folder is the user's, tests included.
+fn pick(name: &str, listed: Vec<(String, PathBuf)>) -> Option<PathBuf> {
+    listed
+        .into_iter()
+        .find(|(stem, _)| stem == name)
+        .map(|(_, path)| path)
+}
+
+/// Who the syntax definitions and the colour schemes belong to.
+///
+/// Around three hundred `.sublime-syntax` files and thirty-odd schemes are
+/// compiled into this binary, and several of their licences ask to be carried
+/// with them. `build.rs` harvests every `LICENSE` it finds beside a definition
+/// or a scheme it fetched, so this cannot fall out of step with what is
+/// actually shipped the way a hand-written notice would.
+///
+/// Inflated from an embedded blob, which is why it is not done on the UI
+/// thread: it is half a megabyte of licence text, wanted once, by somebody who
+/// asked to read it.
+pub fn acknowledgements() -> String {
+    use std::io::Read;
+    let mut out = String::from(
+        "# Acknowledgements\n\n\
+         The syntax definitions and the colour schemes compiled into this editor \n\
+         are other people's work. The third-party ones are curated by the `bat` \n\
+         project and fetched from the repositories it pins; these are the \n\
+         licences that ask to travel with them.\n\n\
+         Sublime's own definitions are fetched from `sublimehq/Packages` and \n\
+         its licence is the first section below. The parser is `syntect`, \n\
+         under its own licence.\n\n",
+    );
+    let mut text = String::new();
+    if flate2::read::GzDecoder::new(LICENCES)
+        .read_to_string(&mut text)
+        .is_ok()
+    {
+        out.push_str(&text);
+    }
+    // The emoji font is compiled in too, and its licence asks to travel with it.
+    out.push_str("\n\n# Noto Emoji\n\n");
+    out.push_str(crate::workers::glyphs::EMOJI_LICENCE);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack(text: &str) -> Box<[Scope]> {
+        Box::from(stack_of(text))
+    }
+
+    /// A customization wins over the scheme's own rule for the same scope, as
+    /// in Sublime, and a variable is a colour.
+    #[test]
+    fn a_customization_is_laid_over_the_scheme() {
+        let string = stack("source.rust string.quoted.double.rust");
+        let plain = ColorScheme::default();
+        let mut custom: SchemeFile = crate::user::jsonc::from_str(
+            r##"{
+                // a comment, as Sublime allows
+                "variables": { "green": "#00ff00" },
+                "globals": { "caret": "var(green)" },
+                "rules": [{ "scope": "string", "foreground": "var(green)", "font_style": "bold" }]
+            }"##,
+        )
+        .unwrap();
+        let (scheme, errors) = ColorScheme::from_source(DEFAULT.into(), plain.base.clone(), custom.clone(), 1);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(scheme.of_scopes(&string).fg, Color32::from_rgb(0, 255, 0));
+        assert!(scheme.of_scopes(&string).font.bold);
+        assert_eq!(scheme.globals().caret, Color32::from_rgb(0, 255, 0));
+        // The wheel replaces the rule for exactly its scope and adds one for
+        // any other, keeping what it does not understand.
+        custom.set_foreground("string", [1, 2, 3, 255]);
+        custom.set_foreground("string.quoted.double.rust", [4, 5, 6, 128]);
+        assert_eq!(custom.rules.len(), 2);
+        assert_eq!(custom.rules[0].foreground, Some(Value::String("#010203".into())));
+        assert_eq!(custom.rules[1].foreground, Some(Value::String("#040506".into())));
+        let again: SchemeFile = crate::user::jsonc::from_str(&custom.to_json().unwrap()).unwrap();
+        assert_eq!(again, custom);
+        assert_eq!(again.rules[0].font_style.as_deref(), Some("bold"));
+        let broken = SchemeFile {
+            rules: vec![RuleFile {
+                scope: "string".into(),
+                foreground: Some(Value::String("var(nope)".into())),
+                ..RuleFile::default()
+            }],
+            ..SchemeFile::default()
+        };
+        let (bad, errors) = ColorScheme::from_source(DEFAULT.into(), plain.base.clone(), broken, 2);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(bad.of_scopes(&string), plain.of_scopes(&string));
+    }
+
+    /// A global said to be what the scheme says anyway is not written down.
+    #[test]
+    fn a_global_the_scheme_already_says_is_not_an_opinion() {
+        let plain = ColorScheme::default();
+        let own = plain.own_globals()["caret"].clone();
+        let (same, _) = plain.with_global("caret", Some(own), 1);
+        assert!(same.custom.globals.is_empty());
+        let (moved, _) = plain.with_global("caret", Some(Value::String("#123456".into())), 2);
+        assert_eq!(moved.globals().caret, Color32::from_rgb(0x12, 0x34, 0x56));
+        let (back, _) = moved.with_global("caret", None, 3);
+        assert_eq!(back.globals(), plain.globals());
+    }
+
+    /// What Sublime Text itself answers for the probe schemes, recorded by
+    /// `make oracle` (`tools/sublime-oracle/murci_scheme_oracle.py`).
+    #[test]
+    fn the_probe_schemes_resolve_as_sublime_resolves_them() {
+        let probes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/sublime-oracle/probes");
+        let answers: Value =
+            serde_json::from_str(&std::fs::read_to_string(probes.join("scheme-answers.json")).unwrap()).unwrap();
+        let color = |v: &Value| crate::user::colors::parse(v.as_str().unwrap()).unwrap();
+        // What Sublime reports for a global this editor answers differently,
+        // on purpose: an unfocused selection stays the selection, and a
+        // selection border is drawn only where the scheme asks for one.
+        let ours = [
+            "background", "foreground", "caret", "block_caret", "line_highlight", "invisibles",
+            "misspelling", "gutter", "gutter_foreground", "gutter_foreground_highlight", "selection",
+            "highlight", "scroll_highlight", "scroll_selected_highlight", "guide", "shadow",
+        ];
+        let mut checked = 0;
+        for (file, answer) in answers.as_object().unwrap() {
+            let text = std::fs::read_to_string(probes.join(file)).unwrap();
+            let custom: SchemeFile = crate::user::jsonc::from_str(&text).unwrap();
+            let (scheme, errors) =
+                ColorScheme::from_source(file.clone(), Arc::new(Source::default()), custom, 0);
+            // Sublime draws a colour it cannot read as transparent, which is
+            // invisible text; here it is reported and the rule says nothing.
+            let refused = ["probe.l_set_frac", "probe.l_mul", "probe.s_mul"];
+            assert_eq!(
+                errors.len(),
+                refused.iter().filter(|scope| errors.iter().any(|e| e.contains(*scope))).count(),
+                "{file}: {errors:?}"
+            );
+            let written = scheme.globals_written();
+            for name in ours {
+                assert_eq!(
+                    color(&written[name]),
+                    color(&answer["globals"][name]),
+                    "{file}: global `{name}`"
+                );
+                checked += 1;
+            }
+            for (scopes, st) in answer["scopes"].as_object().unwrap() {
+                if refused.contains(&scopes.as_str()) {
+                    continue;
+                }
+                let style = scheme.of_scopes(&stack(scopes));
+                assert_eq!(style.fg, color(&st["foreground"]), "{file}: `{scopes}` foreground");
+                assert_eq!(style.bg, st.get("background").map(color), "{file}: `{scopes}` background");
+                assert_eq!(
+                    style.selection_fg,
+                    st.get("selection_foreground").map(color),
+                    "{file}: `{scopes}` selection_foreground"
+                );
+                let flag = |key: &str| st.get(key).and_then(Value::as_bool).unwrap_or(false);
+                assert_eq!(style.font.bold, flag("bold"), "{file}: `{scopes}` bold");
+                assert_eq!(style.font.italic, flag("italic"), "{file}: `{scopes}` italic");
+                assert_eq!(style.font.glow, flag("glow"), "{file}: `{scopes}` glow");
+                let underline = match style.font.underline {
+                    Underline::None => None,
+                    Underline::Plain => Some("underline"),
+                    Underline::Stippled => Some("stippled_underline"),
+                    Underline::Squiggly => Some("squiggly_underline"),
+                };
+                for key in ["underline", "stippled_underline", "squiggly_underline"] {
+                    assert_eq!(underline == Some(key), flag(key), "{file}: `{scopes}` {key}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "only {checked} answers were compared");
+    }
+
+    #[test]
+    fn a_scheme_path_stays_in_the_folder() {
+        for name in ["", "../x", "a/b", "a\\b", ".hidden"] {
+            assert_eq!(custom_path(name), None, "{name}");
+        }
+    }
+
+    /// The default has to be a scheme that exists, or the editor comes up
+    /// grey and says so about itself.
+    #[test]
+    fn the_default_scheme_is_one_of_the_built_ins() {
+        assert!(built_in(DEFAULT).is_some());
+        let (scheme, errors) = ColorScheme::load(DEFAULT, 0);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(scheme.name, DEFAULT);
+    }
+
+    /// Sublime's own licence is compiled in, and it is the primary set's: the
+    /// refresh that stages definitions used to delete it.
+    #[test]
+    fn sublimes_own_licence_travels_with_its_definitions() {
+        let text = acknowledgements();
+        assert!(
+            text.contains("Syntax definitions (Sublime Text)"),
+            "no section for the set that answers for most files"
+        );
+        assert!(
+            text.contains("Permission to copy, use, modify, sell and distribute"),
+            "the section is there and the licence text is not"
+        );
+        assert!(text.contains("## Colour schemes"));
+        assert!(text.contains("## Syntax definitions\n"));
+    }
+
+    /// The switcher offers real schemes only: the terminal palettes are
+    /// colourless by design and would be an invisible page.
+    #[test]
+    fn the_terminal_palettes_are_not_offered() {
+        let names: Vec<String> = list().into_iter().map(|e| e.name).collect();
+        assert!(names.contains(&DEFAULT.to_string()));
+        assert!(names.contains(&"Dracula".to_string()));
+        for terminal in ["ansi", "base16", "base16-256"] {
+            assert!(!names.contains(&terminal.to_string()), "{terminal} is offered");
+        }
+    }
+
+    #[test]
+    fn a_name_nothing_answers_to_is_reported_not_obeyed() {
+        let (scheme, errors) = ColorScheme::load("no such scheme", 0);
+        assert_eq!(scheme.name, DEFAULT);
+        assert_eq!(errors.len(), 1);
+    }
+
+    /// A patch is green and red, and neither this file nor any other in the
+    /// editor says the word `diff`.
+    #[test]
+    fn a_patch_is_green_and_red_because_the_scheme_says_so() {
+        let (scheme, _) = ColorScheme::load(DEFAULT, 0);
+        let stacks = [
+            stack("source.diff"),
+            stack("source.diff markup.inserted.diff"),
+            stack("source.diff markup.deleted.diff"),
+        ];
+        let painted = scheme.palette(&mut StackColors::default(), &stacks);
+        let (added, gone) = (painted[1].fg, painted[2].fg);
+        assert_eq!(painted[0].fg, scheme.globals().foreground, "plain diff text is the foreground");
+        assert!(added.g() > added.r(), "an added line is green: {added:?}");
+        assert!(gone.r() > gone.g(), "a removed line is red: {gone:?}");
+    }
+
+    /// Every scheme offered loads cleanly, can be read — its text stands off
+    /// its page — and colours something.
+    #[test]
+    fn every_scheme_offered_is_one_you_could_read() {
+        let code = [
+            stack("source.rust"),
+            stack("source.rust keyword.control"),
+            stack("source.rust string.quoted.double"),
+            stack("source.rust comment.line"),
+        ];
+        let luminance = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+        };
+        for entry in list() {
+            let (scheme, errors) = ColorScheme::load(&entry.name, 0);
+            assert!(errors.is_empty(), "{}: {errors:?}", entry.name);
+            let globals = scheme.globals();
+            assert!(
+                (luminance(globals.foreground) - luminance(globals.background)).abs() > 60.0,
+                "{}: text {:?} on {:?}",
+                entry.name,
+                globals.foreground,
+                globals.background
+            );
+            let painted = scheme.palette(&mut StackColors::default(), &code);
+            assert!(
+                painted.iter().filter(|s| s.fg != globals.foreground).count() >= 2,
+                "{}: colours nothing",
+                entry.name
+            );
+        }
+    }
+
+    #[test]
+    fn the_key_says_which_scheme_and_when() {
+        let (first, _) = ColorScheme::load(DEFAULT, 7);
+        let (again, _) = ColorScheme::load(DEFAULT, 7);
+        assert_eq!(first.key, again.key, "one scheme, one column");
+        let (later, _) = ColorScheme::load(DEFAULT, 8);
+        assert_ne!(first.key, later.key, "a re-read is not the same colours");
+        let (other, _) = ColorScheme::load("Nord", 7);
+        assert_ne!(first.key, other.key, "two schemes are two columns");
+    }
+
+    #[test]
+    fn the_acknowledgements_name_what_is_shipped() {
+        let text = acknowledgements();
+        assert!(text.contains("## Syntax definitions"));
+        assert!(text.contains("## Colour schemes"));
+        assert!(text.contains("sublimehq/Packages"));
+        assert!(text.matches("```text").count() > 4, "{text}");
+    }
+
+    /// A scheme that can be picked has to be a scheme that can be loaded,
+    /// whatever case its extension is spelled in.
+    #[test]
+    fn a_scheme_the_switcher_offers_is_one_that_loads() {
+        let listed = vec![
+            ("solarized".to_string(), PathBuf::from("/x/solarized.tmtheme")),
+            ("Dracula".to_string(), PathBuf::from("/x/Dracula.tmTheme")),
+        ];
+        assert_eq!(pick("solarized", listed.clone()), Some(PathBuf::from("/x/solarized.tmtheme")));
+        assert_eq!(pick("Dracula", listed.clone()), Some(PathBuf::from("/x/Dracula.tmTheme")));
+        assert_eq!(pick("SOLARIZED", listed.clone()), None);
+        assert_eq!(pick("nothing", listed), None);
+    }
+
+    /// The interface's own scopes are ones a scheme can answer.
+    #[test]
+    fn the_named_scopes_are_answered() {
+        let (scheme, _) = ColorScheme::load("TwoDark", 0);
+        for scope in NAMED {
+            assert!(scheme.of_named(scope).is_some(), "{scope} has no colour");
+        }
+        let (default, _) = ColorScheme::load(DEFAULT, 0);
+        assert!(
+            NAMED.iter().filter(|s| default.of_named(s).is_some()).count() > NAMED.len() / 2,
+            "the scheme we come up in answers hardly any of them"
+        );
+        assert_eq!(scheme.of_named("nothing.at.all"), None);
+    }
+}

@@ -838,7 +838,9 @@ fn paint_tab(
         // first line — and half of that is the most this can take. Towards
         // white rather than towards the text, because "lit" has to mean lit in
         // a light scheme too, where a step towards the text darkens.
-        painter.rect_filled(face, rounding, theme.bg.lerp_to_gamma(Color32::WHITE, 0.03));
+        // The page the tab opens onto is the color scheme's.
+        let page = state.scheme().globals().background;
+        painter.rect_filled(face, rounding, page.lerp_to_gamma(Color32::WHITE, 0.03));
         // The line along the top that says which tab you are in: the accent,
         // most of the way back towards the tab's own colour. The accent at full
         // strength is a sky-blue stripe on a bar of grey names and reads as a
@@ -849,7 +851,7 @@ fn paint_tab(
         painter.rect_filled(
             Rect::from_min_size(face.left_top(), Vec2::new(face.width(), 2.0)),
             metrics.top_rounding(metrics.tab_rounding),
-            theme.bg.lerp_to_gamma(theme.accent, 0.35),
+            page.lerp_to_gamma(theme.accent, 0.35),
         );
     } else {
         painter.rect_filled(
@@ -930,7 +932,7 @@ fn paint_tab(
                 Align2::LEFT_CENTER,
                 &title,
                 font.clone(),
-                if active { theme.text } else { theme.text_dim },
+                if active { state.scheme().globals().foreground } else { theme.text_dim },
             );
     }
 

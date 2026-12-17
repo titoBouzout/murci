@@ -229,11 +229,11 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         .fixed_pos(pos)
         .constrain_to(screen)
         .show(ui.ctx(), |ui| {
-            // The body is the editor's own background, padding included: the
-            // padding is air around the text, and air of a different colour
-            // than the text sits on is a border nobody asked for.
+            // The body is the scheme's page, padding included: the padding is
+            // air around the text, and air of a different colour than the text
+            // sits on is a border nobody asked for.
             egui::Frame::NONE
-                .fill(theme.bg)
+                .fill(state.scheme().globals().background)
                 .stroke(Stroke::new(theme.metrics.border, border))
                 .corner_radius(theme.metrics.rounding(theme.metrics.popup_rounding))
                 .shadow(crate::ui::shadow(&theme.metrics))
@@ -381,7 +381,7 @@ fn ask_bar(
             // The page's own colour, solid against the row and transparent at
             // the top — a gradient, so four vertices and two triangles rather
             // than a stack of rectangles pretending to be one.
-            let page = theme.bg;
+            let page = state.scheme().globals().background;
             let clear = egui::Color32::from_rgba_unmultiplied(page.r(), page.g(), page.b(), 0);
             let mut mesh = egui::Mesh::default();
             mesh.colored_vertex(fade.left_top(), clear);
@@ -424,7 +424,7 @@ fn ask_bar(
                 Vec2::new(w, button_h),
             );
             x += w + pad.left;
-            let button = egui::Button::new(egui::RichText::new(*label).size(size).color(theme.text));
+            let button = egui::Button::new(egui::RichText::new(*label).size(size).color(state.scheme().globals().foreground));
             if ui.put(at, button).clicked() {
                 // A popup that has been used is not one the pointer is still
                 // merely near: asking from it pins it, or the answer would

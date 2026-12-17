@@ -1,0 +1,348 @@
+//probe: probe.v_nested
+//probe: probe.v_mod
+//probe: probe.blend25
+//probe: probe.blend75
+//probe: probe.blend_hsl
+//probe: probe.blend_hwb
+//probe: probe.blenda
+//probe: probe.blend_keeps_alpha
+//probe: probe.blenda_both
+//probe: probe.alpha
+//probe: probe.a_pct
+//probe: probe.l_set_pct
+//probe: probe.l_set_frac
+//probe: probe.l_plus
+//probe: probe.l_minus
+//probe: probe.l_mul
+//probe: probe.s_plus
+//probe: probe.s_set
+//probe: probe.s_mul
+//probe: probe.chain
+//probe: probe.minc
+//probe: probe.minc_dark
+//probe: probe.minc_ok
+//probe: probe.hsla
+//probe: probe.rgba
+//probe: probe.hwb
+//probe: probe.named
+//probe: probe.hex4
+//probe: probe.translucent
+//probe: probe.var_in_color
+//probe: probe.fontstyles
+//probe: probe.glow
+//probe: probe.squiggly
+//probe: probe.selfg
+//probe: probe.bgonly
+//probe: probe.bgtrans
+//probe: probe.adjust
+//probe: probe.adjust probe.child2
+//probe: probe.adjust.x
+//probe: probe.hashed
+//probe: probe.combo.inner
+//probe: probe.outer probe.combo2
+//probe: probe.tie
+//probe: probe.deep.er.x
+//probe: probe.deep.x
+//probe: source.s probe.anc
+//probe: source.s.longer.name probe.m
+//probe: probe.no probe.ex
+//probe: probe.ex
+//probe: probe.c1
+//probe: probe.c2.x
+//probe: probe.p1.a probe.p2
+//probe: probe.q1 probe.q2.z
+//probe: probe.mix.y
+//probe: probe.r1 probe.r2 probe.r3
+//probe: probe.r2 probe.r1 probe.r3
+//probe: probe.fs.b
+//probe: probe.fsnone.x
+//probe: probe.trans_over
+//probe: probe.nothing
+{
+ "name": "MurciSchemeRules",
+ "variables": {
+  "red": "#ff0000",
+  "blue": "#0000ff",
+  "grey": "#808080",
+  "nested": "var(red)",
+  "nested2": "var(nested)",
+  "modvar": "color(var(red) alpha(0.5))"
+ },
+ "globals": {
+  "background": "#202020",
+  "foreground": "#e0e0e0"
+ },
+ "rules": [
+  {
+   "scope": "probe.v_nested",
+   "foreground": "var(nested2)"
+  },
+  {
+   "scope": "probe.v_mod",
+   "foreground": "var(modvar)"
+  },
+  {
+   "scope": "probe.blend25",
+   "foreground": "color(var(red) blend(var(blue) 25%))"
+  },
+  {
+   "scope": "probe.blend75",
+   "foreground": "color(var(red) blend(var(blue) 75%))"
+  },
+  {
+   "scope": "probe.blend_hsl",
+   "foreground": "color(var(red) blend(var(blue) 50% hsl))"
+  },
+  {
+   "scope": "probe.blend_hwb",
+   "foreground": "color(var(red) blend(var(blue) 50% hwb))"
+  },
+  {
+   "scope": "probe.blenda",
+   "foreground": "color(#ff000080 blenda(#0000ff 50%))"
+  },
+  {
+   "scope": "probe.blend_keeps_alpha",
+   "foreground": "color(#ff000080 blend(#0000ff 50%))"
+  },
+  {
+   "scope": "probe.blenda_both",
+   "foreground": "color(#ff000080 blenda(#0000ff40 25%))"
+  },
+  {
+   "scope": "probe.alpha",
+   "foreground": "color(var(red) alpha(0.5))"
+  },
+  {
+   "scope": "probe.a_pct",
+   "foreground": "color(var(red) a(50%))"
+  },
+  {
+   "scope": "probe.l_set_pct",
+   "foreground": "color(var(grey) l(20%))"
+  },
+  {
+   "scope": "probe.l_set_frac",
+   "foreground": "color(var(grey) lightness(0.2))"
+  },
+  {
+   "scope": "probe.l_plus",
+   "foreground": "color(var(grey) l(+ 10%))"
+  },
+  {
+   "scope": "probe.l_minus",
+   "foreground": "color(var(grey) l(- 10%))"
+  },
+  {
+   "scope": "probe.l_mul",
+   "foreground": "color(var(grey) l(* 1.5))"
+  },
+  {
+   "scope": "probe.s_plus",
+   "foreground": "color(hsl(0, 50%, 50%) s(+ 10%))"
+  },
+  {
+   "scope": "probe.s_set",
+   "foreground": "color(hsl(0, 50%, 50%) saturation(20%))"
+  },
+  {
+   "scope": "probe.s_mul",
+   "foreground": "color(hsl(0, 50%, 50%) s(* 0.5))"
+  },
+  {
+   "scope": "probe.chain",
+   "foreground": "color(var(red) blend(var(blue) 50%) alpha(0.5))"
+  },
+  {
+   "scope": "probe.minc",
+   "foreground": "color(#777777 min-contrast(#808080 4.5))"
+  },
+  {
+   "scope": "probe.minc_dark",
+   "foreground": "color(#999999 min-contrast(#202020 7))"
+  },
+  {
+   "scope": "probe.minc_ok",
+   "foreground": "color(#ffffff min-contrast(#000000 4.5))"
+  },
+  {
+   "scope": "probe.hsla",
+   "foreground": "hsla(120, 100%, 50%, 0.5)"
+  },
+  {
+   "scope": "probe.rgba",
+   "foreground": "rgba(0, 0, 255, 0.5)"
+  },
+  {
+   "scope": "probe.hwb",
+   "foreground": "hwb(240, 0%, 0%)"
+  },
+  {
+   "scope": "probe.named",
+   "foreground": "rebeccapurple"
+  },
+  {
+   "scope": "probe.hex4",
+   "foreground": "#f008"
+  },
+  {
+   "scope": "probe.translucent",
+   "foreground": "#ff000080"
+  },
+  {
+   "scope": "probe.var_in_color",
+   "foreground": "color(var(nested) l(+ 10%))"
+  },
+  {
+   "scope": "probe.fontstyles",
+   "foreground": "#111111",
+   "font_style": "bold italic underline"
+  },
+  {
+   "scope": "probe.glow",
+   "font_style": "glow"
+  },
+  {
+   "scope": "probe.squiggly",
+   "font_style": "squiggly_underline"
+  },
+  {
+   "scope": "probe.selfg",
+   "selection_foreground": "#00ff00"
+  },
+  {
+   "scope": "probe.bgonly",
+   "background": "#333333"
+  },
+  {
+   "scope": "probe.bgtrans",
+   "background": "#ff000080"
+  },
+  {
+   "scope": "probe.adjust",
+   "background": "#404040",
+   "foreground_adjust": "l(+ 20%)"
+  },
+  {
+   "scope": "probe.child2",
+   "foreground": "#808080"
+  },
+  {
+   "scope": "probe.hashed",
+   "foreground": [
+    "#ff0000",
+    "#0000ff"
+   ]
+  },
+  {
+   "scope": "probe.combo",
+   "background": "#010101"
+  },
+  {
+   "scope": "probe.combo.inner",
+   "foreground": "#020202"
+  },
+  {
+   "scope": "probe.outer",
+   "background": "#030303"
+  },
+  {
+   "scope": "probe.combo2",
+   "foreground": "#040404"
+  },
+  {
+   "scope": "probe.tie",
+   "foreground": "#050505"
+  },
+  {
+   "scope": "probe.tie",
+   "foreground": "#060606"
+  },
+  {
+   "scope": "probe.deep.er",
+   "foreground": "#080808"
+  },
+  {
+   "scope": "probe.deep",
+   "foreground": "#070707"
+  },
+  {
+   "scope": "source.s probe.anc",
+   "foreground": "#090909"
+  },
+  {
+   "scope": "probe.anc",
+   "foreground": "#0a0a0a"
+  },
+  {
+   "scope": "probe.m",
+   "foreground": "#0b0b0b"
+  },
+  {
+   "scope": "source.s.longer.name",
+   "foreground": "#0c0c0c"
+  },
+  {
+   "scope": "probe.ex - probe.no",
+   "foreground": "#0d0d0d"
+  },
+  {
+   "scope": "probe.c1, probe.c2",
+   "foreground": "#0e0e0e"
+  },
+  {
+   "scope": "probe.p1.a",
+   "foreground": "#101010"
+  },
+  {
+   "scope": "probe.p2",
+   "foreground": "#111111"
+  },
+  {
+   "scope": "probe.q1 probe.q2",
+   "foreground": "#121212"
+  },
+  {
+   "scope": "probe.q2.z",
+   "foreground": "#131313"
+  },
+  {
+   "scope": "probe.mix",
+   "background": "#141414",
+   "foreground": "#151515"
+  },
+  {
+   "scope": "probe.mix.y",
+   "foreground": "#161616"
+  },
+  {
+   "scope": "probe.r1 probe.r3",
+   "foreground": "#171717"
+  },
+  {
+   "scope": "probe.r2 probe.r3",
+   "foreground": "#181818"
+  },
+  {
+   "scope": "probe.fs",
+   "font_style": "italic"
+  },
+  {
+   "scope": "probe.fs.b",
+   "font_style": "bold"
+  },
+  {
+   "scope": "probe.fsnone",
+   "font_style": "italic"
+  },
+  {
+   "scope": "probe.fsnone.x",
+   "font_style": ""
+  },
+  {
+   "scope": "probe.trans_over",
+   "background": "#0000ff",
+   "foreground": "#ff000080"
+  }
+ ]
+}

@@ -3270,9 +3270,9 @@ mod tests {
         if crate::syntax::sublime::without_sublimes_definitions("a_line_of_rust_comes_out_in_more_than_one_colour") {
             return;
         }
-        use crate::user::syntax_colors::SyntaxColors;
+        use crate::user::color_scheme::ColorScheme;
         let map = map_of("let s = \"x\"; // why\n", Language::Rust, (0, 1));
-        let colors = SyntaxColors::default().palette(&mut Default::default(), &map.stacks);
+        let colors = ColorScheme::default().palette(&mut Default::default(), &map.stacks);
         assert_eq!(colors.len(), map.stacks.len());
 
         let color_of = |term: &str| {
@@ -3285,9 +3285,9 @@ mod tests {
         // `keyword.declaration`, not `storage.type`: Sublime moved every
         // declaring keyword under `keyword` some releases ago, and this test
         // is against the definitions as they are, not as they were.
-        let keyword = color_of("keyword.declaration").expect("a keyword is coloured");
-        let string = color_of("string.quoted").expect("a string is coloured");
-        let comment = color_of("comment.line").expect("a comment is coloured");
+        let keyword = color_of("keyword.declaration").fg;
+        let string = color_of("string.quoted").fg;
+        let comment = color_of("comment.line").fg;
         assert_ne!(keyword, string);
         assert_ne!(string, comment);
         assert_ne!(keyword, comment);
@@ -3626,7 +3626,7 @@ mod tests {
             let t = Instant::now();
             let again = worker.ask(&source, Language::Rust, window, usize::MAX);
             let second = t.elapsed().as_secs_f64() * 1000.0;
-            let colors = crate::user::syntax_colors::SyntaxColors::default();
+            let colors = crate::user::color_scheme::ColorScheme::default();
             let t = Instant::now();
             let painted = colors.palette(&mut Default::default(), &map.stacks);
             let resolve = t.elapsed().as_secs_f64() * 1000.0;

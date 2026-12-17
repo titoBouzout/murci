@@ -227,7 +227,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                                         egui::Align2::CENTER_CENTER,
                                         glyph,
                                         egui::FontId::proportional(m.icon_size),
-                                        state.syntax().of_named(scope).unwrap_or(theme.text),
+                                        state.scheme().of_named(scope).unwrap_or(theme.text),
                                     );
                                 }
                             }

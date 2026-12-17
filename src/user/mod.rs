@@ -30,7 +30,7 @@ pub mod language_tool;
 pub mod lsp;
 pub mod menus;
 pub mod places;
-pub mod syntax_colors;
+pub mod color_scheme;
 pub mod session;
 pub mod settings;
 pub mod theme;
@@ -61,10 +61,9 @@ pub const EDITOR: &str = "settings/editor.json";
 /// in the other. One folder, because a look is the two of them together — you
 /// tune the gaps and you pick the colours in the same sitting.
 ///
-/// Neither of them is the colour of the *code*: that is a scheme in
-/// `syntaxes-colors/`, which is a different question asked by a different
-/// person, and calling both of them "the theme" is what made "switch colour
-/// scheme" sound like it would move the sidebar.
+/// Neither of them is the colour of the *code* or of the page it is on: that
+/// is a color scheme in `color-schemes/`, which is Sublime's division between
+/// a color scheme and a theme.
 pub const THEME: &str = "theme/theme.json";
 pub const COLORS: &str = "theme/colors.json";
 /// The two maps live together, because they are one question — what an input
@@ -139,8 +138,8 @@ const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../assets/syntaxes/README.md"),
     ),
     (
-        syntax_colors::README,
-        include_str!("../../assets/syntaxes-colors/README.md"),
+        color_scheme::README,
+        include_str!("../../assets/color-schemes/README.md"),
     ),
     (COLORS, colors::DEFAULT_COLORS),
     (FONTS_README, include_str!("../../assets/fonts/README.md")),
@@ -568,8 +567,8 @@ pub enum UserFile {
     /// not the geometry's — they are two files, they change for different
     /// reasons, and reading one of them is not a reason to read the other.
     Colors,
-    /// A scheme under `syntaxes-colors/`: how the code looks.
-    SyntaxColors,
+    /// A scheme under `color-schemes/`: how the code and its page look.
+    ColorScheme,
     /// `keymap.json` or `mousemap.json`: what an input means.
     Keymap,
     /// One of `menus/`.
@@ -608,10 +607,10 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     // holds the note saying what to put in it, and editing that is not a
     // reason to re-colour every document on screen. Its overrides are the scheme.
     if path.extension().is_some_and(|e| {
-        e.eq_ignore_ascii_case("tmTheme") || e.eq_ignore_ascii_case(syntax_colors::OVERRIDES)
-    }) && syntax_colors::dir().is_some_and(|d| path.parent() == Some(d.as_path()))
+        e.eq_ignore_ascii_case("tmTheme") || e.eq_ignore_ascii_case(color_scheme::EXTENSION)
+    }) && color_scheme::dir().is_some_and(|d| path.parent() == Some(d.as_path()))
     {
-        return Some(UserFile::SyntaxColors);
+        return Some(UserFile::ColorScheme);
     }
     // All four are one reload: `Keymap::load` reads its pair, and the sidebar's
     // pair is read the same way — which of them moved is not worth telling
@@ -817,11 +816,11 @@ mod tests {
             (language_tool::IGNORED_WORDS, Some(UserFile::LanguageTool)),
             ("menus/tab.json", Some(UserFile::Menus)),
             ("menus/anything-a-menu-included.json", Some(UserFile::Menus)),
-            ("syntaxes-colors/Dracula.tmTheme", Some(UserFile::SyntaxColors)),
+            ("color-schemes/Dracula.tmTheme", Some(UserFile::ColorScheme)),
             // Not ours to reload: the note in that folder, a syntax
             // definition (the worker rebuilds its set for those), and a file
             // of the user's that merely lives nearby.
-            (syntax_colors::README, None),
+            (color_scheme::README, None),
             ("syntaxes/mine.sublime-syntax", None),
             ("theme/notes.txt", None),
         ] {
@@ -873,7 +872,7 @@ mod tests {
             (SESSION, "{ \"tabs\": [] }"),
             (folders::FOLDERS, "[\"/tmp\"]"),
             (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
-            ("syntaxes-colors/mine.tmTheme", "<plist/>"),
+            ("color-schemes/mine.tmTheme", "<plist/>"),
             ("syntaxes/mine.sublime-syntax", "name: mine"),
         ] {
             std::fs::write(dir.join(name), text).unwrap();
@@ -894,7 +893,7 @@ mod tests {
             (SESSION, "{ \"tabs\": [] }"),
             (folders::FOLDERS, "[\"/tmp\"]"),
             (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
-            ("syntaxes-colors/mine.tmTheme", "<plist/>"),
+            ("color-schemes/mine.tmTheme", "<plist/>"),
             ("syntaxes/mine.sublime-syntax", "name: mine"),
         ] {
             assert_eq!(

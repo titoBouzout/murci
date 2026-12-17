@@ -1,5 +1,5 @@
 {
-  // Behind the text of a document.
+  // Behind the settings page, and inside a field you type into. The page a document is on is the color scheme's `background`.
   "bg": "#1e2024",
 
   // Behind the shell: menus, dialogs, the status line.
@@ -20,7 +20,7 @@
   // The hairline between one section and the next.
   "border": "#141619",
 
-  // Ordinary text, in the document and in the chrome.
+  // Ordinary text in the chrome. Text in a document is the color scheme's `foreground`.
   "text": "#c8ccd4",
 
   // Text that is there for reference rather than to be read.
@@ -29,28 +29,10 @@
   // What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.
   "accent": "#569cd6",
 
-  // Behind the line numbers. A notch under `bg`, so the strip reads as a column beside the text rather than the first few characters of it.
-  "gutter": "#1b1d21",
-
-  // A line number.
-  "gutter_text": "#4b515b",
-
-  // The line number of a line a caret is on.
-  "gutter_text_active": "#a9b1bd",
-
-  // The band across the line a caret is on.
-  "current_line": "#26292f",
-
-  // Behind selected text.
+  // Behind the picked row of a list, and behind text selected in a field. Selected text in a document is the color scheme's `selection`.
   "selection": "#2f4c6d",
 
-  // The caret itself.
-  "cursor": "#d8dde4",
-
-  // Behind the bracket the caret is touching, and behind the one that closes it.
-  "bracket_match": "#405060",
-
-  // An error, wherever one is shown.
+  // An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as it does for Sublime's LSP package; the other three likewise, with `region.yellowish` and `region.bluish`.
   "error": "#e06c75",
 
   // A warning.
@@ -62,27 +44,12 @@
   // A hint — the quietest of the four.
   "hint": "#7d8490",
 
-  // The hairline down each level of indentation.
-  "indent_guide": "#33373e",
-
-  // The dot standing in for a space and the arrow for a tab, while those are shown.
-  "whitespace": "#454a54",
-
   // The name a character with no glyph of its own is drawn under, like a zero-width space.
   "invisible": "#b97d4a",
 
-  // The dotted mark under a word the prose checker cannot spell.
-  "spelling": "#b07cd8",
-
-  // The same, for a matter of grammar, style or punctuation rather than spelling.
+  // The dotted mark under a matter of grammar, style or punctuation the prose checker raises. A misspelling is the color scheme's `misspelling`.
   "grammar": "#5ca89e",
 
   // The line under the other places the name the caret is in is used.
-  "occurrence": "#a6e22e",
-
-  // Behind every other place the search on the row under the tab bar matches — and the mark for it in the minimap and down the scrollbar. The one the caret is on is drawn as the selection, because it is one.
-  "find_match": "#5c4a1e",
-
-  // The line under the tag name the caret is in and under the name of the tag that answers it.
-  "tag_match": "#6fc3df"
+  "occurrence": "#a6e22e"
 }

@@ -49,6 +49,9 @@ pub enum Group {
     Find,
     /// How a file is laid out, and by what: `format.json`.
     Format,
+    /// The editing area's colours: the scheme's `globals`, written to its
+    /// `.sublime-color-scheme`.
+    ColorScheme,
 }
 
 /// What the files said when the window opened, one snapshot each.
@@ -66,6 +69,8 @@ pub struct Was {
     pub git: Git,
     pub find: Find,
     pub format: Format,
+    /// The globals the scheme's customization said, and which scheme that was.
+    pub scheme: (String, BTreeMap<String, serde_json::Value>),
 }
 
 pub struct SettingsPage {

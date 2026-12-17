@@ -191,7 +191,7 @@ pub const RADIO_OFF: &str = "\u{e836}"; // radio_button_unchecked
 /// A scope rather than a colour because there is no text here to read a scope
 /// stack off: a completion row is a kind and a label, arriving from a language
 /// server with no document under it. The names used are in
-/// [`crate::user::syntax_colors::NAMED`], which is the short list every scheme
+/// [`crate::user::color_scheme::NAMED`], which is the short list every scheme
 /// is asked about once when it is read.
 ///
 /// Kinds nothing sensible maps to get the label glyph and the plain
@@ -689,7 +689,7 @@ mod tests {
     /// tables to avoid.
     #[test]
     fn every_kind_names_a_scope_the_schemes_are_asked_about() {
-        use crate::user::syntax_colors::NAMED;
+        use crate::user::color_scheme::NAMED;
         // Past the end of the protocol's kinds, so the fall-through arm is in
         // here too.
         for kind in 0..40u32 {

@@ -1,0 +1,22 @@
+//probe: probe.nothing
+{
+ "name": "MurciSchemeGlobals",
+ "variables": {
+  "fg": "#e0e0e0",
+  "red": "#ff0000"
+ },
+ "globals": {
+  "background": "color(var(red) l(10%))",
+  "foreground": "var(fg)",
+  "line_highlight": "color(var(fg) alpha(0.1))",
+  "selection": "#ffffff20",
+  "gutter": "#101010",
+  "gutter_foreground": "#ffffff80",
+  "caret": "hsl(60, 100%, 50%)",
+  "brackets_options": "underline",
+  "brackets_foreground": "#00ff00",
+  "tags_options": "stippled_underline",
+  "invisibles": "#ffffff30"
+ },
+ "rules": []
+}

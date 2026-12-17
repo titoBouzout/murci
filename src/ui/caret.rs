@@ -171,7 +171,7 @@ pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) 
     };
     let shape = Shape {
         style: settings.caret_style,
-        colour: state.theme().cursor,
+        colour: state.theme().text,
         over: Rect::from_min_size(row.min, Vec2::new(width, row.height())),
         lead,
         under: glyph.map(|glyph| Under {

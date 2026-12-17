@@ -589,7 +589,7 @@ pub enum Command {
     /// The colour-scheme switcher: the palette, listing schemes instead of
     /// commands. Not a setting to type by hand — the point of a switcher is
     /// seeing the names you have.
-    SyntaxColors,
+    SelectColorScheme,
     /// Open the overrides of the scheme in force — Sublime's "Customize Color
     /// Scheme" — creating an empty one first.
     CustomizeColorScheme,
@@ -942,9 +942,9 @@ impl Command {
                 Command::SetLineEnding(crate::state::document::LineEnding::Cr),
             ),
             ("Show Scope Name".into(), Command::ShowScope),
-            ("Pick Scope Colour…".into(), Command::PickScopeColor),
+            ("Pick Scope Color…".into(), Command::PickScopeColor),
             ("Language Tool".into(), Command::ToggleLanguageTool),
-            ("Pick Colour…".into(), Command::PickColor),
+            ("Pick Color…".into(), Command::PickColor),
             ("Spelling and Grammar Report".into(), Command::ShowReport),
             (
                 "Fix Spelling".into(),
@@ -1035,8 +1035,8 @@ impl Command {
             ("Reset Editor Font".into(), Command::SetFontSize(14.0)),
             ("Open User Folder".into(), Command::OpenUserFolder),
             ("Acknowledgements".into(), Command::Acknowledgements),
-            ("Syntax Colours…".into(), Command::SyntaxColors),
-            ("Customize Colour Scheme".into(), Command::CustomizeColorScheme),
+            ("Select Color Scheme…".into(), Command::SelectColorScheme),
+            ("Customize Color Scheme".into(), Command::CustomizeColorScheme),
             ("Syntax…".into(), Command::SyntaxPalette),
             (
                 "Open This Extension As…".into(),
@@ -1122,7 +1122,7 @@ impl Command {
             ("Edit Settings…".into(), Command::OpenSettings),
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
             ("Edit Theme…".into(), Command::OpenTheme),
-            ("Edit Interface Colours…".into(), Command::OpenColors),
+            ("Edit Interface Colors…".into(), Command::OpenColors),
             ("Edit Keymap…".into(), Command::OpenKeymap),
             ("Edit Mousemap…".into(), Command::OpenMousemap),
             ("Edit Tab Menu…".into(), Command::OpenMenu(MenuId::Tab)),
@@ -1619,7 +1619,7 @@ impl Command {
             "command_palette" | "show_command_palette" | "commands" => Command::CommandPalette,
             "close_palette" | "close_command_palette" => Command::ClosePalette,
 
-            "syntax_colors" | "syntax_colours" => Command::SyntaxColors,
+            "select_color_scheme" => Command::SelectColorScheme,
             "customize_color_scheme" | "customise_colour_scheme" => {
                 Command::CustomizeColorScheme
             }
@@ -2534,8 +2534,8 @@ impl Command {
                 false => Action::OpenPalette(crate::state::palette::Kind::Command),
             },
             Command::CustomizeColorScheme => Action::CustomizeColorScheme,
-            Command::SyntaxColors => {
-                Action::OpenPalette(crate::state::palette::Kind::SyntaxColors)
+            Command::SelectColorScheme => {
+                Action::OpenPalette(crate::state::palette::Kind::ColorScheme)
             }
             Command::SyntaxPalette => {
                 Action::OpenPalette(crate::state::palette::Kind::Syntax)
@@ -2746,8 +2746,7 @@ mod tests {
             ("open_theme", Command::OpenTheme),
             ("open_colors", Command::OpenColors),
             ("open_colours", Command::OpenColors),
-            ("syntax_colors", Command::SyntaxColors),
-            ("syntax_colours", Command::SyntaxColors),
+            ("select_color_scheme", Command::SelectColorScheme),
             ("customize_color_scheme", Command::CustomizeColorScheme),
             ("pick_scope_color", Command::PickScopeColor),
             ("acknowledgements", Command::Acknowledgements),

@@ -96,7 +96,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
         && let Value::Scheme(name) = &palette.rows()[*index].value
         && preview != name
     {
-        actions.push(Action::PreviewSyntaxColors(name.clone()));
+        actions.push(Action::PreviewColorScheme(name.clone()));
     }
 
     // How tall it stands: the rows it can show, never the rows it has. Worked
@@ -277,7 +277,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                                 egui::Align2::CENTER_CENTER,
                                 glyph,
                                 egui::FontId::proportional(metrics.icon_size),
-                                state.syntax().of_named(scope).unwrap_or(theme.text),
+                                state.scheme().of_named(scope).unwrap_or(theme.text),
                             );
                             left.x += metrics.palette_icon_width + 4.0;
                         }
@@ -411,7 +411,7 @@ mod tests {
 
         // And a different question, with a list of its own, is that list's
         // height straight away rather than the height of the one before it.
-        state.apply(Action::OpenPalette(Kind::SyntaxColors), &w);
+        state.apply(Action::OpenPalette(Kind::ColorScheme), &w);
         assert_eq!(drawn(&ctx, &state), full, "it stayed the size of the last list");
     }
 

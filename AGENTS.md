@@ -293,7 +293,7 @@ src/
   workers/      fs, highlight, LSP, git, ipc, find, format, glyphs, …
   syntax/       language registry, sublime set, scope colours, conformance
 assets/         templates, laid out exactly like the user folder
-  settings/ theme/ shortcuts/ menus/ session/ syntaxes/ syntaxes-colors/ fonts/
+  settings/ theme/ shortcuts/ menus/ session/ syntaxes/ color-schemes/ fonts/
   fonts/*.ttf   icon and emoji fonts, compiled in (`make icons`, `make emoji`)
   desktop/      Linux desktop entry and icon
 .syntaxes/      the build's input, committed so a clone builds offline; `make
@@ -315,8 +315,10 @@ existing files are never rewritten or migrated.
   skips), `format.json` (formatters, then the language server).
 - `theme/`: `theme.json` (every gap and size) and `colors.json` (every
   interface colour).
-- `syntaxes-colors/`: `.tmTheme` schemes, chosen by `syntax_colors` in
-  `editor.json`; many compiled in from `two-face`.
+- `color-schemes/`: `.tmTheme` and `.sublime-color-scheme` schemes, chosen by
+  `color_scheme` in `editor.json`; many compiled in from `two-face`.
+  `<scheme>.sublime-color-scheme` beside a scheme of that name customizes it,
+  as in Sublime.
 - `shortcuts/`: `keymap.json`, `mousemap.json`, and the `-tree` variants used
   only while the file tree has the keyboard.
 - `session/`: `session.json` (what was open), `places.bin` (recent positions),
@@ -328,11 +330,16 @@ All files are JSON with comments, read by `user::jsonc`. `settings.json`,
 table; a test fails if an entry is undescribed or the template drifted
 (`MURCI_REGEN=1 cargo test` regenerates).
 
-**Theme ≠ syntax colours.** The theme is the editor's chrome. A scheme is asked
-only "what colour is text under this scope stack" and answers `None` where it
-has no rule (`style_mod_for_stack`, never `style_for_stack`, in
-`user/syntax_colors.rs`); unanswered text uses the editor's `text` colour. A
-scheme never colours backgrounds, caret, selection, gutter or any chrome.
+**Theme ≠ color scheme**, divided where Sublime divides them. `colors.json` is
+the window around the page: sidebar, tab strip, menus, status line, fields. The
+color scheme (`user/color_scheme.rs`) is the page: its `rules` say what a scope
+stack is drawn like (`Style`), its `globals` say what the editing area is drawn
+in (`Globals`: background, caret, selection, gutter, guides, brackets), under
+Sublime's names and with Sublime's answers for what a scheme leaves out. Those
+answers, and every colour function, are measured from Sublime
+(`murci_scheme_oracle.py`, `probes/scheme-answers.json`) and asserted by
+`the_probe_schemes_resolve_as_sublime_resolves_them`; re-measure with
+`make oracle` before changing one.
 
 ## Adding things
 
@@ -342,8 +349,10 @@ scheme never colours backgrounds, caret, selection, gutter or any chrome.
   never a sidebar panel. The sidebar is only the file tree.
 - **A tab type**: implement `TabContent` in `src/tabs/`, register in
   `src/tabs/mod.rs`.
-- **Syntax colours**: nothing — drop a `.tmTheme`. UI drawn in a code colour
-  names a scope in `user::syntax_colors::NAMED`.
+- **Syntax colours**: nothing — drop a `.tmTheme` or `.sublime-color-scheme`.
+  UI drawn in a code colour names a scope in `user::color_scheme::NAMED`; a
+  new thing drawn in the editing area takes a Sublime global, never a
+  `colors.json` entry.
 - **A language**: usually nothing; definitions are found by extension or first
   line, and comment/indent rules come from `.tmPreferences`
   (`Syntaxes::rules_for`). Add to `Language` in `src/syntax/mod.rs` only for an
