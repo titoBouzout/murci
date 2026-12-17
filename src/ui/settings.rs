@@ -975,13 +975,10 @@ fn entry(state: &AppState, ui: &mut egui::Ui, caption: &str, here: bool) -> egui
     }
     // Nothing behind it while it is only being read — the one you are in is
     // said by the colour of the words. Under the pointer there is a wash, so
-    // the row you would land on is the row that lights up.
+    // the row you would land on is the row that lights up, in the hover every
+    // list here has.
     if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            metrics.rounding(metrics.row_rounding),
-            theme.chrome_active.gamma_multiply(0.5),
-        );
+        ui.painter().rect_filled(rect, metrics.rounding(metrics.row_rounding), theme.chrome_active);
     }
     let color = match here {
         true => theme.text,
