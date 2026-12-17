@@ -879,7 +879,7 @@ impl eframe::App for App {
         // from, and belong there *now*. Waiting for exit meant the state and
         // the file disagreed for the whole session, so anything that re-read
         // `settings.json` in between put the file's answer back over the
-        // user's. See "never read a file back over the user" in AGENTS.md.
+        // user's. See the sixth rule in AGENTS.md.
         // Still moving? Come back when the write would be due, or a zoom that
         // ends the frame it started in is never written at all.
         if let Some(left) = state.sync_settings(workers) {
