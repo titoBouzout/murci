@@ -245,10 +245,8 @@ impl ColorScheme {
         };
         let merged = under.with(&custom, &label, &mut errors);
         let (globals, rules) = resolve(&merged, &name, &mut errors);
-        let own = {
-            let mut quiet = Vec::new();
-            resolve(&base, &name, &mut quiet).0.written()
-        };
+        // Only the globals: the rules have no say in what a row goes back to.
+        let own = Globals::resolve(&base.globals, &Eval { variables: &base.variables }, &mut Vec::new()).written();
         let named = NAMED
             .iter()
             .map(|scope| {
@@ -309,18 +307,20 @@ impl ColorScheme {
         }
         stacks
             .iter()
-            .map(|stack| {
-                *memo
-                    .styles
-                    .entry(stack.clone())
-                    .or_insert_with(|| self.rules.style(stack).0)
+            .map(|stack| match memo.styles.get(&**stack) {
+                Some(style) => *style,
+                None => {
+                    let style = self.rules.style(stack).0;
+                    memo.styles.insert(stack.clone(), style);
+                    style
+                }
             })
             .collect()
     }
 
     /// The colour a hashed foreground gives this text.
-    pub fn hashed(&self, at: u16, text: &str) -> Color32 {
-        self.rules.hashed(at, text)
+    pub fn hashed(&self, style: &Style, text: &str) -> Color32 {
+        self.rules.hashed(style, text)
     }
 
     /// The colour of a scope the interface named — see [`NAMED`]. `None` for a
@@ -908,6 +908,29 @@ mod tests {
         assert!(comment.font.italic);
         assert_eq!(comment.font.underline, Underline::Stippled);
         assert!(scheme.of_scopes(&stack("source.x string")).font.glow);
+    }
+
+    /// A `foreground_adjust` reaches a hashed foreground too, and a colour it
+    /// makes translucent is flattened onto the page like any other.
+    #[test]
+    fn an_adjusted_foreground_is_flattened_hashed_or_not() {
+        let file: SchemeFile = crate::user::jsonc::from_str(
+            r##"{
+                "globals": { "background": "#000000", "foreground": "#ffffff" },
+                "rules": [
+                    { "scope": "variable", "foreground": ["#ff0000", "#ff0000"] },
+                    { "scope": "source", "background": "#000000", "foreground_adjust": "alpha(0.5)" }
+                ]
+            }"##,
+        )
+        .unwrap();
+        let (scheme, errors) = ColorScheme::from_source("t".into(), Arc::new(Source::default()), file, false, 0);
+        assert!(errors.is_empty(), "{errors:?}");
+        let plain = scheme.of_scopes(&stack("source.x"));
+        assert_eq!(plain.fg, Color32::from_rgb(0x80, 0x80, 0x80));
+        let hashed = scheme.of_scopes(&stack("source.x variable"));
+        assert!(hashed.hashed.is_some());
+        assert_eq!(scheme.hashed(&hashed, "name"), Color32::from_rgb(0x80, 0, 0));
     }
 
     /// What Sublime Text itself answers for the probe schemes, recorded by

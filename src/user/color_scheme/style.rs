@@ -23,6 +23,8 @@ pub struct Style {
     /// A hashed foreground: which of the scheme's gradients the token's text
     /// picks its colour from.
     pub hashed: Option<u16>,
+    /// Which rule's `foreground_adjust` a hashed colour still has to take.
+    pub adjust: Option<u16>,
 }
 
 /// `font_style`.
@@ -94,6 +96,7 @@ pub struct Rules {
     rules: Vec<Rule>,
     gradients: Vec<Box<[Color32]>>,
     foreground: Color32,
+    background: Color32,
 }
 
 impl Rules {
@@ -167,27 +170,29 @@ impl Rules {
             };
             rules.push(Rule { selector: rule.selector.clone(), fg, bg, font, selection_fg, adjust });
         }
-        Rules { rules, gradients, foreground }
+        Rules { rules, gradients, foreground, background }
     }
 
     /// What this stack is drawn like, and whether any rule gave it a
     /// foreground at all.
     pub fn style(&self, stack: &[Scope]) -> (Style, bool) {
-        let mut matching: Vec<(MatchPower, &Rule)> = self
+        let mut matching: Vec<(MatchPower, u16, &Rule)> = self
             .rules
             .iter()
-            .filter_map(|rule| rule.selector.does_match(stack).map(|power| (power, rule)))
+            .enumerate()
+            .filter_map(|(at, rule)| rule.selector.does_match(stack).map(|power| (power, at as u16, rule)))
             .collect();
         // Stable, so the later of two equal scores is applied last and wins.
-        matching.sort_by_key(|(power, _)| *power);
+        matching.sort_by_key(|(power, ..)| *power);
+        let matching = matching.into_iter().map(|(_, at, rule)| (at, rule));
         let (mut fg, mut bg, mut font, mut selection_fg, mut adjust) = (None, None, None, None, None);
-        for (_, rule) in matching {
+        for (at, rule) in matching {
             fg = rule.fg.or(fg);
             bg = rule.bg.or(bg);
             font = rule.font.or(font);
             selection_fg = rule.selection_fg.or(selection_fg);
             if !rule.adjust.is_empty() {
-                adjust = Some(&rule.adjust);
+                adjust = Some(at);
             }
         }
         let stated = fg.is_some();
@@ -203,29 +208,35 @@ impl Rules {
                 Some(Fg::Hashed(at)) => Some(at),
                 _ => None,
             },
+            adjust,
         };
-        if let Some(adjust) = adjust {
-            let [r, g, b, a] = style.fg.to_srgba_unmultiplied();
-            let c = adjust
-                .iter()
-                .fold(csscolorparser::Color::from_rgba8(r, g, b, a), apply);
-            let [r, g, b, a] = quantised(c).to_rgba8();
-            style.fg = Color32::from_rgba_unmultiplied(r, g, b, a);
-        }
+        style.fg = self.adjusted(style.fg, adjust);
         (style, stated)
     }
 
-    /// The colour a hashed foreground gives this text.
-    pub fn hashed(&self, at: u16, text: &str) -> Color32 {
-        let Some(colors) = self.gradients.get(at as usize) else {
-            return self.foreground;
+    /// `color` through the `foreground_adjust` of the rule at `at`, flattened
+    /// onto the page like every other foreground here.
+    fn adjusted(&self, color: Color32, at: Option<u16>) -> Color32 {
+        let Some(rule) = at.and_then(|at| self.rules.get(at as usize)) else {
+            return color;
+        };
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        let c = rule.adjust.iter().fold(csscolorparser::Color::from_rgba8(r, g, b, a), apply);
+        let [r, g, b, a] = over(quantised(c).to_rgba8(), self.background.to_srgba_unmultiplied());
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    /// The colour a hashed foreground gives this text, adjusted as `style` is.
+    pub fn hashed(&self, style: &Style, text: &str) -> Color32 {
+        let Some(colors) = style.hashed.and_then(|at| self.gradients.get(at as usize)) else {
+            return style.fg;
         };
         // FNV-1a: Sublime does not say which hash it uses, only that one token
         // is always one colour.
         let hash = text
             .bytes()
             .fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
-        colors[hash as usize % colors.len()]
+        self.adjusted(colors[hash as usize % colors.len()], style.adjust)
     }
 }
 

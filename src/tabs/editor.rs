@@ -3260,12 +3260,12 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for Piece { from, to, style, token } in pieces {
         // A hashed foreground is picked by the whole token's text, not by the
-        // part of it this row shows.
-        // Clamped to the line: a map may still describe the text before an edit.
+        // part this row shows — clamped to the line, since a map may still
+        // describe the text before an edit.
         let fg = match (style.hashed, token.map(|(s, e)| (s, e.min(line.end - line.start)))) {
-            (Some(at), Some((s, e))) if s < e => {
+            (Some(_), Some((s, e))) if s < e => {
                 let token: String = doc.text.slice(line.start + s..line.start + e).chars().collect();
-                scheme.hashed(at, &token)
+                scheme.hashed(&style, &token)
             }
             _ => style.fg,
         };
