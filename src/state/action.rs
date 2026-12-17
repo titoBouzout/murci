@@ -917,6 +917,9 @@ pub enum Action {
     /// A color scheme, read off the UI thread (`AppState::sync_scheme`), and
     /// whether to say on the status line that it is in force.
     SchemeLoaded {
+        /// The name asked for, which a scheme that could not be read does
+        /// not answer to.
+        asked: String,
         scheme: Box<crate::user::color_scheme::ColorScheme>,
         errors: Vec<String>,
         announce: bool,

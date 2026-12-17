@@ -4566,7 +4566,9 @@ impl AppState {
             // A file of ours has been written, and this is what it holds. The
             // notification it causes arrives a debounce later and finds this
             // mark waiting for it.
-            Action::SchemeLoaded { scheme, errors, announce } => self.scheme_loaded(*scheme, errors, announce),
+            Action::SchemeLoaded { asked, scheme, errors, announce } => {
+                self.scheme_loaded(asked, *scheme, errors, announce)
+            }
             Action::UserFileWritten { path, mark } => {
                 self.user_marks.insert(path, mark);
             }
@@ -5396,21 +5398,21 @@ impl AppState {
             // read again: it answers with the default, and says why.
             let (scheme, errors) = std::panic::catch_unwind(|| ColorScheme::load(&name, rev))
                 .unwrap_or_else(|_| (ColorScheme::default(), vec![format!("{name}: reading it failed")]));
-            let _ = tx.send(Action::SchemeLoaded { scheme: Box::new(scheme), errors, announce });
+            let _ = tx.send(Action::SchemeLoaded { asked: name, scheme: Box::new(scheme), errors, announce });
         });
     }
 
     /// A scheme read: put on, unless something newer was asked for while it
     /// was being read — or a colour was picked on the one in force meanwhile,
     /// which has to be written before anything is read back.
-    fn scheme_loaded(&mut self, scheme: ColorScheme, errors: Vec<String>, announce: bool) {
+    fn scheme_loaded(&mut self, asked: String, scheme: ColorScheme, errors: Vec<String>, announce: bool) {
         self.scheme_loading = false;
         self.scheme_flushing = None;
         if self.scheme_wanted.is_some() {
             return;
         }
         if self.user_files_touched.contains(&crate::user::UserFile::ColorScheme) {
-            self.scheme_wanted = Some((scheme.name.clone(), announce));
+            self.scheme_wanted = Some((asked, announce));
             return;
         }
         self.scheme = scheme;
