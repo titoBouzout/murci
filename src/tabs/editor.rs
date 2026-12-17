@@ -1186,19 +1186,26 @@ fn draw(
             }
         }
 
-        // The matched brackets, marked as the scheme's `brackets_options` say:
-        // an underline here, a colour or a weight in the text pass below.
-        if g.brackets_options.underline != Underline::None {
-            for at in brackets.iter().copied() {
-                if at < abs_start || at >= abs_end {
-                    continue;
-                }
-                let s = at - line.start;
-                let (x1, x2) = (x_of(s), x_of(s + 1));
-                if x2 > x1 {
-                    underline_at(&painter, x1, x2, y + row_h - lead - 1.0, g.brackets_foreground, g.brackets_options.underline);
-                }
+        // The matched brackets: a box in `brackets_background` where a scheme
+        // asks for one, then marked as `brackets_options` say — an underline
+        // here, a colour or a weight in the text pass below.
+        for at in brackets.iter().copied() {
+            if at < abs_start || at >= abs_end {
+                continue;
             }
+            let s = at - line.start;
+            let (x1, x2) = (x_of(s), x_of(s + 1));
+            if x2 <= x1 {
+                continue;
+            }
+            if g.brackets_background.a() > 0 {
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
+                    0.0,
+                    g.brackets_background,
+                );
+            }
+            underline_at(&painter, x1, x2, y + row_h - lead - 1.0, g.brackets_foreground, g.brackets_options.underline);
         }
 
         // Text, one draw call per run drawn alike, clipped to this row.
@@ -3281,16 +3288,16 @@ fn text_runs(row: &RowText) -> Vec<Run> {
         for &cut in cuts[first..].iter().take_while(|&&c| c < to).chain(std::iter::once(&to)) {
             let abs = line.start + at;
             let mut drawn = Drawn { fg, bg: style.bg, font: style.font };
-            if let Some(c) = match_fg
-                && row.matches.iter().any(|&(s, e)| abs >= s && abs < e)
-            {
-                drawn.fg = c;
-            }
+            // A selected match is a selection, drawn as one.
             if row.selections.iter().any(|&(s, e)| abs >= s && abs < e) {
                 let own = style.selection_fg.or((row.selection_fg.a() > 0).then_some(row.selection_fg));
                 if let Some(c) = own {
                     drawn.fg = c;
                 }
+            } else if let Some(c) = match_fg
+                && row.matches.iter().any(|&(s, e)| abs >= s && abs < e)
+            {
+                drawn.fg = c;
             }
             if brackets_marked && row.brackets.contains(&abs) {
                 let marks = g.brackets_options;

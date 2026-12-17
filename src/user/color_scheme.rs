@@ -464,6 +464,7 @@ impl Source {
             ("scroll_selected_highlight", s.scroll_selected_highlight),
             ("guide", s.guide),
             ("brackets_foreground", s.brackets_foreground),
+            ("brackets_background", s.brackets_background),
             ("tags_foreground", s.tags_foreground),
             ("shadow", s.shadow),
         ] {
@@ -1036,6 +1037,13 @@ mod tests {
         assert_eq!(scheme.globals().background, Color32::from_rgb(0x1e, 0x20, 0x24));
         assert_eq!(scheme.globals().gutter, Color32::from_rgb(0x1b, 0x1d, 0x21));
         assert_eq!(scheme.own_globals()["gutter"], Value::String("#1b1d21".into()));
+        // The old marks: a box behind a matched bracket and nothing under it,
+        // a plain line under a matched tag, and matches filled.
+        assert_eq!(scheme.globals().brackets_background, Color32::from_rgb(0x40, 0x50, 0x60));
+        assert_eq!(scheme.globals().brackets_options, globals::Marks::default());
+        assert_eq!(scheme.globals().tags_options.underline, Underline::Plain);
+        assert_eq!(scheme.globals().find_highlight, Color32::from_rgb(0x5c, 0x4a, 0x1e));
+        assert_eq!(scheme.globals().find_highlight_foreground.a(), 0);
     }
 
     /// Sublime's own licence is compiled in, and it is the primary set's: the

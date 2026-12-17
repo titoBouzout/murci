@@ -148,9 +148,11 @@ impl Rules {
                 }
             };
             let bg = rule.background.as_deref().and_then(|t| read("background", scope, t, errors));
+            // Transparent says "no override", as it does for the global.
             let selection_fg = rule
                 .selection_foreground
                 .as_deref()
+                .filter(|t| eval.color(t).map_or(true, |c| c.a > 0.0))
                 .and_then(|t| read("selection_foreground", scope, t, errors));
             let font = match rule.font_style.as_deref().map(Font::parse) {
                 None => None,

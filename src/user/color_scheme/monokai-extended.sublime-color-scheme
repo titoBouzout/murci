@@ -18,7 +18,10 @@
     "find_highlight_foreground": "#00000000",
     "highlight": "#5c4a1e",
     "scroll_highlight": "#5c4a1e",
-    "tags_foreground": "#6fc3df"
+    "tags_foreground": "#6fc3df",
+    "brackets_background": "#405060",
+    "brackets_options": "",
+    "tags_options": "underline"
   },
   "rules": [
     {

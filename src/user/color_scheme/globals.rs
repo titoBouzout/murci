@@ -135,6 +135,7 @@ globals! {
     guide: Color32, "The hairline down each level of indentation.";
     brackets_options: Marks, "How the bracket the caret touches and the one answering it are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`, `bold`, `italic`.";
     brackets_foreground: Color32, "What they are marked in.";
+    brackets_background: Color32, "A box behind them. Not one of Sublime's — a .tmTheme's `bracketsBackground` — so transparent, drawing none, unless a scheme says.";
     tags_options: Marks, "How the tag name the caret is in and the one answering it are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`.";
     tags_foreground: Color32, "What they are marked in.";
     shadow: Color32, "The shadow the gutter and the minimap cast onto the text that scrolls under them.";
@@ -187,7 +188,12 @@ impl Globals {
         let bg = rgba(background);
         // Text and lines drawn over the page are flattened onto it, as Sublime
         // reports them; fills keep their alpha and are drawn over.
-        let flat = |c: Color32| color(over(rgba(c), bg));
+        // Fully transparent stays so: it is how a scheme says "none" for the
+        // foregrounds that only override.
+        let flat = |c: Color32| match c.a() {
+            0 => Color32::TRANSPARENT,
+            _ => color(over(rgba(c), bg)),
+        };
         let foreground = said("foreground").map(flat).unwrap_or(Color32::BLACK);
         let caret = said("caret").unwrap_or(Color32::BLACK);
         let selection = said("selection").unwrap_or(Color32::from_rgb(0, 0, 0xff));
@@ -224,6 +230,7 @@ impl Globals {
             guide: said("guide").map(flat).unwrap_or_else(|| mix(foreground, background, 0.15)),
             brackets_options: Marks { underline: Underline::Plain, ..Marks::default() },
             brackets_foreground: said("brackets_foreground").map(flat).unwrap_or(foreground),
+            brackets_background: said("brackets_background").unwrap_or(Color32::TRANSPARENT),
             tags_options: Marks { underline: Underline::Plain, ..Marks::default() },
             tags_foreground: said("tags_foreground").map(flat).unwrap_or(foreground),
             shadow: said("shadow").unwrap_or_else(|| mix(Color32::BLACK, background, 0.5)),
