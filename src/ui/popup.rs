@@ -424,7 +424,7 @@ fn ask_bar(
                 Vec2::new(w, button_h),
             );
             x += w + pad.left;
-            let button = egui::Button::new(egui::RichText::new(*label).size(size).color(state.scheme().globals().foreground));
+            let button = egui::Button::new(egui::RichText::new(*label).size(size).color(theme.text));
             if ui.put(at, button).clicked() {
                 // A popup that has been used is not one the pointer is still
                 // merely near: asking from it pins it, or the answer would

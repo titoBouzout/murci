@@ -102,7 +102,7 @@ colors! {
     text_dim = "text_dim", "Text that is there for reference rather than to be read.", 0x7d 0x84 0x90;
     accent = "accent", "What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.", 0x56 0x9c 0xd6;
     selection = "selection", "Behind the picked row of a list, and behind text selected in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d;
-    error = "error", "An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as it does for Sublime's LSP package; the other three likewise, with `region.yellowish` and `region.bluish`.", 0xe0 0x6c 0x75;
+    error = "error", "An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as for Sublime's LSP package; a warning's is `region.yellowish` and an info's `region.bluish`.", 0xe0 0x6c 0x75;
     warning = "warning", "A warning.", 0xe5 0xc0 0x7b;
     info = "info", "An informational diagnostic.", 0x61 0xaf 0xef;
     hint = "hint", "A hint — the quietest of the four.", 0x7d 0x84 0x90;

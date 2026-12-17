@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use egui::Color32;
 use serde_json::Value;
-use syntect::highlighting::{FontStyle, Theme, ThemeSet, UnderlineOption};
+use syntect::highlighting::{FontStyle, Theme, UnderlineOption};
 use syntect::parsing::{Scope, ScopeStack};
 
 pub use globals::{Globals, Underline, SECTIONS};
@@ -117,13 +117,16 @@ pub const NAMED: &[&str] = &[
     "keyword.operator",
 ];
 
-/// The scopes Sublime's LSP package draws each severity under, in
-/// `Severity` order; a scheme that colours `region.redish` colours errors.
-const SEVERITY_SCOPES: [&str; 4] = [
-    "region.redish markup.error.lsp",
-    "region.yellowish markup.warning.lsp",
-    "region.bluish markup.info.lsp",
-    "region.bluish markup.info.hint.lsp",
+/// The region colours a scheme defines for marks in the text, by `Severity`:
+/// the half of Sublime's LSP scopes a scheme is written for. The `markup.*.lsp`
+/// half is left out, because a scheme's ordinary `markup.warning` rule then
+/// answers — Monokai Extended's draws warnings white. A hint has no region
+/// of its own apart from an info's, so it stays `colors.json`'s.
+const SEVERITY_SCOPES: [Option<&str>; 4] = [
+    Some("region.redish"),
+    Some("region.yellowish"),
+    Some("region.bluish"),
+    None,
 ];
 
 /// A `.sublime-color-scheme`: a scheme, or the customization of one. What is
@@ -253,8 +256,8 @@ impl ColorScheme {
                 (*scope, stated.then_some(style.fg))
             })
             .collect();
-        let severity = SEVERITY_SCOPES.map(|scopes| {
-            let (style, stated) = rules.style(&stack_of(scopes));
+        let severity = SEVERITY_SCOPES.map(|scope| {
+            let (style, stated) = rules.style(&stack_of(scope?));
             stated.then_some(style.fg)
         });
         let scheme = ColorScheme {
@@ -356,8 +359,11 @@ fn base_source(name: &str) -> (String, Option<Arc<Source>>, Vec<String>) {
     // The user's first, so dropping `Dracula.tmTheme` in is how you replace a
     // built-in rather than having to invent a name.
     if let Some(path) = user_path(name) {
-        match ThemeSet::get_theme(&path) {
-            Ok(theme) => return (name.to_string(), Some(Arc::new(Source::from_theme(&theme))), errors),
+        match Source::read_tmtheme(&path) {
+            Ok((source, complaints)) => {
+                errors.extend(complaints.into_iter().map(|c| format!("{}: {c}", path.display())));
+                return (name.to_string(), Some(Arc::new(source)), errors);
+            }
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
     }
@@ -376,7 +382,61 @@ fn base_source(name: &str) -> (String, Option<Arc<Source>>, Vec<String>) {
 }
 
 impl Source {
-    /// A `.tmTheme`, said the way a `.sublime-color-scheme` says it.
+    /// A `.tmTheme` file, said the way a `.sublime-color-scheme` says it: its
+    /// first unscoped settings are the globals, under Sublime's snake_case
+    /// names, and every scoped one a rule, with whatever font style or colour
+    /// it holds left for the resolver to read or complain about.
+    fn read_tmtheme(path: &std::path::Path) -> Result<(Source, Vec<String>), String> {
+        let value = plist::Value::from_file(path).map_err(|err| err.to_string())?;
+        let items = value
+            .as_dictionary()
+            .and_then(|d| d.get("settings"))
+            .and_then(plist::Value::as_array)
+            .ok_or("no `settings` list")?;
+        let text = |d: &plist::Dictionary, key: &str| d.get(key).and_then(plist::Value::as_string).map(str::to_string);
+        let mut source = Source::default();
+        let mut complaints = Vec::new();
+        for item in items.iter().filter_map(plist::Value::as_dictionary) {
+            let Some(settings) = item.get("settings").and_then(plist::Value::as_dictionary) else {
+                continue;
+            };
+            let Some(scope) = text(item, "scope") else {
+                for (key, value) in settings {
+                    let value = match value {
+                        plist::Value::String(s) => Value::String(s.clone()),
+                        plist::Value::Integer(n) => n.as_signed().map(Value::from).unwrap_or_default(),
+                        plist::Value::Real(n) => serde_json::json!(*n),
+                        _ => continue,
+                    };
+                    source.globals.entry(snake_case(key)).or_insert(value);
+                }
+                continue;
+            };
+            match scope.parse() {
+                Ok(selector) => source.rules.push(Stated {
+                    selector,
+                    foreground: text(settings, "foreground").map(Value::String),
+                    background: text(settings, "background"),
+                    selection_foreground: text(settings, "selectionForeground"),
+                    font_style: text(settings, "fontStyle"),
+                    foreground_adjust: None,
+                    scope,
+                }),
+                Err(err) => complaints.push(format!("`{scope}`: {err}")),
+            }
+        }
+        // TextMate's own place for the gutter, under Sublime's names.
+        if let Some(gutter) = value.as_dictionary().and_then(|d| d.get("gutterSettings")).and_then(plist::Value::as_dictionary) {
+            for (key, name) in [("background", "gutter"), ("foreground", "gutter_foreground")] {
+                if let Some(color) = text(gutter, key) {
+                    source.globals.entry(name.to_string()).or_insert(Value::String(color));
+                }
+            }
+        }
+        Ok((source, complaints))
+    }
+
+    /// A `.tmTheme` syntect has already read: the schemes compiled in.
     fn from_theme(theme: &Theme) -> Source {
         let s = &theme.settings;
         let hex = |c: syntect::highlighting::Color| Value::String(format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a));
@@ -463,6 +523,20 @@ impl Source {
     }
 }
 
+/// `lineHighlight` as Sublime's `line_highlight`.
+fn snake_case(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 4);
+    for c in key.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('_');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn font_style_text(style: FontStyle) -> String {
     let mut words = Vec::new();
     for (flag, word) in [
@@ -529,13 +603,18 @@ impl SchemeFile {
     }
 }
 
-/// Where the `.sublime-color-scheme` of this name lives.
+/// Where the `.sublime-color-scheme` of this name lives: the file there, in
+/// whatever case the listing accepts its extension, or where one would go.
 pub fn custom_path(name: &str) -> Option<PathBuf> {
     // A scheme name is a file stem, never a path.
     if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
         return None;
     }
-    Some(dir()?.join(format!("{name}.{EXTENSION}")))
+    let path = dir()?.join(format!("{name}.{EXTENSION}"));
+    if path.exists() {
+        return Some(path);
+    }
+    Some(pick(name, user_files(EXTENSION)).unwrap_or(path))
 }
 
 /// What the scheme in force has said about each scope stack it was asked about,
@@ -789,6 +868,46 @@ mod tests {
         assert_eq!(back.custom, file, "the file is what it was");
         let (untouched, _) = mine.with_global("gutter", None, 3);
         assert_eq!(untouched.custom, file);
+    }
+
+    /// A user's `.tmTheme` keeps every rule, whatever font style or colour
+    /// syntect's loader would have dropped it over, and its globals arrive
+    /// under Sublime's names.
+    #[test]
+    fn a_tmtheme_keeps_what_sublime_would_draw() {
+        let path = crate::testing::temp_root().join("a_tmtheme_keeps_what_sublime_would_draw.tmTheme");
+        std::fs::write(
+            &path,
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>settings</key><array>
+    <dict><key>settings</key><dict>
+      <key>background</key><string>#101010</string>
+      <key>lineHighlight</key><string>#202020</string>
+    </dict></dict>
+    <dict><key>scope</key><string>comment</string><key>settings</key><dict>
+      <key>foreground</key><string>rgb(0, 128, 0)</string>
+      <key>fontStyle</key><string>italic stippled_underline</string>
+    </dict></dict>
+    <dict><key>scope</key><string>string</string><key>settings</key><dict>
+      <key>fontStyle</key><string>glow</string>
+    </dict></dict>
+  </array>
+  <key>gutterSettings</key><dict><key>background</key><string>#303030</string></dict>
+</dict></plist>"##,
+        )
+        .unwrap();
+        let (source, complaints) = Source::read_tmtheme(&path).unwrap();
+        assert!(complaints.is_empty(), "{complaints:?}");
+        let (scheme, errors) = ColorScheme::from_source("t".into(), Arc::new(source), SchemeFile::default(), false, 0);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(scheme.globals().line_highlight, Color32::from_rgb(0x20, 0x20, 0x20));
+        assert_eq!(scheme.globals().gutter, Color32::from_rgb(0x30, 0x30, 0x30));
+        let comment = scheme.of_scopes(&stack("source.x comment.line"));
+        assert_eq!(comment.fg, Color32::from_rgb(0, 128, 0));
+        assert!(comment.font.italic);
+        assert_eq!(comment.font.underline, Underline::Stippled);
+        assert!(scheme.of_scopes(&stack("source.x string")).font.glow);
     }
 
     /// What Sublime Text itself answers for the probe schemes, recorded by

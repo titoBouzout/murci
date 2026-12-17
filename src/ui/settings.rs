@@ -241,6 +241,9 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // it end to end. Edited in the file, which the heading names.
         "formatters" => Kind::Skip,
         "font" => Kind::TextOnBlur,
+        // A list of words a half-typed one fails to parse as, and the row
+        // shows what the scheme made of it: committed when the field is left.
+        "brackets_options" | "tags_options" => Kind::TextOnBlur,
         // The prose checker's server is trimmed of its trailing slashes the
         // moment it is applied, so a field committed per keystroke could never
         // be typed past `http:/`.
@@ -932,8 +935,13 @@ fn file_heading(state: &AppState, file: &File, size: f32) -> egui::text::LayoutJ
             ..Default::default()
         },
     );
+    // The scheme's file is named after whichever scheme is in force.
+    let name = match file.group {
+        Group::ColorScheme => format!("{}.{}", state.scheme().name, crate::user::color_scheme::EXTENSION),
+        _ => file.name.to_string(),
+    };
     job.append(
-        &format!(" ({})", file.name),
+        &format!(" ({name})"),
         0.0,
         egui::TextFormat {
             // Smaller, but not the small that has to be leaned in for: this is

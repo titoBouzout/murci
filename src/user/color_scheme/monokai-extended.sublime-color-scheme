@@ -10,6 +10,7 @@
     "gutter_foreground_highlight": "#a9b1bd",
     "line_highlight": "#26292f",
     "caret": "#d8dde4",
+    "block_caret": "#d8dde4",
     "guide": "#33373e",
     "invisibles": "#454a54",
     "misspelling": "#b07cd8",

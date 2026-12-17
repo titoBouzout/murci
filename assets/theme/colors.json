@@ -32,7 +32,7 @@
   // Behind the picked row of a list, and behind text selected in a field. Selected text in a document is the color scheme's `selection`.
   "selection": "#2f4c6d",
 
-  // An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as it does for Sublime's LSP package; the other three likewise, with `region.yellowish` and `region.bluish`.
+  // An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as for Sublime's LSP package; a warning's is `region.yellowish` and an info's `region.bluish`.
   "error": "#e06c75",
 
   // A warning.

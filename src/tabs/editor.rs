@@ -1777,7 +1777,7 @@ fn draw(
                 let shape = caret::Shape {
                     style: state.settings().caret_style,
                     // A block is Sublime's `block_caret`, with the text over it
-                    // in the page's own foreground.
+                    // in whichever of the page's two colours stands off it.
                     colour: match state.settings().caret_style {
                         crate::user::settings::CaretStyle::Block => g.block_caret,
                         _ => g.caret,
@@ -1787,7 +1787,7 @@ fn draw(
                     under: (at < doc.len_chars()).then(|| caret::Under {
                         ch: doc.text.char(at),
                         font: font.clone(),
-                        colour: g.foreground,
+                        colour: farther(g.block_caret, g.foreground, g.background),
                     }),
                 };
                 caret::paint(&painter, &shape, alpha);
@@ -3126,6 +3126,18 @@ fn underline(
     }
 }
 
+/// Whichever of `a` and `b` is farther in brightness from `from`.
+fn farther(from: Color32, a: Color32, b: Color32) -> Color32 {
+    let level = |c: Color32| {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+    };
+    match (level(a) - level(from)).abs() >= (level(b) - level(from)).abs() {
+        true => a,
+        false => b,
+    }
+}
+
 /// One line under text from `x1` to `x2`, in any of the ways Sublime draws one.
 fn underline_at(painter: &egui::Painter, x1: f32, x2: f32, y: f32, color: Color32, kind: Underline) {
     let stroke = Stroke::new(1.0, color);
@@ -3249,8 +3261,9 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     for Piece { from, to, style, token } in pieces {
         // A hashed foreground is picked by the whole token's text, not by the
         // part of it this row shows.
-        let fg = match (style.hashed, token) {
-            (Some(at), Some((s, e))) => {
+        // Clamped to the line: a map may still describe the text before an edit.
+        let fg = match (style.hashed, token.map(|(s, e)| (s, e.min(line.end - line.start)))) {
+            (Some(at), Some((s, e))) if s < e => {
                 let token: String = doc.text.slice(line.start + s..line.start + e).chars().collect();
                 scheme.hashed(at, &token)
             }
