@@ -1,0 +1,34 @@
+// The editor's own page laid over the built-in Monokai Extended, which is the
+// default: its gutter and background, not the tmTheme's.
+{
+  "globals": {
+    "background": "#1e2024",
+    "foreground": "#c8ccd4",
+    "selection": "#2f4c6d",
+    "gutter": "#1b1d21",
+    "gutter_foreground": "#4b515b",
+    "gutter_foreground_highlight": "#a9b1bd",
+    "line_highlight": "#26292f",
+    "caret": "#d8dde4",
+    "guide": "#33373e",
+    "invisibles": "#454a54",
+    "misspelling": "#b07cd8",
+    "highlight": "#5c4a1e",
+    "scroll_highlight": "#5c4a1e",
+    "tags_foreground": "#6fc3df"
+  },
+  "rules": [
+    {
+      "scope": "markup.raw.inline.markdown",
+      "foreground": "#fa8897"
+    },
+    {
+      "scope": "punctuation.definition.bold.end.markdown",
+      "foreground": "#ff9aaf"
+    },
+    {
+      "scope": "markup.bold.markdown",
+      "foreground": "#fc829e"
+    }
+  ]
+}

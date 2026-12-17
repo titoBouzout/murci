@@ -174,7 +174,7 @@ impl Default for ColorScheme {
         static DEFAULT_SCHEME: std::sync::OnceLock<ColorScheme> = std::sync::OnceLock::new();
         DEFAULT_SCHEME
             .get_or_init(|| {
-                let base = built_in(DEFAULT).map(|t| Source::from_theme(&t)).unwrap_or_default();
+                let base = built_in(DEFAULT).unwrap_or_default();
                 ColorScheme::from_source(DEFAULT.to_string(), Arc::new(base), SchemeFile::default(), false, 0).0
             })
             .clone()
@@ -364,8 +364,8 @@ fn base_source(name: &str) -> (String, Option<Arc<Source>>, Vec<String>) {
     if name == DEFAULT {
         return (name.to_string(), Some(ColorScheme::default().base), errors);
     }
-    if let Some(theme) = built_in(name) {
-        return (name.to_string(), Some(Arc::new(Source::from_theme(&theme))), errors);
+    if let Some(source) = built_in(name) {
+        return (name.to_string(), Some(Arc::new(source)), errors);
     }
     // A `.sublime-color-scheme` with no scheme under it is a scheme itself.
     if custom_path(name).is_some_and(|path| path.is_file()) {
@@ -573,10 +573,21 @@ static LICENCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licences.gz")
 
 /// The compiled-in scheme of this name, decoded now: only the one in force is
 /// ever read, so startup pays for one scheme rather than every one there is.
-fn built_in(name: &str) -> Option<Theme> {
+fn built_in(name: &str) -> Option<Source> {
     let (_, bytes) = SCHEMES.iter().find(|(n, _)| *n == name)?;
-    Some(syntect::dumps::from_binary(bytes))
+    let source = Source::from_theme(&syntect::dumps::from_binary(bytes));
+    Some(match LAYERS.iter().find(|(n, _)| *n == name) {
+        Some((_, text)) => {
+            let layer: SchemeFile = super::jsonc::from_str(text).unwrap_or_default();
+            source.with(&layer, name, &mut Vec::new())
+        }
+        None => source,
+    })
 }
+
+/// What the editor lays over a built-in scheme of its own accord, as a
+/// customization would: part of the scheme, so a reset comes back to it.
+const LAYERS: &[(&str, &str)] = &[(DEFAULT, include_str!("color_scheme/monokai-extended.sublime-color-scheme"))];
 
 /// Every scheme there is, the built-ins first and then the user's, each sorted
 /// by name. One directory listing, and only when the switcher is opened.
@@ -865,6 +876,22 @@ mod tests {
         let (scheme, errors) = ColorScheme::load(DEFAULT, 0);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(scheme.name, DEFAULT);
+    }
+
+    /// The default wears the editor's own page, and it is the scheme's own
+    /// answer — what a reset on the settings page goes back to.
+    #[test]
+    fn the_default_scheme_wears_the_editors_page() {
+        for (name, text) in LAYERS {
+            let layer: SchemeFile = crate::user::jsonc::from_str(text).unwrap();
+            let mut errors = Vec::new();
+            built_in(name).unwrap().with(&layer, name, &mut errors);
+            assert!(errors.is_empty(), "{name}: {errors:?}");
+        }
+        let scheme = ColorScheme::default();
+        assert_eq!(scheme.globals().background, Color32::from_rgb(0x1e, 0x20, 0x24));
+        assert_eq!(scheme.globals().gutter, Color32::from_rgb(0x1b, 0x1d, 0x21));
+        assert_eq!(scheme.own_globals()["gutter"], Value::String("#1b1d21".into()));
     }
 
     /// Sublime's own licence is compiled in, and it is the primary set's: the
