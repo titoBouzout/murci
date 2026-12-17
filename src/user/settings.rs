@@ -107,6 +107,13 @@ pub struct Settings {
     /// docstring — is coloured as the code it is. The rest of the comment,
     /// fences and prose alike, stays the comment.
     pub doc_examples: bool,
+    /// Whether a string after a `language=sql` comment — on the line above it,
+    /// or before it on its own line — is coloured as that language.
+    pub language_comments: bool,
+    /// Which template tags embed which language, `tag=Syntax` each: a tag is
+    /// the word before a template's backtick, or the first word of a chain
+    /// (`styled` in `styled.div`).
+    pub template_tags: Vec<String>,
     /// The font to draw with: the name of a file in `fonts/`, or a path to one
     /// anywhere on disk. Empty — the default — is the font that ships with the
     /// editor, which is the answer that needs nothing installed.
@@ -497,6 +504,23 @@ impl Default for Settings {
             syntax_colors: super::syntax_colors::DEFAULT.to_string(),
             warm_syntaxes: ["JavaScript", "CSS"].map(String::from).to_vec(),
             doc_examples: true,
+            language_comments: true,
+            template_tags: [
+                "gql=GraphQL",
+                "graphql=GraphQL",
+                "md=Markdown",
+                "markdown=Markdown",
+                "yaml=YAML",
+                "xml=XML",
+                "css=CSS",
+                "html=HTML",
+                "styled=CSS",
+                "createGlobalStyle=CSS",
+                "keyframes=CSS",
+                "injectGlobal=CSS",
+            ]
+            .map(String::from)
+            .to_vec(),
             font: String::new(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
@@ -722,6 +746,15 @@ impl AutoEdits {
 }
 
 impl Settings {
+    /// What the colourer reads as embedded code.
+    pub fn embeds(&self) -> crate::syntax::embed::Embeds {
+        crate::syntax::embed::Embeds {
+            doc_examples: self.doc_examples,
+            language_comments: self.language_comments,
+            template_tags: self.template_tags.as_slice().into(),
+        }
+    }
+
     /// What this language says about indentation, and nothing about the file:
     /// the entry in `indent_by_syntax`, or the empty answer.
     pub fn indent_of(&self, syntax: Option<&str>) -> SyntaxIndent {
@@ -1026,6 +1059,8 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("syntax_colors", "Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise."),
     ("warm_syntaxes", "Syntaxes kept ready from the start, by the name the status bar gives them, so the first file opened in one is coloured at once rather than after its patterns compile — a few milliseconds each, on the first file only. Each costs a megabyte or two for as long as the editor runs."),
     ("doc_examples", "Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour."),
+    ("language_comments", "Colour a string as the language a `language=sql` comment names, when the comment is on the line above the string or before it on the same line — the convention JetBrains editors read."),
+    ("template_tags", "Which tagged templates are coloured as which language, `tag=Syntax` each, by the name the status bar gives the syntax. The tag is the word before the backtick, or the first word of a chain such as `styled.div` or `styled(Button)`. A `/* graphql */` comment in front of the backtick is a tag too. Templates Sublime's JavaScript colours itself — css, html, js, json, sql — are left to it."),
     ("scroll_past_end", "Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),

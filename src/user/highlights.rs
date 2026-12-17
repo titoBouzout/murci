@@ -30,8 +30,8 @@
 //! - `color_scopes`, the selector the swatches were found under, since the
 //!   swatches are kept too — where they are, not what they say: the value is
 //!   read back out of the text when they are taken.
-//! - `doc_examples`, whether the examples in doc comments were coloured,
-//!   which changes the stacks of the lines inside one.
+//! - `embeds`, what was read as embedded code — doc examples, `language=`
+//!   comments, template tags — which changes the stacks of the lines inside it.
 //!
 //! The prose runs are not kept: they arrive with the colourer's own answer.
 
@@ -62,7 +62,7 @@ pub struct Saved<M = HighlightMap> {
     pub syntaxes: u64,
     pub choice: Option<std::sync::Arc<str>>,
     pub color_scopes: String,
-    pub doc_examples: bool,
+    pub embeds: crate::syntax::embed::Embeds,
     /// Line, and the columns a swatch spans on it, end exclusive.
     pub swatches: Vec<(usize, u32, u32)>,
     pub map: M,
@@ -162,7 +162,12 @@ fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved<&HighlightMap>) {
         None => out.push(0),
     }
     put_bytes(out, saved.color_scopes.as_bytes());
-    out.push(u8::from(saved.doc_examples));
+    out.push(u8::from(saved.embeds.doc_examples));
+    out.push(u8::from(saved.embeds.language_comments));
+    put(out, saved.embeds.template_tags.len() as u64);
+    for tag in saved.embeds.template_tags.iter() {
+        put_bytes(out, tag.as_bytes());
+    }
     put(out, saved.swatches.len() as u64);
     let mut line = 0;
     for &(at, start, end) in &saved.swatches {
@@ -233,6 +238,12 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
     };
     let color_scopes = std::str::from_utf8(r.bytes_of()?).ok()?.to_string();
     let doc_examples = r.u8()? != 0;
+    let language_comments = r.u8()? != 0;
+    let tags = r.counted()?;
+    let template_tags = (0..tags)
+        .map(|_| Some(std::str::from_utf8(r.bytes_of()?).ok()?.to_string()))
+        .collect::<Option<Vec<_>>>()?;
+    let embeds = crate::syntax::embed::Embeds { doc_examples, language_comments, template_tags: template_tags.into() };
     let count = r.counted()?;
     let mut swatches = Vec::with_capacity(count);
     let mut line = 0usize;
@@ -278,7 +289,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
         lines.push(line.into_boxed_slice());
     }
     let map = HighlightMap { first, lines, stacks, ..HighlightMap::default() };
-    Some((path, Saved { mark, syntaxes, choice, color_scopes, doc_examples, swatches, map }))
+    Some((path, Saved { mark, syntaxes, choice, color_scopes, embeds, swatches, map }))
 }
 
 #[cfg(test)]
@@ -299,7 +310,7 @@ mod tests {
             syntaxes: 7,
             choice: Some("Rust".into()),
             color_scopes: "constant.other.color".into(),
-            doc_examples: true,
+            embeds: crate::user::settings::Settings::default().embeds(),
             swatches: vec![(40, 3, 10), (40, 12, 16), (52, 0, 4)],
             map: HighlightMap { first: 40, lines, stacks, ..HighlightMap::default() },
         }
@@ -312,7 +323,7 @@ mod tests {
                 syntaxes: s.syntaxes,
                 choice: s.choice.clone(),
                 color_scopes: s.color_scopes.clone(),
-                doc_examples: s.doc_examples,
+                embeds: s.embeds.clone(),
                 swatches: s.swatches.clone(),
                 map: &s.map,
             };

@@ -47,6 +47,12 @@
   // Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour.
   "doc_examples": true,
 
+  // Colour a string as the language a `language=sql` comment names, when the comment is on the line above the string or before it on the same line — the convention JetBrains editors read.
+  "language_comments": true,
+
+  // Which tagged templates are coloured as which language, `tag=Syntax` each, by the name the status bar gives the syntax. The tag is the word before the backtick, or the first word of a chain such as `styled.div` or `styled(Button)`. A `/* graphql */` comment in front of the backtick is a tag too. Templates Sublime's JavaScript colours itself — css, html, js, json, sql — are left to it.
+  "template_tags": ["gql=GraphQL","graphql=GraphQL","md=Markdown","markdown=Markdown","yaml=YAML","xml=XML","css=CSS","html=HTML","styled=CSS","createGlobalStyle=CSS","keyframes=CSS","injectGlobal=CSS"],
+
   // Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer.
   "scroll_past_end": true,
 

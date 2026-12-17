@@ -5425,7 +5425,7 @@ impl AppState {
             && document.highlights.get().is_none()
             && saved.choice.as_deref() == choice.as_deref()
             && saved.color_scopes == color_scopes
-            && saved.doc_examples == self.settings.doc_examples;
+            && saved.embeds == self.settings.embeds();
         if !fits {
             return;
         }
@@ -5474,7 +5474,7 @@ impl AppState {
                     syntaxes,
                     choice: self.syntax_choice_for(doc),
                     color_scopes: color_scopes.clone(),
-                    doc_examples: self.settings.doc_examples,
+                    embeds: self.settings.embeds(),
                     swatches: map.colors.iter().map(|c| (c.line, c.start, c.end)).collect(),
                     map,
                 },
@@ -7906,7 +7906,7 @@ impl AppState {
                     return;
                 };
                 let scheme = next.syntax_colors != self.settings.syntax_colors;
-                let colourer = |s: &Settings| (s.doc_examples, s.color_preview, s.color_scopes.clone());
+                let colourer = |s: &Settings| (s.embeds(), s.color_preview, s.color_scopes.clone());
                 let recolour = colourer(&next) != colourer(&self.settings);
                 self.settings = next.clamped();
                 // What the colourer is asked changed, and nothing about the
@@ -9971,7 +9971,7 @@ impl AppState {
             prose_syntaxes,
             drawn,
             color_scopes,
-            doc_examples: self.settings.doc_examples,
+            embeds: self.settings.embeds(),
         });
     }
 
@@ -12679,7 +12679,7 @@ impl AppState {
             dirty: std::mem::replace(&mut document.dirty, Dirty::CLEAN),
             at: at.min(document.text.len_chars()),
             ask,
-            doc_examples: self.settings.doc_examples,
+            embeds: self.settings.embeds(),
         });
     }
 
@@ -22765,7 +22765,7 @@ mod tests {
             syntaxes: 5,
             choice: None,
             color_scopes: AppState::default().color_scopes(),
-            doc_examples: true,
+            embeds: crate::user::settings::Settings::default().embeds(),
             swatches: Vec::new(),
             map: map(),
         };
@@ -22835,7 +22835,7 @@ mod tests {
                 syntaxes: 5,
                 choice: None,
                 color_scopes: state.color_scopes(),
-                doc_examples: true,
+                embeds: crate::user::settings::Settings::default().embeds(),
                 swatches: vec![(0, 3, 10), (7, 0, 4)],
                 map: crate::syntax::HighlightMap {
                     lines: vec![Box::default()],

@@ -29,7 +29,7 @@ use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp};
 
 use crate::state::action::Action;
 use crate::state::document::DocId;
-use crate::syntax::doc_comment::{self, Injection, Read, Reader};
+use crate::syntax::embed::{self, Carry, Embeds, Read, Reader, Role};
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
 use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, SyntaxRules, Span};
 use syntect::parsing::Scope;
@@ -130,9 +130,8 @@ pub struct HighlightRequest {
     /// language throughout; non-empty only for a composed document, where each
     /// run is parsed separately and the maps are stacked back up.
     pub segments: Vec<Segment>,
-    /// Whether the examples in doc comments are coloured as code
-    /// (`doc_examples` in `editor.json`).
-    pub doc_examples: bool,
+    /// What is read as embedded code (`Settings::embeds`).
+    pub embeds: Embeds,
 }
 
 /// Which lines of a document changed since the colourer was last sent it.
@@ -225,7 +224,7 @@ pub struct ScopeRequest {
     pub at: usize,
     /// The highlight request's, so asking where a caret is never throws away
     /// the checkpoints colouring laid.
-    pub doc_examples: bool,
+    pub embeds: Embeds,
     /// What the answer is for. The worker does the same work either way; it
     /// carries it back so the reply knows which question it is answering.
     pub ask: crate::state::action::ScopeAsk,
@@ -306,8 +305,8 @@ struct Checkpoint {
     /// parser numbers the lines a `fail` re-reads by its own count, which an
     /// edit above leaves this far behind the document.
     shift: isize,
-    /// The doc comment this line is inside, as Markdown has read it so far.
-    inner: Option<Injection>,
+    /// The embedded code this line is inside, as its language has read it so far.
+    inner: Carry,
 }
 
 impl Checkpoint {
@@ -318,14 +317,14 @@ impl Checkpoint {
             state: ParseState::new(syntax),
             stack: ScopeStack::new(),
             shift: 0,
-            inner: None,
+            inner: Carry::default(),
         }
     }
 
     /// Whether a walk in this state reads every line below the way the one
     /// that laid this did.
-    fn agrees(&self, state: &ParseState, stack: &ScopeStack, inner: &Option<Injection>) -> bool {
-        self.stack == *stack && state.is_equivalent_to(&self.state) && Injection::same(&self.inner, inner)
+    fn agrees(&self, state: &ParseState, stack: &ScopeStack, inner: &Carry) -> bool {
+        self.stack == *stack && state.is_equivalent_to(&self.state) && self.inner.same(inner)
     }
 }
 
@@ -353,9 +352,9 @@ struct DocCache {
     /// The syntax these checkpoints were produced by. A document whose
     /// language changed keeps none of them.
     syntax: String,
-    /// Whether they carry doc comments read as Markdown: a checkpoint laid
-    /// without is wrong inside a comment once it is turned on.
-    doc_examples: bool,
+    /// What they read as embedded code: a checkpoint laid with other answers
+    /// is wrong inside a comment or a string.
+    embeds: Embeds,
     /// What that syntax calls a comment and how it indents, worked out once
     /// when it was resolved. An `Arc` so that sending it with every window of
     /// colours is a refcount rather than six strings.
@@ -410,11 +409,11 @@ impl DocCache {
         doc: DocId,
         syntaxes: &Syntaxes,
         syntax: &syntect::parsing::SyntaxReference,
-        doc_examples: bool,
+        embeds: &Embeds,
     ) -> &'d mut DocCache {
         let cache = docs.entry(doc).or_insert_with(|| DocCache {
             syntax: syntax.name.clone(),
-            doc_examples,
+            embeds: embeds.clone(),
             rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
             checkpoints: vec![Checkpoint::top(syntax)],
             candidates: Vec::new(),
@@ -425,8 +424,8 @@ impl DocCache {
             shown_with: Default::default(),
             mid: None,
         });
-        if cache.doc_examples != doc_examples {
-            cache.doc_examples = doc_examples;
+        if cache.embeds != *embeds {
+            cache.embeds = embeds.clone();
             cache.checkpoints = vec![Checkpoint::top(syntax)];
             cache.candidates.clear();
             cache.shown.clear();
@@ -528,7 +527,7 @@ impl DocCache {
         line: usize,
         state: &ParseState,
         stack: &ScopeStack,
-        inner: &Option<Injection>,
+        inner: &Carry,
         last: usize,
     ) -> Option<(Vec<Row>, Checkpoint)> {
         let at = self.shown.partition_point(|row| row.before.line < line);
@@ -554,7 +553,7 @@ impl DocCache {
     /// back to where it was before the edit: if so, every candidate is true
     /// again and joins the checkpoints. Candidates the walk has gone past are
     /// dropped, since it has found out they no longer hold.
-    fn converge(&mut self, line: usize, state: &ParseState, stack: &ScopeStack, inner: &Option<Injection>) -> bool {
+    fn converge(&mut self, line: usize, state: &ParseState, stack: &ScopeStack, inner: &Carry) -> bool {
         let passed = self.candidates.partition_point(|at| at.line < line);
         self.candidates.drain(..passed);
         let agrees = self
@@ -576,15 +575,15 @@ impl DocCache {
 
     /// Whether the walk has gone a stride past the last checkpoint and
     /// `state` is one no `fail` can take back.
-    fn due(&self, line: usize, state: &ParseState, inner: &Option<Injection>) -> bool {
+    fn due(&self, line: usize, state: &ParseState, inner: &Carry) -> bool {
         !state.is_speculative()
-            && !inner.as_ref().is_some_and(Injection::is_speculative)
+            && !inner.is_speculative()
             && self.checkpoints.last().is_some_and(|last| last.line + STRIDE <= line)
     }
 
     /// Remember the state before `line`, unless a checkpoint there or later
     /// already does.
-    fn lay(&mut self, line: usize, state: &ParseState, stack: &ScopeStack, shift: isize, inner: &Option<Injection>) {
+    fn lay(&mut self, line: usize, state: &ParseState, stack: &ScopeStack, shift: isize, inner: &Carry) {
         if self.checkpoints.last().is_some_and(|last| last.line < line) {
             self.checkpoints.push(Checkpoint {
                 line,
@@ -768,7 +767,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
                 if req.drawn && req.segments.is_empty() {
                     let resolved = resolve(&syntaxes, &req);
-                    let rules = DocCache::of(&mut docs, req.doc, &syntaxes, resolved.syntax, req.doc_examples).rules.clone();
+                    let rules = DocCache::of(&mut docs, req.doc, &syntaxes, resolved.syntax, &req.embeds).rules.clone();
                     let name = resolved.syntax.name.as_str();
                     // The spans and the swatches would come out as the ones
                     // drawn; a walk is worth its time only for the prose.
@@ -969,7 +968,7 @@ struct Walk {
     colorer: Colorer,
     /// The doc comment the walk is inside, and the lines of it Markdown may
     /// still revise — the same bookkeeping as `buffered`, for the second parser.
-    inner: Option<Injection>,
+    inner: Carry,
     inner_held: Vec<InnerHeld>,
     /// The stacks Markdown gave the doc text, interned apart from the host's:
     /// they become whole stacks only once laid over them (`lay_doc_text`).
@@ -1027,9 +1026,9 @@ fn highlight(
     // this document and given back when the last document needing it goes.
     // See `DocCache::uses`.
     let own = syntaxes.index_of(&Resolved { set, syntax });
-    let cache = DocCache::of(docs, doc, syntaxes, syntax, req.doc_examples);
+    let cache = DocCache::of(docs, doc, syntaxes, syntax, &req.embeds);
     let rules = cache.rules.clone();
-    let reader = doc_reader(syntaxes, set, syntax, req.doc_examples);
+    let reader = Reader::new(syntaxes, set, syntax, &req.embeds);
 
     // Where it left off, unless the checkpoints moved under it in between: then
     // what it would lay next no longer follows on, and the pass starts again
@@ -1267,7 +1266,7 @@ fn highlight(
                 // and the next edit rebuilds from a checkpoint. The buffer
                 // goes with it — there is nothing left to correct against.
                 buffered.clear();
-                *inner = None;
+                *inner = Carry::default();
                 inner_held.clear();
                 if keep {
                     lines.push(Box::from(Vec::new()));
@@ -1307,7 +1306,7 @@ fn highlight(
         }
         // Asked before `runs_of`, while `stack` is still the one the line
         // starts under.
-        let read = reader.as_ref().and_then(|reader| reader.line(inner, stack, slice, &out.ops));
+        let embedded = reader.as_ref().map(|reader| reader.line(inner, stack, slice, &out.ops)).unwrap_or_default();
         let mut extras = Extras {
             prose: (keep && !proser.is_empty()).then_some(ProseSink {
                 proser: &mut *proser,
@@ -1331,9 +1330,30 @@ fn highlight(
             &out.ops,
             &mut extras,
         );
-        if let Some(read) = read
-            && let Some(reading) = inner.as_mut()
-        {
+        let mut opened = embedded.opened;
+        let mut carried = false;
+        for read in embedded.reads {
+            if read.role == Role::Closed {
+                let spans = runs_of(
+                    keep.then_some(&mut *inner_scopes),
+                    &mut ScopeStack::new(),
+                    &read.fed,
+                    &read.output.ops,
+                    &mut Extras::default(),
+                );
+                if keep {
+                    injected.push(Injected { line, carried: false, spans: embed::placed(&spans, &read) });
+                }
+                continue;
+            }
+            if read.role == Role::Opened {
+                // What the last reading still held can no longer be revised:
+                // its parser is about to be replaced.
+                settle(inner_held, rows, lines, prose, colors, first);
+                inner.open = opened.take();
+            }
+            let Some(reading) = inner.open.as_mut() else { continue };
+            carried = true;
             if !read.output.replayed.is_empty() {
                 correct_inner(&read.output.replayed, inner_held, &mut reading.stack, inner_scopes, injected, first);
             }
@@ -1346,13 +1366,14 @@ fn highlight(
                 &mut Extras::default(),
             );
             if keep {
-                injected.push(Injected { line, spans: doc_comment::placed(&spans, &read) });
+                injected.push(Injected { line, carried: true, spans: embed::placed(&spans, &read) });
             }
             match held {
                 Some(stack) => inner_held.push(InnerHeld { line, stack, read, host_settled: before.is_none() }),
                 None => settle(inner_held, rows, lines, prose, colors, first),
             }
-        } else {
+        }
+        if !carried {
             settle(inner_held, rows, lines, prose, colors, first);
         }
         let settled = before.is_none() && inner_held.is_empty();
@@ -1448,7 +1469,7 @@ fn scope_at(
         syntax_choice,
         text,
         at,
-        doc_examples,
+        embeds,
         ..
     } = req;
 
@@ -1466,8 +1487,8 @@ fn scope_at(
     let own = syntaxes.index_of(&Resolved { set, syntax });
     let unpacked_before = syntaxes.materialized();
 
-    let cache = DocCache::of(docs, doc, syntaxes, syntax, doc_examples);
-    let reader = doc_reader(syntaxes, set, syntax, doc_examples);
+    let cache = DocCache::of(docs, doc, syntaxes, syntax, &embeds);
+    let reader = Reader::new(syntaxes, set, syntax, &embeds);
 
     let resume = cache.resume(line);
     let from = resume.line;
@@ -1477,24 +1498,13 @@ fn scope_at(
     let shift = resume.shift;
     let mut owned = String::new();
 
-    // The doc text's own ops, applied to the stack Markdown keeps: the walk
-    // has to carry it for the checkpoints it lays, even where nobody asks.
-    let read_doc = |inner: &mut Option<Injection>, stack: &ScopeStack, slice: &str, ops: &[(usize, ScopeStackOp)]| {
-        let read = reader.as_ref()?.line(inner, stack, slice, ops)?;
-        let reading = inner.as_mut()?;
-        let before = reading.stack.clone();
-        read.output.ops.iter().all(|(_, op)| reading.stack.apply(op).is_ok()).then_some((read, before))
-    };
-
     for n in from..line {
         if cache.due(n, &state, &inner) {
             cache.lay(n, &state, &stack, shift, &inner);
         }
         let slice = line_str(text.line(n), &mut owned);
         if let Ok(out) = state.parse_line(slice, set) {
-            if read_doc(&mut inner, &stack, slice, &out.ops).is_none() && inner.is_some() {
-                inner = None;
-            }
+            follow(reader.as_ref(), &mut inner, &stack, slice, &out.ops);
             if out.ops.iter().all(|(_, op)| stack.apply(op).is_ok()) {
                 continue;
             }
@@ -1510,19 +1520,20 @@ fn scope_at(
     // or before the caret is the stack the caret is standing in.
     let slice = line_str(text.line(line), &mut owned);
     let byte: usize = slice.chars().take(column).map(|c| c.len_utf8()).sum();
-    let mut doc_stack = ScopeStack::new();
+    let mut doc_stack = None;
     if let Ok(out) = state.parse_line(slice, set) {
-        // What Markdown said about the caret's character, when it is in the
-        // doc text: in an example, the answer is the stack it is coloured with.
-        if let Some((read, mut before)) = read_doc(&mut inner, &stack, slice, &out.ops)
-            && (read.byte..read.byte + read.fed.len()).contains(&byte)
+        // What the embedded language said about the caret's character, when
+        // it is in a region: in code, the answer is the stack it is coloured with.
+        let reads = follow(reader.as_ref(), &mut inner, &stack, slice, &out.ops);
+        if let Some((read, mut before)) = reads.into_iter().find(|(read, _)| (read.column..read.column + read.chars).contains(&column))
+            && let Some((fed_byte, _)) = read.fed.char_indices().nth(column - read.column)
         {
             for (offset, op) in &read.output.ops {
-                if read.byte + offset > byte || before.apply(op).is_err() {
+                if *offset > fed_byte || before.apply(op).is_err() {
                     break;
                 }
             }
-            doc_stack = before;
+            doc_stack = Some(before);
         }
         for (offset, op) in out.ops {
             if offset > byte {
@@ -1535,7 +1546,10 @@ fn scope_at(
     }
 
     cache.used(own, &unpacked_before, syntaxes);
-    let code = reader.as_ref().and_then(|reader| reader.code_stack(stack.as_slice(), doc_stack.as_slice()));
+    let code = reader
+        .as_ref()
+        .zip(doc_stack)
+        .and_then(|(reader, inner)| reader.code_stack(stack.as_slice(), inner.as_slice()));
     (
         code.as_deref().unwrap_or(stack.as_slice()).iter().map(|s| s.build_string()).collect(),
         Some(name),
@@ -1704,15 +1718,38 @@ struct Buffered {
     ops: Vec<(usize, ScopeStackOp)>,
 }
 
-/// What reads a document's doc comments as Markdown, when that is asked for.
-fn doc_reader<'s>(
-    syntaxes: &'s Syntaxes,
-    set: &'s syntect::parsing::SyntaxSet,
-    host: &'s syntect::parsing::SyntaxReference,
-    wanted: bool,
-) -> Option<Reader<'s>> {
-    let markdown = wanted.then(|| syntaxes.resolve(None, Language::Markdown, None, ""))?;
-    Reader::new(set, markdown.syntax, host)
+/// A line's reads, each with the stack its parser had before it, taken into
+/// `inner` as the colourer takes them: for a walk that only follows the state.
+fn follow(
+    reader: Option<&Reader<'_>>,
+    inner: &mut Carry,
+    stack: &ScopeStack,
+    slice: &str,
+    ops: &[(usize, ScopeStackOp)],
+) -> Vec<(Read, ScopeStack)> {
+    let Some(reader) = reader else { return Vec::new() };
+    let embedded = reader.line(inner, stack, slice, ops);
+    let mut opened = embedded.opened;
+    let mut out = Vec::with_capacity(embedded.reads.len());
+    for read in embedded.reads {
+        let before = match read.role {
+            Role::Closed => ScopeStack::new(),
+            role => {
+                if role == Role::Opened {
+                    inner.open = opened.take();
+                }
+                let Some(reading) = inner.open.as_mut() else { continue };
+                let before = reading.stack.clone();
+                if !read.output.ops.iter().all(|(_, op)| reading.stack.apply(op).is_ok()) {
+                    inner.open = None;
+                    continue;
+                }
+                before
+            }
+        };
+        out.push((read, before));
+    }
+    out
 }
 
 /// A line of doc text Markdown may still take back: [`Buffered`], for the
@@ -1742,10 +1779,13 @@ fn settle(held: &mut Vec<InnerHeld>, rows: &mut [Row], lines: &[Box<[Span]>], pr
     }
 }
 
-/// One line's doc text, as spans over the line indexing `Walk::inner_scopes`.
+/// One region of a line, as spans over the line indexing `Walk::inner_scopes`.
 #[derive(Clone)]
 struct Injected {
     line: usize,
+    /// Read by the parser that goes on from line to line, which a correction
+    /// can still revise.
+    carried: bool,
     spans: Box<[Span]>,
 }
 
@@ -1779,8 +1819,8 @@ fn correct_inner(
             &h.read.output.ops,
             &mut Extras::default(),
         );
-        if keep && let Ok(at) = injected.binary_search_by_key(&h.line, |i| i.line) {
-            injected[at].spans = doc_comment::placed(&spans, &h.read);
+        if keep && let Some(region) = injected.iter_mut().rev().find(|i| i.line == h.line && i.carried) {
+            region.spans = embed::placed(&spans, &h.read);
         }
     }
 }
@@ -1799,11 +1839,11 @@ fn lay_doc_text(
     inner: &[Box<[Scope]>],
 ) {
     let mut together: HashMap<(u32, u32), u32> = HashMap::new();
-    for Injected { line, spans } in injected {
+    for Injected { line, spans, .. } in injected {
         let Some(host) = line.checked_sub(first).and_then(|at| lines.get_mut(at)) else {
             continue;
         };
-        *host = doc_comment::overlay(host, &spans, |under, over| {
+        *host = embed::overlay(host, &spans, |under, over| {
             *together.entry((under, over)).or_insert_with(|| {
                 match reader.code_stack(&stacks[under as usize], &inner[over as usize]) {
                     Some(stack) => {
@@ -2141,7 +2181,7 @@ mod queue_tests {
                 prose_syntaxes: Vec::new(),
                 drawn: false,
                 color_scopes: String::new(),
-                doc_examples: true,
+                embeds: crate::user::settings::Settings::default().embeds(),
                 segments: Vec::new(),
             }),
             walk: None,
@@ -2376,8 +2416,8 @@ mod tests {
         /// test says otherwise, exactly as it is off for a window that is not
         /// showing swatches.
         color_scopes: String,
-        /// On, as it is for an editor that has not been told otherwise.
-        doc_examples: bool,
+        /// The defaults, as for an editor that has not been told otherwise.
+        embeds: Embeds,
     }
 
     impl Worker {
@@ -2389,7 +2429,7 @@ mod tests {
                 docs: HashMap::new(),
                 doc,
                 color_scopes: String::new(),
-                doc_examples: true,
+                embeds: crate::user::settings::Settings::default().embeds(),
             }
         }
 
@@ -2439,7 +2479,7 @@ mod tests {
                 prose_syntaxes: Vec::new(),
                 drawn: false,
                 color_scopes: self.color_scopes.clone(),
-                doc_examples: self.doc_examples,
+                embeds: self.embeds.clone(),
             })
         }
 
@@ -2489,7 +2529,7 @@ mod tests {
                     dirty: Dirty::CLEAN,
                     at,
                     ask: crate::state::action::ScopeAsk::Show,
-                    doc_examples: self.doc_examples,
+                    embeds: self.embeds.clone(),
                 },
             )
             .0
@@ -2664,7 +2704,7 @@ mod tests {
                 prose_syntaxes: Vec::new(),
                 drawn: false,
                 color_scopes: String::new(),
-                doc_examples: true,
+                embeds: crate::user::settings::Settings::default().embeds(),
             });
             let mut walk = None;
             loop {
@@ -2747,7 +2787,7 @@ mod tests {
             prose_syntaxes: Vec::new(),
             drawn: false,
             color_scopes: String::new(),
-            doc_examples: true,
+            embeds: crate::user::settings::Settings::default().embeds(),
         });
         let mut walk = None;
         loop {
@@ -3645,7 +3685,7 @@ mod tests {
     fn a_doc_comment_is_left_alone_when_asked() {
         let source = "/// ```\n/// let x = 1;\n/// ```\n";
         let mut worker = Worker::new();
-        worker.doc_examples = false;
+        worker.embeds.doc_examples = false;
         let map = worker.ask(source, Language::Rust, (0, 3), 0);
         assert!(all_are(&map, 1, "comment.line.documentation"), "{:?}", runs(&map, 1));
     }
@@ -3670,6 +3710,114 @@ mod tests {
         assert_eq!(runs(&window, line), runs(&whole, line));
         let resumed = worker.ask(&source, Language::JavaScript, (line, line + 1), usize::MAX);
         assert_eq!(runs(&resumed, line), runs(&whole, line));
+    }
+
+    /// The stack the character at `column` of `line` is drawn with.
+    fn stack_at(map: &HighlightMap, line: usize, column: u32) -> String {
+        map.line(line)
+            .iter()
+            .find(|span| (span.start..span.end).contains(&column))
+            .map(|span| stack_of(map, span))
+            .unwrap_or_default()
+    }
+
+    /// The column `needle` starts at on line `line` of `source`.
+    fn column_of(source: &str, line: usize, needle: &str) -> u32 {
+        let text = source.lines().nth(line).unwrap();
+        text[..text.find(needle).unwrap()].chars().count() as u32
+    }
+
+    /// A `gql` template is GraphQL across its lines, drawn as code rather than
+    /// as a string, and its `${…}` stays JavaScript.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_tagged_template_is_coloured_in_the_language_its_tag_names() {
+        let source = "const q = gql`\n  query GetUser($id: ID!) {\n    user(id: ${id}) { name }\n  }\n`;\nlet x = 1;\n";
+        let map = map_of(source, Language::JavaScript, (0, 6));
+        let query = stack_at(&map, 1, column_of(source, 1, "query"));
+        assert!(query.contains("source.graphql") && !query.contains("string.quoted"), "{query}");
+        let field = stack_at(&map, 2, column_of(source, 2, "user"));
+        assert!(field.contains("source.graphql"), "{field}");
+        let id = stack_at(&map, 2, column_of(source, 2, "id}"));
+        assert!(id.contains("meta.interpolation") && !id.contains("graphql"), "{id}");
+        assert!(!has(&map, 5, "source.graphql"), "{:?}", runs(&map, 5));
+    }
+
+    /// `css` is Sublime's JavaScript's own embedding, and stays the
+    /// definition's; `styled.div` is the table's, and comes out CSS too.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_template_the_definition_embeds_is_left_to_it() {
+        let source = "const a = css`color: red;`;\nconst B = styled.div`color: red;`;\nconst C = styled(Button)`color: red;`;\n";
+        let map = map_of(source, Language::JavaScript, (0, 3));
+        let own = stack_at(&map, 0, column_of(source, 0, "color"));
+        assert!(own.contains("meta.string.template") && own.contains("source.css.embedded"), "{own}");
+        for line in [1, 2] {
+            let ours = stack_at(&map, line, column_of(source, line, "color"));
+            assert!(ours.contains("source.css") && !ours.contains("meta.string"), "{line}: {ours}");
+        }
+    }
+
+    /// Two templates on one line are two regions, each in its own language.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn two_templates_on_a_line_are_read_apart() {
+        let source = "f(gql`query A { a }`, md`# Title`);\n";
+        let map = map_of(source, Language::JavaScript, (0, 1));
+        assert!(stack_at(&map, 0, column_of(source, 0, "query")).contains("source.graphql"));
+        assert!(stack_at(&map, 0, column_of(source, 0, "Title")).contains("text.html.markdown"));
+    }
+
+    /// A `language=sql` comment colours the string after it, on the next line
+    /// or on its own, and only that string.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_language_comment_colours_the_string_after_it() {
+        let source = "# language=graphql\nq = \"query A { a }\"\nr = \"query A { a }\"\ns = /* language=graphql */ 'query A { a }';\n";
+        let map = map_of(source, Language::Python, (0, 3));
+        assert!(stack_at(&map, 1, column_of(source, 1, "query")).contains("source.graphql"), "{:?}", runs(&map, 1));
+        assert!(!has(&map, 2, "source.graphql"), "{:?}", runs(&map, 2));
+        let line = source.lines().nth(3).unwrap();
+        let js = map_of(line, Language::JavaScript, (0, 1));
+        assert!(stack_at(&js, 0, column_of(line, 0, "query")).contains("source.graphql"), "{:?}", runs(&js, 0));
+    }
+
+    /// With no tags and no comments read, a template is a string.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_template_is_left_alone_when_asked() {
+        let source = "const q = gql`query A { a }`;\n";
+        let mut worker = Worker::new();
+        worker.embeds.template_tags = std::sync::Arc::from([]);
+        let map = worker.ask(source, Language::JavaScript, (0, 1), 0);
+        assert!(!has(&map, 0, "source.graphql"), "{:?}", runs(&map, 0));
+    }
+
+    /// A window that starts inside a long template resumes from a checkpoint
+    /// carrying the template's parser, and matches the window read from the top.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_window_inside_a_template_matches_one_read_from_the_top() {
+        let mut source = String::from("const q = gql`\n");
+        source.push_str(&"  query A { a }\n".repeat(600));
+        source.push_str("`;\n");
+        let line = 590;
+        let whole = map_of(&source, Language::JavaScript, (0, 603));
+        assert!(has(&whole, line, "source.graphql"), "{:?}", runs(&whole, line));
+        let mut worker = Worker::new();
+        worker.ask(&source, Language::JavaScript, (0, 40), 0);
+        let window = worker.ask(&source, Language::JavaScript, (line, line + 1), usize::MAX);
+        assert_eq!(runs(&window, line), runs(&whole, line));
+    }
+
+    /// The caret in a template's code reports the code's scopes.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_scope_under_a_caret_in_a_template_is_its_language() {
+        let source = "const q = gql`query A { a }`;\n";
+        let mut worker = Worker::new();
+        let scopes = worker.scope(source, Language::JavaScript, source.find("query").unwrap());
+        assert!(scopes.iter().any(|s| s.starts_with("source.graphql")), "{scopes:?}");
     }
 
     /// Asking what is under the caret answers what it is coloured as: code.

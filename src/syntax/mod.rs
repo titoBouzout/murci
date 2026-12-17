@@ -13,7 +13,7 @@
 pub mod conformance;
 pub mod color;
 pub mod cdata;
-pub mod doc_comment;
+pub mod embed;
 pub mod markdown;
 pub mod sublime;
 #[cfg(test)]

@@ -580,6 +580,14 @@ impl Syntaxes {
             .or_else(|| self.first(|syntax| syntax.name == name))
     }
 
+    /// The syntax a word in the code means — `sql`, `GraphQL`, `yml` — by
+    /// name, then by name in any case, then by extension.
+    pub fn by_word(&self, word: &str) -> Option<Resolved<'_>> {
+        self.by_name(word)
+            .or_else(|| self.first(|syntax| !syntax.hidden && syntax.name.eq_ignore_ascii_case(word)))
+            .or_else(|| self.first(|syntax| syntax.file_extensions.iter().any(|e| e.eq_ignore_ascii_case(word))))
+    }
+
     /// Where in the set the answer came from.
     ///
     /// What the highlight worker files a document's colouring under, so that
