@@ -24,6 +24,7 @@ copyright.
 | `syntect` (fork of upstream master) | [MIT](https://spdx.org/licenses/MIT.html) | [`vendor/syntect/LICENSE.txt`](vendor/syntect/LICENSE.txt) |
 | `winit` (patched) | [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) | [`vendor/winit/LICENSE`](vendor/winit/LICENSE) |
 | `egui-winit` (patched) | [MIT](https://spdx.org/licenses/MIT.html) OR [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) | upstream [`egui`](https://github.com/emilk/egui) |
+| `plist` (patched) | [MIT](https://spdx.org/licenses/MIT.html) | [`vendor/plist/LICENCE`](vendor/plist/LICENCE) |
 
 ## Compiled into the binary by `build.rs`
 

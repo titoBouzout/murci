@@ -15207,8 +15207,9 @@ impl AppState {
     /// on the UI thread to say something the worker is already saying.
     ///
     /// Through [`AppState::find_matches`], which is the guarded way to read
-    /// that list and the same one the marks are painted from: `seek` and the
-    /// occurrence step both report *before* any fresh reply, so reading the
+    /// that list and the same one the marks are painted from: the look's
+    /// answer (`sought`) and the occurrence step both report *before* the
+    /// list's own reply, so reading the
     /// `Derived` directly would count against text that has moved on. The
     /// painter has already stopped drawing the marks by then, and a status
     /// line disagreeing with the rail beside it is the screen disagreeing with
@@ -34710,9 +34711,10 @@ fn main(el: DOMElement)
 
     /// The count is read the way the marks are, or the two disagree.
     ///
-    /// `seek` reports before any fresh reply, so the list on hand can be about
-    /// text that has moved on — and the painter has already stopped drawing it
-    /// by then. Silence until the worker speaks is the honest answer.
+    /// The look's answer (`sought`) reports before the list's own reply, so the
+    /// list on hand can be about text that has moved on — and the painter has
+    /// already stopped drawing it by then. Silence until the list arrives is
+    /// the honest answer.
     #[test]
     fn the_count_says_nothing_while_the_marks_are_not_being_drawn() {
         let (mut state, w, _rx, tab) = with_text("needle needle needle\n");
@@ -34740,6 +34742,11 @@ fn main(el: DOMElement)
         assert!(state.find_matches(tab).is_none());
         state.set_status("");
         state.seek(tab);
+        let version = state.docs[doc].version;
+        let query = state.buffer_query(tab).unwrap();
+        let from = state.seek_from(tab).unwrap();
+        state.apply(Action::Sought { view: tab, version, query, from, hit: Some((2, 8)) }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (2, 8), "the look's answer was gone to");
         assert_eq!(state.win().status, "", "no count while there are no marks");
     }
 
