@@ -459,6 +459,7 @@ impl Source {
             ("inactive_selection_foreground", s.inactive_selection_foreground),
             ("highlight", s.highlight),
             ("find_highlight", s.find_highlight),
+            ("find_highlight_foreground", s.find_highlight_foreground),
             ("scroll_highlight", s.scroll_highlight),
             ("scroll_selected_highlight", s.scroll_selected_highlight),
             ("guide", s.guide),
@@ -947,7 +948,8 @@ mod tests {
         let ours = [
             "background", "foreground", "caret", "block_caret", "line_highlight", "invisibles",
             "misspelling", "gutter", "gutter_foreground", "gutter_foreground_highlight", "selection",
-            "highlight", "scroll_highlight", "scroll_selected_highlight", "guide", "shadow",
+            "find_highlight", "find_highlight_foreground", "highlight", "scroll_highlight",
+            "scroll_selected_highlight", "guide", "shadow",
         ];
         let mut checked = 0;
         for (file, answer) in answers.as_object().unwrap() {

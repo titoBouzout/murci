@@ -14,6 +14,8 @@
     "guide": "#33373e",
     "invisibles": "#454a54",
     "misspelling": "#b07cd8",
+    "find_highlight": "#5c4a1e",
+    "find_highlight_foreground": "#00000000",
     "highlight": "#5c4a1e",
     "scroll_highlight": "#5c4a1e",
     "tags_foreground": "#6fc3df"

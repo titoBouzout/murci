@@ -1048,6 +1048,11 @@ fn draw(
         // is painted under the text, because a rule's background goes under the
         // selection and its foreground over it.
         let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
+        let row_matches: Vec<(usize, usize)> = matched
+            .iter()
+            .map(|&at| (at, at + match_width))
+            .filter(|&(at, end)| end > abs_start && at <= abs_end)
+            .collect();
         let runs = text_runs(&RowText {
             scheme,
             doc,
@@ -1062,6 +1067,7 @@ fn draw(
             },
             brackets: &brackets,
             tags: &tag_names,
+            matches: &row_matches,
         });
         for run in &runs {
             if let Some(bg) = run.drawn.bg {
@@ -1070,25 +1076,18 @@ fn draw(
             }
         }
 
-        // The other places the search matches, outlined in the scheme's
-        // `highlight` as Sublime's "Highlight matches" does: the code keeps its
-        // own colours. The match the carets are on is not drawn here at all —
-        // it is a selection, and the loop below draws it as one, so "where I
-        // am" and "where else it is" never look the same.
-        for at in matched.iter().copied() {
-            let end = at + match_width;
-            if end <= abs_start || at > abs_end {
-                continue;
-            }
+        // The other places the search matches: the scheme's `find_highlight`
+        // behind them and its `highlight` round them, the text in
+        // `find_highlight_foreground` (the text pass). The match the carets
+        // are on is a selection, drawn over this by the loop below, so "where
+        // I am" and "where else it is" never look the same.
+        for &(at, end) in &row_matches {
             let x1 = x_of(at.clamp(abs_start, abs_end) - line.start);
             let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
             if x2 > x1 {
-                painter.rect_stroke(
-                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
-                    0.0,
-                    Stroke::new(1.0, g.highlight),
-                    egui::StrokeKind::Inside,
-                );
+                let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
+                painter.rect_filled(band, 0.0, g.find_highlight);
+                painter.rect_stroke(band, 0.0, Stroke::new(1.0, g.highlight), egui::StrokeKind::Inside);
             }
         }
 
@@ -3200,6 +3199,8 @@ struct RowText<'a> {
     /// Marked brackets, and marked tag names, absolute.
     brackets: &'a [usize],
     tags: &'a [(usize, usize)],
+    /// Other places the search matches, absolute.
+    matches: &'a [(usize, usize)],
 }
 
 /// The runs of a row, each drawn alike, neighbours of one look merged: a
@@ -3225,6 +3226,12 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     }
     if g.tags_options.foreground {
         for &(s, e) in row.tags {
+            cuts.extend([local(s), local(e)]);
+        }
+    }
+    let match_fg = (g.find_highlight_foreground.a() > 0).then_some(g.find_highlight_foreground);
+    if match_fg.is_some() {
+        for &(s, e) in row.matches {
             cuts.extend([local(s), local(e)]);
         }
     }
@@ -3274,6 +3281,11 @@ fn text_runs(row: &RowText) -> Vec<Run> {
         for &cut in cuts[first..].iter().take_while(|&&c| c < to).chain(std::iter::once(&to)) {
             let abs = line.start + at;
             let mut drawn = Drawn { fg, bg: style.bg, font: style.font };
+            if let Some(c) = match_fg
+                && row.matches.iter().any(|&(s, e)| abs >= s && abs < e)
+            {
+                drawn.fg = c;
+            }
             if row.selections.iter().any(|&(s, e)| abs >= s && abs < e) {
                 let own = style.selection_fg.or((row.selection_fg.a() > 0).then_some(row.selection_fg));
                 if let Some(c) = own {

@@ -127,7 +127,9 @@ globals! {
     selection_border_width: f32, "How thick that line is.";
     inactive_selection: Color32, "Behind selected text in a view that does not have the keyboard.";
     inactive_selection_foreground: Color32, "Selected text in a view that does not have the keyboard. Transparent leaves it its own colour.";
-    highlight: Color32, "The outline round every other place the search under the tab bar matches.";
+    find_highlight: Color32, "Behind every other place the search under the tab bar matches.";
+    find_highlight_foreground: Color32, "The text of those matches, over its own colours. Transparent leaves it its own colour.";
+    highlight: Color32, "The outline round them, and round what a tab of find results marks.";
     scroll_highlight: Color32, "Where those are, down the scrollbar and on the minimap.";
     scroll_selected_highlight: Color32, "Where the match the caret is on is, down the scrollbar.";
     guide: Color32, "The hairline down each level of indentation.";
@@ -143,7 +145,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("background", "The Page"),
     ("gutter", "The Gutter"),
     ("selection", "Selection"),
-    ("highlight", "Find"),
+    ("find_highlight", "Find"),
     ("guide", "Marks in the Text"),
 ];
 
@@ -214,6 +216,8 @@ impl Globals {
             inactive_selection_foreground: said("inactive_selection_foreground")
                 .map(flat)
                 .unwrap_or(selection_foreground),
+            find_highlight,
+            find_highlight_foreground: said("find_highlight_foreground").map(flat).unwrap_or(Color32::BLACK),
             highlight: said("highlight").unwrap_or_else(|| mix(caret, background, 0.75)),
             scroll_highlight: said("scroll_highlight").unwrap_or_else(|| mix(caret, background, 0.75)),
             scroll_selected_highlight: said("scroll_selected_highlight").unwrap_or(find_highlight),
