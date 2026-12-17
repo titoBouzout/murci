@@ -5416,12 +5416,12 @@ impl AppState {
         self.scheme = scheme;
         self.scheme_errors = errors;
         self.repaint_highlights();
-        if announce {
-            let message = match self.scheme_errors.first() {
-                Some(first) => format!("color scheme: {first}"),
-                None => format!("color scheme: {}", self.scheme.name),
-            };
-            self.set_status(message);
+        // Chosen, it is said either way; read again, only a complaint is worth
+        // the status line, as for every other file of the user's.
+        match (self.scheme_errors.first(), announce) {
+            (Some(first), _) => self.set_status(format!("color scheme: {first}")),
+            (None, true) => self.set_status(format!("color scheme: {}", self.scheme.name)),
+            (None, false) => {}
         }
     }
 
@@ -27117,6 +27117,19 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// A scheme that cannot be read says so when it arrives, though nobody
+    /// chose it just now: a hand-edited name or file with a mistake in it.
+    #[test]
+    fn a_scheme_that_cannot_be_read_says_so_when_it_arrives() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let mut settings = state.settings().clone();
+        settings.color_scheme = "no such scheme".to_string();
+        state.apply_settings(settings);
+        read_scheme(&mut state, &w, &rx);
+        assert!(state.win().status.starts_with("color scheme: no color scheme called"), "{}", state.win().status);
     }
 
     /// Schemes walked past faster than they are read are not queued: one is
