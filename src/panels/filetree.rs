@@ -1124,13 +1124,13 @@ fn paint_row(
 ) {
     let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
     let rounding = metrics.rounding(metrics.row_rounding);
-    // Picked is the full colour; lit is the same colour worn thin — the pointer
-    // resting on a row, or a locate fading off one. Half a shade apart on
-    // purpose: one is a state the row is in, the other is a remark about it.
+    // Picked is `selection`, as in every list here; lit is `chrome_active`,
+    // the hover of every list, worn thin by `lit` — the pointer resting on a
+    // row, or a locate fading off one.
     if selected {
-        painter.rect_filled(rect, rounding, theme.chrome_active);
+        painter.rect_filled(rect, rounding, theme.selection);
     } else if lit > 0.0 {
-        painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6 * lit));
+        painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(lit));
     }
 
     // The icon column. A folder's icon *is* its disclosure control — open or
@@ -1138,7 +1138,7 @@ fn paint_row(
     // row and it comes from the same font as every other icon in the chrome.
     // A file is quieter than a folder, which is what makes the shape of a
     // directory readable at a glance — but not when it is the row you picked:
-    // the selection paints the row in `chrome_active`, and dim text on it is
+    // the selection paints the row in `selection`, and dim text on it is
     // the one combination here with nothing between the letters and their
     // background. A chosen file says so at the folders' weight.
     let mut color: Color32 = if row.entry.is_dir || selected {

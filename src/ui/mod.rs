@@ -383,7 +383,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ui.centered_and_justified(|ui| {
                     ui.label(
                         egui::RichText::new("No tabs open — Ctrl+N or Ctrl+O")
-                            .color(theme.text_dim),
+                            .color(state.scheme().globals().gutter_foreground),
                     );
                 });
             }

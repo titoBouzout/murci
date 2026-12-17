@@ -1324,11 +1324,12 @@ fn draw(
                 // A hairline around it, because the two colours a swatch most
                 // needs to show are the ones that vanish into a background:
                 // white on a light scheme, and anything transparent, which is
-                // the background itself.
+                // the background itself. Half way between the page's two
+                // colours, so it shows on either.
                 painter.rect_stroke(
                     bar,
                     0.0,
-                    Stroke::new(1.0, theme.border),
+                    Stroke::new(1.0, scheme.globals().gutter_foreground),
                     egui::StrokeKind::Inside,
                 );
             }
