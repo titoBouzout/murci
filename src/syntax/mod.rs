@@ -16,8 +16,7 @@ pub mod cdata;
 pub mod embed;
 pub mod markdown;
 pub mod sublime;
-#[cfg(test)]
-mod untangle;
+pub mod untangle;
 
 use std::path::Path;
 

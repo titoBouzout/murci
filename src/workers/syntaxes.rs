@@ -16,12 +16,10 @@
 //! matching the end of the path a file was loaded from. Flattening the tree
 //! would break every cross-package `include`, which is most of the embedding.
 //!
-//! What is *written* is not what was downloaded: every file goes through
-//! [`crate::syntax::desugar`] first, the same rewrite `build.rs` does to
-//! compile the set into the binary. Without it most of upstream will not load
-//! at all, and the few files that do would shadow a compiled-in definition
-//! that had been rewritten properly — a folder that makes the editor worse,
-//! which is the one thing this command must not do.
+//! What is *written* is not quite what was downloaded: every definition goes
+//! through [`crate::syntax::untangle`], as `build.rs` does, or it would shadow
+//! a compiled-in one whose catastrophic patterns had been rewritten — a folder
+//! that makes the editor worse, which is the one thing this command must not do.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -187,7 +185,7 @@ fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
             continue;
         };
         let mut files = Vec::new();
-        let readable = collect(&package, &mut files, 0);
+        let readable = collect(root, &package, &mut files, 0);
         if files.is_empty() {
             continue;
         }
@@ -220,12 +218,9 @@ const MAX_DEPTH: usize = 8;
 /// Every syntax definition under `from` as the text to write for it, and
 /// whether this parser can read all of them.
 ///
-/// Rewriting and then reading them here is the point: the loader that runs at
-/// startup takes the folder or leaves it, so one file it chokes on would cost
-/// every other file in it. What is checked is therefore the rewritten text —
-/// the bytes that will actually be written — and not what came out of the
-/// archive.
-fn collect(from: &Path, files: &mut Vec<(PathBuf, String)>, depth: usize) -> bool {
+/// The loader at startup takes the folder or leaves it, so what is checked is
+/// the untangled text — the bytes that will be written — not the archive's.
+fn collect(root: &Path, from: &Path, files: &mut Vec<(PathBuf, String)>, depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
@@ -239,24 +234,29 @@ fn collect(from: &Path, files: &mut Vec<(PathBuf, String)>, depth: usize) -> boo
         // followed: an archive is not a thing to chase pointers out of.
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            readable &= collect(&path, files, depth + 1);
+            readable &= collect(root, &path, files, depth + 1);
             continue;
         }
         if !kind.is_file() || path.extension().is_none_or(|e| e != "sublime-syntax") {
             continue;
         }
-        // The file goes across as it is. `extends`, `meta_prepend` and
-        // `meta_append` used to be flattened here, because the parser could not
-        // read them; it reads them now, and what it inherits is resolved when
-        // the set is linked rather than by rewriting the document.
-        let source = std::fs::read_to_string(&path).ok();
-        match source {
-            Some(source)
-                if SyntaxDefinition::load_from_str(&source, path.to_str()).is_ok() =>
-            {
-                files.push((path, source));
-            }
-            _ => readable = false,
+        // `extends` and `meta_*` stay as written: the linker resolves what a file inherits.
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            readable = false;
+            continue;
+        };
+        // Untangle rows name a file as `<Package>/<Name>`, relative to the archive's root.
+        let named = path.strip_prefix(root).map(|rel| {
+            rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/")
+        });
+        let text = match &named {
+            Ok(named) => crate::syntax::untangle::untangle(named, &source).0.into_owned(),
+            Err(_) => source,
+        };
+        if SyntaxDefinition::load_from_str(&text, path.to_str()).is_ok() {
+            files.push((path, text));
+        } else {
+            readable = false;
         }
     }
     readable
