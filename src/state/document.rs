@@ -661,10 +661,9 @@ pub struct Document {
     /// being no file under it to write. Closing the tab abandons it, which is
     /// why nothing about it is kept anywhere else.
     pub commit: Option<Box<crate::git::Pending>>,
-    /// What a find in files found, when this is the tab it answers into. Saving
-    /// such a tab writes its changed lines back to their files, so the lines as
-    /// they were found are kept to tell a change from a file that moved on.
-    pub found: Option<Box<crate::state::found::Found>>,
+    /// What a find in files found, when this is the tab it answers into: its
+    /// blocks, each linked to the lines of the file it shows (`state::linked`).
+    pub linked: Option<Box<crate::state::linked::Linked>>,
 }
 
 impl Document {
@@ -716,7 +715,7 @@ impl Document {
             git_branch: None,
             git: None,
             commit: None,
-            found: None,
+            linked: None,
         }
     }
 
@@ -742,7 +741,11 @@ impl Document {
     /// Whether the colourer has answered for this document yet: colours kept
     /// from the last run are drawn before it has, and do not stop it being asked.
     pub fn colourer_answered(&self) -> bool {
-        self.syntax.is_some() || !self.segments.is_empty()
+        // A tab of results is coloured in runs worked out per request, and
+        // names no syntax: a map in hand is its answer.
+        self.syntax.is_some()
+            || !self.segments.is_empty()
+            || (self.linked.is_some() && self.highlights.get().is_some())
     }
 
     /// Whether closing this would lose anything: work typed here, or a file

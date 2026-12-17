@@ -1002,14 +1002,13 @@ fn highlight(
     let doc = req.doc;
     let text = req.text.clone();
 
-    // A composed document — a hover reply, an install offer — is several
-    // syntaxes stacked in one buffer, and is bounded by construction. It is
-    // built once and read, never edited, so there is no state worth keeping
-    // between requests.
+    // A composed document — a hover reply, an install offer, a tab of results —
+    // is several syntaxes stacked in one buffer, each run short. Nothing is
+    // kept between requests: a run is read from its own first line each time.
     if !req.segments.is_empty() {
         docs.remove(&doc);
         return Pass::Done(
-            highlight_segments(syntaxes, &text, &req.segments),
+            highlight_segments(syntaxes, &text, &req.segments, req.window),
             None,
             None,
         );
@@ -2071,18 +2070,26 @@ fn line_str<'a>(line: ropey::RopeSlice<'a>, buffer: &'a mut String) -> &'a str {
 
 /// A document assembled out of several languages: each run is parsed from a
 /// fresh state with its own syntax, and the results are stacked back into one
-/// map. These documents are bounded when they are built, so this is the one
-/// place that reads all of a buffer — there is never much of it.
+/// map. Only the runs that reach into `window` are read, each from its own first
+/// line, so a tab of results thousands of runs long costs what is on screen.
 fn highlight_segments(
     syntaxes: &Syntaxes,
     text: &Rope,
     segments: &[Segment],
+    window: (usize, usize),
 ) -> HighlightMap {
     let mut scopes = Scopes::default();
     let line_count = text.len_lines();
-    let mut lines: Vec<Box<[Span]>> = vec![Box::from(Vec::new()); line_count];
+    let first = window.0.min(line_count);
+    let last = window.1.min(line_count).max(first);
+    let mut lines: Vec<Box<[Span]>> = vec![Box::from(Vec::new()); last - first];
+    let slot = |line: usize| (first..last).contains(&line).then(|| line - first);
     for segment in segments {
-        let Resolved { set, syntax } = syntaxes.resolve(None, segment.language, None, "");
+        if segment.end_line <= first || segment.start_line >= last {
+            continue;
+        }
+        let Resolved { set, syntax } =
+            syntaxes.resolve(segment.name.as_deref(), segment.language, segment.path.as_deref(), "");
         let mut state = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
         let mut owned = String::new();
@@ -2091,7 +2098,7 @@ fn highlight_segments(
         // document has no prose runs, no swatches and no checkpoints: a
         // corrected line is one slot of `lines` written again.
         let mut buffered: Vec<Buffered> = Vec::new();
-        for line in segment.start_line..segment.end_line.min(line_count) {
+        for line in segment.start_line..segment.end_line.min(last) {
             let slice = line_str(text.line(line), &mut owned);
             let Ok(out) = state.parse_line(slice, set) else {
                 buffered.clear();
@@ -2112,26 +2119,32 @@ fn highlight_segments(
                 stack = buffered[from].stack.clone();
                 for held in &mut buffered[from..] {
                     held.stack = stack.clone();
-                    lines[held.line] = runs_of(
+                    let spans = runs_of(
                         Some(&mut scopes),
                         &mut stack,
                         &held.text,
                         &held.ops,
                         &mut Extras::default(),
                     );
+                    if let Some(at) = slot(held.line) {
+                        lines[at] = spans;
+                    }
                 }
             }
             // Asked after the parse: see the window pass.
             let before = state.is_speculative().then(|| stack.clone());
             // No swatches in a composed document: it is a hover reply or an
             // offer, and the colours in one are not text anybody can edit.
-            lines[line] = runs_of(
+            let spans = runs_of(
                 Some(&mut scopes),
                 &mut stack,
                 slice,
                 &out.ops,
                 &mut Extras::default(),
             );
+            if let Some(at) = slot(line) {
+                lines[at] = spans;
+            }
             match before {
                 Some(stack) => buffered.push(Buffered {
                     line,
@@ -2144,7 +2157,7 @@ fn highlight_segments(
         }
     }
     HighlightMap {
-        first: 0,
+        first,
         lines,
         stacks: scopes.into_table(),
         ..Default::default()
@@ -3012,15 +3025,17 @@ mod tests {
                 start_line: 0,
                 end_line: 1,
                 language: Language::TypeScript,
+                            ..Default::default()
             },
             Segment {
                 start_line: 1,
                 end_line: 3,
                 language: Language::Markdown,
+                            ..Default::default()
             },
         ];
         let syntaxes = Syntaxes::load();
-        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments);
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, usize::MAX));
         for wanted in ["keyword", "entity.name.function", "support.type"] {
             assert!(
                 has(&map, 0, wanted),
@@ -3028,6 +3043,27 @@ mod tests {
                 runs(&map, 0)
             );
         }
+    }
+
+    /// A tab of results: each block coloured as the file it is from, named by
+    /// its path, and only the runs that reach the window are read.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_results_block_is_coloured_as_its_file() {
+        let source = "/p/a.rs:\nfn main() {}\n..\nlet x = 1;\n";
+        let rust = Some(std::sync::Arc::from(std::path::Path::new("/p/a.rs")));
+        let segments = vec![
+            Segment { start_line: 0, end_line: 1, name: Some("Find Results".into()), ..Default::default() },
+            Segment { start_line: 1, end_line: 2, path: rust.clone(), ..Default::default() },
+            Segment { start_line: 2, end_line: 3, name: Some("Find Results".into()), ..Default::default() },
+            Segment { start_line: 3, end_line: 4, path: rust, ..Default::default() },
+        ];
+        let syntaxes = Syntaxes::load();
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (3, 4));
+        assert_eq!((map.first, map.lines.len()), (3, 1), "only the window is answered");
+        assert!(has(&map, 3, "keyword"), "{:?}", runs(&map, 3));
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, 4));
+        assert!(has(&map, 1, "entity.name.function"), "{:?}", runs(&map, 1));
     }
 
     /// A segment's parse counts its lines from its own first one, so a
@@ -3041,15 +3077,17 @@ mod tests {
                 start_line: 0,
                 end_line: 2,
                 language: Language::Markdown,
+                            ..Default::default()
             },
             Segment {
                 start_line: 2,
                 end_line: 6,
                 language: Language::TypeScript,
+                            ..Default::default()
             },
         ];
         let syntaxes = Syntaxes::load();
-        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments);
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, usize::MAX));
         for line in [3, 4] {
             assert!(
                 has(&map, line, "meta.function.parameters"),

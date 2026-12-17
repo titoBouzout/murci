@@ -44,12 +44,17 @@ pub struct Span {
 /// neither does a hover reply — it is markdown from end to end. The install
 /// offer is several: its prose is markdown and the command it would run is
 /// shell, and each is parsed with its own grammar.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Segment {
     pub start_line: usize,
     /// Exclusive, like every other range here.
     pub end_line: usize,
     pub language: Language,
+    /// A syntax asked for by name, which beats the language.
+    pub name: Option<std::sync::Arc<str>>,
+    /// The file the lines are from, whose name picks the syntax the way it
+    /// would for the file itself: a tab of results shows lines of many.
+    pub path: Option<std::sync::Arc<std::path::Path>>,
 }
 
 /// A run of characters a document wants drawn heavier than the rest.

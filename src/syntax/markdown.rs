@@ -77,6 +77,7 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
                     start_line: start,
                     end_line: lines.len(),
                     language,
+                                    ..Default::default()
                 });
             }
     };

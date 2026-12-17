@@ -217,8 +217,8 @@ pub struct TabSession {
     /// again on the way in, so the search you left open is the search now.
     pub find: Option<FindSession>,
     /// A tab that was a find-in-files answer: the question, asked again on
-    /// the way in for the same reason. Only a tab with nothing waiting to be
-    /// written back is kept this way; one with edits keeps its text instead.
+    /// the way in for the same reason. What was typed through it lives in its
+    /// files, which are kept as tabs of their own.
     pub search: Option<SearchSession>,
     /// Where in the file you were, and how you were reading it. A tab that
     /// comes back at the top of the file is a tab you have to find your place

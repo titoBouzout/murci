@@ -17,7 +17,7 @@ use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, Recom
 use crate::state::action::Action;
 use crate::state::progress::Reporter;
 use crate::state::filetree::{DirListing, FsEntry};
-use crate::state::found::{self, Change, FileHits};
+use crate::state::found::{self, FileHits};
 use crate::state::shelf::Match;
 use crate::workers::delete;
 
@@ -189,14 +189,6 @@ pub enum FsRequest {
     Splice {
         path: PathBuf,
         edits: Vec<(crate::workers::lsp::Span, String)>,
-    },
-    /// Rewrite lines of a file nobody has open, each only if it still says
-    /// what it said when the search found it. `doc` is the tab of results the
-    /// lines came from, which is told what landed.
-    Rewrite {
-        doc: crate::state::document::DocId,
-        path: PathBuf,
-        changes: Vec<Change>,
     },
     /// Which branch the repository containing `dir` is on. A walk *up* one
     /// path and one small read — never a `git` subprocess, and never anything
@@ -394,11 +386,6 @@ impl FsHandle {
     /// rename a symbol is not a rename.
     pub fn splice(&self, path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)>) {
         let _ = self.io.send(FsRequest::Splice { path, edits });
-    }
-    /// Write changed lines back to a file nobody has open. A file that is
-    /// open is edited in its buffer instead, where the change can be undone.
-    pub fn rewrite(&self, doc: crate::state::document::DocId, path: PathBuf, changes: Vec<Change>) {
-        let _ = self.io.send(FsRequest::Rewrite { doc, path, changes });
     }
 }
 
@@ -1107,7 +1094,6 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // is the one that answers while the user is waiting.
                 FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
                 FsRequest::Splice { path, edits } => splice(&path, &edits, &actions),
-                FsRequest::Rewrite { doc, path, changes } => rewrite(doc, &path, &changes, &actions),
             }
         }
     }
@@ -1949,60 +1935,6 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
     }
 }
 
-/// Write lines back to a file nobody has open, each only where the file still
-/// says what the search found there. A line that already says the new text
-/// counts as written, so saving the same tab twice cannot report a conflict.
-///
-/// Through a rope, so a line here is the line the editor counts — the same
-/// breaks the search split the file by.
-fn rewrite(doc: crate::state::document::DocId, path: &Path, changes: &[Change], actions: &Sender<Action>) {
-    let reply = |applied: Vec<Change>, conflicts: Vec<usize>, error: Option<String>| {
-        let _ = actions.send(Action::Rewritten {
-            doc,
-            path: path.to_path_buf(),
-            applied,
-            conflicts,
-            error,
-        });
-    };
-    let text = match std::fs::read(path).map(String::from_utf8) {
-        Ok(Ok(text)) => text,
-        Ok(Err(_)) => return reply(Vec::new(), Vec::new(), Some("not UTF-8, left alone".into())),
-        Err(e) => return reply(Vec::new(), Vec::new(), Some(e.to_string())),
-    };
-    let mut rope = Rope::from_str(&text);
-    let mut applied = Vec::new();
-    let mut conflicts = Vec::new();
-    let mut wrote = false;
-    for change in changes {
-        if change.line >= rope.len_lines() {
-            conflicts.push(change.line);
-            continue;
-        }
-        let (start, end) = crate::state::needle::content_range(&rope, change.line);
-        let now: String = rope.slice(start..end).chars().collect();
-        if now == change.now {
-            applied.push(change.clone());
-            continue;
-        }
-        if now != change.was {
-            conflicts.push(change.line);
-            continue;
-        }
-        rope.remove(start..end);
-        rope.insert(start, &change.now);
-        applied.push(change.clone());
-        wrote = true;
-    }
-    if wrote {
-        if let Err(e) = std::fs::write(path, rope.to_string()) {
-            return reply(Vec::new(), Vec::new(), Some(e.to_string()));
-        }
-        notify_parent(actions, path);
-    }
-    reply(applied, conflicts, None);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2697,32 +2629,6 @@ mod tests {
         let _ = delete::dir_all(&root);
     }
 
-    /// A line is written only where the file still says what was found, and
-    /// the file keeps its own line endings.
-    #[test]
-    fn a_line_is_written_back_only_where_it_was_found() {
-        let root = crate::testing::temp_root().join(format!("te-rewrite-{}", std::process::id()));
-        let _ = delete::dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("file.rs");
-        std::fs::write(&path, "one\r\ntwo\r\nthree\r\n").unwrap();
-        let change = |line: usize, was: &str, now: &str| Change { line, was: was.into(), now: now.into() };
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let doc = crate::state::document::DocId::default();
-        rewrite(
-            doc,
-            &path,
-            &[change(0, "one", "ONE"), change(1, "moved on", "TWO"), change(9, "x", "y")],
-            &tx,
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ONE\r\ntwo\r\nthree\r\n");
-        let reply = rx.try_iter().find(|a| matches!(a, Action::Rewritten { .. })).expect("no reply");
-        let Action::Rewritten { applied, conflicts, error, .. } = reply else { unreachable!() };
-        assert_eq!(applied, [change(0, "one", "ONE")]);
-        assert_eq!(conflicts, [1, 9]);
-        assert!(error.is_none());
-        let _ = delete::dir_all(&root);
-    }
 }
 
 /// What the names under the carets turned out to be.

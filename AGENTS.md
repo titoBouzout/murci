@@ -347,7 +347,7 @@ answers, and every colour function, are measured from Sublime
 
 - **A command, shortcut or menu entry**: see "everything is a command".
 - **Something beside a tab** (search, job, question): a shelf
-  (`src/state/shelf.rs`) whose result is a *tab* (e.g. `src/state/found.rs`),
+  (`src/state/shelf.rs`) whose result is a *tab* (e.g. `src/state/linked.rs`),
   never a sidebar panel. The sidebar is only the file tree.
 - **A tab type**: implement `TabContent` in `src/tabs/`, register in
   `src/tabs/mod.rs`.

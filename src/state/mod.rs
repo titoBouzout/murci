@@ -9,6 +9,7 @@ pub mod found;
 pub mod fold;
 pub mod history;
 pub mod jumps;
+pub mod linked;
 pub mod list;
 pub mod needle;
 pub mod palette;
@@ -63,6 +64,7 @@ use shelf::Job;
 use settings_page::Group as SettingsGroup;
 use window::{Pane, Window, WindowId};
 use needle::Needle;
+use linked::Linked;
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
@@ -727,6 +729,10 @@ pub struct AppState {
     /// and two windows asking at once both get a view instead of the second
     /// silently taking the first one's.
     opening: HashMap<PathBuf, Vec<WindowId>>,
+    /// Files a tab of results asked to open, in a view no tab shows, so its
+    /// excerpts of them can be edited. Read and claimed like any other open;
+    /// emptied as each lands or is given up.
+    linking: HashSet<PathBuf>,
     /// Folders a branch has been asked about and not yet answered for. One
     /// question per folder in flight, however many files in it opened at once
     /// — and the answer clears it, so saving or moving asks again rather than
@@ -1090,6 +1096,7 @@ impl Default for AppState {
             should_place: None,
             places: crate::user::places::Places::default(),
             opening: HashMap::new(),
+            linking: HashSet::new(),
             git_asks: HashSet::new(),
             pending_goto: None,
             referred: None,
@@ -1779,6 +1786,7 @@ impl AppState {
     /// sits pending until something else happens to resolve it.
     fn abandon_open(&mut self, path: &Path) {
         self.opening.remove(path);
+        self.linking.remove(path);
         self.restoring.remove(path);
         self.reopening.remove(path);
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
@@ -1856,6 +1864,9 @@ impl AppState {
                 self.note_jump(before);
             }
             self.note_pane(pane);
+            // A caret that went into lines of a file not open yet opens it,
+            // so typing there has a buffer to land in.
+            self.link_carets(w);
         }
     }
 
@@ -2432,12 +2443,16 @@ impl AppState {
                         self.close_after_save.entry(path).or_default().push(view);
                         self.save_tab(index, w, false, true);
                     }
-                    // A tab of find results: saving it is writing it back, and
-                    // it closes once what could be written here was. Lines a
-                    // worker writes to disk report on the status line.
+                    // A tab of find results: saving it saves the files changed
+                    // through it, and it closes once every one of them is on
+                    // disk (`FileSaved` asks `would_lose_work` again).
                     None if self.results_doc(view).is_some() => {
-                        self.apply_found(view, w);
-                        if self.doc_of(view).is_some_and(|d| !d.is_dirty()) {
+                        let Some(results) = self.results_doc(view) else { return };
+                        let saved = self.save_links(results, w);
+                        for path in &saved {
+                            self.close_after_save.entry(path.clone()).or_default().push(view);
+                        }
+                        if saved.is_empty() {
                             self.apply(Action::CloseView(view), w);
                         }
                     }
@@ -2483,13 +2498,16 @@ impl AppState {
             Action::SaveTab { index, format } => self.save_tab(index, w, false, format),
             Action::SaveAllTabs => {
                 // Only tabs that have a file and something to write: an
-                // untitled buffer would pop a dialog per tab.
+                // untitled buffer would pop a dialog per tab. A tab of results
+                // writes the files it changed.
                 for index in 0..self.win().tabs.len() {
-                    let has_file = self.win()
-                        .tabs
-                        .get(index)
-                        .map(|t| t.id)
-                        .and_then(|t| self.doc_of(t))
+                    let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else { continue };
+                    if let Some(results) = self.results_doc(tab) {
+                        self.save_links(results, w);
+                        continue;
+                    }
+                    let has_file = self
+                        .doc_of(tab)
                         .map(|d| d.path.is_some() && d.is_dirty())
                         .unwrap_or(false);
                     if has_file {
@@ -3897,7 +3915,6 @@ impl AppState {
             Action::ReplaceAll { view } => self.replace_all(view, w),
             Action::ConfirmReplaceAll { view } => self.confirm_replace_all(view, w),
             Action::ResumeSearch { view, go } => self.resume_search(view, go),
-            Action::SearchAgain { view } => self.run_find_in_files(view, w),
 
             Action::FindFilesNamed { scopes } => self.find_files_named(scopes, w),
             Action::FindInFile { view } => self.find_in_file(view),
@@ -3933,7 +3950,7 @@ impl AppState {
                     self.search_whole_word = find.whole_word;
                     self.rebuild_find_shelf(view, false);
                     if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.research(view, w);
+                        self.run_find_in_files(view, w);
                     }
                 }
                 _ => {}
@@ -3946,7 +3963,7 @@ impl AppState {
                     // were found the other way.
                     self.rebuild_find_shelf(view, false);
                     if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.research(view, w);
+                        self.run_find_in_files(view, w);
                     }
                 }
                 // What a match *is* has changed: back to the first match of
@@ -4047,7 +4064,7 @@ impl AppState {
                     self.search_case = find.case;
                     self.rebuild_find_shelf(view, false);
                     if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.research(view, w);
+                        self.run_find_in_files(view, w);
                     }
                 }
                 // And once more for the file under the row. Nothing is asked
@@ -4127,6 +4144,7 @@ impl AppState {
                 // waiting on it either, or a jump would sit pending forever.
                 self.abandon_open(&path);
                 self.set_status(format!("{} is open in another window", path.display()));
+                self.replace_when_ready(w);
             }
             Action::FileFailed { path, error } => {
                 self.abandon_open(&path);
@@ -4135,12 +4153,17 @@ impl AppState {
                 // no other window may open.
                 w.ipc.retract(path);
                 self.set_status(error);
+                self.replace_when_ready(w);
             }
             Action::FileIsBinary { path } => {
+                // A tab of results asked for it to edit its lines, not to see it.
+                let for_links = self.linking.contains(&path);
                 // Whatever happens next, it is not becoming a tab here.
                 self.abandon_open(&path);
                 w.ipc.retract(path.clone());
+                self.replace_when_ready(w);
                 match self.settings().binary_files {
+                    _ if for_links => self.set_status(format!("{}: not text", path.display())),
                     BinaryFiles::Desktop => {
                         self.set_status(format!("{}: opened with the desktop", path.display()));
                         crate::workers::os::open(&w.actions, vec![path]);
@@ -4166,10 +4189,13 @@ impl AppState {
                     .into_iter()
                     .filter(|id| self.win_by(*id).is_some())
                     .collect();
+                // A tab of results asked for it, to edit its lines: the view
+                // holding it is the results' own, and no tab opens.
+                let for_links = self.linking.remove(&path);
                 // Nobody is on record as waiting — the window that asked has
                 // been closed, or the read was not asked for through
                 // `open_path` at all. The file still has to appear somewhere.
-                if asked.is_empty() {
+                if asked.is_empty() && !for_links {
                     asked.push(self.window);
                 }
                 // One file, one rope. A read that raced another way of opening
@@ -4207,6 +4233,9 @@ impl AppState {
                     // once that window has the tabs to count.
                 }
                 self.settle_pending_active();
+                // Lines of it shown in a tab of results are its lines now.
+                self.link_doc(doc);
+                self.replace_when_ready(w);
                 // Not asked for colours here: the view has not laid out, so
                 // all it could ask for is the top of the file. Its first frame
                 // asks for what it shows.
@@ -4346,6 +4375,7 @@ impl AppState {
                 // way back from the revert, to avoid holding a copy of a file
                 // that was in memory a moment ago anyway.
                 let splice = moved.edit(&doc.text, &new);
+                let mirrored = splice.clone();
                 let worth_keeping =
                     doc.edited() || !doc.history.is_empty();
                 // And whatever was kept for this file from last time is this
@@ -4434,6 +4464,8 @@ impl AppState {
                     view.set_carets(carets);
                     view.clamp(len);
                 }
+                // The tabs of results showing lines of it say what it says now.
+                self.mirror(id, std::slice::from_ref(&mirrored));
                 // And the places you were working in it, for the reason the
                 // carets have: a rewrite above one moves the text under it,
                 // and a place that kept its offset would send back to a line
@@ -4698,9 +4730,13 @@ impl AppState {
                 if let Some(kind) = crate::user::user_file(&path) {
                     self.reload_user_file(kind, w);
                 }
-                // Tabs that were waiting on this write to go.
+                // Tabs that were waiting on this write to go — once nothing
+                // they hold is still unsaved: a tab of results waits on every
+                // file it changed.
                 for view in self.close_after_save.remove(&path).unwrap_or_default() {
-                    self.apply(Action::CloseView(view), w);
+                    if !self.would_lose_work(view) {
+                        self.apply(Action::CloseView(view), w);
+                    }
                 }
             }
             Action::SaveFailed { path, error } => {
@@ -4821,9 +4857,6 @@ impl AppState {
                 self.found_in_files(generation, files, done)
             }
             Action::SearchPaused { generation, matches } => self.search_paused(generation, matches),
-            Action::Rewritten { doc, path, applied, conflicts, error } => {
-                self.rewritten(doc, path, applied, conflicts, error)
-            }
             Action::FilesNamed {
                 generation,
                 paths,
@@ -6414,12 +6447,10 @@ impl AppState {
                         },
                     ));
                 }
-                // A clean find-in-files answer, the same way. One with edits not
-                // yet written back is kept as its text below, like any unsaved
-                // buffer: the search could not give those back.
-                if let Some(find) = self.shelves.get(&t.id).and_then(|shelf| shelf.find())
-                    && !doc.is_dirty()
-                {
+                // A find-in-files answer, the same way. What was typed through
+                // it is in its files, which come back as tabs of their own
+                // (below) when nothing else holds them.
+                if let Some(find) = self.shelves.get(&t.id).and_then(|shelf| shelf.find()) {
                     let shelf = &self.shelves[&t.id];
                     return Some((
                         index,
@@ -6468,6 +6499,29 @@ impl AppState {
             })
             .take(session::MAX_FILES)
             .collect();
+        // What was typed through a tab of results is in files nothing else
+        // shows, and comes back as tabs of those files.
+        let mut written = written;
+        for tab in win.tabs.iter() {
+            for (doc, hidden) in self.links_unsaved(tab.id) {
+                let Some(document) = self.docs.get(doc) else { continue };
+                let text = document.text.to_string();
+                if document.path.is_none() || text.len() > session::MAX_UNSAVED {
+                    continue;
+                }
+                written.push((
+                    usize::MAX,
+                    session::TabSession {
+                        path: document.path.clone(),
+                        text: Some(text),
+                        view: self.views.get(&hidden).map(|v| v.session()).unwrap_or_default(),
+                        git: None,
+                        find: None,
+                        search: None,
+                    },
+                ));
+            }
+        }
         // Tab indices shift when a tab is not written at all, so remember the
         // position within the list we are actually writing.
         let active = win
@@ -8478,6 +8532,10 @@ impl AppState {
                 let Some(doc) = self.views.get(tab).map(|view| view.doc) else {
                     return false;
                 };
+                // A tab of results carries the files changed through it.
+                if !self.links_unsaved(*tab).is_empty() {
+                    return true;
+                }
                 if !self.docs.get(doc).is_some_and(|doc| doc.is_dirty()) {
                     return false;
                 }
@@ -9298,6 +9356,11 @@ impl AppState {
         let Some(doc) = self.docs.get(this.doc) else {
             return false;
         };
+        // A tab of results loses what it holds open: the files changed
+        // through it that nothing else shows.
+        if doc.linked.is_some() {
+            return !self.links_unsaved(view).is_empty();
+        }
         // A commit message is abandoned by closing its tab — that is what the
         // instructions in it say, and asking to save it would be offering to
         // put it somewhere there is nowhere to put.
@@ -9362,6 +9425,11 @@ impl AppState {
             .collect();
         for view in gone {
             let Some((window, index)) = self.locate_view(view) else {
+                // A view no tab shows holds a file for a tab of results: its
+                // lines there stay as they were, and the file is let go.
+                if let Some(doc) = self.views.get(&view).map(|v| v.doc) {
+                    self.unlink_doc(doc, w);
+                }
                 continue;
             };
             self.window = window;
@@ -9402,10 +9470,11 @@ impl AppState {
             self.close_last_tab(index, w);
             return;
         }
-        let name = self
-            .doc_of(view)
-            .map(|d| d.title())
-            .unwrap_or_else(|| "this file".into());
+        let name = match self.links_unsaved(view).len() {
+            0 => self.doc_of(view).map(|d| d.title()).unwrap_or_else(|| "this file".into()),
+            1 => "the file changed through these results".into(),
+            n => format!("the {n} files changed through these results"),
+        };
         self.ask(dialog::Dialog {
             title: "Unsaved changes".into(),
             paths: Vec::new(),
@@ -9473,6 +9542,14 @@ impl AppState {
         let Some(doc) = self.doc_of(view) else {
             return false;
         };
+        // The files a tab of results changed go into the session as tabs of
+        // their own (`window_session`).
+        if doc.linked.is_some() {
+            return self
+                .links_unsaved(view)
+                .iter()
+                .all(|(doc, _)| self.docs.get(*doc).is_some_and(|d| d.path.is_some() && d.text.len_bytes() <= session::MAX_UNSAVED));
+        }
         if doc.read_only || doc.commit.is_some() {
             return false;
         }
@@ -9580,10 +9657,13 @@ impl AppState {
             // Drop the document only when no other tab still views it.
             let still_used = self.views.values().any(|v| v.doc == doc);
             if !still_used {
-                if let Some(document) = self.docs.remove(doc) {
+                if let Some(mut document) = self.docs.remove(doc) {
                     // What was done in it is not over because the tab is: the
                     // file opened again gets its history back.
                     self.keep_history(&document);
+                    if let Some(linked) = document.linked.take() {
+                        self.drop_links(*linked, false, w);
+                    }
                     if let Some(path) = document.path.clone() {
                         // Nobody here holds it any more, so the next window
                         // that wants it should get it rather than be sent here.
@@ -9624,6 +9704,11 @@ impl AppState {
         let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else {
             return;
         };
+        self.save_view(tab, w, force_dialog, format);
+    }
+
+    /// Write a view's document: a tab's, or one a tab of results holds open.
+    fn save_view(&mut self, tab: TabId, w: &Workers, force_dialog: bool, format: bool) {
         let Some(view) = self.views.get(&tab) else { return };
         let doc_id = view.doc;
         let Some(doc) = self.docs.get(doc_id) else { return };
@@ -9634,10 +9719,10 @@ impl AppState {
             self.git_commit_buffer(doc_id, w);
             return;
         }
-        // A tab of find results is saved by writing its lines back to the
-        // files they came from. Save As still writes the tab itself.
-        if doc.found.is_some() && !force_dialog {
-            self.apply_found(tab, w);
+        // A tab of find results is saved by saving the files changed through
+        // it. Save As still writes the tab itself.
+        if doc.linked.is_some() && !force_dialog {
+            self.save_links(doc_id, w);
             return;
         }
 
@@ -9867,7 +9952,8 @@ impl AppState {
         w: &Workers,
     ) {
         let Some(document) = self.docs.get(doc_id) else { return };
-        if document.read_only {
+        // A tab of results is written only through its links.
+        if document.read_only || document.linked.is_some() {
             return;
         }
         let last = document.len_chars();
@@ -10153,6 +10239,33 @@ impl AppState {
     /// draws them — `covers` and the map's version are the two questions it
     /// puts, and either one says the map in hand cannot answer. Being drawn is
     /// what makes a document worth colouring, so being drawn is what asks.
+    /// How a tab of results is coloured over the lines it is showing: each
+    /// block as its file would be, the head, headers and gaps as results.
+    fn results_segments(&self, doc: DocId) -> Option<Vec<Segment>> {
+        let document = self.docs.get(doc)?;
+        let linked = document.linked.as_deref()?;
+        let (first, last) = document.highlight_window;
+        let results: std::sync::Arc<str> = std::sync::Arc::from("Find Results");
+        Some(
+            linked
+                .runs(&document.text, first, last)
+                .into_iter()
+                .map(|(start_line, end_line, path)| Segment {
+                    start_line,
+                    end_line,
+                    language: path.map_or(Language::PlainText, Language::from_path),
+                    name: match path {
+                        None => Some(results.clone()),
+                        Some(path) => pin_key(Some(path))
+                            .and_then(|key| self.settings().syntax_by_extension.get(&key))
+                            .map(|name| std::sync::Arc::from(name.as_str())),
+                    },
+                    path: path.map(std::sync::Arc::from),
+                })
+                .collect(),
+        )
+    }
+
     fn request_highlight(&mut self, doc: DocId, w: &Workers) {
         if !self.is_shown(doc) {
             return;
@@ -10170,6 +10283,7 @@ impl AppState {
         let skip_scopes = prose.skip_scopes.clone();
         let prose_syntaxes = prose.syntaxes.clone();
         let color_scopes = self.color_scopes();
+        let results = self.results_segments(doc);
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -10193,7 +10307,7 @@ impl AppState {
             dirty,
             window: document.highlight_window,
             reach: document.highlight_reach,
-            segments: document.segments.clone(),
+            segments: results.unwrap_or_else(|| document.segments.clone()),
             // Empty when the checker is off, and then the colourer does not
             // even look: a file nobody is checking pays nothing for this.
             prose_scopes: match enabled {
@@ -12748,6 +12862,8 @@ impl AppState {
                 Some((id, old, new))
             })
             .collect();
+        // The tabs of results showing lines under it, open or not.
+        self.links_moved(&moved_path);
         if moved.is_empty() {
             return;
         }
@@ -12827,6 +12943,11 @@ impl AppState {
             self.ask_git(new, w);
         }
 
+        // A buffer that merged with another lets go of the results' lines it
+        // was showing; under its new path it takes them up again.
+        for (id, _, _) in &moved {
+            self.link_doc(*id);
+        }
         // The folders being watched for the open files' sake are different
         // folders now.
         self.sync_doc_watches(w);
@@ -12839,6 +12960,7 @@ impl AppState {
     /// carets and scroll, clamped to the rope it now shows. Closing them would
     /// take the tabs away from under whoever was reading them.
     fn absorb(&mut self, stale: DocId, keep: DocId, w: &Workers) {
+        self.links_absorbed(stale, keep, w);
         let len = self.docs.get(keep).map(|d| d.len_chars()).unwrap_or(0);
         for view in self.views.values_mut().filter(|v| v.doc == stale) {
             view.doc = keep;
@@ -13184,6 +13306,7 @@ impl AppState {
             start_line: 0,
             end_line: text.lines().count(),
             language: Language::Markdown,
+                    ..Default::default()
         }];
         match &plan {
             Some(plan) => {
@@ -13206,12 +13329,14 @@ impl AppState {
                     start_line: start,
                     end_line: after,
                     language: Language::Bash,
+                                    ..Default::default()
                 });
                 text.push_str("\nPress Install above to run it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n");
                 segments.push(Segment {
                     start_line: after,
                     end_line: text.lines().count(),
                     language: Language::Markdown,
+                                    ..Default::default()
                 });
             }
             None => {
@@ -13223,6 +13348,7 @@ impl AppState {
                     start_line: start,
                     end_line: text.lines().count(),
                     language: Language::Markdown,
+                                    ..Default::default()
                 });
             }
         }
@@ -13320,7 +13446,7 @@ impl AppState {
             // one".
             None if shelf.buffer().is_some() => self.find_step(view, true, w),
             None => match shelf.find().is_some() {
-                true => self.research(view, w),
+                true => self.run_find_in_files(view, w),
                 false => self.run_find_files(view, w),
             },
             Some(shelf::Job::Server(language)) => {
@@ -13400,6 +13526,7 @@ impl AppState {
             start_line: 0,
             end_line: text.lines().count(),
             language: Language::Markdown,
+                    ..Default::default()
         }];
         let document = Document::composed(
             "Sublime syntaxes".to_string(),
@@ -13510,6 +13637,7 @@ impl AppState {
             start_line: from,
             end_line: doc.len_lines(),
             language: Language::PlainText,
+                    ..Default::default()
         });
         // Follow the output the way a console does — through the caret, which
         // is what the editor already knows how to scroll to.
@@ -13894,10 +14022,11 @@ impl AppState {
     /// characters wide holding lines of code, every one of them cropped, with
     /// no way to take a hit anywhere else.
     ///
-    /// A hit is written the way Sublime Text writes one: the file's path on a
-    /// line of its own, then `number: text` for each line in it. The text is
-    /// the line as it is, so the tab can be edited and saved back
-    /// (`apply_found`), and "open what is under the cursor" on a line opens it.
+    /// A hit is shown the way Sublime Text shows one: the file's path on a line
+    /// of its own, then the lines found in it, numbered in the gutter as the
+    /// file numbers them. Those lines are the file's (`state::linked`): typed
+    /// in here, they change in the file, and "open what is under the cursor"
+    /// on one opens it there.
     fn start_find(&mut self, scopes: Vec<PathBuf>, w: &Workers) {
         // Files as well as folders: a file picked in the tree is searched
         // itself, not the folder around it.
@@ -14039,25 +14168,7 @@ impl AppState {
     /// The tab of results under a view, when it is one.
     fn results_doc(&self, view: TabId) -> Option<DocId> {
         let doc = self.views.get(&view)?.doc;
-        self.docs.get(doc)?.found.is_some().then_some(doc)
-    }
-
-    /// Search again, unless that would throw away edits in the tab not yet
-    /// written back — then ask first.
-    fn research(&mut self, view: TabId, w: &Workers) {
-        let edited = self
-            .results_doc(view)
-            .and_then(|doc| self.docs.get(doc))
-            .is_some_and(|doc| doc.is_dirty());
-        if !edited {
-            self.run_find_in_files(view, w);
-            return;
-        }
-        self.ask(dialog::Dialog::confirm(
-            "Search again?",
-            "This tab has edits that have not been saved back to their files. Searching again replaces them with the new results.",
-            dialog::Button::new("Search Again", Action::SearchAgain { view }),
-        ));
+        self.docs.get(doc)?.linked.is_some().then_some(doc)
     }
 
     /// Ask again, with what the field says now. The generation is bumped first,
@@ -14117,19 +14228,27 @@ impl AppState {
         self.shelves.insert(view, rebuilt);
         // The hits on screen answered the last question, and go now rather than
         // when the first of the new ones arrives.
-        if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
-            doc.syntax_choice = Some(std::sync::Arc::from("Find Results"));
+        // The files the last answer held open go with it, unless something
+        // typed through it is not saved yet.
+        let last = self
+            .views
+            .get(&view)
+            .and_then(|v| self.docs.get_mut(v.doc))
+            .and_then(|doc| doc.linked.take());
+        if let Some(last) = last {
+            self.drop_links(*last, true, w);
         }
         self.empty_answer_tab(view, find_title(&query));
         let scope = self.scope_words(&find.roots);
         if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
+            let head = found::head(&query, &scope);
             doc.apply_edit(&Edit {
                 start: 0,
                 removed: String::new(),
-                inserted: found::head(&query, &scope),
+                inserted: head.clone(),
             });
             doc.history.mark_saved();
-            doc.found = Some(Box::new(found::Found::new(
+            doc.linked = Some(Box::new(Linked::new(
                 found::Asked {
                     query: query.clone(),
                     regex: find.regex,
@@ -14138,6 +14257,7 @@ impl AppState {
                     roots: roots.clone(),
                 },
                 pattern,
+                head,
             )));
         }
         self.set_status(format!("looking through {scope}…"));
@@ -14181,39 +14301,45 @@ impl AppState {
         let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
             return;
         };
-        let context = self.find_settings.context() > 0;
         let (mut matches, mut count) = self
             .shelves
             .get(&view)
             .and_then(|s| s.find())
             .map_or((0, 0), |f| (f.found, f.files));
         let mut text = String::new();
-        for file in &files {
-            matches += file.matches;
-            count += 1;
-            text.push_str(&found::block(file, context));
-        }
-        if done {
-            text.push_str(&found::foot(matches, count));
-        }
-        if let Some(doc) = self.docs.get_mut(doc_id) {
-            if let Some(kept) = doc.found.as_mut() {
-                for file in &files {
-                    kept.add(file);
-                }
+        if let Some(linked) = self.docs.get_mut(doc_id).and_then(|d| d.linked.as_mut()) {
+            for file in &files {
+                matches += file.matches;
+                count += 1;
+                text.push_str(&linked.append(file));
             }
-            if !text.is_empty() {
-                // Not through the history: what the walk wrote is not an edit
-                // anybody made, and undo must not take a file's hits away.
-                let saved = doc.history.is_saved();
-                doc.apply_edit(&Edit {
-                    start: doc.len_chars(),
-                    removed: String::new(),
-                    inserted: text,
-                });
-                if saved {
-                    doc.history.mark_saved();
+            if done {
+                // After the last block, whose own line has no break yet.
+                if !linked.is_empty() {
+                    text.push('\n');
                 }
+                text.push_str(&found::foot(matches, count));
+            }
+        }
+        if let Some(doc) = self.docs.get_mut(doc_id)
+            && !text.is_empty()
+        {
+            // Not through the history: what the walk wrote is not an edit
+            // anybody made, and undo must not take a file's hits away.
+            let saved = doc.history.is_saved();
+            doc.apply_edit(&Edit {
+                start: doc.len_chars(),
+                removed: String::new(),
+                inserted: text,
+            });
+            if saved {
+                doc.history.mark_saved();
+            }
+        }
+        // A file that is open is already the buffer its lines are in.
+        for file in &files {
+            if let Some(doc) = self.doc_by_path(&file.path) {
+                self.link_doc(doc);
             }
         }
         let then_replace = match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
@@ -14232,6 +14358,472 @@ impl AppState {
         });
         if then_replace {
             self.ask_replace_all(view);
+        }
+    }
+
+    // ---- a tab of results, linked to its files ---------------------------
+
+    /// Every tab of results showing lines of `doc`. Bounded by what is open.
+    fn linking_docs(&self, doc: DocId) -> Vec<DocId> {
+        self.docs
+            .iter()
+            .filter(|(_, d)| d.linked.as_ref().is_some_and(|l| l.links(doc)))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Apply edits worked out by a tab's links to the tab itself, and carry
+    /// its views along. The one way a tab of results' text changes after the
+    /// walk has written it.
+    fn apply_to_results(&mut self, results: DocId, edits: &[Edit]) {
+        if edits.is_empty() {
+            return;
+        }
+        let Some(doc) = self.docs.get_mut(results) else { return };
+        for edit in edits {
+            doc.apply_edit(edit);
+        }
+        self.follow_edits(None, results, edits);
+    }
+
+    /// Carry edits made to `doc` onto every tab of results showing lines of
+    /// it. `edits` are in the order they were applied.
+    fn mirror(&mut self, doc: DocId, edits: &[Edit]) {
+        let results = self.linking_docs(doc);
+        if results.is_empty() {
+            return;
+        }
+        let Some(text) = self.docs.get(doc).map(|d| d.text.clone()) else { return };
+        for id in results {
+            let Some(mut linked) = self.docs.get_mut(id).and_then(|d| d.linked.take()) else { continue };
+            for edit in edits {
+                let mapped = linked.source_edit(doc, edit);
+                self.apply_to_results(id, &mapped);
+            }
+            let tab = self.docs[id].text.clone();
+            let settled = linked.settle(doc, &text, &tab);
+            self.docs[id].linked = Some(linked);
+            self.apply_to_results(id, &settled);
+        }
+    }
+
+    /// `doc` has just become a file's buffer, or was one already when a search
+    /// found lines in it: every tab of results showing those lines links them
+    /// to it, and holds it open in a view of its own.
+    fn link_doc(&mut self, doc: DocId) {
+        let Some((path, text)) = self.docs.get(doc).and_then(|d| Some((d.path.clone()?, d.text.clone()))) else {
+            return;
+        };
+        let results: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|(_, d)| d.linked.as_ref().is_some_and(|l| l.waits_for(&path)))
+            .map(|(id, _)| id)
+            .collect();
+        for id in results {
+            let Some(mut linked) = self.docs.get_mut(id).and_then(|d| d.linked.take()) else { continue };
+            let tab = self.docs[id].text.clone();
+            let edits = linked.link(doc, &path, &text, &tab);
+            if let std::collections::hash_map::Entry::Vacant(slot) = linked.views.entry(doc) {
+                let view = self.next_tab();
+                self.views.insert(view, self.new_view(doc));
+                slot.insert(view);
+            }
+            self.docs[id].linked = Some(linked);
+            self.apply_to_results(id, &edits);
+        }
+    }
+
+    /// Every tab of results lets go of `doc`: its lines there stay as they
+    /// are, as lines of a file nothing has open, and the view each held it in
+    /// goes.
+    fn unlink_doc(&mut self, doc: DocId, w: &Workers) {
+        let Some(text) = self.docs.get(doc).map(|d| d.text.clone()) else { return };
+        let mut views = Vec::new();
+        for id in self.linking_docs(doc) {
+            if let Some(linked) = self.docs.get_mut(id).and_then(|d| d.linked.as_mut()) {
+                views.extend(linked.views.get(&doc).copied());
+                linked.unlink(doc, &text);
+            }
+        }
+        for view in views {
+            self.release_view(view, w);
+        }
+    }
+
+    /// Open files a tab of results needs, in views no tab shows. Each is
+    /// claimed and read like any file; `FileLoaded` links it.
+    fn open_for_links(&mut self, results: DocId, paths: Vec<PathBuf>, w: &Workers) {
+        for path in paths {
+            if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
+                linked.requested.insert(path.clone());
+            }
+            if let Some(doc) = self.doc_by_path(&path) {
+                self.link_doc(doc);
+                continue;
+            }
+            if self.opening.contains_key(&path) || !self.linking.insert(path.clone()) {
+                continue;
+            }
+            w.ipc.claim(path);
+        }
+    }
+
+    /// A caret went into lines of a file that is not open: open it, so the
+    /// next keystroke there has a buffer to land in. Once per file per tab.
+    fn link_carets(&mut self, w: &Workers) {
+        let Some(view) = self.focus() else { return };
+        let Some(editor) = self.views.get(&view) else { return };
+        let results = editor.doc;
+        let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return };
+        let wanted: Vec<PathBuf> = linked
+            .closed_under(editor.carets())
+            .into_iter()
+            .filter(|path| !linked.requested.contains(path))
+            .collect();
+        if !wanted.is_empty() {
+            self.open_for_links(results, wanted, w);
+        }
+    }
+
+    /// The tab of results is going, or about to show a new answer: let go of
+    /// the views holding its files. With `keep`, a file with unsaved work in
+    /// it that nothing else shows becomes a tab of its own instead — a new
+    /// search is not a reason to lose what was typed through the last one.
+    /// Closing the tab is, once it has asked.
+    fn drop_links(&mut self, linked: linked::Linked, keep: bool, w: &Workers) {
+        let mut surfaced = 0;
+        for (doc, view) in linked.views {
+            if keep && self.unsaved_alone(doc, view) {
+                self.win_mut().tabs.push(Tab { id: view, content: Box::new(EditorTab::new(doc)) });
+                surfaced += 1;
+            } else {
+                self.release_view(view, w);
+            }
+        }
+        if surfaced > 0 {
+            self.set_status(format!("{surfaced} files changed through the results are open in tabs, unsaved"));
+        }
+    }
+
+    /// Whether `doc` holds work nothing but `view` would keep.
+    fn unsaved_alone(&self, doc: DocId, view: TabId) -> bool {
+        self.docs.get(doc).is_some_and(|d| d.is_dirty() && !d.read_only)
+            && !self.views.iter().any(|(id, v)| *id != view && v.doc == doc)
+    }
+
+    /// The files a tab of results holds open whose unsaved work would go with
+    /// it: the document, and the view holding it.
+    fn links_unsaved(&self, view: TabId) -> Vec<(DocId, TabId)> {
+        let Some(results) = self.views.get(&view).map(|v| v.doc) else { return Vec::new() };
+        // A second view of the results keeps them.
+        if self.views.iter().any(|(id, v)| *id != view && v.doc == results) {
+            return Vec::new();
+        }
+        let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return Vec::new() };
+        linked
+            .views
+            .iter()
+            .filter(|(doc, hidden)| self.unsaved_alone(**doc, **hidden))
+            .map(|(doc, hidden)| (*doc, *hidden))
+            .collect()
+    }
+
+    /// Whether any file a tab of results shows lines of has unsaved changes:
+    /// the tab's dirty mark.
+    pub fn results_dirty(&self, results: DocId) -> bool {
+        self.docs
+            .get(results)
+            .and_then(|d| d.linked.as_deref())
+            .is_some_and(|linked| linked.docs().any(|doc| self.docs.get(doc).is_some_and(|d| d.is_dirty())))
+    }
+
+    /// Save every file a tab of results changed. Returns the paths written.
+    fn save_links(&mut self, results: DocId, w: &Workers) -> Vec<PathBuf> {
+        let views: Vec<(PathBuf, TabId)> = self
+            .docs
+            .get(results)
+            .and_then(|d| d.linked.as_deref())
+            .map(|linked| {
+                linked
+                    .views
+                    .iter()
+                    .filter_map(|(doc, view)| {
+                        let d = self.docs.get(*doc)?;
+                        (d.is_dirty() && !d.read_only).then(|| Some((d.path.clone()?, *view))).flatten()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut saved = Vec::new();
+        for (path, view) in views {
+            self.save_view(view, w, false, true);
+            saved.push(path);
+        }
+        if saved.is_empty() {
+            self.set_status("nothing to save");
+        }
+        saved
+    }
+
+    /// Where a caret of the tab of results is in the files, grouped by file.
+    fn carets_in_files(&self, results: DocId, carets: &[Caret]) -> HashMap<DocId, Vec<Caret>> {
+        let mut out: HashMap<DocId, Vec<Caret>> = HashMap::new();
+        let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return out };
+        for caret in carets {
+            if let (Some((doc, cursor)), Some((at, anchor))) = (linked.to_source(caret.cursor), linked.to_source(caret.anchor))
+                && doc == at
+            {
+                out.entry(doc).or_default().push(Caret { cursor, anchor, ..*caret });
+            }
+        }
+        out
+    }
+
+    /// An edit typed into a tab of results, passed on to the files it shows.
+    ///
+    /// The ordinary path has applied `edits` to the tab; they are taken back
+    /// first, since the tab only ever says what its files say. Each is mapped
+    /// to its file and applied there, and comes back onto the tab through
+    /// `mirror` like an edit made anywhere else. One transaction per file, and
+    /// one step of the tab's own undo for all of them.
+    fn edit_linked(
+        &mut self,
+        tab: TabId,
+        results: DocId,
+        edits: Vec<Edit>,
+        (before, after): (Vec<Caret>, Vec<Caret>),
+        group: history::Grouping,
+        w: &Workers,
+    ) {
+        let Some(doc) = self.docs.get_mut(results) else { return };
+        for edit in edits.iter().rev() {
+            doc.apply_edit(&edit.inverse());
+        }
+        let Some(mut linked) = doc.linked.take() else { return };
+        let plan = linked.plan(&edits);
+        self.docs[results].linked = Some(linked);
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(refused) => {
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.set_carets(before);
+                }
+                match refused {
+                    linked::Refused::Outside => self.set_status("only the lines of files can be edited here"),
+                    linked::Refused::Closed(paths) => {
+                        let count = paths.len();
+                        self.open_for_links(results, paths, w);
+                        self.set_status(match count {
+                            1 => "that file is still opening".to_string(),
+                            n => format!("{n} files are still opening"),
+                        });
+                    }
+                }
+                return;
+            }
+        };
+        let carets_before = self.carets_in_files(results, &before);
+        let mut order: Vec<DocId> = Vec::new();
+        let mut made: HashMap<DocId, (u64, usize, Vec<Edit>)> = HashMap::new();
+        for (edit, (doc, index, at)) in edits.iter().zip(plan) {
+            let Some(start) = self.docs[results].linked.as_ref().and_then(|l| l.source_of(index, at)) else { continue };
+            let mapped = Edit { start, removed: edit.removed.clone(), inserted: edit.inserted.clone() };
+            let Some(document) = self.docs.get_mut(doc) else { continue };
+            made.entry(doc).or_insert_with(|| {
+                order.push(doc);
+                (document.history.state(), document.history.steps().len(), Vec::new())
+            });
+            document.apply_edit(&mapped);
+            self.follow_edits(None, doc, std::slice::from_ref(&mapped));
+            if let Some((_, _, list)) = made.get_mut(&doc) {
+                list.push(mapped);
+            }
+        }
+        let len = self.docs.get(results).map_or(0, |d| d.len_chars());
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(after.iter().map(|c| c.clamped(len)).collect());
+        }
+        let carets_after = self.carets_in_files(results, &after);
+        let mut step = linked::Step { docs: Vec::new(), before, after };
+        let mut joined = Vec::new();
+        for doc in order {
+            let Some((was, depth, list)) = made.remove(&doc) else { continue };
+            let src_before = carets_before.get(&doc).cloned().unwrap_or_default();
+            let src_after = carets_after.get(&doc).cloned().unwrap_or_default();
+            self.record(doc, Transaction::new(Carets::Of(tab, src_before, src_after), list), group);
+            let Some(history) = self.docs.get(doc).map(|d| &d.history) else { continue };
+            let now = history.state();
+            if history.steps().len() == depth && depth > 0 {
+                joined.push((doc, was, now));
+            }
+            step.docs.push(linked::Took { doc, was, now });
+            self.request_highlight(doc, w);
+            self.notify_lsp_change(doc, w);
+        }
+        if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
+            linked.record(step, &joined);
+        }
+        self.request_highlight(results, w);
+    }
+
+    /// Undo or redo in a tab of results: the last step made through it, in
+    /// every file it changed — but only in a file where that step is still
+    /// the last thing done, so a later edit made in the file's own tab is
+    /// never what this takes back. Those files are named and left alone.
+    fn undo_linked(&mut self, tab: TabId, results: DocId, undo: bool, w: &Workers) {
+        let step = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()).and_then(|linked| match undo {
+            true => linked.undo.pop(),
+            false => linked.redo.pop(),
+        });
+        let Some(mut step) = step else {
+            self.set_status(if undo { "nothing to undo" } else { "nothing to redo" });
+            return;
+        };
+        let mut skipped: Vec<String> = Vec::new();
+        for took in step.docs.iter_mut() {
+            let Some(doc) = self.docs.get_mut(took.doc) else { continue };
+            let on_top = match undo {
+                true => doc.history.state() == took.now,
+                false => doc.history.state() == took.was && doc.history.next_state() == Some(took.now),
+            };
+            let done = on_top.then(|| if undo { doc.undo() } else { doc.redo() }).flatten();
+            let Some((_, edits)) = done else {
+                skipped.push(doc.title());
+                continue;
+            };
+            if undo {
+                took.was = doc.history.state();
+            }
+            self.follow_edits(None, took.doc, &edits);
+            self.request_highlight(took.doc, w);
+            self.notify_lsp_change(took.doc, w);
+        }
+        let len = self.docs.get(results).map_or(0, |d| d.len_chars());
+        let carets = if undo { &step.before } else { &step.after };
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(carets.iter().map(|c| c.clamped(len)).collect());
+        }
+        if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
+            match undo {
+                true => linked.redo.push(step),
+                false => linked.undo.push(step),
+            }
+        }
+        if !skipped.is_empty() {
+            self.set_status(format!("left alone, changed since: {}", skipped.join(", ")));
+        }
+        self.request_highlight(results, w);
+    }
+
+    /// Replace All over a tab of results, once every file it shows is open.
+    fn replace_when_ready(&mut self, w: &Workers) {
+        let ready: Vec<(DocId, TabId)> = self
+            .docs
+            .iter()
+            .filter_map(|(id, d)| {
+                let linked = d.linked.as_deref()?;
+                let view = linked.replacing?;
+                (!linked.closed().iter().any(|path| self.linking.contains(path))).then_some((id, view))
+            })
+            .collect();
+        for (results, view) in ready {
+            if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
+                linked.replacing = None;
+            }
+            self.replace_linked(results, view, w);
+        }
+    }
+
+    /// Every match in every block, replaced in its file: one transaction per
+    /// file and one step of the tab's undo. The files are left unsaved.
+    fn replace_linked(&mut self, results: DocId, view: TabId, w: &Workers) {
+        let Some(shelf) = self.shelves.get(&view) else { return };
+        let replacement = shelf.replacement().to_string();
+        let preserve = shelf.find().is_some_and(|f| f.preserve);
+        let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return };
+        let pattern = linked.pattern.clone();
+        let left = linked.closed().len();
+        let mut splices: Vec<(DocId, Vec<crate::workers::format::Splice>)> = Vec::new();
+        for (doc, start, end) in linked.blocks() {
+            let Some(text) = self.docs.get(doc).map(|d| &d.text) else { continue };
+            let (first, last) = (text.char_to_line(start), text.char_to_line(end));
+            let mut list = Vec::new();
+            for line in first..=last {
+                let (from, to) = needle::content_range(text, line);
+                let now: String = text.slice(from..to).chars().collect();
+                if let Some(new) = needle::replaced(&now, &pattern, &replacement, preserve) {
+                    list.push(crate::workers::format::Splice { start: from, end: to, text: new });
+                }
+            }
+            match splices.iter_mut().find(|(d, _)| *d == doc) {
+                Some((_, all)) => all.extend(list),
+                None => splices.push((doc, list)),
+            }
+        }
+        let before = self.views.get(&view).map(|v| v.carets().to_vec()).unwrap_or_default();
+        let mut step = linked::Step { docs: Vec::new(), before: before.clone(), after: before };
+        let mut files = 0;
+        for (doc, list) in splices {
+            if list.is_empty() {
+                continue;
+            }
+            let Some(was) = self.docs.get(doc).map(|d| d.history.state()) else { continue };
+            self.apply_splices(doc, &list, w);
+            let Some(now) = self.docs.get(doc).map(|d| d.history.state()) else { continue };
+            if now != was {
+                files += 1;
+                step.docs.push(linked::Took { doc, was, now });
+            }
+        }
+        if !step.docs.is_empty()
+            && let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut())
+        {
+            linked.record(step, &[]);
+        }
+        let mut said = format!("replaced in {files} files, unsaved: save this tab to write them");
+        if left > 0 {
+            said.push_str(&format!("; {left} could not be opened and were left alone"));
+        }
+        self.set_status(said);
+    }
+
+    /// Files under a moved path: the excerpts of them, and the headers
+    /// naming them, follow.
+    fn links_moved(&mut self, moved: &impl Fn(&Path) -> Option<PathBuf>) {
+        let results: Vec<DocId> = self.docs.iter().filter(|(_, d)| d.linked.is_some()).map(|(id, _)| id).collect();
+        for id in results {
+            let Some(mut linked) = self.docs.get_mut(id).and_then(|d| d.linked.take()) else { continue };
+            let tab = self.docs[id].text.clone();
+            let edits = linked.moved(moved, &tab);
+            self.docs[id].linked = Some(linked);
+            self.apply_to_results(id, &edits);
+        }
+    }
+
+    /// `stale` is about to be merged into `keep`: the excerpts linked to it
+    /// let go, keeping what they show, and the view holding it for each tab
+    /// now holds `keep` — `link_doc` takes them up again under its path.
+    fn links_absorbed(&mut self, stale: DocId, keep: DocId, w: &Workers) {
+        let Some(text) = self.docs.get(stale).map(|d| d.text.clone()) else { return };
+        let mut extra = Vec::new();
+        for id in self.linking_docs(stale) {
+            let Some(linked) = self.docs.get_mut(id).and_then(|d| d.linked.as_mut()) else { continue };
+            let hidden = linked.views.remove(&stale);
+            linked.unlink(stale, &text);
+            match hidden {
+                Some(view) if linked.views.contains_key(&keep) => extra.push(view),
+                Some(view) => {
+                    linked.views.insert(keep, view);
+                }
+                None => {}
+            }
+        }
+        for view in extra {
+            if let Some(editor) = self.views.get_mut(&view) {
+                editor.doc = keep;
+            }
+            self.release_view(view, w);
         }
     }
 
@@ -14289,9 +14881,10 @@ impl AppState {
     /// Replace every match the row is about.
     ///
     /// Over one file it is done at once: the buffer's undo takes it back. Over
-    /// folders it rewrites files, so it is only ever done to the hits on screen
-    /// — searched first when they are not the answer to the question on the
-    /// row — and only after asking.
+    /// folders it changes many files, so it is only ever done to the hits on
+    /// screen — searched first when they are not the answer to the question
+    /// on the row — and only after asking. Undo in the tab of results takes it
+    /// back.
     fn replace_all(&mut self, view: TabId, w: &Workers) {
         let Some(shelf) = self.shelves.get(&view) else {
             return;
@@ -14310,14 +14903,14 @@ impl AppState {
         let busy = shelf.busy;
         let answered = self
             .results_doc(view)
-            .and_then(|doc| self.docs[doc].found.as_ref())
-            .is_some_and(|found| Some(&found.asked) == self.find_asked(view).as_ref());
+            .and_then(|doc| self.docs[doc].linked.as_ref())
+            .is_some_and(|linked| Some(&linked.asked) == self.find_asked(view).as_ref());
         if busy || !answered {
             if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
                 find.then_replace = true;
             }
             if !busy || !answered {
-                self.research(view, w);
+                self.run_find_in_files(view, w);
             }
             self.set_status("searching first: Replace All asks when the results are in");
             return;
@@ -14336,19 +14929,12 @@ impl AppState {
             self.set_status("nothing to replace");
             return;
         }
-        let edited = self
-            .results_doc(view)
-            .and_then(|doc| self.docs.get(doc))
-            .is_some_and(|doc| doc.is_dirty());
-        let mut message = format!(
-            "Replace {} with \"{}\" in {}? Files that are open are changed in their tabs and left unsaved; the others are written to disk.",
+        let message = format!(
+            "Replace {} with \"{}\" in {}? Each file is changed in memory and left unsaved: save this tab to write them all, or undo here to take it back.",
             found::foot(find.found, find.files).trim(),
             shelf.replacement(),
             self.scope_words(&find.roots),
         );
-        if edited {
-            message.push_str(" Lines already edited in this tab are written too.");
-        }
         self.ask(dialog::Dialog::confirm(
             "Replace in files?",
             message,
@@ -14356,9 +14942,9 @@ impl AppState {
         ));
     }
 
-    /// Replace every match in the tab of results, then write the tab back: one
-    /// way for a line to reach its file, whether a hand or Replace All
-    /// changed it.
+    /// Replace every match the tab of results shows, in the files themselves:
+    /// the ones not open yet are opened first, and the replacing waits for
+    /// them (`replace_when_ready`).
     fn confirm_replace_all(&mut self, view: TabId, w: &Workers) {
         let Some(doc_id) = self.results_doc(view) else {
             return;
@@ -14367,163 +14953,52 @@ impl AppState {
             return;
         };
         // The row may have changed under the dialog.
-        if self.docs[doc_id].found.as_ref().map(|f| &f.asked) != Some(&asked) {
+        let Some(linked) = self.docs.get_mut(doc_id).and_then(|d| d.linked.as_mut()) else {
+            return;
+        };
+        if linked.asked != asked {
             self.set_status("the results are for another question: search again first");
             return;
         }
-        let entries = match found::parse(&self.docs[doc_id].text) {
-            Ok(entries) => entries,
-            Err(rows) => return self.refuse_found(&rows, "is not a line of a file"),
-        };
-        let Some(shelf) = self.shelves.get(&view) else {
-            return;
-        };
-        let replacement = shelf.replacement().to_string();
-        let preserve = shelf.find().is_some_and(|f| f.preserve);
-        let Some(pattern) = self.docs[doc_id].found.as_ref().map(|f| f.pattern.clone()) else {
-            return;
-        };
-        let text = &self.docs[doc_id].text;
-        let splices: Vec<crate::workers::format::Splice> = entries
-            .iter()
-            .filter(|entry| entry.matched)
-            .filter_map(|entry| {
-                let now = needle::replaced(&entry.text, &pattern, &replacement, preserve)?;
-                // The row ends with the line's text, after its number.
-                let (_, end) = needle::content_range(text, entry.row);
-                Some(crate::workers::format::Splice {
-                    start: end - entry.text.chars().count(),
-                    end,
-                    text: now,
-                })
-            })
-            .collect();
-        self.apply_splices(doc_id, &splices, w);
-        self.apply_found(view, w);
+        linked.replacing = Some(view);
+        let closed = linked.closed();
+        if !closed.is_empty() {
+            self.set_status(format!("opening {} files to replace in…", closed.len()));
+            self.open_for_links(doc_id, closed, w);
+        }
+        self.replace_when_ready(w);
     }
 
-    /// Say why a tab of results was not written back, naming its first bad
-    /// line — and write nothing, since there is no telling what was meant.
-    fn refuse_found(&mut self, rows: &[usize], why: &str) {
-        if let Some(row) = rows.first() {
-            self.set_status(format!("line {} of the results {why}: nothing written", row + 1));
-        }
-    }
-
-    /// Write the lines changed in a tab of results back to their files.
-    ///
-    /// A file that is open is changed in its buffer — one undo step, left
-    /// unsaved, every view of it following — and one nobody has open is
-    /// rewritten on disk by the fs worker. Either way a line is only written
-    /// where it still says what the search found there; one that moved on is
-    /// a conflict, said and left alone.
-    fn apply_found(&mut self, view: TabId, w: &Workers) {
-        let Some(doc_id) = self.results_doc(view) else {
-            return;
-        };
-        let changes = {
-            let doc = &self.docs[doc_id];
-            let Some(kept) = doc.found.as_ref() else {
-                return;
-            };
-            let entries = match found::parse(&doc.text) {
-                Ok(entries) => entries,
-                Err(rows) => return self.refuse_found(&rows, "is not a line of a file"),
-            };
-            match kept.changes(&entries) {
-                Ok(changes) => changes,
-                Err(rows) => return self.refuse_found(&rows, "names a line the search did not show"),
-            }
-        };
-        if changes.is_empty() {
-            self.docs[doc_id].history.mark_saved();
-            self.set_status("nothing to write back");
-            return;
-        }
-        let (mut lines, mut buffers, mut disk, mut conflicts) = (0usize, 0usize, 0usize, 0usize);
-        for (path, list) in changes {
-            let Some(target) = self.doc_by_path(&path) else {
-                lines += list.len();
-                disk += 1;
-                w.fs.rewrite(doc_id, path, list);
-                continue;
-            };
-            let text = &self.docs[target].text;
-            let mut splices = Vec::new();
-            let mut settled = Vec::new();
-            for change in list {
-                if change.line >= text.len_lines() {
-                    conflicts += 1;
-                    continue;
-                }
-                let (start, end) = needle::content_range(text, change.line);
-                let now: String = text.slice(start..end).chars().collect();
-                if now == change.was {
-                    splices.push(crate::workers::format::Splice { start, end, text: change.now.clone() });
-                } else if now != change.now {
-                    conflicts += 1;
-                    continue;
-                }
-                settled.push(change);
-            }
-            lines += settled.len();
-            buffers += usize::from(!splices.is_empty());
-            self.apply_splices(target, &splices, w);
-            if let Some(kept) = self.docs[doc_id].found.as_mut() {
-                for change in &settled {
-                    kept.settle(&path, change.line, &change.now);
-                }
-            }
-        }
-        let doc = &mut self.docs[doc_id];
-        match conflicts {
-            0 => doc.history.mark_saved(),
-            _ => doc.history.never_saved(),
-        }
-        let mut said = vec![format!("{lines} lines written back")];
-        if buffers > 0 {
-            said.push(format!("{buffers} open files changed, unsaved"));
-        }
-        if disk > 0 {
-            said.push(format!("{disk} files on disk"));
-        }
-        if conflicts > 0 {
-            said.push(format!("{conflicts} lines left alone: their files changed since the search"));
-        }
-        self.set_status(said.join(", "));
-    }
-
-    /// Open the line each caret of a tab of results is on, at its first match.
-    /// Every caret's line is opened; the primary's last, so it is the one in
-    /// front.
+    /// Open the line each caret of a tab of results is on, at the caret's
+    /// column. Every caret's line is opened; the primary's last, so it is the
+    /// one in front. A header or a gap opens the first line after it.
     fn open_found(&mut self, view: TabId, w: &Workers) {
         let Some(doc) = self.results_doc(view).and_then(|doc| self.docs.get(doc)) else {
+            return;
+        };
+        let Some(linked) = doc.linked.as_deref() else {
             return;
         };
         let Some(editor) = self.views.get(&view) else {
             return;
         };
-        let primary = editor.cursor();
-        let mut rows: Vec<usize> = editor
-            .carets()
-            .iter()
-            .map(|caret| doc.text.char_to_line(caret.cursor.min(doc.len_chars())))
-            .collect();
-        let first = doc.text.char_to_line(primary.min(doc.len_chars()));
-        rows.retain(|row| *row != first);
-        rows.dedup();
-        rows.push(first);
+        let column = |pos: usize| {
+            let pos = pos.min(doc.len_chars());
+            let line = doc.text.char_to_line(pos);
+            (line, pos - doc.text.line_to_char(line))
+        };
+        let primary = column(editor.cursor());
+        let mut rows: Vec<(usize, usize)> = editor.carets().iter().map(|caret| column(caret.cursor)).collect();
+        rows.retain(|row| row.0 != primary.0);
+        rows.dedup_by_key(|row| row.0);
+        rows.push(primary);
+        let text_of = |id: DocId| self.docs.get(id).map(|d| d.text.clone());
         let places: Vec<(PathBuf, usize, usize)> = rows
             .into_iter()
-            .filter_map(|row| found::location(&doc.text, row))
-            .map(|(path, line)| {
-                let col = doc
-                    .found
-                    .as_ref()
-                    .and_then(|kept| kept.line(&path, line))
-                    .and_then(|found| found.col)
-                    .unwrap_or(0);
-                (path, line, col)
+            .filter_map(|(row, col)| {
+                let inside = linked.line_in(&doc.text, row).is_some();
+                let (path, line) = linked.place(&doc.text, row, text_of)?;
+                Some((path, line, if inside { col } else { 0 }))
             })
             .collect();
         if places.is_empty() {
@@ -14536,39 +15011,6 @@ impl AppState {
                 w,
             );
         }
-    }
-
-    /// The fs worker's answer about one file a tab of results was written to.
-    fn rewritten(
-        &mut self,
-        doc: DocId,
-        path: PathBuf,
-        applied: Vec<found::Change>,
-        conflicts: Vec<usize>,
-        error: Option<String>,
-    ) {
-        let Some(results) = self.docs.get_mut(doc) else {
-            return;
-        };
-        if let Some(kept) = results.found.as_mut() {
-            for change in &applied {
-                kept.settle(&path, change.line, &change.now);
-            }
-        }
-        if error.is_none() && conflicts.is_empty() {
-            return;
-        }
-        // The tab still says something its file does not.
-        results.history.never_saved();
-        let why = match error {
-            Some(error) => format!("{}: {error}", path.display()),
-            None => format!(
-                "{}: lines {} changed since the search and were left alone",
-                path.display(),
-                conflicts.iter().map(|l| (l + 1).to_string()).collect::<Vec<_>>().join(", ")
-            ),
-        };
-        self.set_status(why);
     }
 
     // ---- the search that is about one file ---------------------------------
@@ -15402,8 +15844,11 @@ impl AppState {
         if self.views.values().any(|v| v.doc == view.doc) {
             return;
         }
-        if let Some(document) = self.docs.remove(view.doc) {
+        if let Some(mut document) = self.docs.remove(view.doc) {
             self.keep_history(&document);
+            if let Some(linked) = document.linked.take() {
+                self.drop_links(*linked, false, w);
+            }
             if let Some(path) = document.path.clone() {
                 w.ipc.retract(path.clone());
                 if document.lsp_open {
@@ -15865,6 +16310,10 @@ impl AppState {
         let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
             return;
         };
+        if self.docs.get(doc_id).is_some_and(|d| d.linked.is_some()) {
+            self.undo_linked(tab, doc_id, undo, w);
+            return;
+        }
         // An empty stack in a tab that was just restored, or reopened after
         // being closed, may only *look* empty: the steps that got this file
         // into this shape are held for it elsewhere. The store answers for a
@@ -16365,6 +16814,10 @@ impl AppState {
         else {
             return;
         };
+        if self.docs[doc_id].linked.is_some() && !edits.is_empty() {
+            self.edit_linked(tab, doc_id, edits, (before, after), grouping(&op), w);
+            return;
+        }
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.clone());
         }
@@ -16415,8 +16868,9 @@ impl AppState {
         };
         // A composed document — a hover reply, a list of places — has nothing
         // behind it to write to. The swatch is still drawn there; the wheel is
-        // a way of typing, and there is no typing in one.
-        if doc.read_only {
+        // a way of typing, and there is no typing in one. Nor is there in a
+        // tab of results, whose text is only ever what its files say.
+        if doc.read_only || doc.linked.is_some() {
             return;
         }
         let Some((start, end, value)) = doc.color_at(at, true) else {
@@ -16712,6 +17166,8 @@ impl AppState {
             view.follow_cursor = false;
             view.center_cursor = false;
         }
+        // And every tab of results showing lines of it.
+        self.mirror(doc, edits);
     }
 
     fn move_cursor(&mut self, tab: TabId, motion: Motion, extend: bool) {
@@ -30129,14 +30585,14 @@ fn main(el: DOMElement)
         );
         assert_eq!(
             state.docs[doc].text.to_string(),
-            "Searching for \"needle\" in p\n\n/p/src/main.rs:\n   42:     let needle = 1;\n\n1 match in 1 file\n"
+            "Searching for \"needle\" in p\n\n/p/src/main.rs:\n    let needle = 1;\n\n1 match in 1 file\n"
         );
         assert!(!state.docs[doc].is_dirty(), "what the walk wrote is not an edit");
         assert!(!state.shelves[&view].busy);
         assert_eq!(state.win().status, "1 match in 1 file");
-        // The line under the caret opens its file at the match.
+        // The line under the caret opens its file there.
         state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(
-            state.docs[doc].text.line_to_char(3) + 2,
+            state.docs[doc].text.line_to_char(3) + 8,
         )]);
         state.apply(Action::OpenUnderCursors(view), &w);
         assert_eq!(
@@ -30217,89 +30673,152 @@ fn main(el: DOMElement)
         );
     }
 
-    /// A tab of results is saved by writing its changed lines back: into the
-    /// buffer of a file that is open, left unsaved, and onto the disk of one
-    /// that is not — each line only where its file still says what was found.
-    #[test]
-    fn saving_a_tab_of_results_writes_its_lines_back() {
+    /// A tab of results, with one file open and one not, ready to be typed in.
+    fn results_over(open_text: &str, closed_text: &str) -> (AppState, Workers, crossbeam_channel::Receiver<Action>, TabId, TabId, PathBuf, PathBuf) {
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
-        let opened = state.docs.insert(Document::new(
-            Some(crate::testing::temp_path("results-open.rs")),
-            Rope::from_str("fn main() {}\n"),
-        ));
-        state.open_doc_tab(opened);
-        let tab = state.active_tab_id().unwrap();
-        let root = crate::testing::temp_root().join(format!("te-apply-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-linked-{}-{}", std::process::id(), closed_text.len()));
         let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        let open = root.join("open.rs");
         let closed = root.join("closed.rs");
-        std::fs::write(&closed, "let needle = 1;\nkeep\n").unwrap();
-        let open = state.doc_of(tab).and_then(|d| d.path.clone()).unwrap();
-        let open_doc = state.views[&tab].doc;
-
+        std::fs::write(&open, open_text).unwrap();
+        std::fs::write(&closed, closed_text).unwrap();
+        let opened = state.docs.insert(Document::new(Some(open.clone()), Rope::from_str(open_text)));
+        state.open_doc_tab(opened);
+        let tab = state.active_tab_id().unwrap();
         state.apply(Action::StartSearch { scopes: vec![root.clone()] }, &w);
         let view = state.active_tab_id().unwrap();
         state.apply(Action::SetShelfQuery { view, text: "needle".into() }, &w);
         state.apply(Action::SetShelfReplacement { view, text: "pin".into() }, &w);
-        // Not through the worker: the open file lives outside the root, and
-        // the hits here are the ones under test.
-        state.shelves.get_mut(&view).unwrap().field.as_mut().unwrap().text = "needle".into();
         state.run_find_in_files(view, &w);
         let generation = state.shelves[&view].find().unwrap().generation;
+        let hits = |path: &PathBuf, text: &str| found::FileHits {
+            path: path.clone(),
+            lines: text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| line.contains("needle"))
+                .map(|(line, text)| found::Line { line, text: text.into(), col: Some(0) })
+                .collect(),
+            matches: 1,
+        };
         state.apply(
-            Action::SearchResults {
-                generation,
-                files: vec![
-                    found::FileHits {
-                        path: open.clone(),
-                        lines: vec![found::Line { line: 0, text: "fn main() {}".into(), col: Some(0) }],
-                        matches: 1,
-                    },
-                    found::FileHits {
-                        path: closed.clone(),
-                        lines: vec![found::Line { line: 0, text: "let needle = 1;".into(), col: Some(4) }],
-                        matches: 1,
-                    },
-                ],
-                done: true,
-            },
+            Action::SearchResults { generation, files: vec![hits(&open, open_text), hits(&closed, closed_text)], done: true },
             &w,
         );
+        (state, w, rx, tab, view, open, closed)
+    }
 
-        // Replace All asks first, with Cancel under the keyboard.
-        state.apply(Action::ReplaceAll { view }, &w);
-        let dialog = state.win_mut().dialog.take().expect("Replace All asked nothing");
-        assert_eq!(dialog.buttons[dialog.default].caption, "Cancel");
-        assert!(dialog.message.contains("2 matches in 2 files"), "{}", dialog.message);
+    fn type_at(state: &mut AppState, w: &Workers, view: TabId, at: usize, text: &str) {
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(at)]);
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert(text.into()) }, w);
+    }
 
-        // An edit by hand, saved: the open file's buffer changes and stays
-        // unsaved; the closed file is written on disk.
-        let doc = state.views[&view].doc;
-        let text = state.docs[doc].text.to_string()
-            .replace("1: fn main() {}", "1: fn main() { edited }")
-            .replace("let needle = 1;", "let pin = 1;");
-        let len = state.docs[doc].len_chars();
-        state.apply_splices(doc, &[crate::workers::format::Splice { start: 0, end: len, text }], &w);
-        assert!(state.docs[doc].is_dirty());
-        state.apply(Action::Save { format: true }, &w);
-        assert_eq!(state.docs[open_doc].text.to_string(), "fn main() { edited }\n");
-        assert!(state.docs[open_doc].is_dirty(), "an open file is left unsaved");
-        let reply = loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
-                Ok(action @ Action::Rewritten { .. }) => break action,
-                Ok(_) => continue,
-                Err(_) => panic!("the closed file was not written"),
+    /// The lines in a tab of results are the lines of their files: typed in
+    /// either place, both say it, both tabs are dirty, and undo in the results
+    /// never takes back what was typed in the file's own tab since.
+    #[test]
+    fn a_tab_of_results_edits_the_files_it_shows() {
+        let (mut state, w, rx, tab, view, open, closed) =
+            results_over("fn main() {\n    let needle = 1;\n}\n", "needle here\n");
+        let results = state.views[&view].doc;
+        let file = state.views[&tab].doc;
+        let shown = |state: &AppState| state.docs[results].text.to_string();
+        assert_eq!(
+            shown(&state),
+            format!(
+                "Searching for \"needle\" in {}\n\n{}:\n    let needle = 1;\n\n{}:\nneedle here\n\n2 matches in 2 files\n",
+                open.parent().unwrap().display(),
+                open.display(),
+                closed.display()
+            )
+        );
+        assert!(!state.results_dirty(results));
+
+        // Typed in the results: the file says it, and both tabs are dirty.
+        let at = shown(&state).find("needle = 1").unwrap() + "needle".len();
+        let at = state.docs[results].text.byte_to_char(at);
+        type_at(&mut state, &w, view, at, "s");
+        assert_eq!(state.docs[file].text.to_string(), "fn main() {\n    let needles = 1;\n}\n");
+        assert!(shown(&state).contains("    let needles = 1;\n"));
+        assert!(state.docs[file].is_dirty() && state.results_dirty(results));
+        assert_eq!(state.views[&view].cursor(), at + 1, "the caret is past what it typed");
+
+        // Typed in the file's own tab: the results say it.
+        let at = state.docs[file].text.line_to_char(1);
+        type_at(&mut state, &w, tab, at, "// ");
+        assert!(shown(&state).contains("// "), "{}", shown(&state));
+
+        // Undo here would take back an edit that is no longer the file's last.
+        state.apply(Action::Undo { tab: view }, &w);
+        assert!(state.docs[file].text.to_string().contains("// "));
+        assert!(state.win().status.starts_with("left alone"), "{}", state.win().status);
+        // Taken back in the file first, then here, it goes.
+        state.apply(Action::Undo { tab }, &w);
+        state.apply(Action::Redo { tab: view }, &w);
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "fn main() {\n    let needle = 1;\n}\n");
+        assert!(!state.docs[file].is_dirty() && !state.results_dirty(results));
+        assert!(shown(&state).contains("    let needle = 1;\n"));
+
+        // A header is not a line of a file.
+        let header = state.docs[results].text.line_to_char(2);
+        let before = shown(&state);
+        type_at(&mut state, &w, view, header, "x");
+        assert_eq!(shown(&state), before);
+        assert_eq!(state.win().status, "only the lines of files can be edited here");
+
+        // A caret in a file that is not open opens it, in no tab.
+        let tabs = state.win().tabs.len();
+        let line = state.docs[results].text.len_lines() - 4;
+        let pos = state.docs[results].text.line_to_char(line);
+        state.apply(Action::PlaceCursor { tab: view, pos, extend: false }, &w);
+        assert!(state.linking.contains(&closed), "the caret asked for the file");
+        state.apply(Action::FileLoaded { path: closed.clone(), text: Rope::from_str("needle here\n"), disk: None }, &w);
+        assert_eq!(state.win().tabs.len(), tabs, "no tab opened for it");
+        let other = state.doc_by_path(&closed).unwrap();
+        type_at(&mut state, &w, view, pos, "a ");
+        assert_eq!(state.docs[other].text.to_string(), "a needle here\n");
+        assert!(state.would_lose_work(view), "closing the results would lose it");
+
+        // Saving the results saves the files changed through them.
+        state.apply(Action::SelectTab(state.win().tabs.iter().position(|t| t.id == view).unwrap()), &w);
+        state.apply(Action::Save { format: false }, &w);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.results_dirty(results) && std::time::Instant::now() < deadline {
+            if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                state.apply(action, &w);
             }
-        };
-        state.apply(reply, &w);
-        assert_eq!(std::fs::read_to_string(&closed).unwrap(), "let pin = 1;\nkeep\n");
-        assert!(!state.docs[doc].is_dirty(), "everything landed");
+        }
+        assert_eq!(std::fs::read_to_string(&closed).unwrap(), "a needle here\n");
+        assert!(!state.results_dirty(results));
+        assert!(!state.would_lose_work(view));
+        let _ = crate::workers::delete::dir_all(open.parent().unwrap());
+    }
 
-        // Saving again writes nothing more.
-        state.apply(Action::Save { format: true }, &w);
-        assert_eq!(state.win().status, "nothing to write back");
-        let _ = crate::workers::delete::dir_all(&root);
+    /// Replace All opens what it has to, replaces in the files themselves,
+    /// leaves them unsaved, and is one undo in the results.
+    #[test]
+    fn replace_all_in_results_is_one_undo() {
+        let (mut state, w, _rx, _tab, view, open, closed) =
+            results_over("let needle = 1;\n", "a needle\nb needle!\n");
+        let results = state.views[&view].doc;
+        let file = state.doc_by_path(&open).unwrap();
+        state.apply(Action::ConfirmReplaceAll { view }, &w);
+        assert!(state.linking.contains(&closed));
+        assert_eq!(state.docs[file].text.to_string(), "let needle = 1;\n", "it waits for every file");
+        state.apply(Action::FileLoaded { path: closed.clone(), text: Rope::from_str("a needle\nb needle!\n"), disk: None }, &w);
+        let other = state.doc_by_path(&closed).unwrap();
+        assert_eq!(state.docs[file].text.to_string(), "let pin = 1;\n");
+        assert_eq!(state.docs[other].text.to_string(), "a pin\nb pin!\n");
+        assert!(state.docs[results].text.to_string().contains("a pin\nb pin!"));
+        assert!(state.results_dirty(results));
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "let needle = 1;\n");
+        assert_eq!(state.docs[other].text.to_string(), "a needle\nb needle!\n");
+        assert!(!state.results_dirty(results));
+        let _ = crate::workers::delete::dir_all(open.parent().unwrap());
     }
 
     /// Find files named is a tab with the question on the row above it: one

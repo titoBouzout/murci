@@ -859,17 +859,14 @@ pub enum Action {
     /// longer about the text on screen.
     FindMatches { view: TabId },
     /// Replace every match the row is about. Over a file it is done at once;
-    /// over folders it is asked first, since it rewrites files on disk, and
-    /// only for hits found for the question the row is asking now.
+    /// over folders it is asked first, since it changes many files, and only
+    /// for hits found for the question the row is asking now.
     ReplaceAll { view: TabId },
-    /// The answer to that question: every match in the tab of results is
-    /// replaced, and the tab is written back.
+    /// The answer to that question: every match the tab of results shows is
+    /// replaced in its file, which is left unsaved.
     ConfirmReplaceAll { view: TabId },
     /// Whether a walk that has found a great many matches goes on.
     ResumeSearch { view: TabId, go: bool },
-    /// Search again even though the tab of results has edits not yet written
-    /// back: the answer to being asked about losing them.
-    SearchAgain { view: TabId },
 
     // ---- worker replies --------------------------------------------------
     /// Every match in one document, for one version of it and one question.
@@ -970,15 +967,6 @@ pub enum Action {
     /// The walk has found this many matches and waits to be told whether to
     /// go on.
     SearchPaused { generation: u64, matches: usize },
-    /// Lines written back to a file nobody has open, and those that were not
-    /// because the file no longer said what was found there.
-    Rewritten {
-        doc: crate::state::document::DocId,
-        path: PathBuf,
-        applied: Vec<crate::state::found::Change>,
-        conflicts: Vec<usize>,
-        error: Option<String>,
-    },
     /// Paths whose name matched, relative to the folder walked, in walk order.
     /// `generation` is which run they belong to: an answer to a question that
     /// has been retyped is dropped rather than appended under the new one.

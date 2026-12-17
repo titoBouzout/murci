@@ -343,6 +343,11 @@ impl History {
         self.undo.last().map(|tx| tx.id).unwrap_or(0)
     }
 
+    /// The state a redo would leave the buffer in, when there is one to do.
+    pub fn next_state(&self) -> Option<u64> {
+        self.redo.last().map(|tx| tx.id)
+    }
+
     /// Whether the buffer is in the state its file holds.
     pub fn is_saved(&self) -> bool {
         self.saved == Some(self.state())

@@ -118,11 +118,13 @@ impl TabContent for EditorTab {
     }
 
     fn is_dirty(&self, cx: &Ctx<'_>) -> bool {
+        // A tab of results is dirty while a file changed through it is.
         cx.state
             .docs
             .get(self.doc)
             .map(|d| d.is_dirty())
             .unwrap_or(false)
+            || cx.state.results_dirty(self.doc)
     }
 
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
@@ -509,8 +511,10 @@ fn draw(
     // two ends can differ if a theme wants them to, and `editor_padding.left`
     // adds to it on the way to the text.
     let gap = metrics.gutter_padding.left;
+    // A tab of results numbers its lines as the files do.
+    let results = doc.linked.as_deref();
     let numbers_w = if numbers {
-        digits(line_count) as f32 * char_w
+        digits(line_count.max(results.map_or(0, |l| l.widest()))) as f32 * char_w
     } else {
         0.0
     };
@@ -1090,17 +1094,17 @@ fn draw(
             }
         }
 
-        // A tab of find results marks what its query matches in each result's
-        // text, worked out from the text as it is now: edited or not, the
-        // marks never disagree with the line under them.
-        if let Some(found) = doc.found.as_deref()
-            && let Some(text_at) = crate::state::found::text_start(&doc.text, line.line)
+        // A tab of find results marks what its query matches in the lines of
+        // files it shows, worked out from the text as it is now: edited or
+        // not, the marks never disagree with the line under them.
+        if let Some(found) = doc.linked.as_deref()
+            && found.line_in(&doc.text, line.line).is_some()
         {
             let (_, line_end) = crate::state::needle::content_range(&doc.text, line.line);
             // A window around the row rather than the whole line: a result can
             // be a minified file's whole line, and only the row is drawn. A
             // match longer than the reach, cut by the window, is marked short.
-            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start + text_at);
+            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start);
             let to = (abs_end + FOUND_REACH).min(line_end);
             if from < to {
                 let window: String = doc.text.slice(from..to).chars().collect();
@@ -1682,7 +1686,19 @@ fn draw(
             if !numbers || row.range.0 != 0 {
                 continue;
             }
-            let line = entry.line;
+            let line = match results {
+                None => entry.line,
+                Some(linked) => {
+                    let text_of = |id: DocId| state.docs.get(id).map(|d| d.text.clone());
+                    let Some(line) = linked
+                        .line_in(&doc.text, entry.line)
+                        .and_then(|(index, down)| Some(linked.first_line(index, &text_of)? + down))
+                    else {
+                        continue;
+                    };
+                    line
+                }
+            };
             let color = if active {
                 g.gutter_foreground_highlight
             } else {
