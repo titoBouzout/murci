@@ -429,10 +429,10 @@ impl Palette {
         Palette::new(Kind::Command, rows, String::new(), selected, None)
     }
 
-    /// Every set of syntax colours there is, opened at the one in force — so
-    /// the chord and Escape leave you exactly where you were.
-    pub fn color_scheme(current: &str) -> Palette {
-        let rows: Vec<Row> = crate::user::color_scheme::list()
+    /// Every color scheme there is, as listed off the UI thread, opened at the
+    /// one in force — so the chord and Escape leave you exactly where you were.
+    pub fn color_scheme(entries: Vec<crate::user::color_scheme::Entry>, current: &str) -> Palette {
+        let rows: Vec<Row> = entries
             .into_iter()
             .map(|entry| Row::plain(entry.caption, Value::Scheme(entry.name)))
             .collect();

@@ -22,9 +22,9 @@ pub struct Style {
     pub selection_fg: Option<Color32>,
     /// A hashed foreground: which of the scheme's gradients the token's text
     /// picks its colour from.
-    pub hashed: Option<u16>,
+    pub hashed: Option<u32>,
     /// Which rule's `foreground_adjust` a hashed colour still has to take.
-    pub adjust: Option<u16>,
+    pub adjust: Option<u32>,
 }
 
 /// `font_style`.
@@ -60,7 +60,7 @@ impl Font {
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Fg {
     Plain(Color32),
-    Hashed(u16),
+    Hashed(u32),
 }
 
 /// One rule, its colours worked out.
@@ -134,7 +134,7 @@ impl Rules {
                     match stops {
                         Some(stops) if stops.len() >= 2 => {
                             gradients.push(gradient(&stops));
-                            Some(Fg::Hashed((gradients.len() - 1) as u16))
+                            Some(Fg::Hashed((gradients.len() - 1) as u32))
                         }
                         _ => {
                             errors.push(format!("`{scope}` foreground: a list needs two colours or more"));
@@ -178,11 +178,11 @@ impl Rules {
     /// What this stack is drawn like, and whether any rule gave it a
     /// foreground at all.
     pub fn style(&self, stack: &[Scope]) -> (Style, bool) {
-        let mut matching: Vec<(MatchPower, u16, &Rule)> = self
+        let mut matching: Vec<(MatchPower, u32, &Rule)> = self
             .rules
             .iter()
             .enumerate()
-            .filter_map(|(at, rule)| rule.selector.does_match(stack).map(|power| (power, at as u16, rule)))
+            .filter_map(|(at, rule)| rule.selector.does_match(stack).map(|power| (power, at as u32, rule)))
             .collect();
         // Stable, so the later of two equal scores is applied last and wins.
         matching.sort_by_key(|(power, ..)| *power);
@@ -218,7 +218,7 @@ impl Rules {
 
     /// `color` through the `foreground_adjust` of the rule at `at`, flattened
     /// onto the page like every other foreground here.
-    fn adjusted(&self, color: Color32, at: Option<u16>) -> Color32 {
+    fn adjusted(&self, color: Color32, at: Option<u32>) -> Color32 {
         let Some(rule) = at.and_then(|at| self.rules.get(at as usize)) else {
             return color;
         };

@@ -552,6 +552,13 @@ pub struct AppState {
     /// highlights carries the revision its colours were resolved under, so
     /// this is what says which of them have to be worked out again.
     pub scheme_rev: u64,
+    /// The scheme to put on next, and whether to say so once it is: set
+    /// wherever one is asked for, read by `sync_scheme`, one load at a time.
+    scheme_wanted: Option<(String, bool)>,
+    scheme_loading: bool,
+    /// The window waiting for the list of schemes, and only while it still
+    /// is: anything else done with a palette there meanwhile answers instead.
+    schemes_asked: Option<WindowId>,
     pub keymap: Keymap,
     /// The sidebar's map: the same grammar over the same commands, read only
     /// while the file tree has the keyboard. Kept apart rather than merged
@@ -1034,6 +1041,9 @@ impl Default for AppState {
             scheme_errors: Vec::new(),
             theme_rev: 0,
             scheme_rev: 0,
+            scheme_wanted: None,
+            scheme_loading: false,
+            schemes_asked: None,
             keymap: Keymap::default(),
             tree_keymap: Keymap::tree(),
             menus: Menus::default(),
@@ -2042,19 +2052,36 @@ impl AppState {
                     }
                 });
             }
+            // The user's folder is listed off this thread, and the palette
+            // opens when the list arrives.
+            Action::OpenPalette(palette::Kind::ColorScheme) => {
+                self.schemes_asked = Some(self.window);
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Action::SchemesListed(crate::user::color_scheme::list()));
+                });
+            }
+            Action::SchemesListed(entries) => {
+                let Some(window) = self.schemes_asked.take() else {
+                    return;
+                };
+                let palette = palette::Palette::color_scheme(entries, &self.settings().color_scheme);
+                if let Some(win) = self.win_by_mut(window) {
+                    win.palette = Some(palette);
+                }
+            }
             Action::OpenPalette(kind) => {
+                self.schemes_asked = None;
                 // The rows are built here, once, rather than on every frame
-                // the palette is up: a folder of colour schemes is a listing,
-                // and a listing does not belong in a frame.
+                // the palette is up.
                 let palette = match kind {
                     // Opened on what it last ran, so a command used twice
                     // running is the chord and Enter.
                     palette::Kind::Command => {
                         palette::Palette::commands(self.win().last_command.as_ref())
                     }
-                    palette::Kind::ColorScheme => {
-                        palette::Palette::color_scheme(&self.settings().color_scheme)
-                    }
+                    // Listed off the UI thread, above.
+                    palette::Kind::ColorScheme => return,
                     // The definitions the highlight worker actually loaded,
                     // the user's own included: the enum knows twenty names and
                     // the set knows three hundred.
@@ -2108,19 +2135,17 @@ impl AppState {
                 self.win_mut().palette = Some(palette);
             }
             Action::SetColorScheme(name) => {
+                self.schemes_asked = None;
                 // Through the settings, not around them: the scheme in force
                 // *is* `editor.json`'s answer, and writing it anywhere else
                 // would leave the file disagreeing with the window.
                 self.win_mut().palette = None;
                 self.settings_mut().color_scheme = name.clone();
-                self.show_own_colors();
-                let message = match self.scheme_errors.first() {
-                    Some(first) => format!("color scheme: {first}"),
-                    None => format!("color scheme: {}", self.scheme.name),
-                };
-                self.set_status(message);
+                // Said once it is read, by `SchemeLoaded`.
+                self.scheme_wanted = Some((name, true));
             }
             Action::ClosePalette => {
+                self.schemes_asked = None;
                 // A palette that was showing you an answer rather than telling
                 // you about one puts the scheme back to what the settings
                 // name: dismissing it is saying no, and a no that left the
@@ -4537,6 +4562,7 @@ impl AppState {
             // A file of ours has been written, and this is what it holds. The
             // notification it causes arrives a debounce later and finds this
             // mark waiting for it.
+            Action::SchemeLoaded { scheme, errors, announce } => self.scheme_loaded(*scheme, errors, announce),
             Action::UserFileWritten { path, mark } => {
                 self.user_marks.insert(path, mark);
             }
@@ -5324,23 +5350,73 @@ impl AppState {
     }
 
     /// Put a named scheme on the editor, whether the settings name it yet or
-    /// not — which is what a preview in the palette is.
+    /// not — which is what a preview in the palette is. Asked for here and read
+    /// off the UI thread by `sync_scheme`; the last one asked for wins.
     fn show_scheme(&mut self, name: &str) {
-        // A picked colour still on its clock belongs to the scheme being let
-        // go of, and reading that scheme back before it is written loses it.
-        if self.user_files_touched.remove(&crate::user::UserFile::ColorScheme) {
-            match self.scheme.custom.save(&self.scheme.name) {
-                Ok((path, text)) => {
-                    self.user_marks.insert(path, crate::workers::fs::mark(&text));
-                }
-                Err(err) => self.set_status(format!("{}: {err}", self.scheme.name)),
-            }
+        let announce = self.scheme_wanted.as_ref().is_some_and(|(_, say)| *say);
+        self.scheme_wanted = Some((name.to_string(), announce));
+    }
+
+    /// Read the scheme asked for, if one is and none is being read: one load in
+    /// flight, and whatever is asked for meanwhile waits for it and is read
+    /// next. Once a frame, from the frame loop.
+    pub fn sync_scheme(&mut self, w: &Workers) {
+        if self.scheme_loading {
+            return;
         }
+        let Some((name, announce)) = self.scheme_wanted.take() else {
+            return;
+        };
+        // A picked colour still on its clock belongs to the scheme being let
+        // go of: it is written first, in the same job, since reading the file
+        // back before it is written would lose it.
+        let flush = self
+            .user_files_touched
+            .remove(&crate::user::UserFile::ColorScheme)
+            .then(|| (self.scheme.name.clone(), self.scheme.custom.clone()));
         self.scheme_rev += 1;
-        let (syntax, errors) = ColorScheme::load(name, self.scheme_rev);
-        self.scheme = syntax;
+        let rev = self.scheme_rev;
+        self.scheme_loading = true;
+        let tx = w.actions.clone();
+        std::thread::spawn(move || {
+            if let Some((was, file)) = flush {
+                match file.save(&was) {
+                    Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
+                    Err(err) => {
+                        let _ = tx.send(Action::Error(format!("{was}: {err}")));
+                    }
+                }
+            }
+            // A load that panics must still answer, or none would ever be
+            // read again: it answers with the default, and says why.
+            let (scheme, errors) = std::panic::catch_unwind(|| ColorScheme::load(&name, rev))
+                .unwrap_or_else(|_| (ColorScheme::default(), vec![format!("{name}: reading it failed")]));
+            let _ = tx.send(Action::SchemeLoaded { scheme: Box::new(scheme), errors, announce });
+        });
+    }
+
+    /// A scheme read: put on, unless something newer was asked for while it
+    /// was being read — or a colour was picked on the one in force meanwhile,
+    /// which has to be written before anything is read back.
+    fn scheme_loaded(&mut self, scheme: ColorScheme, errors: Vec<String>, announce: bool) {
+        self.scheme_loading = false;
+        if self.scheme_wanted.is_some() {
+            return;
+        }
+        if self.user_files_touched.contains(&crate::user::UserFile::ColorScheme) {
+            self.scheme_wanted = Some((scheme.name.clone(), announce));
+            return;
+        }
+        self.scheme = scheme;
         self.scheme_errors = errors;
         self.repaint_highlights();
+        if announce {
+            let message = match self.scheme_errors.first() {
+                Some(first) => format!("color scheme: {first}"),
+                None => format!("color scheme: {}", self.scheme.name),
+            };
+            self.set_status(message);
+        }
     }
 
     /// What the parts egui draws for itself — menus, tooltips, the shadow
@@ -27031,13 +27107,33 @@ mod tests {
         assert!(state.language_tool.ignores_word("main"));
     }
 
+    /// Schemes walked past faster than they are read are not queued: one is
+    /// read at a time, the ones asked for meanwhile collapse into the last, and
+    /// the one read for a question nobody is asking any more is not put on.
+    #[test]
+    fn schemes_walked_past_are_read_once_and_the_last_wins() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::OpenPalette(palette::Kind::ColorScheme), &w);
+        let rev = state.scheme_rev;
+        state.apply(Action::PreviewColorScheme("Nord".to_string()), &w);
+        state.sync_scheme(&w);
+        for name in ["Dracula", "gruvbox-dark", "TwoDark"] {
+            state.apply(Action::PreviewColorScheme(name.to_string()), &w);
+            state.sync_scheme(&w);
+        }
+        read_scheme(&mut state, &w, &rx);
+        assert_eq!(state.scheme.name, "TwoDark");
+        assert_eq!(state.scheme_rev, rev + 2, "Nord, then the last one asked for, and nothing between");
+    }
+
     /// Walking the colour palette shows you each scheme on the file you are
     /// reading; dismissing it puts back the one you came in with. The whole
     /// point of the list is that a scheme cannot be judged by its name, and the
     /// half that makes previewing safe is that nothing is written until Enter.
     #[test]
     fn the_colour_palette_shows_a_scheme_before_it_is_chosen() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         let original = state.settings().color_scheme.clone();
         // A second window, working on another file type: what a scheme does to
@@ -27045,17 +27141,20 @@ mod tests {
         // editor's, so both show it.
         state.apply(Action::NewWindow, &w);
         state.apply(Action::OpenPalette(palette::Kind::ColorScheme), &w);
+        assert!(pump(&mut state, &w, &rx, |s| s.win().palette.is_some()), "the list arrives");
         let was = state.scheme.name.clone();
 
         // Landing on a row is that scheme on screen, and nothing in the
         // settings: `editor.json` never hears about it.
         state.apply(Action::PreviewColorScheme("Nord".to_string()), &w);
+        read_scheme(&mut state, &w, &rx);
         assert_ne!(state.scheme.name, was, "the palette shows Nord");
         assert_eq!(state.settings().color_scheme, original, "and nothing was kept");
 
         // Escape, a click past it, anything that closes it unanswered: back to
         // the scheme the settings name.
         state.apply(Action::ClosePalette, &w);
+        read_scheme(&mut state, &w, &rx);
         assert_eq!(state.scheme.name, was, "the scheme it opened on is back");
         assert_eq!(state.settings().color_scheme, original);
 
@@ -27064,8 +27163,15 @@ mod tests {
         state.apply(Action::OpenPalette(palette::Kind::ColorScheme), &w);
         state.apply(Action::PreviewColorScheme("Nord".to_string()), &w);
         state.apply(Action::SetColorScheme("Nord".to_string()), &w);
+        read_scheme(&mut state, &w, &rx);
+        // The list it asked for arrives after the answer, and opens nothing.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        while let Ok(action) = rx.try_recv() {
+            state.apply(action, &w);
+        }
         assert!(state.win().palette.is_none());
         assert_eq!(state.settings().color_scheme, "Nord");
+        assert_eq!(state.win().status, "color scheme: Nord", "and says so once it is read");
         assert_eq!(state.scheme.name, "Nord");
     }
 
@@ -27102,7 +27208,7 @@ mod tests {
     #[test]
     fn a_map_is_coloured_for_the_window_the_moment_it_arrives() {
         use crate::syntax::{HighlightMap, Span};
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
             Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
@@ -27137,6 +27243,7 @@ mod tests {
         // And picking a different scheme is a different set of colours for
         // the same map: the text did not change, so it is not read again.
         state.apply(Action::SetColorScheme("Nord".to_string()), &w);
+        read_scheme(&mut state, &w, &rx);
         let nord = state.scheme.key;
         assert_ne!(nord, key, "a different scheme is a different palette");
         let after = state.docs[doc]
@@ -32741,24 +32848,28 @@ fn main(el: DOMElement)
     /// says whether that happened.
     #[test]
     fn the_geometry_the_interface_and_the_scheme_are_three_reads() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         // A first read of the settings is where all three are first read.
         state.apply(Action::ReloadSettings, &w);
+        read_scheme(&mut state, &w, &rx);
         let scheme = state.scheme_rev;
         let theme = state.theme_rev;
 
         state.reload_user_file(crate::user::UserFile::Theme, &w);
+        read_scheme(&mut state, &w, &rx);
         assert_eq!(state.scheme_rev, scheme, "geometry is not news about the scheme");
         assert!(state.theme_rev > theme, "and the interface is laid out again");
 
         let theme = state.theme_rev;
         state.reload_user_file(crate::user::UserFile::Colors, &w);
+        read_scheme(&mut state, &w, &rx);
         assert_eq!(state.scheme_rev, scheme, "nor is the colour of the status line");
         assert!(state.theme_rev > theme, "which the interface is drawn in");
 
         let theme = state.theme_rev;
         state.reload_user_file(crate::user::UserFile::ColorScheme, &w);
+        read_scheme(&mut state, &w, &rx);
         assert!(state.scheme_rev > scheme, "the scheme is the one read that re-colours");
         assert_eq!(state.theme_rev, theme, "and it says nothing about the window");
     }
@@ -32768,19 +32879,22 @@ fn main(el: DOMElement)
     /// every document re-coloured because the user changed their font size.
     #[test]
     fn a_settings_read_only_touches_the_scheme_when_it_moved() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::ReloadSettings, &w);
+        read_scheme(&mut state, &w, &rx);
         let scheme = state.scheme_rev;
 
         let mut same = state.settings().clone();
         same.font_size += 1.0;
         state.apply_settings(same);
+        read_scheme(&mut state, &w, &rx);
         assert_eq!(state.scheme_rev, scheme, "the same scheme is the same scheme");
 
         let mut other = state.settings().clone();
         other.color_scheme = "base16-ocean.dark".to_string();
         state.apply_settings(other);
+        read_scheme(&mut state, &w, &rx);
         assert!(state.scheme_rev > scheme, "a different one is read");
     }
 
@@ -33147,6 +33261,22 @@ fn main(el: DOMElement)
         git(&["add", "a.txt"]);
         git(&["commit", "-qm", "first"]);
         Some(root)
+    }
+
+    /// Read whatever scheme has been asked for, as the frame loop would, and
+    /// wait for it to be put on.
+    fn read_scheme(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            state.sync_scheme(w);
+            if !state.scheme_loading && state.scheme_wanted.is_none() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "the scheme never arrived");
+            if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                state.apply(action, w);
+            }
+        }
     }
 
     /// Drain the worker channel into the state until it says what we are

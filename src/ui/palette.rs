@@ -388,7 +388,7 @@ mod tests {
     /// and nothing was going to ask for another frame to fix it.
     #[test]
     fn a_repopulated_palette_is_as_tall_as_its_new_list() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         let rows = state.metrics().palette_rows;
         let row = state.metrics().palette_row_height;
@@ -412,6 +412,10 @@ mod tests {
         // And a different question, with a list of its own, is that list's
         // height straight away rather than the height of the one before it.
         state.apply(Action::OpenPalette(Kind::ColorScheme), &w);
+        while state.win().palette.as_ref().is_none_or(|p| p.kind != Kind::ColorScheme) {
+            let action = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the schemes are listed");
+            state.apply(action, &w);
+        }
         assert_eq!(drawn(&ctx, &state), full, "it stayed the size of the last list");
     }
 

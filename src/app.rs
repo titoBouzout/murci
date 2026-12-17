@@ -885,6 +885,8 @@ impl eframe::App for App {
         if let Some(left) = state.sync_settings(workers) {
             ctx.request_repaint_after(left);
         }
+        // A scheme asked for since the last frame, read off this thread.
+        state.sync_scheme(workers);
         // And what is on screen, for the colourer to put first, and what it
         // is to keep ready besides.
         state.sync_showing(workers);

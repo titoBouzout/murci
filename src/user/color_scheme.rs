@@ -23,7 +23,8 @@
 //! write there.
 //!
 //! Nothing here runs at start-up beyond reading the one scheme in force, and
-//! the folder is listed only when the switcher is opened.
+//! the folder is listed only when the switcher is opened — both on a worker
+//! (`AppState::sync_scheme`, `Action::SchemesListed`), never in a frame.
 
 mod expr;
 mod globals;

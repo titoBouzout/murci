@@ -912,6 +912,15 @@ pub enum Action {
     /// recognising it by its contents is what keeps a preference the user just
     /// changed from being read straight back off disk over the top of itself.
     UserFileWritten { path: PathBuf, mark: u64 },
+    /// Every color scheme there is, listed off the UI thread for the switcher.
+    SchemesListed(Vec<crate::user::color_scheme::Entry>),
+    /// A color scheme, read off the UI thread (`AppState::sync_scheme`), and
+    /// whether to say on the status line that it is in force.
+    SchemeLoaded {
+        scheme: Box<crate::user::color_scheme::ColorScheme>,
+        errors: Vec<String>,
+        announce: bool,
+    },
     /// The watcher missed something: the kernel's event queue overflowed, or a
     /// watch failed. What was missed is unknowable, so what is *on screen* is
     /// asked again — the folders the tree shows and the files that are open,
