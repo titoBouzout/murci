@@ -588,6 +588,69 @@ pub enum UserFile {
     Folders,
 }
 
+impl UserFile {
+    /// Every one of them, in the order a whole reload puts them in force.
+    pub const ALL: [UserFile; 12] = [
+        UserFile::Keymap,
+        UserFile::Menus,
+        UserFile::LanguageTool,
+        UserFile::Lsp,
+        UserFile::Git,
+        UserFile::Find,
+        UserFile::Format,
+        UserFile::Folders,
+        UserFile::Theme,
+        UserFile::Colors,
+        UserFile::Settings,
+        UserFile::ColorScheme,
+    ];
+
+    /// Read and parse this file: the IO half of a reload, for a worker. `None`
+    /// for a scheme, which is read by name (`ColorScheme::load`).
+    pub fn read(self) -> Option<Read> {
+        Some(match self {
+            UserFile::Settings => Read::Settings(settings::Settings::load()),
+            UserFile::Theme => {
+                let (metrics, errors) = theme::Metrics::load();
+                Read::Theme(metrics, errors)
+            }
+            UserFile::Colors => {
+                let (rules, errors) = colors::read();
+                let mut colors = colors::Colors::default();
+                colors.with(&rules);
+                Read::Colors(colors, errors)
+            }
+            UserFile::ColorScheme => return None,
+            UserFile::Keymap => Read::Keymap {
+                keymap: crate::keymap::Keymap::load(),
+                tree: crate::keymap::Keymap::load_tree(),
+            },
+            UserFile::Menus => Read::Menus(menus::Menus::load()),
+            UserFile::LanguageTool => Read::LanguageTool(language_tool::LanguageTool::load()),
+            UserFile::Lsp => Read::Lsp(lsp::Lsp::load()),
+            UserFile::Git => Read::Git(git::Git::load()),
+            UserFile::Find => Read::Find(find::Find::load()),
+            UserFile::Format => Read::Format(format::Format::load()),
+            UserFile::Folders => Read::Folders(folders::load()),
+        })
+    }
+}
+
+/// One of the user's files as read, ready to be put in force.
+pub enum Read {
+    Settings(settings::Read),
+    Theme(theme::Metrics, Vec<String>),
+    Colors(colors::Colors, Vec<String>),
+    Keymap { keymap: crate::keymap::Keymap, tree: crate::keymap::Keymap },
+    Menus(menus::Menus),
+    LanguageTool(language_tool::LanguageTool),
+    Lsp(lsp::Lsp),
+    Git(git::Git),
+    Find(find::Find),
+    Format(format::Format),
+    Folders(Vec<PathBuf>),
+}
+
 /// The file this path is, if the editor holds its contents in memory and would
 /// have to re-read it to stay in step.
 pub fn user_file(path: &Path) -> Option<UserFile> {

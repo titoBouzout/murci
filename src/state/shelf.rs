@@ -111,6 +111,10 @@ pub struct Buffer {
     /// takes back; taking something up on purpose is not, and closing the row
     /// afterwards leaves the reader where the search took them.
     pub origin: Option<Origin>,
+    /// The first match from where the reader was is still to be gone to: asked
+    /// of the find worker (`AppState::seek`), cleared by its answer or by the
+    /// search being taken up on purpose.
+    pub seeking: bool,
 }
 
 impl Buffer {
@@ -549,6 +553,7 @@ mod tests {
             regex: false,
             preserve: false,
             origin: None,
+            seeking: false,
         }));
         assert!(buffer.buffer().is_some_and(|b| b.case));
         assert!(buffer.files().is_none());

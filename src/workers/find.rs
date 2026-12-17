@@ -7,9 +7,9 @@
 //!
 //! So it is paid for the way the colours are — a snapshot handed to a worker,
 //! an `Action` back, a `Derived` that says which text and which question the
-//! answer was for. The UI thread scans a document for exactly one thing: the
-//! *next* hit, which stops at the first one it finds (`Pattern::next`). It never
-//! reads a file to the end to draw a frame.
+//! answer was for. The look the row does as a query is typed is asked here
+//! too, ahead of the list: a query that matches nothing is a walk of the whole
+//! file, and the UI thread never reads a file to the end to draw a frame.
 //!
 //! A rope snapshot is a refcount, not a copy — that is what makes handing the
 //! whole document across cheap enough to do on a keystroke.
@@ -43,6 +43,9 @@ pub struct Request {
     pub text: Rope,
     pub query: Query,
     pub separators: String,
+    /// Where the row's look starts, when it is waiting for the first match from
+    /// there: answered (`Action::Sought`) before the list, which costs the file.
+    pub from: Option<usize>,
 }
 
 pub struct FindHandle {
@@ -66,10 +69,16 @@ pub fn spawn(actions: Sender<Action>) -> FindHandle {
 
 fn run(rx: Receiver<Request>, actions: Sender<Action>) {
     while let Ok(request) = rx.recv() {
-        let Request { view, version, text, query, separators } = request;
+        let Request { view, version, text, query, separators, from } = request;
         // A pattern that does not compile finds nothing; the row says why.
-        let at = query
-            .pattern(&separators)
+        let pattern = query.pattern(&separators).ok();
+        if let Some(from) = from {
+            let hit = pattern.as_ref().and_then(|pattern| pattern.next(&text, from.min(text.len_chars())));
+            if actions.send(Action::Sought { view, version, query: query.clone(), hit }).is_err() {
+                break;
+            }
+        }
+        let at = pattern
             .map(|pattern| pattern.find_in(&text, 0, text.len_chars(), MAX))
             .unwrap_or_default();
         let matches = Matches { truncated: at.len() >= MAX, at, query };
@@ -125,6 +134,7 @@ mod tests {
                 text: Rope::from_str("fo, fooo\n"),
                 query: asked,
                 separators: " \n".into(),
+                from: None,
             });
             let Action::Matched { matches, .. } = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply")
             else {
@@ -150,6 +160,7 @@ mod tests {
             text: Rope::from_str("needle needle\n"),
             query: query("needle", false, false, false),
             separators: " \n".into(),
+            from: None,
         });
         let action = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply");
         let Action::Matched { version, matches, .. } = action else {
@@ -176,6 +187,7 @@ mod tests {
             text: Rope::from_str("Foo food foo\n"),
             query: query("foo", case, whole_word, false),
             separators: " \n".into(),
+            from: None,
         };
         let answer = |rx: &Receiver<Action>| match rx
             .recv_timeout(std::time::Duration::from_secs(5))

@@ -875,6 +875,9 @@ pub enum Action {
     /// Every match in one document, for one version of it and one question.
     /// Dropped when either has moved on.
     Matched { view: TabId, version: u64, matches: crate::state::tab::Matches },
+    /// The first match from where the row's look started, for one version of
+    /// the document and one question; `None` when there is none anywhere.
+    Sought { view: TabId, version: u64, query: crate::state::needle::Query, hit: Option<(usize, usize)> },
     DirListed { path: PathBuf, listing: DirListing },
     /// The face `settings.font` names, read off the UI thread. `data` is
     /// `None` when the name answers to nothing, which leaves the built-in
@@ -912,6 +915,9 @@ pub enum Action {
     /// recognising it by its contents is what keeps a preference the user just
     /// changed from being read straight back off disk over the top of itself.
     UserFileWritten { path: PathBuf, mark: u64 },
+    /// One of the user's files, read off the UI thread (`reload_user_file`);
+    /// `None` when reading it failed outright.
+    UserFileRead { kind: crate::user::UserFile, read: Option<Box<crate::user::Read>> },
     /// Every color scheme there is, listed off the UI thread for the switcher.
     SchemesListed(Vec<crate::user::color_scheme::Entry>),
     /// A color scheme, read off the UI thread (`AppState::sync_scheme`), and

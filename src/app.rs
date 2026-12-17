@@ -123,7 +123,7 @@ impl App {
         };
 
         // The user's maps, layered over the built-in ones.
-        app.state.apply(Action::ReloadSettings, &app.workers);
+        app.state.load_settings(&app.workers);
 
         // Where the editor was in the files it has been in. Read here, before
         // the first frame and before anything can be opened, for the same
@@ -370,10 +370,9 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
 /// re-read. Everything the editor paints itself already reads `state.theme()`;
 /// this is for the parts egui draws.
 fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (u64, u64)) {
-    // Keyed on the scheme's revision and on the theme's: `reload_colors`
-    // re-reads `colors.json`, `theme.json` and the scheme together and moves
-    // both, and a colour picked in the settings window moves the second on its
-    // own. Numbers, so this costs a comparison per window per frame rather
+    // Keyed on the scheme's revision and on the theme's: a scheme put on moves
+    // the first, and `theme.json` or `colors.json` read, or a colour picked in
+    // the settings window, moves the second. Numbers, so this costs a comparison per window per frame rather
     // than a palette copied to compare.
     let now = state.style_key();
     if *applied == now {

@@ -843,6 +843,12 @@ pub struct AppState {
     /// one of them at a time.
     user_files_touched: std::collections::BTreeSet<crate::user::UserFile>,
     user_files_at: Option<std::time::Instant>,
+    /// Reads of the user's files out on a worker, one per file
+    /// (`reload_user_file`).
+    user_reads: std::collections::BTreeMap<crate::user::UserFile, UserReading>,
+    /// "Reload Settings" was asked: once every read is in, say what came of it,
+    /// or what the asker wants said instead.
+    reload_asked: Option<Option<String>>,
     colors_known: crate::user::colors::Colors,
     colors_touched: Option<std::time::Instant>,
     /// Files that changed on disk while the buffer held unsaved work, and
@@ -1112,6 +1118,8 @@ impl Default for AppState {
             metrics_touched: None,
             user_files_touched: std::collections::BTreeSet::new(),
             user_files_at: None,
+            user_reads: std::collections::BTreeMap::new(),
+            reload_asked: None,
             colors_known: crate::user::colors::Colors::default(),
             colors_touched: None,
             conflicts: HashSet::new(),
@@ -1991,16 +1999,10 @@ impl AppState {
                     }
                 }
             }
-            Action::ReloadSettings => {
-                self.reload_settings(w);
-                // `syntax_by_extension` is among what was just re-read, and a
-                // pin that changed says a different thing about files already
-                // open. Bounded by the documents, and only on a reload.
-                self.recolour_all(w);
-                // Startup goes through here, so this is where the one watch on
-                // the user folder is armed.
-                self.sync_user_watches(w);
-            }
+            // Every file, each read off this thread; `user_file_read` says
+            // what came of it once the last one is in.
+            Action::ReloadSettings => self.reload_settings(None, w),
+            Action::UserFileRead { kind, read } => self.user_file_read(kind, read, w),
             Action::UserFilesCreated(paths) => {
                 // On a first start the folders were not there when the user
                 // watches were declared, so those watches failed: install them.
@@ -2294,11 +2296,10 @@ impl AppState {
                     }
                 });
             }
+            // Said once the reload is in, or the reload's own message would be
+            // the last word about something else.
             Action::DefaultsRestored(dir) => {
-                self.apply(Action::ReloadSettings, w);
-                // The status goes after the reload, or the reload's own
-                // message would be the last word about something else.
-                self.set_status(format!("restored defaults in {}", dir.display()));
+                self.reload_settings(Some(format!("restored defaults in {}", dir.display())), w)
             }
             Action::AddTreeRoot(path) => {
                 // Into a window that has a sidebar to show it in: the settings
@@ -3988,6 +3989,7 @@ impl AppState {
                 }
                 self.report_matches(view);
             }
+            Action::Sought { view, version, query, hit } => self.sought(view, version, query, hit),
             Action::SetShelfQuery { view, text } => {
                 if let Some(shelf) = self.shelves.get_mut(&view) {
                     if let Some(field) = shelf.field.as_mut() {
@@ -3998,11 +4000,7 @@ impl AppState {
                     shelf.history = None;
                 }
                 // Incremental: the view moves as the query grows, which is the
-                // whole of what this row is for. Only the *first* match from
-                // where the reader was is looked for, so a keystroke costs the
-                // distance to it and not the file; every match in the document
-                // is a separate question, asked of a worker, and it is what the
-                // marks in the rail are drawn from.
+                // whole of what this row is for.
                 if self.shelves.get(&view).is_some_and(|s| s.buffer().is_some()) {
                     self.seek(view);
                 }
@@ -5208,25 +5206,39 @@ impl AppState {
         id
     }
 
-    /// A handful of small reads, at startup or when the user asks: never
-    /// proportional to anything, so they can stay on this thread.
-    ///
-    /// The whole set, because that is what was asked for. A *file* changing
-    /// reloads that file alone — see `reload_user_file`.
-    fn reload_settings(&mut self, w: &Workers) {
-        self.keymap = Keymap::load();
-        self.tree_keymap = Keymap::load_tree();
-        self.menus = Menus::load();
-        self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w);
-        self.set_lsp_settings(crate::user::lsp::Lsp::load(), w);
-        self.git_settings = std::sync::Arc::new(crate::user::git::Git::load());
-        self.find_settings = std::sync::Arc::new(crate::user::find::Find::load());
-        self.format_settings = std::sync::Arc::new(crate::user::format::Format::load());
-        self.folders = crate::user::folders::load();
-        self.read_settings();
-        let message = match self.first_settings_error() {
-            Some(first) => format!("settings: {first}"),
-            None => format!("settings: {} bindings", self.keymap.bindings().len()),
+    /// Every one of the user's files, read here and now: startup, before the
+    /// first frame, which has nothing to draw until they are in.
+    pub fn load_settings(&mut self, w: &Workers) {
+        for kind in crate::user::UserFile::ALL {
+            if let Some(read) = kind.read() {
+                self.put_user_read(read, w);
+            }
+        }
+        self.settings_reloaded(None, w);
+        // The one watch on the user folder is armed here.
+        self.sync_user_watches(w);
+    }
+
+    /// Every file read again, off this thread; `say` is said once they are
+    /// all in, in place of what the reload found.
+    fn reload_settings(&mut self, say: Option<String>, w: &Workers) {
+        self.reload_asked = Some(say);
+        for kind in crate::user::UserFile::ALL {
+            self.reload_user_file(kind, w);
+        }
+    }
+
+    /// A whole reload is in: what it says, and what it changes about files
+    /// already open.
+    fn settings_reloaded(&mut self, say: Option<String>, w: &Workers) {
+        // `syntax_by_extension` is among what was just re-read, and a pin that
+        // changed says a different thing about files already open. Bounded by
+        // the documents, and only on a reload.
+        self.recolour_all(w);
+        let message = match (say, self.first_settings_error()) {
+            (Some(say), _) => say,
+            (None, Some(first)) => format!("settings: {first}"),
+            (None, None) => format!("settings: {} bindings", self.keymap.bindings().len()),
         };
         self.set_status(message);
     }
@@ -5239,53 +5251,116 @@ impl AppState {
     /// a chord, and `settings.json` only learns about it on the way out. A
     /// reload that re-read everything therefore *undid* the user's zoom every
     /// time they ignored a word. Read back exactly what changed.
+    ///
+    /// Read on a worker, one read per file: a change while it is out is read
+    /// once more when it lands (`user_file_read`).
     fn reload_user_file(&mut self, kind: crate::user::UserFile, w: &Workers) {
+        // Not the geometry, and not the interface's colours: a scheme edited on
+        // disk is a statement about the code and about nothing else — the one
+        // read that re-colours every document.
+        if kind == crate::user::UserFile::ColorScheme {
+            self.reload_scheme();
+            return;
+        }
+        if let Some(reading) = self.user_reads.get_mut(&kind) {
+            reading.again = true;
+            return;
+        }
+        self.user_reads.insert(kind, UserReading { held: self.held(kind), again: false });
+        let tx = w.actions.clone();
+        std::thread::spawn(move || {
+            // A read that panics must still answer, or that file would never be
+            // read again.
+            let read = std::panic::catch_unwind(|| kind.read()).ok().flatten().map(Box::new);
+            let _ = tx.send(Action::UserFileRead { kind, read });
+        });
+    }
+
+    /// What a read of `kind` would replace, as it stands now.
+    fn held(&self, kind: crate::user::UserFile) -> Held {
         use crate::user::UserFile;
         match kind {
-            UserFile::Settings => self.read_settings(),
-            UserFile::Theme => self.reload_theme(),
-            // Not the geometry, and not the scheme: what the interface is
-            // drawn in is its own file and its own answer. Re-reading either
-            // of the others here would be the sixth rule broken next door.
-            UserFile::Colors => self.reload_colors(),
-            // A scheme edited on disk is a statement about the code and about
-            // nothing else — the one read that re-colours every document.
-            UserFile::ColorScheme => self.reload_scheme(),
-            UserFile::Keymap => {
-                self.keymap = Keymap::load();
-                self.tree_keymap = Keymap::load_tree();
+            UserFile::Settings => Held::Settings(self.settings.clone()),
+            UserFile::Theme => Held::Metrics(self.theme.metrics.clone()),
+            UserFile::Colors => Held::Colors(self.theme.colors.clone()),
+            UserFile::LanguageTool => Held::LanguageTool(self.language_tool.clone()),
+            UserFile::Lsp => Held::Lsp(self.lsp_settings.clone()),
+            UserFile::Git => Held::Git(self.git_settings.clone()),
+            UserFile::Find => Held::Find(self.find_settings.clone()),
+            UserFile::Format => Held::Format(self.format_settings.clone()),
+            UserFile::Folders => Held::Folders(self.folders.clone()),
+            UserFile::Keymap | UserFile::Menus | UserFile::ColorScheme => Held::Fixed,
+        }
+    }
+
+    /// A read of one of the user's files is in. Put on, unless the file
+    /// changed again while it was out — it is read once more — or the user
+    /// changed what it replaces meanwhile: theirs is the newer answer, and is
+    /// on its way to the file (`sync_settings`).
+    fn user_file_read(
+        &mut self,
+        kind: crate::user::UserFile,
+        read: Option<Box<crate::user::Read>>,
+        w: &Workers,
+    ) {
+        let Some(reading) = self.user_reads.remove(&kind) else {
+            return;
+        };
+        if reading.again {
+            self.reload_user_file(kind, w);
+        } else if reading.held == self.held(kind) {
+            match read {
+                Some(read) => {
+                    self.put_user_read(*read, w);
+                    // Only a complaint is worth the status line here: this runs
+                    // on a file being saved, and "settings: 214 bindings" over
+                    // the top of what the user was told a moment ago is noise.
+                    if let Some(first) = self.first_settings_error() {
+                        self.set_status(format!("settings: {first}"));
+                    }
+                }
+                None => self.set_status(format!("settings: reading {kind:?} failed")),
             }
-            UserFile::Menus => self.menus = Menus::load(),
-            UserFile::LanguageTool => {
-                self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w)
+        }
+        if self.user_reads.is_empty()
+            && let Some(say) = self.reload_asked.take()
+        {
+            self.settings_reloaded(say, w);
+        }
+    }
+
+    /// Put a file as read in force.
+    fn put_user_read(&mut self, read: crate::user::Read, w: &Workers) {
+        use crate::user::Read;
+        match read {
+            Read::Settings(read) => {
+                self.settings_errors = read.errors;
+                self.settings_unreadable = read.unreadable;
+                self.apply_settings(read.settings);
             }
-            UserFile::Lsp => self.set_lsp_settings(crate::user::lsp::Lsp::load(), w),
+            Read::Theme(metrics, errors) => self.put_metrics(metrics, errors),
+            Read::Colors(colors, errors) => self.put_colors(colors, errors),
+            Read::Keymap { keymap, tree } => {
+                self.keymap = keymap;
+                self.tree_keymap = tree;
+            }
+            Read::Menus(menus) => self.menus = menus,
+            Read::LanguageTool(config) => self.set_language_tool(config, w),
+            Read::Lsp(config) => self.set_lsp_settings(config, w),
             // Nothing is derived from it and nothing is in flight because of
             // it: the next run reads it, and a run already going was the
             // command line the user meant when they started it.
-            UserFile::Git => {
-                self.git_settings = std::sync::Arc::new(crate::user::git::Git::load())
-            }
+            Read::Git(git) => self.git_settings = std::sync::Arc::new(git),
             // Read by the next walk, and by nothing else: a search already
             // out there is the question the user asked, and re-scoping it
             // half way through would answer neither.
-            UserFile::Find => {
-                self.find_settings = std::sync::Arc::new(crate::user::find::Find::load())
-            }
+            Read::Find(find) => self.find_settings = std::sync::Arc::new(find),
             // Read when the next file is saved, and by nothing else: a format
             // already out there is a subprocess that was started with what the
             // file said at the time, and re-deciding it half way through would
             // apply one tool's answer under another tool's name.
-            UserFile::Format => {
-                self.format_settings = std::sync::Arc::new(crate::user::format::Format::load())
-            }
-            UserFile::Folders => self.folders = crate::user::folders::load(),
-        }
-        // Only a complaint is worth the status line here: this runs on a file
-        // being saved, and "settings: 214 bindings" over the top of what the
-        // user was told a moment ago is noise.
-        if let Some(first) = self.first_settings_error() {
-            self.set_status(format!("settings: {first}"));
+            Read::Format(format) => self.format_settings = std::sync::Arc::new(format),
+            Read::Folders(folders) => self.folders = folders,
         }
     }
 
@@ -5309,8 +5384,7 @@ impl AppState {
     /// What the file says is what the editor lays out with — including the
     /// three numbers a drag can change, which the drag has already written
     /// back by the time any read of the file can happen (`sync_settings`).
-    fn reload_theme(&mut self) {
-        let (metrics, errors) = crate::user::theme::Metrics::load();
+    fn put_metrics(&mut self, metrics: crate::user::theme::Metrics, errors: Vec<String>) {
         self.metrics_known = metrics.clone();
         self.theme.metrics = metrics;
         self.metrics_errors = errors;
@@ -5330,10 +5404,7 @@ impl AppState {
     /// reading one of them used to re-parse the other's `.tmTheme` and run its
     /// seventy selectors over every window of highlights in every open
     /// document — for a change to the colour of the status line.
-    fn reload_colors(&mut self) {
-        let (rules, errors) = crate::user::colors::read();
-        let mut colors = crate::user::colors::Colors::default();
-        colors.with(&rules);
+    fn put_colors(&mut self, colors: crate::user::colors::Colors, errors: Vec<String>) {
         // The file has just spoken, so the baseline is what it said and the
         // clock stops: a read must not come back round as a write, or a
         // hand-edited `colors.json` would be rewritten in our own order a
@@ -5445,7 +5516,7 @@ impl AppState {
     /// being *chosen* comes to, since the settings hold the new name by then.
     ///
     /// One file read; `colors.json` is not re-read, because the interface's
-    /// colours are not what changed (`reload_colors` is that).
+    /// colours are not what changed (`put_colors` is that).
     fn show_own_colors(&mut self) {
         self.reload_scheme();
     }
@@ -5660,16 +5731,9 @@ impl AppState {
         &self.settings_unreadable
     }
 
-    fn read_settings(&mut self) {
-        let read = Settings::load();
-        self.settings_errors = read.errors;
-        self.settings_unreadable = read.unreadable;
-        self.apply_settings(read.settings);
-    }
-
     fn apply_settings(&mut self, settings: Settings) {
-        // Nothing has been read yet, so this read is where the files that go
-        // with it are first read too.
+        // Nothing has been read yet, so this read is where the scheme is first
+        // asked for.
         let first = !self.settings_read;
         let settings = settings.clamped();
         let was = std::mem::replace(&mut self.settings, settings.clone());
@@ -5688,15 +5752,10 @@ impl AppState {
         }
         self.settings_read = true;
         // Colours and geometry come from files of their own: `theme.json`,
-        // `colors.json`, and a scheme in `color-schemes/`. On the way up
-        // this is the moment all three are first read; afterwards, this file
-        // has one thing to say about them — *which* scheme — so the scheme is
-        // re-read when that answer moved and the other two are left alone.
-        // A read of `settings.json` is not news about `theme.json`.
-        if first {
-            self.reload_theme();
-            self.reload_colors();
-        }
+        // `colors.json`, and a scheme in `color-schemes/`. This file has one
+        // thing to say about them — *which* scheme — so the scheme is re-read
+        // when that answer moved and the other two are left alone. A read of
+        // `settings.json` is not news about `theme.json`.
         if first || was.color_scheme != self.settings.color_scheme {
             self.reload_scheme();
         }
@@ -14540,6 +14599,7 @@ impl AppState {
                 scroll_row: editor.scroll_row,
                 scroll_x: editor.scroll_x,
             }),
+            seeking: false,
         };
         let row = self.buffer_row(&buffer, query, String::new(), true, None);
         self.shelves.insert(view, row);
@@ -14687,6 +14747,9 @@ impl AppState {
         let query = self.shelves.get(&view).map(|s| s.query().to_string());
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             buffer.origin = None;
+            // The look still out is superseded: its answer would move the
+            // carets back from where this put them.
+            buffer.seeking = false;
         }
         if let Some(query) = query.filter(|q| !q.is_empty()) {
             self.remember_search(query);
@@ -14716,37 +14779,58 @@ impl AppState {
     /// has been accepted there is no origin left and the caret is where the
     /// looking starts, which is the same rule read the other way.
     ///
-    /// Cost is the distance to the first hit (`Needle::next` stops there), not
-    /// the file — every match in it is a separate question, asked of a worker.
+    /// Asked of the find worker with the list of every match (`seek_from`),
+    /// since a query that matches nothing is a walk of the whole file; the
+    /// answer arrives as `Action::Sought`.
     fn seek(&mut self, view: TabId) {
-        let Some(shelf) = self.shelves.get(&view) else {
-            return;
-        };
-        let Some(buffer) = shelf.buffer() else {
+        let Some(buffer) = self.shelves.get(&view).and_then(|shelf| shelf.buffer()) else {
             return;
         };
         let origin = buffer.origin.clone();
-        let from = origin
-            .as_ref()
-            .and_then(|origin| origin.carets.iter().find(|c| c.primary))
-            .map(|caret| caret.range().0);
         // Nothing to look for — the row is empty again, or holds a pattern
         // half typed — so the reader goes back to where they were rather than
         // being left at the last thing a half-typed query happened to match.
-        let Some(pattern) = self.buffer_pattern(view) else {
-            if let Some(origin) = origin {
-                self.restore(view, origin);
-            }
+        let looking = self.buffer_pattern(view).is_some();
+        if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            buffer.seeking = looking;
+        }
+        if !looking && let Some(origin) = origin {
+            self.restore(view, origin);
+        }
+    }
+
+    /// Where a look still waiting for its first match starts: the origin's
+    /// primary caret, or the view's once the search has been accepted.
+    fn seek_from(&self, view: TabId) -> Option<usize> {
+        let buffer = self.shelves.get(&view)?.buffer()?;
+        if !buffer.seeking {
+            return None;
+        }
+        let from = buffer
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.carets.iter().find(|c| c.primary))
+            .map(|caret| caret.range().0);
+        Some(from.unwrap_or_else(|| {
+            self.views.get(&view).map_or(0, |editor| editor.primary().range().0)
+        }))
+    }
+
+    /// The worker's answer to a look: gone to, if it is about the text on
+    /// screen and the question in the box, and the look is still wanted.
+    fn sought(&mut self, view: TabId, version: u64, query: needle::Query, hit: Option<(usize, usize)>) {
+        let current = self
+            .views
+            .get(&view)
+            .and_then(|editor| self.docs.get(editor.doc))
+            .is_some_and(|doc| doc.version == version);
+        if !current || self.buffer_query(view) != Some(query) || self.seek_from(view).is_none() {
             return;
-        };
-        let Some(editor) = self.views.get(&view) else {
-            return;
-        };
-        let from = from.unwrap_or_else(|| editor.primary().range().0);
-        let Some(doc) = self.docs.get(editor.doc) else {
-            return;
-        };
-        match pattern.next(&doc.text, from.min(doc.len_chars())) {
+        }
+        if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            buffer.seeking = false;
+        }
+        match hit {
             Some((start, end)) => {
                 self.select_match(view, start, end);
                 self.report_matches(view);
@@ -15052,7 +15136,8 @@ impl AppState {
         let Some(doc) = self.docs.get(editor.doc) else {
             return false;
         };
-        editor.matches.is_stale(doc.version)
+        buffer.seeking
+            || editor.matches.is_stale(doc.version)
             || !editor.matches.get().is_some_and(|m| m.asks(&buffer.query(shelf.query())))
     }
 
@@ -15069,6 +15154,7 @@ impl AppState {
             return;
         };
         let separators = self.settings().word_separators.clone();
+        let from = self.seek_from(view);
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -15083,6 +15169,7 @@ impl AppState {
             text: doc.text.clone(),
             query,
             separators,
+            from,
         };
         if let Some(editor) = self.views.get_mut(&view) {
             editor.matches.inflight = true;
@@ -16793,6 +16880,31 @@ struct Spot {
 /// Say what one of the editor's own files now holds, from the thread that just
 /// wrote it. The mark is taken there, where the text already is — the UI thread
 /// never scans a file to find out what it itself wrote.
+/// A read of one of the user's files, out on a worker.
+struct UserReading {
+    /// What the read replaces, as it stood when it was asked for.
+    held: Held,
+    /// The file changed again while it was out: the reply is old news.
+    again: bool,
+}
+
+/// What a read of one of the user's files puts in force, kept only to be
+/// compared: a reply is put on only if this has not moved meanwhile.
+#[derive(PartialEq)]
+enum Held {
+    Settings(Settings),
+    Metrics(crate::user::theme::Metrics),
+    Colors(crate::user::colors::Colors),
+    LanguageTool(std::sync::Arc<crate::user::language_tool::LanguageTool>),
+    Lsp(std::sync::Arc<crate::user::lsp::Lsp>),
+    Git(std::sync::Arc<crate::user::git::Git>),
+    Find(std::sync::Arc<crate::user::find::Find>),
+    Format(std::sync::Arc<crate::user::format::Format>),
+    Folders(Vec<PathBuf>),
+    /// Keymaps and menus: nothing but their files changes them.
+    Fixed,
+}
+
 fn wrote_user_file(
     tx: &crossbeam_channel::Sender<Action>,
     path: Option<PathBuf>,
@@ -27130,7 +27242,7 @@ mod tests {
         let mut settings = state.settings().clone();
         settings.color_scheme = "no such scheme".to_string();
         state.apply_settings(settings);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert!(state.win().status.starts_with("color scheme: no color scheme called"), "{}", state.win().status);
     }
 
@@ -27149,7 +27261,7 @@ mod tests {
             state.apply(Action::PreviewColorScheme(name.to_string()), &w);
             state.sync_scheme(&w);
         }
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert_eq!(state.scheme.name, "TwoDark");
         assert_eq!(state.scheme_rev, rev + 2, "Nord, then the last one asked for, and nothing between");
     }
@@ -27174,14 +27286,14 @@ mod tests {
         // Landing on a row is that scheme on screen, and nothing in the
         // settings: `editor.json` never hears about it.
         state.apply(Action::PreviewColorScheme("Nord".to_string()), &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert_ne!(state.scheme.name, was, "the palette shows Nord");
         assert_eq!(state.settings().color_scheme, original, "and nothing was kept");
 
         // Escape, a click past it, anything that closes it unanswered: back to
         // the scheme the settings name.
         state.apply(Action::ClosePalette, &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert_eq!(state.scheme.name, was, "the scheme it opened on is back");
         assert_eq!(state.settings().color_scheme, original);
 
@@ -27190,7 +27302,7 @@ mod tests {
         state.apply(Action::OpenPalette(palette::Kind::ColorScheme), &w);
         state.apply(Action::PreviewColorScheme("Nord".to_string()), &w);
         state.apply(Action::SetColorScheme("Nord".to_string()), &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         // The list it asked for arrives after the answer, and opens nothing.
         std::thread::sleep(std::time::Duration::from_millis(200));
         while let Ok(action) = rx.try_recv() {
@@ -27270,7 +27382,7 @@ mod tests {
         // And picking a different scheme is a different set of colours for
         // the same map: the text did not change, so it is not read again.
         state.apply(Action::SetColorScheme("Nord".to_string()), &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         let nord = state.scheme.key;
         assert_ne!(nord, key, "a different scheme is a different palette");
         let after = state.docs[doc]
@@ -32848,7 +32960,7 @@ fn main(el: DOMElement)
     /// went back to what it was when the editor started.
     #[test]
     fn re_reading_one_of_our_files_leaves_the_others_alone() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::SetZoom(1.6), &w);
         state.apply(Action::ToggleWordWrap, &w);
@@ -32859,9 +32971,50 @@ fn main(el: DOMElement)
         state.reload_user_file(crate::user::UserFile::Menus, &w);
         state.reload_user_file(crate::user::UserFile::Folders, &w);
         state.reload_user_file(crate::user::UserFile::Theme, &w);
+        read_user_files(&mut state, &w, &rx);
 
         assert_eq!(state.settings().zoom, 1.6, "none of those files is where the zoom lives");
         assert_eq!(state.settings().word_wrap, wrapped);
+    }
+
+    /// A file read off the UI thread is put on when it lands, unless the user
+    /// moved what it replaces meanwhile — theirs is the newer answer, and is
+    /// on its way to the file — or the file changed again, which is read once
+    /// more rather than queued.
+    /// "Reload Settings" reads every file off the UI thread and says what came
+    /// of it once the last is in — or what the asker wanted said instead.
+    #[test]
+    fn a_whole_reload_speaks_once_it_is_all_in() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::ReloadSettings, &w);
+        assert!(!state.user_reads.is_empty(), "read off this thread");
+        read_user_files(&mut state, &w, &rx);
+        assert!(state.win().status.starts_with("settings: "), "{}", state.win().status);
+
+        state.apply(Action::DefaultsRestored(PathBuf::from("user")), &w);
+        read_user_files(&mut state, &w, &rx);
+        assert_eq!(state.win().status, "restored defaults in user");
+    }
+
+    #[test]
+    fn a_read_that_lands_after_the_user_moved_on_is_not_put_on() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.reload_user_file(crate::user::UserFile::Theme, &w);
+        let mut dragged = state.theme.metrics.clone();
+        dragged.sidebar_width += 40.0;
+        state.theme.metrics = dragged.clone();
+        read_user_files(&mut state, &w, &rx);
+        assert!(state.theme.metrics == dragged, "the drag is newer than the read");
+
+        let theme = state.theme_rev;
+        state.reload_user_file(crate::user::UserFile::Colors, &w);
+        state.reload_user_file(crate::user::UserFile::Colors, &w);
+        state.reload_user_file(crate::user::UserFile::Colors, &w);
+        assert_eq!(state.user_reads.len(), 1, "one read out per file");
+        read_user_files(&mut state, &w, &rx);
+        assert_eq!(state.theme_rev, theme + 1, "the changes meanwhile are one more read, put on once");
     }
 
     /// The three files that say how things look are three answers, and reading
@@ -32879,24 +33032,24 @@ fn main(el: DOMElement)
         let mut state = AppState::default();
         // A first read of the settings is where all three are first read.
         state.apply(Action::ReloadSettings, &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         let scheme = state.scheme_rev;
         let theme = state.theme_rev;
 
         state.reload_user_file(crate::user::UserFile::Theme, &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert_eq!(state.scheme_rev, scheme, "geometry is not news about the scheme");
         assert!(state.theme_rev > theme, "and the interface is laid out again");
 
         let theme = state.theme_rev;
         state.reload_user_file(crate::user::UserFile::Colors, &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert_eq!(state.scheme_rev, scheme, "nor is the colour of the status line");
         assert!(state.theme_rev > theme, "which the interface is drawn in");
 
         let theme = state.theme_rev;
         state.reload_user_file(crate::user::UserFile::ColorScheme, &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert!(state.scheme_rev > scheme, "the scheme is the one read that re-colours");
         assert_eq!(state.theme_rev, theme, "and it says nothing about the window");
     }
@@ -32909,19 +33062,19 @@ fn main(el: DOMElement)
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::ReloadSettings, &w);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         let scheme = state.scheme_rev;
 
         let mut same = state.settings().clone();
         same.font_size += 1.0;
         state.apply_settings(same);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert_eq!(state.scheme_rev, scheme, "the same scheme is the same scheme");
 
         let mut other = state.settings().clone();
         other.color_scheme = "base16-ocean.dark".to_string();
         state.apply_settings(other);
-        read_scheme(&mut state, &w, &rx);
+        read_user_files(&mut state, &w, &rx);
         assert!(state.scheme_rev > scheme, "a different one is read");
     }
 
@@ -33290,16 +33443,16 @@ fn main(el: DOMElement)
         Some(root)
     }
 
-    /// Read whatever scheme has been asked for, as the frame loop would, and
-    /// wait for it to be put on.
-    fn read_scheme(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>) {
+    /// Wait for every read of the user's files asked for, and for whatever
+    /// scheme has been asked for, as the frame loop would, to be put on.
+    fn read_user_files(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             state.sync_scheme(w);
-            if !state.scheme_loading && state.scheme_wanted.is_none() {
+            if !state.scheme_loading && state.scheme_wanted.is_none() && state.user_reads.is_empty() {
                 return;
             }
-            assert!(std::time::Instant::now() < deadline, "the scheme never arrived");
+            assert!(std::time::Instant::now() < deadline, "the reads never arrived");
             if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
                 state.apply(action, w);
             }
@@ -34113,8 +34266,8 @@ fn main(el: DOMElement)
     }
 
     /// A file with something in it to look for, on its own tab.
-    fn with_text(text: &str) -> (AppState, Workers, TabId) {
-        let (workers, _rx) = Workers::new();
+    fn with_text(text: &str) -> (AppState, Workers, crossbeam_channel::Receiver<Action>, TabId) {
+        let (workers, rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
             Some(crate::testing::temp_path("find.rs")),
@@ -34122,7 +34275,26 @@ fn main(el: DOMElement)
         ));
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
-        (state, workers, tab)
+        (state, workers, rx, tab)
+    }
+
+    /// Let the find worker answer the row's look and list, asked as the frame
+    /// asks them.
+    fn settle_find(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>, view: TabId) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if state.wants_matches(view) {
+                state.request_matches(view, w);
+            }
+            let inflight = state.views.get(&view).is_some_and(|editor| editor.matches.inflight);
+            if !inflight && state.seek_from(view).is_none() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "the find worker never answered");
+            if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                state.apply(action, w);
+            }
+        }
     }
 
     /// The row is over the file, the view moves as the query is typed, and
@@ -34134,7 +34306,7 @@ fn main(el: DOMElement)
     /// typed survives closing the row without taking it up.
     #[test]
     fn typing_in_the_find_row_moves_the_view_and_escape_puts_it_back() {
-        let (mut state, w, tab) = with_text("alpha\nbeta\nneedle\ngamma\nneedle\n");
+        let (mut state, w, rx, tab) = with_text("alpha\nbeta\nneedle\ngamma\nneedle\n");
         let start = vec![
             Caret { anchor: 0, cursor: 0, goal_col: None, primary: true },
             Caret { anchor: 3, cursor: 3, goal_col: None, primary: false },
@@ -34150,8 +34322,10 @@ fn main(el: DOMElement)
         // Typed a letter at a time: each keystroke is answered from where the
         // reader was, not from where the last letter left the caret.
         state.apply(Action::SetShelfQuery { view: tab, text: "nee".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
         assert_eq!(state.views[&tab].primary().range(), (11, 14));
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
         assert_eq!(
             state.views[&tab].primary().range(),
             (11, 17),
@@ -34177,11 +34351,35 @@ fn main(el: DOMElement)
     /// Taken up on purpose, the place is kept: Escape after a Next leaves the
     /// reader at the match rather than yanking them back to where they were
     /// three matches ago.
+    /// The look as a query is typed is the find worker's, since a query that
+    /// matches nothing is a walk of the whole file; and its answer, landing
+    /// after the search was taken up, does not pull the carets back.
+    #[test]
+    fn the_look_as_a_query_is_typed_is_answered_off_the_ui_thread() {
+        let (mut state, w, rx, tab) = with_text("needle\nx\nneedle\n");
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 7, cursor: 7, goal_col: None, primary: true }]);
+        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "nothing".into() }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (7, 7), "nothing is looked for on this thread");
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.win().status, "no match");
+        assert_eq!(state.views[&tab].primary().range(), (7, 7));
+
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        state.request_matches(tab, &w);
+        state.apply(Action::FindStep { view: tab, forward: true }, &w);
+        state.apply(Action::FindStep { view: tab, forward: true }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (0, 6), "round past the end");
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.views[&tab].primary().range(), (0, 6), "and the look's answer does not undo it");
+    }
+
     #[test]
     fn a_search_taken_up_is_not_taken_back() {
-        let (mut state, w, tab) = with_text("needle\nx\nneedle\n");
+        let (mut state, w, rx, tab) = with_text("needle\nx\nneedle\n");
         state.apply(Action::FindInFile { view: tab }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
         state.apply(Action::FindStep { view: tab, forward: true }, &w);
         let found = state.views[&tab].primary().range();
         assert_eq!(found, (9, 15), "the one after the one it was showing");
@@ -34199,7 +34397,7 @@ fn main(el: DOMElement)
     /// backwards, for every caret there is.
     #[test]
     fn find_next_takes_the_word_under_the_caret_with_no_row_at_all() {
-        let (mut state, w, tab) = with_text("needle one\nneedle two\nneedle three\n");
+        let (mut state, w, _rx, tab) = with_text("needle one\nneedle two\nneedle three\n");
         state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
             anchor: 0,
             cursor: 3,
@@ -34231,10 +34429,11 @@ fn main(el: DOMElement)
     /// So there is no press of it that rewrites text nobody was shown.
     #[test]
     fn replace_next_rewrites_the_match_it_is_on_and_moves_on() {
-        let (mut state, w, tab) = with_text("Needle x needle y NEEDLE\n");
+        let (mut state, w, rx, tab) = with_text("Needle x needle y NEEDLE\n");
         state.apply(Action::FindInFile { view: tab }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
         state.apply(Action::SetShelfReplacement { view: tab, text: "pin".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
         // Case off, so the row is showing the first of the three.
         assert_eq!(state.views[&tab].primary().range(), (0, 6));
 
@@ -34259,7 +34458,7 @@ fn main(el: DOMElement)
     /// rather than of the edit.
     #[test]
     fn replacing_something_that_overlaps_itself_replaces_all_of_it() {
-        let (mut state, w, tab) = with_text("aaaa\n");
+        let (mut state, w, _rx, tab) = with_text("aaaa\n");
         let doc = state.views[&tab].doc;
         state.apply(Action::FindInFile { view: tab }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "aa".into() }, &w);
@@ -34270,7 +34469,7 @@ fn main(el: DOMElement)
 
         // The same thing spelled the way somebody actually meets it: a run of
         // spaces halved by hand.
-        let (mut state, w, tab) = with_text("a    b\n");
+        let (mut state, w, _rx, tab) = with_text("a    b\n");
         let doc = state.views[&tab].doc;
         state.apply(Action::FindInFile { view: tab }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "  ".into() }, &w);
@@ -34284,12 +34483,13 @@ fn main(el: DOMElement)
     /// typed — not somebody else's question.
     #[test]
     fn the_query_box_walks_back_through_the_searches() {
-        let (mut state, w, tab) = with_text("alpha beta\n");
+        let (mut state, w, rx, tab) = with_text("alpha beta\n");
         state.searches = vec!["beta".into(), "alpha".into()];
 
         state.apply(Action::FindInFile { view: tab }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "al".into() }, &w);
         state.apply(Action::ShelfHistory { view: tab, older: true }, &w);
+        settle_find(&mut state, &w, &rx, tab);
         assert_eq!(state.shelves[&tab].query(), "beta");
         assert_eq!(state.views[&tab].primary().range(), (6, 10), "and the view goes there");
         state.apply(Action::ShelfHistory { view: tab, older: true }, &w);
@@ -34309,10 +34509,11 @@ fn main(el: DOMElement)
     /// compile is said rather than searched for.
     #[test]
     fn the_find_row_takes_a_pattern() {
-        let (mut state, w, tab) = with_text("a=1 b=22\n");
+        let (mut state, w, rx, tab) = with_text("a=1 b=22\n");
         state.apply(Action::FindInFile { view: tab }, &w);
         state.apply(Action::ToggleRegex { view: tab }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: r"(\w)=(\d+)".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
         assert_eq!(state.views[&tab].primary().range(), (0, 3), "the first match, whole");
         state.apply(Action::FindStep { view: tab, forward: true }, &w);
         assert_eq!(state.views[&tab].primary().range(), (4, 8));
@@ -34331,7 +34532,7 @@ fn main(el: DOMElement)
     /// and an edit takes the bands away until the next answer arrives.
     #[test]
     fn the_marks_are_dropped_when_they_stop_being_about_what_is_asked() {
-        let (mut state, w, tab) = with_text("needle needle\n");
+        let (mut state, w, _rx, tab) = with_text("needle needle\n");
         let doc = state.views[&tab].doc;
         let version = state.docs[doc].version;
         state.apply(Action::FindInFile { view: tab }, &w);
@@ -34373,7 +34574,7 @@ fn main(el: DOMElement)
     /// could never be asked for again.
     #[test]
     fn the_font_is_asked_for_once_and_only_about_the_name_that_stands() {
-        let (mut state, w, _tab) = with_text("x\n");
+        let (mut state, w, _rx, _tab) = with_text("x\n");
 
         // Nobody has asked for a font: answered here, because a round trip to
         // learn that an empty name names no file learns nothing.
@@ -34440,7 +34641,7 @@ fn main(el: DOMElement)
     /// on working, and the marks and the count simply never come back.
     #[test]
     fn a_reply_that_is_dropped_still_lets_the_next_one_be_asked_for() {
-        let (mut state, w, tab) = with_text("alpha\nneedle\ngamma\nneedle\n");
+        let (mut state, w, _rx, tab) = with_text("alpha\nneedle\ngamma\nneedle\n");
         let doc = state.views[&tab].doc;
         let version = state.docs[doc].version;
         state.apply(Action::FindInFile { view: tab }, &w);
@@ -34477,7 +34678,7 @@ fn main(el: DOMElement)
     /// by then. Silence until the worker speaks is the honest answer.
     #[test]
     fn the_count_says_nothing_while_the_marks_are_not_being_drawn() {
-        let (mut state, w, tab) = with_text("needle needle needle\n");
+        let (mut state, w, _rx, tab) = with_text("needle needle needle\n");
         let doc = state.views[&tab].doc;
         let version = state.docs[doc].version;
         state.apply(Action::FindInFile { view: tab }, &w);
@@ -34511,7 +34712,7 @@ fn main(el: DOMElement)
     fn the_arrows_step_over_a_whole_grapheme_at_every_caret() {
         let family = "👨\u{200d}👩\u{200d}👧";
         let text = format!("{family}x\n🇫🇷y\n");
-        let (mut state, w, tab) = with_text(&text);
+        let (mut state, w, _rx, tab) = with_text(&text);
         let second = text.chars().position(|c| c == '\n').unwrap() + 1;
         let caret = |at: usize| Caret { anchor: at, cursor: at, goal_col: None, primary: false };
         let mut carets = vec![caret(0), caret(second)];
