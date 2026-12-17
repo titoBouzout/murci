@@ -1157,6 +1157,11 @@ impl eframe::App for App {
                 eprintln!("{file:?}: {err}");
             }
         }
+        if let Some((name, file)) = self.state.unwritten_scheme()
+            && let Err(err) = file.save(name)
+        {
+            eprintln!("{name}: {err}");
+        }
         // Everything above is what makes a restart cost the user nothing: the
         // session, the unsaved buffers in it, the places, the undo stacks and
         // the preferences are all on disk before this is read. `main` starts

@@ -556,6 +556,9 @@ pub struct AppState {
     /// wherever one is asked for, read by `sync_scheme`, one load at a time.
     scheme_wanted: Option<(String, bool)>,
     scheme_loading: bool,
+    /// The customization a load in flight writes before it reads, until it
+    /// answers: what exit has to write itself if it has not.
+    scheme_flushing: Option<(String, crate::user::color_scheme::SchemeFile)>,
     /// The window waiting for the list of schemes, and only while it still
     /// is: anything else done with a palette there meanwhile answers instead.
     schemes_asked: Option<WindowId>,
@@ -1043,6 +1046,7 @@ impl Default for AppState {
             scheme_rev: 0,
             scheme_wanted: None,
             scheme_loading: false,
+            scheme_flushing: None,
             schemes_asked: None,
             keymap: Keymap::default(),
             tree_keymap: Keymap::tree(),
@@ -5374,6 +5378,7 @@ impl AppState {
             .user_files_touched
             .remove(&crate::user::UserFile::ColorScheme)
             .then(|| (self.scheme.name.clone(), self.scheme.custom.clone()));
+        self.scheme_flushing = flush.clone();
         self.scheme_rev += 1;
         let rev = self.scheme_rev;
         self.scheme_loading = true;
@@ -5400,6 +5405,7 @@ impl AppState {
     /// which has to be written before anything is read back.
     fn scheme_loaded(&mut self, scheme: ColorScheme, errors: Vec<String>, announce: bool) {
         self.scheme_loading = false;
+        self.scheme_flushing = None;
         if self.scheme_wanted.is_some() {
             return;
         }
@@ -5848,6 +5854,12 @@ impl AppState {
     /// were moved and have not reached disk yet. Written on the way out by
     /// `App::on_exit`, in the thread that is closing the editor, because there
     /// is no next frame for the clock to run out in.
+    /// A colour picked on the scheme last left, which the load reading the next
+    /// one has not yet answered for having written. Written on the way out.
+    pub fn unwritten_scheme(&self) -> Option<&(String, crate::user::color_scheme::SchemeFile)> {
+        self.scheme_flushing.as_ref()
+    }
+
     pub fn unwritten_user_files(&self) -> Vec<crate::user::UserFile> {
         self.user_files_touched.iter().copied().collect()
     }
