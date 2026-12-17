@@ -51,14 +51,6 @@ use std::process::Command;
 
 use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
 
-/// The one implementation of the `.tmPreferences` rewrite, shared with the
-/// editor: it stages the user's own folder through the same function before
-/// the plist reader sees it. `#[path]` because a build script is compiled on
-/// its own, with no crate to reach into.
-#[path = "src/syntax/cdata.rs"]
-mod cdata;
-use cdata::uncdata;
-
 /// The patterns rewritten on the way in because a backtracking engine cannot
 /// answer them in time; shared with the test that checks each row still applies.
 #[path = "src/syntax/untangle.rs"]
@@ -207,10 +199,10 @@ fn main() {
     // power than any of their own — so one of them is enough to answer for all
     // three hundred, and what it answers is nothing.
     //
-    // `uncdata` is why that count is zero today, and this is why it is still
-    // counted. `ActionScript/ActionScript.tmPreferences` used to produce one:
-    // its scope is written `<![CDATA[source.as]]>`, the plist reader dropped the
-    // section, the scope came out `""`, and CSS's comment token came out `""`
+    // The vendored `plist` reading CDATA is why that count is zero today, and
+    // this is why it is still counted. `ActionScript/ActionScript.tmPreferences`
+    // used to produce one: its scope is written `<![CDATA[source.as]]>`, the
+    // plist reader dropped the section, the scope came out `""`, and CSS's comment token came out `""`
     // along with every other language's — because CSS has no line comment of
     // its own and that thing matched. A file upstream could arrive with a
     // genuinely empty scope tomorrow, and the report saying `0 dropped` is what
@@ -279,12 +271,11 @@ fn main() {
          {unlinked} unlinked contexts"
     );
     report.push(format!(
-        "metadata: {} + {} files ({} un-CDATA'd) -> {scoped} scopes, \
+        "metadata: {} + {} files -> {scoped} scopes, \
          {comments} of them with a comment token, {scopeless} dropped for \
          having no scope",
         sublime.metadata,
         third_party.metadata,
-        sublime.rewritten + third_party.rewritten
     ));
     if skipped > 0 || unlinked > 0 {
         println!("cargo:warning=syntaxes: {summary}");
@@ -476,10 +467,6 @@ struct Staged {
     /// keyed by scope *selector* and merged last-writer-wins, and staging is
     /// ordered so that Sublime's copy is the last writer.
     metadata: usize,
-    /// How many of those had a `<![CDATA[…]]>` section in them, which is a
-    /// section the plist reader downstream would have read as nothing. See
-    /// [`uncdata`].
-    rewritten: usize,
     /// How many [`untangle::UNTANGLE`] rows found their text here.
     untangled: usize,
     /// What this folder turns out to answer for, by name and by scope, so that
@@ -497,7 +484,6 @@ fn stage(
         loaded: 0,
         skipped: 0,
         metadata: 0,
-        rewritten: 0,
         untangled: 0,
         ours: std::collections::HashSet::new(),
     };
@@ -563,13 +549,8 @@ fn stage(
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir).expect("staging a metadata folder");
         }
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let text = uncdata(&text);
-        if std::fs::write(&target, text.as_ref()).is_ok() {
+        if std::fs::copy(file, &target).is_ok() {
             staged.metadata += 1;
-            staged.rewritten += usize::from(matches!(text, std::borrow::Cow::Owned(_)));
         }
     }
     staged

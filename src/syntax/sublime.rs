@@ -255,19 +255,7 @@ impl Syntaxes {
         // walking it is, and what it could not read is worth saying out loud —
         // it came out of a file they hand-wrote, and silence would look like
         // the file being ignored on purpose.
-
-        // A `.tmPreferences` of the user's with a `<![CDATA[…]]>` section in
-        // it reads back as *nothing* — the plist reader downstream skips those
-        // events — so a comment token holding a `<` would silently answer for
-        // no language at all. The build stages its own copies through
-        // [`crate::syntax::cdata::uncdata`] for exactly this; the user's
-        // folder is not ours to rewrite (the eleventh rule), so it is mirrored
-        // into a staging folder first and read from there instead. Only when
-        // there is a section to unwrap: the ordinary folder has none and is
-        // read where it lies.
-        let staged = staged_without_cdata(&dir);
-        let read_from = staged.as_deref().unwrap_or(dir.as_path());
-        let set = match builder.add_from_folder(read_from) {
+        let set = match builder.add_from_folder(&dir) {
             Ok(()) => {
                 for warning in builder.warnings() {
                     eprintln!("syntaxes in {}: {warning}", dir.display());
@@ -281,9 +269,6 @@ impl Syntaxes {
                 compiled()
             }
         };
-        if let Some(at) = staged.as_deref() {
-            let _ = crate::workers::delete::dir_all(at);
-        }
         Syntaxes { set, user_from, identity: identity(Some(dir.as_path())) }
     }
 
@@ -731,10 +716,6 @@ impl Syntaxes {
     }
 }
 
-/// Deep enough for `<Package>/Embeddings/<Name>` and a little slack; a bound
-/// rather than an expectation, so a cycle cannot walk forever.
-const MAX_DEPTH: usize = 8;
-
 /// The set exactly as the build compiled it, before anything of the user's is
 /// layered on. For tests that need to ask what shipping looks like.
 #[cfg(test)]
@@ -805,118 +786,6 @@ fn has_definitions(dir: &std::path::Path) -> bool {
         }
         entry.file_type().is_ok_and(|t| t.is_dir()) && has_definitions(&path)
     })
-}
-
-/// The user's folder mirrored into a staging folder with every
-/// `<![CDATA[…]]>` section unwrapped — or `None`, which is what the ordinary
-/// folder gets, and then it is read exactly where it lies.
-///
-/// The same rewrite `build.rs` does to the copies it stages, through the same
-/// function, and for the same reason: the plist reader skips CDATA events, so
-/// `<string><![CDATA[<!-- ]]></string>` reads back as the empty string and the
-/// file quietly answers for nothing. It cannot be done in place — that folder
-/// is the user's and nothing here writes to it (the eleventh rule) — so what
-/// is rewritten is a copy of it somewhere else.
-///
-/// Only the two kinds of file `add_from_folder` reads are copied, and only
-/// when a section was found: a folder without one pays a walk of the files it
-/// was about to be given anyway. The tree's shape is kept, because definitions
-/// reference each other by the *end* of the path they were loaded from, and a
-/// flattened mirror would break every cross-package `include`.
-///
-/// A failure anywhere is not an error: the staging folder goes, and the
-/// caller reads the user's folder as it is — one CDATA section answering for
-/// nothing, exactly as before.
-fn staged_without_cdata(dir: &Path) -> Option<std::path::PathBuf> {
-    let mut files = Vec::new();
-    let mut rewritten = false;
-    collect_for_staging(dir, dir, &mut files, &mut rewritten, 0);
-    if !rewritten {
-        return None;
-    }
-    // One folder per process, deleted the moment the set is built. Named after
-    // the process because two editors are two of these, and a leftover from a
-    // process that was killed is not a folder to read files out of.
-    // One per call: two loads in one process (tests in parallel) must not
-    // share it, or one deletes the folder the other is reading.
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let at = std::env::temp_dir()
-        .join(format!("murci-tmpreferences-{}-{call}", std::process::id()));
-    let _ = crate::workers::delete::dir_all(&at);
-    for (relative, rewritten) in &files {
-        let target = at.join(relative);
-        let wrote = target
-            .parent()
-            .map(std::fs::create_dir_all)
-            .transpose()
-            .and_then(|_| match rewritten {
-                Some(text) => std::fs::write(&target, text),
-                None => std::fs::copy(dir.join(relative), &target).map(|_| ()),
-            });
-        if let Err(e) = wrote {
-            eprintln!("syntaxes in {}: staging {}: {e}", dir.display(), relative.display());
-            let _ = crate::workers::delete::dir_all(&at);
-            return None;
-        }
-    }
-    Some(at)
-}
-
-/// Every file under `dir` that `add_from_folder` would read, by its path
-/// relative to `root`, with the rewritten text for the ones that hold a CDATA
-/// section and `None` for the ones to copy across untouched.
-///
-/// `rewritten` says whether there was any point at all — a folder where it
-/// stays false is one to read where it is.
-fn collect_for_staging(
-    root: &Path,
-    dir: &Path,
-    out: &mut Vec<(std::path::PathBuf, Option<String>)>,
-    rewritten: &mut bool,
-    depth: usize,
-) {
-    if depth > MAX_DEPTH {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        // `file_type` rather than `is_dir`, so a symlinked directory is left
-        // alone instead of followed: a folder pointed at its own parent cannot
-        // make this walk forever.
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_dir() {
-            collect_for_staging(root, &path, out, rewritten, depth + 1);
-            continue;
-        }
-        let Some(extension) = path.extension() else {
-            continue;
-        };
-        let preferences = extension == "tmPreferences";
-        if !preferences && extension != "sublime-syntax" {
-            continue;
-        }
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
-        // A definition is only ever copied, so it is never read here; a
-        // `.tmPreferences` is read, and only kept if there was something in it
-        // to do.
-        let text = preferences
-            .then(|| std::fs::read_to_string(&path).ok())
-            .flatten()
-            .and_then(|text| match crate::syntax::cdata::uncdata(&text) {
-                // Borrowed is "there was nothing to unwrap", which is most
-                // files: it goes across as the bytes it already is.
-                std::borrow::Cow::Borrowed(_) => None,
-                std::borrow::Cow::Owned(text) => Some(text),
-            });
-        *rewritten |= text.is_some();
-        out.push((relative.to_path_buf(), text));
-    }
 }
 
 /// The distinct scope stacks a window of lines turned out to hold, and the
@@ -1353,8 +1222,8 @@ mod tests {
         );
 
         // HTML's is the one worth naming: it is written `<![CDATA[<!-- ]]>`,
-        // which the plist reader skips outright, so it arrived as the empty
-        // string until `build.rs` learnt to unwrap the section. Fifty-four
+        // which `plist` skipped outright, so it arrived as the empty string
+        // until the vendored copy's patch (`vendor/PATCH.md`). Fifty-four
         // files are written that way, C++'s and HTML's indentation rules among
         // them, and every one of them answered for nothing.
         let path = std::path::PathBuf::from("index.html");
@@ -1362,7 +1231,7 @@ mod tests {
         assert_eq!(
             syntaxes.rules_for(found.syntax).block_comment,
             Some(("<!-- ".to_string(), " -->".to_string())),
-            "HTML's comment token came back empty: the CDATA rewrite is gone"
+            "HTML's comment token came back empty: vendor/plist lost its CDATA patch"
         );
     }
 
@@ -2083,15 +1952,24 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
+    /// `plist` reads a CDATA section as the text in it only with the vendored
+    /// patch; re-vendoring without it makes every such section empty again.
+    #[test]
+    fn the_vendored_plist_is_still_patched() {
+        let reader = include_str!("../../vendor/plist/src/stream/xml_reader.rs");
+        assert!(
+            reader.contains("MURCI PATCH")
+                && reader.contains("XmlEvent::CData(text) => content.push_str(text.as_ref()),"),
+            "vendor/plist has been re-vendored without our patch — see vendor/PATCH.md"
+        );
+    }
+
     /// A `.tmPreferences` of the user's written with a `<![CDATA[…]]>` section
     /// in it answers, rather than answering with nothing.
     ///
-    /// The plist reader downstream skips CDATA events outright, so a comment
-    /// token written that way — which is how a token holding a `<` has to be
-    /// written — read back as the empty string, and the file the user wrote
-    /// silently said nothing. The build already staged its own copies through
-    /// `cdata::uncdata`; this is the same rewrite over a mirror of the user's
-    /// folder, since that folder is not ours to write to.
+    /// A comment token holding a `<` has to be written that way, and `plist`
+    /// read the section as the empty string until the vendored copy's patch
+    /// (`vendor/PATCH.md`), so the file the user wrote silently said nothing.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_tmpreferences_with_cdata_still_answers() {
@@ -2134,33 +2012,16 @@ mod tests {
             "the user's comment token read back as nothing"
         );
 
-        // And the folder it was read out of is the user's, untouched: what was
-        // rewritten is a copy, and the copy is gone by the time the set is
-        // built.
-        assert!(
-            std::fs::read_to_string(root.join("syntaxes/Rust.tmPreferences"))
-                .unwrap()
-                .contains("<![CDATA["),
-            "the user's own file was rewritten"
-        );
-        assert!(
-            !crate::testing::temp_root()
-                .join(format!("murci-tmpreferences-{}", std::process::id()))
-                .exists(),
-            "the staging folder was left behind"
-        );
-
         let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// Building the set writes nothing into the user's folder: it is theirs
     /// (the eleventh rule), and everything in there was put there by them.
     ///
-    /// The way this goes wrong is a staging step deciding it may rewrite what
-    /// it is reading — a `.tmPreferences` with a CDATA section is exactly the
-    /// temptation, and `staged_without_cdata` mirrors the folder elsewhere
-    /// rather than touching it. So the test is a folder with one of each kind
-    /// of file in it, byte for byte, before and after.
+    /// The way this goes wrong is a loading step deciding it may rewrite what
+    /// it is reading — a `.tmPreferences` with a CDATA section was once the
+    /// temptation. So the test is a folder with one of each kind of file in
+    /// it, byte for byte, before and after.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn building_the_set_writes_nothing_in_the_users_folder() {
@@ -2176,7 +2037,7 @@ mod tests {
                 "%YAML 1.2\n---\nname: Mine Alone\nscope: source.mine\nfile_extensions: [mine]\ncontexts:\n  main:\n    - match: 'x'\n      scope: keyword.mine\n",
             ),
             (
-                // With a section in it, so the staging path runs.
+                // With a CDATA section in it, the temptation.
                 "syntaxes/Mine.tmPreferences",
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>scope</key><string><![CDATA[source.mine]]></string>\n<key>settings</key><dict><key>shellVariables</key><array><dict>\n<key>name</key><string>TM_COMMENT_START</string>\n<key>value</key><string><![CDATA[<# ]]></string>\n</dict></array></dict></dict></plist>\n",
             ),

@@ -559,8 +559,8 @@ Recorded so they are not re-investigated.
 
 - **A CDATA section in a plist reads as empty.** `plist` skips CDATA events
   (ebarnard/rust-plist#225, fix open as #226), so syntect's `.tmPreferences`
-  and `.tmTheme` reading inherits it; the editor unwraps the sections while
-  staging (`src/syntax/cdata.rs`).
+  and `.tmTheme` reading inherits it; the editor vendors `plist` with #226
+  (`vendor/PATCH.md`).
 - **Read again by running each report's own reproducer**
   (`upstreams_reported_hangs_and_panics_stay_fixed`,
   `non_consuming_cycles_upstream_hangs_on_end_here`): #721's three

@@ -178,8 +178,11 @@ zbus = "5.19.0"
 # editor was never told a drop had been attempted. The vendored copy binds the
 # device and turns a drop into the `HoveredFile`/`DroppedFile` events every
 # other backend already sends. `vendor/PATCH.md` says what it changes.
+# And `plist`, which read a `<![CDATA[…]]>` section as nothing, so a
+# `.tmPreferences` or `.tmTheme` written with one answered with empty strings.
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
+plist = { path = "vendor/plist" }
 syntect = { path = "vendor/syntect" }
 winit = { path = "vendor/winit" }
 
