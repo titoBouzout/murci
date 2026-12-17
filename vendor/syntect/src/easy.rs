@@ -582,6 +582,7 @@ mod revised_tests {
                 background: None,
                 font_style: None,
             },
+            selection_foreground: None,
         };
         Theme {
             scopes: vec![rule("meta.try", 1), rule("fallback.content", 2)],

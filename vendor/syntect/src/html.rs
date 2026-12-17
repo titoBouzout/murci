@@ -253,8 +253,8 @@ pub fn css_for_theme_with_class_style(theme: &Theme, style: ClassStyle) -> Strin
         }
 
         if let Some(fs) = i.style.font_style {
-            if fs.contains(FontStyle::UNDERLINE) {
-                css.push_str("text-decoration: underline;\n");
+            if let Some(line) = underline_css(fs) {
+                css.push_str(&format!("text-decoration: {line};\n"));
             }
             if fs.contains(FontStyle::BOLD) {
                 css.push_str("font-weight: bold;\n");
@@ -516,6 +516,19 @@ pub enum IncludeBackground {
     IfDifferent(Color),
 }
 
+/// The CSS `text-decoration` for a font style's underline, if it has one.
+fn underline_css(style: FontStyle) -> Option<&'static str> {
+    if style.contains(FontStyle::SQUIGGLY_UNDERLINE) {
+        Some("underline wavy")
+    } else if style.contains(FontStyle::STIPPLED_UNDERLINE) {
+        Some("underline dotted")
+    } else if style.contains(FontStyle::UNDERLINE) {
+        Some("underline")
+    } else {
+        None
+    }
+}
+
 fn write_css_color(s: &mut String, c: Color) {
     if c.a != 0xFF {
         write!(s, "#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a).unwrap();
@@ -600,8 +613,8 @@ pub fn append_highlighted_html_for_styled_line(
                 write_css_color(s, style.background);
                 write!(s, ";")?;
             }
-            if style.font_style.contains(FontStyle::UNDERLINE) {
-                write!(s, "text-decoration:underline;")?;
+            if let Some(line) = underline_css(style.font_style) {
+                write!(s, "text-decoration:{line};")?;
             }
             if style.font_style.contains(FontStyle::BOLD) {
                 write!(s, "font-weight:bold;")?;
@@ -877,6 +890,7 @@ mod child_css_tests {
                     background: None,
                     font_style: None,
                 },
+                selection_foreground: None,
             }],
             ..Theme::default()
         };

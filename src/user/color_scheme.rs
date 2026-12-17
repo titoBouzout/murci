@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use egui::Color32;
 use serde_json::Value;
-use syntect::highlighting::{FontStyle, Theme, UnderlineOption};
+use syntect::highlighting::{CornerStyle, FontStyle, Theme, UnderlineOption};
 use syntect::parsing::{Scope, ScopeStack};
 
 pub use globals::{Globals, Underline, SECTIONS};
@@ -383,73 +383,33 @@ fn base_source(name: &str) -> (String, Option<Arc<Source>>, Vec<String>) {
 }
 
 impl Source {
-    /// A `.tmTheme` file, said the way a `.sublime-color-scheme` says it: its
-    /// first unscoped settings are the globals, under Sublime's snake_case
-    /// names, and every scoped one a rule, with whatever font style or colour
-    /// it holds left for the resolver to read or complain about.
+    /// A `.tmTheme` file, read by syntect, and what it could not read.
     fn read_tmtheme(path: &std::path::Path) -> Result<(Source, Vec<String>), String> {
-        let value = plist::Value::from_file(path).map_err(|err| err.to_string())?;
-        let items = value
-            .as_dictionary()
-            .and_then(|d| d.get("settings"))
-            .and_then(plist::Value::as_array)
-            .ok_or("no `settings` list")?;
-        let text = |d: &plist::Dictionary, key: &str| d.get(key).and_then(plist::Value::as_string).map(str::to_string);
-        let mut source = Source::default();
-        let mut complaints = Vec::new();
-        for item in items.iter().filter_map(plist::Value::as_dictionary) {
-            let Some(settings) = item.get("settings").and_then(plist::Value::as_dictionary) else {
-                continue;
-            };
-            let Some(scope) = text(item, "scope") else {
-                for (key, value) in settings {
-                    let value = match value {
-                        plist::Value::String(s) => Value::String(s.clone()),
-                        plist::Value::Integer(n) => n.as_signed().map(Value::from).unwrap_or_default(),
-                        plist::Value::Real(n) => serde_json::json!(*n),
-                        _ => continue,
-                    };
-                    source.globals.entry(snake_case(key)).or_insert(value);
-                }
-                continue;
-            };
-            match scope.parse() {
-                Ok(selector) => source.rules.push(Stated {
-                    selector,
-                    foreground: text(settings, "foreground").map(Value::String),
-                    background: text(settings, "background"),
-                    selection_foreground: text(settings, "selectionForeground"),
-                    font_style: text(settings, "fontStyle"),
-                    foreground_adjust: None,
-                    scope,
-                }),
-                Err(err) => complaints.push(format!("`{scope}`: {err}")),
-            }
-        }
-        // TextMate's own place for the gutter, under Sublime's names.
-        if let Some(gutter) = value.as_dictionary().and_then(|d| d.get("gutterSettings")).and_then(plist::Value::as_dictionary) {
-            for (key, name) in [("background", "gutter"), ("foreground", "gutter_foreground")] {
-                if let Some(color) = text(gutter, key) {
-                    source.globals.entry(name.to_string()).or_insert(Value::String(color));
-                }
-            }
-        }
-        Ok((source, complaints))
+        let theme = syntect::highlighting::ThemeSet::get_theme(path).map_err(|err| err.to_string())?;
+        Ok((Source::from_theme(&theme), theme.warnings))
     }
 
-    /// A `.tmTheme` syntect has already read: the schemes compiled in.
+    /// A theme syntect has read, said the way a `.sublime-color-scheme` says
+    /// it: its settings are the globals, under Sublime's snake_case names.
     fn from_theme(theme: &Theme) -> Source {
         let s = &theme.settings;
         let hex = |c: syntect::highlighting::Color| Value::String(format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a));
         let mut globals = BTreeMap::new();
         for (name, color) in [
-            ("background", s.background),
             ("foreground", s.foreground),
+            ("background", s.background),
             ("caret", s.caret),
-            ("block_caret", s.block_caret),
             ("line_highlight", s.line_highlight),
-            ("invisibles", s.invisibles),
             ("misspelling", s.misspelling),
+            ("minimap_border", s.minimap_border),
+            ("accent", s.accent),
+            ("bracket_contents_foreground", s.bracket_contents_foreground),
+            ("brackets_foreground", s.brackets_foreground),
+            ("brackets_background", s.brackets_background),
+            ("tags_foreground", s.tags_foreground),
+            ("highlight", s.highlight),
+            ("find_highlight", s.find_highlight),
+            ("find_highlight_foreground", s.find_highlight_foreground),
             ("gutter", s.gutter),
             ("gutter_foreground", s.gutter_foreground),
             ("gutter_foreground_highlight", s.gutter_foreground_highlight),
@@ -458,22 +418,33 @@ impl Source {
             ("selection_border", s.selection_border),
             ("inactive_selection", s.inactive_selection),
             ("inactive_selection_foreground", s.inactive_selection_foreground),
-            ("highlight", s.highlight),
-            ("find_highlight", s.find_highlight),
-            ("find_highlight_foreground", s.find_highlight_foreground),
+            ("inactive_selection_border", s.inactive_selection_border),
+            ("implicit_selection_foreground", s.implicit_selection_foreground),
+            ("guide", s.guide),
+            ("active_guide", s.active_guide),
+            ("stack_guide", s.stack_guide),
+            ("shadow", s.shadow),
+            ("block_caret", s.block_caret),
+            ("block_caret_border", s.block_caret_border),
+            ("block_caret_underline", s.block_caret_underline),
+            ("fold_marker", s.fold_marker),
+            ("invisibles", s.invisibles),
+            ("rulers", s.rulers),
+            ("line_diff_added", s.line_diff_added),
+            ("line_diff_modified", s.line_diff_modified),
+            ("line_diff_deleted", s.line_diff_deleted),
             ("scroll_highlight", s.scroll_highlight),
             ("scroll_selected_highlight", s.scroll_selected_highlight),
-            ("guide", s.guide),
-            ("brackets_foreground", s.brackets_foreground),
-            ("brackets_background", s.brackets_background),
-            ("tags_foreground", s.tags_foreground),
-            ("shadow", s.shadow),
         ] {
             if let Some(color) = color {
                 globals.insert(name.to_string(), hex(color));
             }
         }
-        for (name, option) in [("brackets_options", &s.brackets_options), ("tags_options", &s.tags_options)] {
+        for (name, option) in [
+            ("bracket_contents_options", &s.bracket_contents_options),
+            ("brackets_options", &s.brackets_options),
+            ("tags_options", &s.tags_options),
+        ] {
             let word = match option {
                 Some(UnderlineOption::None) => "",
                 Some(UnderlineOption::Underline) => "underline",
@@ -483,8 +454,28 @@ impl Source {
             };
             globals.insert(name.to_string(), Value::String(word.to_string()));
         }
-        if let Some(width) = s.selection_border_width {
-            globals.insert("selection_border_width".to_string(), serde_json::json!(width));
+        for (name, corners) in [
+            ("block_caret_corner_style", &s.block_caret_corner_style),
+            ("selection_corner_style", &s.selection_corner_style),
+        ] {
+            let word = match corners {
+                Some(CornerStyle::Round) => "round",
+                Some(CornerStyle::Cut) => "cut",
+                Some(CornerStyle::Square) => "square",
+                None => continue,
+            };
+            globals.insert(name.to_string(), Value::String(word.to_string()));
+        }
+        for (name, pixels) in [
+            ("shadow_width", s.shadow_width),
+            ("block_caret_corner_radius", s.block_caret_corner_radius),
+            ("selection_border_width", s.selection_border_width),
+            ("selection_corner_radius", s.selection_corner_radius),
+            ("line_diff_width", s.line_diff_width),
+        ] {
+            if let Some(pixels) = pixels {
+                globals.insert(name.to_string(), serde_json::json!(pixels));
+            }
         }
         let rules = theme
             .scopes
@@ -494,7 +485,7 @@ impl Source {
                 scope: String::new(),
                 foreground: item.style.foreground.map(hex),
                 background: item.style.background.map(|c| hex(c).as_str().unwrap_or_default().to_string()),
-                selection_foreground: None,
+                selection_foreground: item.selection_foreground.map(|c| hex(c).as_str().unwrap_or_default().to_string()),
                 font_style: item.style.font_style.map(font_style_text),
                 foreground_adjust: None,
             })
@@ -526,26 +517,15 @@ impl Source {
     }
 }
 
-/// `lineHighlight` as Sublime's `line_highlight`.
-fn snake_case(key: &str) -> String {
-    let mut out = String::with_capacity(key.len() + 4);
-    for c in key.chars() {
-        if c.is_ascii_uppercase() {
-            out.push('_');
-            out.push(c.to_ascii_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn font_style_text(style: FontStyle) -> String {
     let mut words = Vec::new();
     for (flag, word) in [
         (FontStyle::BOLD, "bold"),
         (FontStyle::ITALIC, "italic"),
         (FontStyle::UNDERLINE, "underline"),
+        (FontStyle::STIPPLED_UNDERLINE, "stippled_underline"),
+        (FontStyle::SQUIGGLY_UNDERLINE, "squiggly_underline"),
+        (FontStyle::GLOW, "glow"),
     ] {
         if style.contains(flag) {
             words.push(word);

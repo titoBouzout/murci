@@ -15,6 +15,9 @@ pub struct Theme {
     pub settings: ThemeSettings,
     /// The styling rules for the viewed text
     pub scopes: Vec<ThemeItem>,
+    /// What the loader could not read and left out: a rule, or a setting.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 /// Properties for styling the UI of a text editor
@@ -165,6 +168,9 @@ pub struct ThemeItem {
     pub scope: ScopeSelectors,
     /// The style to use for this component
     pub style: StyleModifier,
+    /// What text this matches is drawn in while selected: Sublime Text's
+    /// `selectionForeground`. Not part of the `Style` a `Highlighter` gives.
+    pub selection_foreground: Option<Color>,
 }
 
 /// How the corners of a selection or a block caret are drawn.

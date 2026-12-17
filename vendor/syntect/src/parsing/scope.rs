@@ -704,7 +704,8 @@ pub(crate) static CHILD: LazyLock<Scope> =
 
 /// What `atoms` atoms of a selector matched at `depth` of a stack score:
 /// `atoms << (ATOM_LEN_BITS * depth)` on an unsigned too large to have.
-fn atoms_at(atoms: u32, depth: usize) -> f64 {
+#[inline]
+pub(crate) fn atoms_at(atoms: u32, depth: usize) -> f64 {
     f64::from(atoms) * f64::from(ATOM_LEN_BITS * (depth as u16)).exp2()
 }
 

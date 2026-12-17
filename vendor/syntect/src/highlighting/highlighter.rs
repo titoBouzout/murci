@@ -6,12 +6,10 @@
 use std::iter::Iterator;
 use std::ops::Range;
 
-use super::selector::ScopeSelector;
+use super::selector::SelectorIndex;
 use super::style::{Color, FontStyle, Style, StyleModifier};
-use super::theme::{Theme, ThemeItem};
-use crate::parsing::{
-    BasicScopeStackOp, MatchPower, Scope, ScopeStack, ScopeStackOp, ATOM_LEN_BITS,
-};
+use super::theme::Theme;
+use crate::parsing::{atoms_at, BasicScopeStackOp, MatchPower, Scope, ScopeStack, ScopeStackOp};
 
 /// Basically a wrapper around a [`Theme`] preparing it to be used for highlighting.
 ///
@@ -26,11 +24,9 @@ use crate::parsing::{
 #[derive(Debug)]
 pub struct Highlighter<'a> {
     theme: &'a Theme,
-    /// Cache of the selectors in the theme that are only one scope
-    /// In most themes this is the majority, hence the usefullness
-    single_selectors: Vec<(Scope, StyleModifier)>,
-    multi_selectors: Vec<(ScopeSelector, StyleModifier)>,
-    // TODO single_cache: HashMap<Scope, StyleModifier, BuildHasherDefault<FnvHasher>>,
+    /// The theme's selectors, filed by first atom when they are one scope:
+    /// in most themes that is the majority, hence the usefulness.
+    index: SelectorIndex<StyleModifier>,
 }
 
 /// Keeps a stack of scopes and styles as state between highlighting different lines.
@@ -235,68 +231,59 @@ impl<'b> Iterator for HighlightIterator<'_, 'b> {
     }
 }
 
+/// Each part of a style with the rank of the rule that gave it: the rule's
+/// score, then its place in the theme, since of two equal scores the later
+/// rule wins, as in Sublime Text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoredStyle {
-    pub foreground: (MatchPower, Color),
-    pub background: (MatchPower, Color),
-    pub font_style: (MatchPower, FontStyle),
+    pub foreground: (MatchPower, u32, Color),
+    pub background: (MatchPower, u32, Color),
+    pub font_style: (MatchPower, u32, FontStyle),
 }
 
 #[inline]
-fn update_scored<T: Clone>(scored: &mut (MatchPower, T), update: &Option<T>, score: MatchPower) {
-    if score > scored.0 {
+fn update_scored<T: Clone>(
+    scored: &mut (MatchPower, u32, T),
+    update: &Option<T>,
+    (score, rule): (MatchPower, u32),
+) {
+    // On the floats: `MatchPower`'s `Ord` unwraps, which this loop is too hot for.
+    if score.0 > scored.0 .0 || (score.0 == scored.0 .0 && rule > scored.1) {
         if let Some(u) = update {
-            scored.0 = score;
-            scored.1 = u.clone();
+            *scored = (score, rule, u.clone());
         }
     }
 }
 
 impl ScoredStyle {
-    fn apply(&mut self, other: &StyleModifier, score: MatchPower) {
-        update_scored(&mut self.foreground, &other.foreground, score);
-        update_scored(&mut self.background, &other.background, score);
-        update_scored(&mut self.font_style, &other.font_style, score);
+    fn apply(&mut self, other: &StyleModifier, rank: (MatchPower, u32)) {
+        update_scored(&mut self.foreground, &other.foreground, rank);
+        update_scored(&mut self.background, &other.background, rank);
+        update_scored(&mut self.font_style, &other.font_style, rank);
     }
 
     fn to_style(&self) -> Style {
         Style {
-            foreground: self.foreground.1,
-            background: self.background.1,
-            font_style: self.font_style.1,
+            foreground: self.foreground.2,
+            background: self.background.2,
+            font_style: self.font_style.2,
         }
     }
 
     fn from_style(style: Style) -> ScoredStyle {
         ScoredStyle {
-            foreground: (MatchPower(-1.0), style.foreground),
-            background: (MatchPower(-1.0), style.background),
-            font_style: (MatchPower(-1.0), style.font_style),
+            foreground: (MatchPower(-1.0), 0, style.foreground),
+            background: (MatchPower(-1.0), 0, style.background),
+            font_style: (MatchPower(-1.0), 0, style.font_style),
         }
     }
 }
 
 impl<'a> Highlighter<'a> {
     pub fn new(theme: &'a Theme) -> Highlighter<'a> {
-        let mut single_selectors = Vec::new();
-        let mut multi_selectors = Vec::new();
-        for item in &theme.scopes {
-            for sel in &item.scope.selectors {
-                if let Some(scope) = sel.extract_single_scope() {
-                    single_selectors.push((scope, item.style));
-                } else {
-                    multi_selectors.push((sel.clone(), item.style));
-                }
-            }
-        }
-        // Filed by first atom, so a push reads only the selectors that can match it.
-        // Stable, and scores tie only between equal scopes, so the result is the same.
-        single_selectors.sort_by_key(|(selector, _)| selector.atom_at(0));
-
         Highlighter {
             theme,
-            single_selectors,
-            multi_selectors,
+            index: SelectorIndex::new(theme.scopes.iter().map(|item| (&item.scope, item.style))),
         }
     }
 
@@ -320,26 +307,10 @@ impl<'a> Highlighter<'a> {
         let mut new_style = cur.clone();
 
         let last_scope = path[path.len() - 1];
-        // The empty scope is a prefix of every scope, and files under atom 0.
-        let filed_under = |atom: u16| {
-            let from = self
-                .single_selectors
-                .partition_point(|a| a.0.atom_at(0) < atom);
-            let to = self
-                .single_selectors
-                .partition_point(|a| a.0.atom_at(0) <= atom);
-            &self.single_selectors[from..to]
-        };
-        let first = last_scope.atom_at(0);
-        let candidates = filed_under(0).iter().chain(if first == 0 {
-            [].iter()
-        } else {
-            filed_under(first).iter()
-        });
-        for &(scope, ref modif) in candidates.filter(|a| a.0.is_prefix_of(last_scope)) {
-            let single_score = f64::from(scope.len())
-                * f64::from(ATOM_LEN_BITS * ((path.len() - 1) as u16)).exp2();
-            new_style.apply(modif, MatchPower(single_score));
+        let candidates = self.index.singles_under(last_scope.atom_at(0));
+        for &(scope, rule, ref style) in candidates.filter(|a| a.0.is_prefix_of(last_scope)) {
+            let single_score = atoms_at(scope.len(), path.len() - 1);
+            new_style.apply(style, (MatchPower(single_score), rule));
         }
 
         new_style
@@ -348,12 +319,10 @@ impl<'a> Highlighter<'a> {
     fn finalize_style_with_multis(&self, cur: &ScoredStyle, path: &[Scope]) -> Style {
         let mut new_style = cur.clone();
 
-        let mult_iter = self
-            .multi_selectors
-            .iter()
-            .filter_map(|(sel, style)| sel.does_match(path).map(|score| (score, style)));
-        for (score, modif) in mult_iter {
-            new_style.apply(modif, score);
+        for (sel, rule, style) in self.index.others() {
+            if let Some(score) = sel.does_match(path) {
+                new_style.apply(style, (score, *rule));
+            }
         }
 
         new_style.to_style()
@@ -383,22 +352,13 @@ impl<'a> Highlighter<'a> {
     /// [`StyleModifier`]: struct.StyleModifier.html
     /// [`style_for_stack`]: #method.style_for_stack
     pub fn style_mod_for_stack(&self, path: &[Scope]) -> StyleModifier {
-        let mut matching_items: Vec<(MatchPower, &ThemeItem)> = self
-            .theme
-            .scopes
-            .iter()
-            .filter_map(|item| item.scope.does_match(path).map(|score| (score, item)))
-            .collect();
-        matching_items.sort_by_key(|&(score, _)| score);
-        let sorted = matching_items.iter().map(|(_, item)| item);
-
         let mut modifier = StyleModifier {
             background: None,
             foreground: None,
             font_style: None,
         };
-        for item in sorted {
-            modifier = modifier.apply(item.style);
+        for (_, rule) in self.index.matching(path) {
+            modifier = modifier.apply(self.theme.scopes[rule].style);
         }
         modifier
     }
@@ -408,7 +368,7 @@ impl<'a> Highlighter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::highlighting::{Color, FontStyle, Style};
+    use crate::highlighting::{Color, FontStyle, Style, ThemeItem};
     // The tests that parse read the YAML in `testdata/Packages`.
     #[cfg(feature = "yaml-load")]
     use crate::{
@@ -416,6 +376,56 @@ mod tests {
         parsing::{ParseState, ScopeStack},
         utils::testdata,
     };
+
+    /// Of two rules that score the same, the later wins, whichever of them is
+    /// one scope and whichever has an exclusion — Sublime Text's answers for
+    /// these rules (`MurciSchemeTies` in the murci-oracle probes).
+    #[test]
+    fn of_equal_scores_the_later_rule_wins() {
+        use crate::highlighting::ScopeSelectors;
+        use crate::parsing::ScopeStack;
+        use std::str::FromStr;
+        let rule = |selector: &str, red: u8| ThemeItem {
+            scope: ScopeSelectors::from_str(selector).unwrap(),
+            style: StyleModifier {
+                foreground: Some(Color {
+                    r: red,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                }),
+                background: None,
+                font_style: None,
+            },
+            selection_foreground: None,
+        };
+        let theme = Theme {
+            scopes: vec![
+                rule("probe.tie", 0x11),
+                rule("probe.tie", 0x22),
+                rule("probe.mix - nothing", 0x33),
+                rule("probe.mix", 0x44),
+                rule("probe.mix2", 0x55),
+                rule("probe.mix2 - nothing", 0x66),
+                rule("probe.deep", 0x77),
+                rule("probe.deep", 0x88),
+            ],
+            ..Theme::default()
+        };
+        let highlighter = Highlighter::new(&theme);
+        for (stack, red) in [
+            ("probe.tie", 0x22),
+            ("probe.mix", 0x44),
+            ("probe.mix2", 0x66),
+            ("source.x probe.deep", 0x88),
+        ] {
+            let stack = ScopeStack::from_str(stack).unwrap();
+            let style = highlighter.style_for_stack(stack.as_slice());
+            assert_eq!(style.foreground.r, red, "{stack:?}");
+            let modifier = highlighter.style_mod_for_stack(stack.as_slice());
+            assert_eq!(modifier.foreground.map(|c| c.r), Some(red), "{stack:?}");
+        }
+    }
 
     #[test]
     #[cfg(feature = "yaml-load")]
@@ -538,6 +548,7 @@ mod tests {
             name: None,
             author: None,
             settings: ThemeSettings::default(),
+            warnings: Vec::new(),
             scopes: vec![
                 ThemeItem {
                     scope: ScopeSelectors::from_str("comment.line").unwrap(),
@@ -546,6 +557,7 @@ mod tests {
                         background: None,
                         font_style: None,
                     },
+                    selection_foreground: None,
                 },
                 ThemeItem {
                     scope: ScopeSelectors::from_str("comment").unwrap(),
@@ -554,6 +566,7 @@ mod tests {
                         background: None,
                         font_style: Some(FontStyle::ITALIC),
                     },
+                    selection_foreground: None,
                 },
                 ThemeItem {
                     scope: ScopeSelectors::from_str("comment.line.rs - keyword").unwrap(),
@@ -562,6 +575,7 @@ mod tests {
                         background: Some(c1),
                         font_style: None,
                     },
+                    selection_foreground: None,
                 },
                 ThemeItem {
                     scope: ScopeSelectors::from_str("no.match").unwrap(),
@@ -570,6 +584,7 @@ mod tests {
                         background: Some(c2),
                         font_style: Some(FontStyle::UNDERLINE),
                     },
+                    selection_foreground: None,
                 },
             ],
         };

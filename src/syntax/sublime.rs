@@ -427,36 +427,6 @@ impl Syntaxes {
                 .filter(|(_, set)| !set.selector_string.trim().is_empty())
                 .find_map(|(_, set)| what(&set.items))
         };
-        // Which of `TM_COMMENT_START`, `_2` and `_3` the *line* comment came out
-        // of, so that the `TM_COMMENT_DISABLE_INDENT` beside that one can be
-        // found rather than whichever happens to have no suffix.
-        //
-        // The same walk `syntect`'s own `get_line_comment_marker` makes — the
-        // first `START` with no `END` beside it — because the answer has to be
-        // about the marker it actually gave us. Reading the unsuffixed key
-        // instead would answer with C's `_2`, which is about its `/* */`. It is
-        // private there, so this mirrors it, and
-        // `a_comment_marker_can_belong_at_the_margin` is what notices if the two
-        // ever stop agreeing.
-        let at_margin = || -> bool {
-            scoped
-                .items
-                .iter()
-                .filter(|(_, set)| !set.selector_string.trim().is_empty())
-                .find_map(|(_, set)| {
-                    let vars = &set.items.shell_variables;
-                    let suffix = ["", "_2", "_3"].into_iter().find(|suffix| {
-                        vars.contains_key(&format!("TM_COMMENT_START{suffix}"))
-                            && !vars.contains_key(&format!("TM_COMMENT_END{suffix}"))
-                    })?;
-                    Some(
-                        vars.get(&format!("TM_COMMENT_DISABLE_INDENT{suffix}"))
-                            .is_some_and(|value| value == "yes"),
-                    )
-                })
-                .unwrap_or(false)
-        };
-
         // The same walk as `first`, for the keys that are flags rather than
         // patterns: an entry that does not mention one does not answer for it,
         // so the first entry that does is the answer and `None` means nobody
@@ -497,7 +467,7 @@ impl Syntaxes {
 
         crate::syntax::SyntaxRules {
             line_comment: first(&|items| items.line_comment.as_ref().and_then(usable)),
-            line_comment_at_margin: at_margin(),
+            line_comment_at_margin: scoped.line_comment_disables_indent(),
             block_comment: scoped
                 .items
                 .iter()

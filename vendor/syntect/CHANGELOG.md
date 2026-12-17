@@ -32,6 +32,8 @@
 - `ThemeSettings` gains the 22 global settings Sublime Text documents that it did not read, among them `gutter_foreground_highlight` ([#515]); `CornerStyle` and two `ParseThemeError` variants are new
 - The dump format changed again: a syntax's links to other syntaxes, and a theme's settings
 - Lines are parsed with their `\n`, as Sublime Text parses them: `SyntaxSet::load_defaults_nonewlines`, its dump, `ClassedHTMLGenerator::parse_html_for_line` and the rewriting of patterns for lines without one are removed, and `SyntaxDefinition::load_from_str` and `SyntaxSetBuilder::add_from_folder` lose their `lines_include_newline` argument ([#394]). `SyntaxSet::load_from_folder` loads for lines with their `\n`, where it loaded for lines without
+- `ScoredStyle`'s fields carry the rule's place in the theme beside its score, `(MatchPower, u32, T)`, so that of two equal scores the later rule wins
+- `Theme` gains `warnings`, and `ThemeItem` gains `selection_foreground`; the theme dump format changed
 
 ### Improvements
 
@@ -71,6 +73,10 @@
 - A pattern that is only a literal, such as `\(`, `;` or `(?=\))`, is answered by its prefilter without running the engine, with Ferroni and fancy-regex; Oniguruma's region cannot be written from outside, so `regex-onig` still asks the engine
 - A run of patterns looks its context up only when one of them has to be read, and a version 2 `push`, `set` or `branch` builds no throwaway list or pattern
 - Ferroni is built without its default `dfa-prefilter`, which only its `RegSet` and scanner read, so the automata it builds there are not compiled in
+- Of two theme rules that score the same, the later wins in `Highlighter`, as it already did in `style_mod_for_stack` and as Sublime Text does: the first won when both were one scope, and a one-scope rule beat a selector with an exclusion whichever came later
+- Add `SelectorIndex`, the selectors of a list of rules filed by first atom, and `SelectorIndex::matching`, every rule a stack matches in the order to apply them; `Highlighter` files its theme through it, and `style_mod_for_stack` is about two thirds faster
+- A `.tmTheme` reads the font styles `stippled_underline`, `squiggly_underline` and `glow` (new `FontStyle` flags), colours written as CSS (`rgb()`, `hsl()`, a name, `#rgba`) and a rule's `selectionForeground`; a rule or setting it cannot read is named in `Theme::warnings` instead of dropped in silence
+- `.tmPreferences` comment markers are read as Sublime Text's `comment.py` reads them: suffixes `_1` to `_9` as well as `_2` and `_3`, an empty start is no comment, and an empty end makes a line comment; add `ScopedMetadata::line_comment_disables_indent`, the `TM_COMMENT_DISABLE_INDENT` beside the line comment given
 - Ferroni's compiled program is boxed, so the slot a pattern holds for the variant it never searches with is a pointer, and each syntax's unpacking state is boxed, so a set that is only loaded is smaller
 - A syntax unpacks each context when a parse first reaches it, so first colours come sooner; `SyntaxSet::materialize` unpacks the rest
 - A merge into a built set (`into_builder`, `add_from_folder`, `build`) unpacks, links and compresses again only the syntaxes it changes [#562]
@@ -111,6 +117,7 @@
 - Update `yaml-rust2` to `0.13` ([#609])
 - `regex-onig`, `regex-fancy` and `regex-ferroni` enable `parsing`, which they cannot build without
 - Add `ferroni` 2.9 as an optional dependency, behind `regex-ferroni`
+- Add `csscolorparser` 0.9 as an optional dependency, behind `plist-load`, for theme colours written as CSS
 - Replace `bincode` with `serde-wincode`; dumps already on disk still load. Fixes [#606] and [#623] ([#694], [#705])
 - Require `plist` 1.10 ([#703], [#705])
 - Drop `fnv` [#705]

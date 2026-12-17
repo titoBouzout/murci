@@ -246,6 +246,18 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     reference audit, with ST's columns.
   - A theme reads every global setting ST documents (#515): 22 more, with
     `CornerStyle`; `make themes` packs only the default theme folders.
+  - A `.tmTheme` keeps what ST draws: `stippled_underline`,
+    `squiggly_underline` and `glow`, colours written as CSS
+    (`csscolorparser`), and a rule's `selectionForeground`; what it still
+    cannot read is in `Theme::warnings`. The editor reads a user's `.tmTheme`
+    through it.
+  - `SelectorIndex` is the highlighter's filing by first atom, public, with
+    `matching` for a caller resolving styles of its own. Of equal scores the
+    later rule wins in the highlighter too, as ST answers
+    (`MurciSchemeTies` in the oracle's probes).
+  - Comment markers are read as ST's `Default/comment.py` reads them, and
+    `ScopedMetadata::line_comment_disables_indent` gives the flag beside the
+    line comment.
   - Lines are parsed with their `\n` only (#394): `load_defaults_nonewlines`
     and its dump, the rewriting of patterns for lines without one,
     `parse_html_for_line` and the `lines_include_newline` argument are gone,
@@ -545,6 +557,10 @@ least once.
 
 Recorded so they are not re-investigated.
 
+- **A CDATA section in a plist reads as empty.** `plist` skips CDATA events
+  (ebarnard/rust-plist#225, fix open as #226), so syntect's `.tmPreferences`
+  and `.tmTheme` reading inherits it; the editor unwraps the sections while
+  staging (`src/syntax/cdata.rs`).
 - **Read again by running each report's own reproducer**
   (`upstreams_reported_hangs_and_panics_stay_fixed`,
   `non_consuming_cycles_upstream_hangs_on_end_here`): #721's three

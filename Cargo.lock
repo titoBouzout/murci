@@ -1944,7 +1944,6 @@ dependencies = [
  "ignore",
  "notify",
  "notify-debouncer-full",
- "plist",
  "rfd",
  "ropey",
  "rustc-hash 2.1.4",
@@ -3284,6 +3283,7 @@ name = "syntect"
 version = "5.3.0"
 dependencies = [
  "aho-corasick",
+ "csscolorparser",
  "ferroni",
  "flate2",
  "memchr",

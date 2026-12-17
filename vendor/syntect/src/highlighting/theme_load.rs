@@ -115,6 +115,9 @@ impl FromStr for FontStyle {
                 "bold" => FontStyle::BOLD,
                 "underline" => FontStyle::UNDERLINE,
                 "italic" => FontStyle::ITALIC,
+                "stippled_underline" => FontStyle::STIPPLED_UNDERLINE,
+                "squiggly_underline" => FontStyle::SQUIGGLY_UNDERLINE,
+                "glow" => FontStyle::GLOW,
                 "normal" | "regular" => FontStyle::empty(),
                 s => return Err(IncorrectFontStyle(s.to_owned())),
             })
@@ -137,10 +140,16 @@ impl ParseSettings for FontStyle {
 impl FromStr for Color {
     type Err = ParseThemeError;
 
+    /// Hex, or any colour CSS writes (`rgb()`, `hsl()`, `hwb()`, a name), which
+    /// Sublime Text reads in a `.tmTheme` as it does in a color scheme.
     fn from_str(s: &str) -> Result<Color, Self::Err> {
         let mut chars = s.chars();
         if chars.next() != Some('#') {
-            return Err(IncorrectColor);
+            let [r, g, b, a] = csscolorparser::parse(s.trim())
+                .map_err(|_| IncorrectColor)?
+                .clamp()
+                .to_rgba8();
+            return Ok(Color { r, g, b, a });
         }
         let mut d = Vec::new();
         for char in chars {
@@ -164,6 +173,12 @@ impl FromStr for Color {
                 g: d[2] * 16 + d[3],
                 b: d[4] * 16 + d[5],
                 a: d[6] * 16 + d[7],
+            },
+            4 => Color {
+                r: d[0] * 0x11,
+                g: d[1] * 0x11,
+                b: d[2] * 0x11,
+                a: d[3] * 0x11,
             },
             _ => return Err(IncorrectColor),
         })
@@ -225,11 +240,21 @@ impl ParseSettings for ThemeItem {
             Some(Settings::String(value)) => ScopeSelectors::from_str(&value)?,
             _ => return Err(ScopeSelectorIsNotString(format!("{:?}", obj))),
         };
-        let style = match obj.remove("settings") {
-            Some(settings) => StyleModifier::parse_settings(settings)?,
+        let mut settings = match obj.remove("settings") {
+            Some(Settings::Object(settings)) => settings,
+            Some(_) => return Err(ColorShemeScopeIsNotObject),
             None => return Err(IncorrectSettings),
         };
-        Ok(ThemeItem { scope, style })
+        let selection_foreground = match settings.remove("selectionForeground") {
+            Some(value) => Some(Color::parse_settings(value)?),
+            None => None,
+        };
+        let style = StyleModifier::parse_settings(Settings::Object(settings))?;
+        Ok(ThemeItem {
+            scope,
+            style,
+            selection_foreground,
+        })
     }
 }
 
@@ -237,6 +262,22 @@ impl ParseSettings for ThemeSettings {
     type Error = ParseThemeError;
 
     fn parse_settings(json: Settings) -> Result<ThemeSettings, Self::Error> {
+        ThemeSettings::parse_reporting(json, &mut Vec::new())
+    }
+}
+
+/// A setting read, or `None` with what was wrong with it said in `warnings`.
+fn report<T>(key: &str, read: Result<T, ParseThemeError>, warnings: &mut Vec<String>) -> Option<T> {
+    read.map_err(|err| warnings.push(format!("`{key}`: {err}")))
+        .ok()
+}
+
+impl ThemeSettings {
+    /// The settings, with every one that does not read left out and said.
+    fn parse_reporting(
+        json: Settings,
+        warnings: &mut Vec<String>,
+    ) -> Result<ThemeSettings, ParseThemeError> {
         let mut settings = ThemeSettings::default();
 
         let obj = match json {
@@ -246,104 +287,165 @@ impl ParseSettings for ThemeSettings {
 
         for (key, value) in obj {
             match &key[..] {
-                "foreground" => settings.foreground = Color::parse_settings(value).ok(),
-                "background" => settings.background = Color::parse_settings(value).ok(),
-                "caret" => settings.caret = Color::parse_settings(value).ok(),
-                "lineHighlight" => settings.line_highlight = Color::parse_settings(value).ok(),
-                "misspelling" => settings.misspelling = Color::parse_settings(value).ok(),
-                "minimapBorder" => settings.minimap_border = Color::parse_settings(value).ok(),
-                "accent" => settings.accent = Color::parse_settings(value).ok(),
+                "foreground" => {
+                    settings.foreground = report(&key, Color::parse_settings(value), warnings)
+                }
+                "background" => {
+                    settings.background = report(&key, Color::parse_settings(value), warnings)
+                }
+                "caret" => settings.caret = report(&key, Color::parse_settings(value), warnings),
+                "lineHighlight" => {
+                    settings.line_highlight = report(&key, Color::parse_settings(value), warnings)
+                }
+                "misspelling" => {
+                    settings.misspelling = report(&key, Color::parse_settings(value), warnings)
+                }
+                "minimapBorder" => {
+                    settings.minimap_border = report(&key, Color::parse_settings(value), warnings)
+                }
+                "accent" => settings.accent = report(&key, Color::parse_settings(value), warnings),
 
                 "popupCss" => settings.popup_css = value.as_str().map(|s| s.to_owned()),
                 "phantomCss" => settings.phantom_css = value.as_str().map(|s| s.to_owned()),
 
                 "bracketContentsForeground" => {
-                    settings.bracket_contents_foreground = Color::parse_settings(value).ok()
+                    settings.bracket_contents_foreground =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "bracketContentsOptions" => {
-                    settings.bracket_contents_options = UnderlineOption::parse_settings(value).ok()
+                    settings.bracket_contents_options =
+                        report(&key, UnderlineOption::parse_settings(value), warnings)
                 }
                 "bracketsForeground" => {
-                    settings.brackets_foreground = Color::parse_settings(value).ok()
+                    settings.brackets_foreground =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "bracketsBackground" => {
-                    settings.brackets_background = Color::parse_settings(value).ok()
+                    settings.brackets_background =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "bracketsOptions" => {
-                    settings.brackets_options = UnderlineOption::parse_settings(value).ok()
+                    settings.brackets_options =
+                        report(&key, UnderlineOption::parse_settings(value), warnings)
                 }
-                "tagsForeground" => settings.tags_foreground = Color::parse_settings(value).ok(),
+                "tagsForeground" => {
+                    settings.tags_foreground = report(&key, Color::parse_settings(value), warnings)
+                }
                 "tagsOptions" => {
-                    settings.tags_options = UnderlineOption::parse_settings(value).ok()
+                    settings.tags_options =
+                        report(&key, UnderlineOption::parse_settings(value), warnings)
                 }
-                "highlight" => settings.highlight = Color::parse_settings(value).ok(),
-                "findHighlight" => settings.find_highlight = Color::parse_settings(value).ok(),
+                "highlight" => {
+                    settings.highlight = report(&key, Color::parse_settings(value), warnings)
+                }
+                "findHighlight" => {
+                    settings.find_highlight = report(&key, Color::parse_settings(value), warnings)
+                }
                 "findHighlightForeground" => {
-                    settings.find_highlight_foreground = Color::parse_settings(value).ok()
+                    settings.find_highlight_foreground =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
-                "gutter" => settings.gutter = Color::parse_settings(value).ok(),
+                "gutter" => settings.gutter = report(&key, Color::parse_settings(value), warnings),
                 "gutterForeground" => {
-                    settings.gutter_foreground = Color::parse_settings(value).ok()
+                    settings.gutter_foreground =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
-                "selection" => settings.selection = Color::parse_settings(value).ok(),
+                "selection" => {
+                    settings.selection = report(&key, Color::parse_settings(value), warnings)
+                }
                 "selectionForeground" => {
-                    settings.selection_foreground = Color::parse_settings(value).ok()
+                    settings.selection_foreground =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
-                "selectionBorder" => settings.selection_border = Color::parse_settings(value).ok(),
+                "selectionBorder" => {
+                    settings.selection_border = report(&key, Color::parse_settings(value), warnings)
+                }
                 "inactiveSelection" => {
-                    settings.inactive_selection = Color::parse_settings(value).ok()
+                    settings.inactive_selection =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "inactiveSelectionForeground" => {
-                    settings.inactive_selection_foreground = Color::parse_settings(value).ok()
+                    settings.inactive_selection_foreground =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
-                "guide" => settings.guide = Color::parse_settings(value).ok(),
-                "activeGuide" => settings.active_guide = Color::parse_settings(value).ok(),
-                "stackGuide" => settings.stack_guide = Color::parse_settings(value).ok(),
-                "shadow" => settings.shadow = Color::parse_settings(value).ok(),
-                "shadowWidth" => settings.shadow_width = parse_pixels(value).ok(),
-                "blockCaret" => settings.block_caret = Color::parse_settings(value).ok(),
+                "guide" => settings.guide = report(&key, Color::parse_settings(value), warnings),
+                "activeGuide" => {
+                    settings.active_guide = report(&key, Color::parse_settings(value), warnings)
+                }
+                "stackGuide" => {
+                    settings.stack_guide = report(&key, Color::parse_settings(value), warnings)
+                }
+                "shadow" => settings.shadow = report(&key, Color::parse_settings(value), warnings),
+                "shadowWidth" => {
+                    settings.shadow_width = report(&key, parse_pixels(value), warnings)
+                }
+                "blockCaret" => {
+                    settings.block_caret = report(&key, Color::parse_settings(value), warnings)
+                }
                 "blockCaretBorder" => {
-                    settings.block_caret_border = Color::parse_settings(value).ok()
+                    settings.block_caret_border =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "blockCaretUnderline" => {
-                    settings.block_caret_underline = Color::parse_settings(value).ok()
+                    settings.block_caret_underline =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "blockCaretCornerStyle" => {
-                    settings.block_caret_corner_style = CornerStyle::parse_settings(value).ok()
+                    settings.block_caret_corner_style =
+                        report(&key, CornerStyle::parse_settings(value), warnings)
                 }
                 "blockCaretCornerRadius" => {
-                    settings.block_caret_corner_radius = parse_pixels(value).ok()
+                    settings.block_caret_corner_radius = report(&key, parse_pixels(value), warnings)
                 }
                 "gutterForegroundHighlight" => {
-                    settings.gutter_foreground_highlight = Color::parse_settings(value).ok()
+                    settings.gutter_foreground_highlight =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
-                "foldMarker" => settings.fold_marker = Color::parse_settings(value).ok(),
-                "invisibles" => settings.invisibles = Color::parse_settings(value).ok(),
-                "rulers" => settings.rulers = Color::parse_settings(value).ok(),
+                "foldMarker" => {
+                    settings.fold_marker = report(&key, Color::parse_settings(value), warnings)
+                }
+                "invisibles" => {
+                    settings.invisibles = report(&key, Color::parse_settings(value), warnings)
+                }
+                "rulers" => settings.rulers = report(&key, Color::parse_settings(value), warnings),
                 "inactiveSelectionBorder" => {
-                    settings.inactive_selection_border = Color::parse_settings(value).ok()
+                    settings.inactive_selection_border =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "implicitSelectionForeground" => {
-                    settings.implicit_selection_foreground = Color::parse_settings(value).ok()
+                    settings.implicit_selection_foreground =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "selectionBorderWidth" => {
-                    settings.selection_border_width = parse_pixels(value).ok()
+                    settings.selection_border_width = report(&key, parse_pixels(value), warnings)
                 }
                 "selectionCornerStyle" => {
-                    settings.selection_corner_style = CornerStyle::parse_settings(value).ok()
+                    settings.selection_corner_style =
+                        report(&key, CornerStyle::parse_settings(value), warnings)
                 }
                 "selectionCornerRadius" => {
-                    settings.selection_corner_radius = parse_pixels(value).ok()
+                    settings.selection_corner_radius = report(&key, parse_pixels(value), warnings)
                 }
-                "lineDiffAdded" => settings.line_diff_added = Color::parse_settings(value).ok(),
+                "lineDiffAdded" => {
+                    settings.line_diff_added = report(&key, Color::parse_settings(value), warnings)
+                }
                 "lineDiffModified" => {
-                    settings.line_diff_modified = Color::parse_settings(value).ok()
+                    settings.line_diff_modified =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
-                "lineDiffDeleted" => settings.line_diff_deleted = Color::parse_settings(value).ok(),
-                "lineDiffWidth" => settings.line_diff_width = parse_pixels(value).ok(),
-                "scrollHighlight" => settings.scroll_highlight = Color::parse_settings(value).ok(),
+                "lineDiffDeleted" => {
+                    settings.line_diff_deleted =
+                        report(&key, Color::parse_settings(value), warnings)
+                }
+                "lineDiffWidth" => {
+                    settings.line_diff_width = report(&key, parse_pixels(value), warnings)
+                }
+                "scrollHighlight" => {
+                    settings.scroll_highlight = report(&key, Color::parse_settings(value), warnings)
+                }
                 "scrollSelectedHighlight" => {
-                    settings.scroll_selected_highlight = Color::parse_settings(value).ok()
+                    settings.scroll_selected_highlight =
+                        report(&key, Color::parse_settings(value), warnings)
                 }
                 "sheetCss" => settings.sheet_css = value.as_str().map(|s| s.to_owned()),
                 _ => (),
@@ -376,16 +478,17 @@ impl ParseSettings for Theme {
             _ => return Err(IncorrectSyntax),
         };
         let mut iter = items.into_iter();
+        let mut warnings = Vec::new();
         let mut settings = match iter.next() {
             Some(Settings::Object(mut obj)) => match obj.remove("settings") {
-                Some(settings) => ThemeSettings::parse_settings(settings)?,
+                Some(settings) => ThemeSettings::parse_reporting(settings, &mut warnings)?,
                 None => return Err(UndefinedSettings),
             },
             _ => return Err(UndefinedSettings),
         };
         if let Some(Settings::Object(obj)) = obj.remove("gutterSettings") {
             for (key, value) in obj {
-                let color = Color::parse_settings(value).ok();
+                let color = report(&key, Color::parse_settings(value), &mut warnings);
                 match &key[..] {
                     "background" => settings.gutter = settings.gutter.or(color),
                     "foreground" => {
@@ -397,9 +500,15 @@ impl ParseSettings for Theme {
         }
         let mut scopes = Vec::new();
         for json in iter {
-            // TODO option to disable best effort parsing and bubble up warnings
-            if let Ok(item) = ThemeItem::parse_settings(json) {
-                scopes.push(item);
+            // Best effort: a rule that does not read is left out, and said.
+            let scope = json
+                .get("scope")
+                .and_then(Settings::as_str)
+                .unwrap_or("(no scope)")
+                .to_owned();
+            match ThemeItem::parse_settings(json) {
+                Ok(item) => scopes.push(item),
+                Err(err) => warnings.push(format!("`{scope}`: {err}")),
             }
         }
         Ok(Theme {
@@ -407,6 +516,7 @@ impl ParseSettings for Theme {
             author,
             settings,
             scopes,
+            warnings,
         })
     }
 }

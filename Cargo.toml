@@ -139,9 +139,6 @@ syntect = { version = "5.3.0", default-features = false, features = [
 # Acknowledgements.
 flate2 = "1.1.11"
 csscolorparser = "0.9.2"
-# A user's `.tmTheme`, read as written rather than through syntect's loader,
-# which drops a rule over any font style or colour it does not know.
-plist = "1.10.5"
 
 
 # The window layer eframe already runs on, named here for one thing only: the

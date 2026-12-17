@@ -27,6 +27,8 @@ regex-syntax = { version = "0.8.5", optional = true }
 memchr = { version = "2.7", optional = true }
 aho-corasick = { version = "1.1", optional = true }
 plist = { version = "1.10", optional = true }
+# Theme colours written as CSS rather than hex: `rgb()`, `hsl()`, names.
+csscolorparser = { version = "0.9.2", optional = true }
 serde-wincode = { version = "0.1.2", optional = true }
 # zlib-rs rather than flate2's default miniz_oxide: it inflates a syntax's
 # packed contexts in about two thirds of the time, and compresses smaller.
@@ -62,7 +64,7 @@ default-themes = ["dump-load"]
 
 html = ["parsing"]
 # Support for parsing .tmTheme files and .tmPreferences files
-plist-load = ["dep:plist", "dep:serde_json"]
+plist-load = ["dep:plist", "dep:serde_json", "dep:csscolorparser"]
 # Support for parsing .sublime-syntax files
 yaml-load = ["dep:yaml-rust2", "parsing"]
 

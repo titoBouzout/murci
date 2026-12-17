@@ -6,8 +6,8 @@
 //! foreground is replaced whole by the next rule that says it.
 
 use egui::Color32;
-use syntect::highlighting::ScopeSelectors;
-use syntect::parsing::{MatchPower, Scope};
+use syntect::highlighting::{ScopeSelectors, SelectorIndex};
+use syntect::parsing::Scope;
 
 use super::expr::{Adjust, Eval, apply, over, quantised};
 use super::globals::Underline;
@@ -66,7 +66,6 @@ enum Fg {
 /// One rule, its colours worked out.
 #[derive(Clone, Debug)]
 pub struct Rule {
-    selector: ScopeSelectors,
     fg: Option<Fg>,
     bg: Option<Color32>,
     font: Option<Font>,
@@ -94,6 +93,8 @@ const HASHED: usize = 256;
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
     rules: Vec<Rule>,
+    /// The rules' selectors, filed as syntect files a theme's.
+    index: SelectorIndex,
     gradients: Vec<Box<[Color32]>>,
     foreground: Color32,
     background: Color32,
@@ -170,23 +171,21 @@ impl Rules {
                 }),
                 _ => Vec::new(),
             };
-            rules.push(Rule { selector: rule.selector.clone(), fg, bg, font, selection_fg, adjust });
+            rules.push(Rule { fg, bg, font, selection_fg, adjust });
         }
-        Rules { rules, gradients, foreground, background }
+        let index = SelectorIndex::new(stated.iter().map(|rule| (&rule.selector, ())));
+        Rules { rules, index, gradients, foreground, background }
     }
 
     /// What this stack is drawn like, and whether any rule gave it a
     /// foreground at all.
     pub fn style(&self, stack: &[Scope]) -> (Style, bool) {
-        let mut matching: Vec<(MatchPower, u32, &Rule)> = self
-            .rules
-            .iter()
-            .enumerate()
-            .filter_map(|(at, rule)| rule.selector.does_match(stack).map(|power| (power, at as u32, rule)))
-            .collect();
-        // Stable, so the later of two equal scores is applied last and wins.
-        matching.sort_by_key(|(power, ..)| *power);
-        let matching = matching.into_iter().map(|(_, at, rule)| (at, rule));
+        // Weakest first, and of equal scores the later rule last, so it wins.
+        let matching = self
+            .index
+            .matching(stack)
+            .into_iter()
+            .filter_map(|(_, at)| Some((at as u32, self.rules.get(at)?)));
         let (mut fg, mut bg, mut font, mut selection_fg, mut adjust) = (None, None, None, None, None);
         for (at, rule) in matching {
             fg = rule.fg.or(fg);

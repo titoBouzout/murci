@@ -1,0 +1,25 @@
+//probe: probe.tie
+//probe: probe.mix
+//probe: probe.mix2
+//probe: source.x probe.deep
+{
+ "name": "MurciSchemeTies",
+ "globals": {
+  "background": "#202020",
+  "foreground": "#e0e0e0"
+ },
+ "rules": [
+  // Two rules, one selector: does the later win the tie?
+  { "scope": "probe.tie", "foreground": "#110000" },
+  { "scope": "probe.tie", "foreground": "#220000" },
+  // A selector with an exclusion scores as the bare scope: earlier, then a plain one.
+  { "scope": "probe.mix - nothing", "foreground": "#330000" },
+  { "scope": "probe.mix", "foreground": "#440000" },
+  // And the other way round.
+  { "scope": "probe.mix2", "foreground": "#550000" },
+  { "scope": "probe.mix2 - nothing", "foreground": "#660000" },
+  // A tie one scope down a stack.
+  { "scope": "probe.deep", "foreground": "#770000" },
+  { "scope": "probe.deep", "foreground": "#880000" }
+ ]
+}

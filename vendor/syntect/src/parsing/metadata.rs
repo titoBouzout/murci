@@ -270,13 +270,55 @@ impl Metadata {
     }
 }
 
-impl MetadataSet {
-    const COMMENT_KEYS: &'static [(&'static str, &'static str)] = &[
-        ("TM_COMMENT_START", "TM_COMMENT_END"),
-        ("TM_COMMENT_START_2", "TM_COMMENT_END_2"),
-        ("TM_COMMENT_START_3", "TM_COMMENT_END_3"),
-    ];
+/// One comment the shell variables declare.
+struct Comment<'a> {
+    start: &'a str,
+    /// `None` for a line comment.
+    end: Option<&'a str>,
+    /// `TM_COMMENT_DISABLE_INDENT`: the marker goes at the margin, not at the
+    /// line's indentation.
+    disable_indent: bool,
+}
 
+/// The comments shell variables declare, in the order Sublime Text's
+/// `Default/comment.py` reads them: the suffixes `""` and `_1` to `_9`, each a
+/// non-empty `TM_COMMENT_START`, a block comment when a non-empty
+/// `TM_COMMENT_END` is beside it and a line comment otherwise. `var` answers
+/// `Some(None)` for a variable that is there but not a string, which is
+/// neither.
+fn comments<'a>(
+    var: impl Fn(&str) -> Option<Option<&'a str>>,
+) -> impl Iterator<Item = Comment<'a>> {
+    (0..10).filter_map(move |n| {
+        let suffix = match n {
+            0 => String::new(),
+            n => format!("_{n}"),
+        };
+        let start = var(&format!("TM_COMMENT_START{suffix}"))??;
+        if start.is_empty() {
+            return None;
+        }
+        let end = match var(&format!("TM_COMMENT_END{suffix}")) {
+            None | Some(Some("")) => None,
+            Some(Some(end)) => Some(end),
+            Some(None) => return None,
+        };
+        let disable_indent =
+            var(&format!("TM_COMMENT_DISABLE_INDENT{suffix}")) == Some(Some("yes"));
+        Some(Comment {
+            start,
+            end,
+            disable_indent,
+        })
+    })
+}
+
+/// The first line comment shell variables declare.
+fn line_comment<'a>(var: impl Fn(&str) -> Option<Option<&'a str>>) -> Option<Comment<'a>> {
+    comments(var).find(|comment| comment.end.is_none())
+}
+
+impl MetadataSet {
     /// # Errors
     ///
     /// A message naming the file, when its settings hold none of the keys syntect reads.
@@ -343,22 +385,12 @@ impl MetadataSet {
     }
 
     fn get_line_comment_marker(vars: &Dict) -> Option<String> {
-        MetadataSet::COMMENT_KEYS.iter().find_map(|(begin, end)| {
-            if vars.contains_key(*end) {
-                return None;
-            }
-            vars.get(*begin)
-                .and_then(Settings::as_str)
-                .map(str::to_string)
-        })
+        line_comment(|key| vars.get(key).map(Settings::as_str)).map(|c| c.start.to_string())
     }
 
     fn get_block_comment_markers(vars: &Dict) -> Option<(String, String)> {
-        MetadataSet::COMMENT_KEYS.iter().find_map(|(begin, end)| {
-            let begin = vars.get(*begin)?.as_str()?;
-            let end = vars.get(*end)?.as_str()?;
-            Some((begin.to_string(), end.to_string()))
-        })
+        comments(|key| vars.get(key).map(Settings::as_str))
+            .find_map(|c| Some((c.start.to_string(), c.end?.to_string())))
     }
 }
 
@@ -493,6 +525,20 @@ impl<'a> ScopedMetadata<'a> {
             .iter()
             .position(|m| m.1.items.line_comment.is_some())?;
         self.items[idx].1.items.line_comment.as_deref()
+    }
+
+    /// Whether the line comment [`line_comment`](Self::line_comment) gives goes
+    /// at the margin rather than at the line's indentation: the
+    /// `TM_COMMENT_DISABLE_INDENT` beside that marker, not beside another.
+    pub fn line_comment_disables_indent(&self) -> bool {
+        self.items
+            .iter()
+            .find(|m| m.1.items.line_comment.is_some())
+            .and_then(|m| {
+                let vars = &m.1.items.shell_variables;
+                line_comment(|key| vars.get(key).map(|value| Some(value.as_str())))
+            })
+            .is_some_and(|comment| comment.disable_indent)
     }
 
     pub fn block_comment(&self) -> Option<(&str, &str)> {
@@ -798,6 +844,51 @@ mod tests {
             .expect("a non-string block marker is skipped");
         assert!(set.items.block_comment.is_none());
         assert!(set.items.line_comment.is_none());
+    }
+
+    /// As Sublime Text's `comment.py` reads them: an empty start is no
+    /// comment, an empty end makes a line comment, any suffix up to `_9`
+    /// counts, and the margin flag is the one beside the marker given.
+    #[test]
+    fn comment_markers_are_read_as_sublime_reads_them() {
+        let set = |vars: serde_json::Value| {
+            let items = serde_json::json!({ "shellVariables": vars });
+            MetadataSet::from_raw(("source.example".into(), items.as_object().cloned().unwrap()))
+                .unwrap()
+        };
+        let read = set(serde_json::json!({
+            "TM_COMMENT_START": "",
+            "TM_COMMENT_START_1": "/*",
+            "TM_COMMENT_END_1": "*/",
+            "TM_COMMENT_START_4": "# ",
+            "TM_COMMENT_END_4": "",
+            "TM_COMMENT_DISABLE_INDENT_4": "yes",
+        }));
+        assert_eq!(read.items.line_comment.as_deref(), Some("# "));
+        assert_eq!(read.items.block_comment, Some(("/*".into(), "*/".into())));
+        let metadata = Metadata {
+            scoped_metadata: vec![read],
+        };
+        let scope = Scope::new("source.example").unwrap();
+        assert!(metadata
+            .metadata_for_scope(&[scope])
+            .line_comment_disables_indent());
+
+        let read = set(serde_json::json!({
+            "TM_COMMENT_START": "// ",
+            "TM_COMMENT_START_2": "/*",
+            "TM_COMMENT_END_2": "*/",
+            "TM_COMMENT_DISABLE_INDENT_2": "yes",
+        }));
+        let metadata = Metadata {
+            scoped_metadata: vec![read],
+        };
+        assert!(
+            !metadata
+                .metadata_for_scope(&[scope])
+                .line_comment_disables_indent(),
+            "the flag beside the block comment is not the line comment's"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 /// Code based on <https://github.com/defuz/sublimate/blob/master/src/core/syntax/scope.rs>
 /// released under the MIT license by @defuz
-use crate::parsing::{MatchPower, ParseScopeError, Scope, ScopeStack, CHILD};
+use crate::parsing::{atoms_at, MatchPower, ParseScopeError, Scope, ScopeStack, CHILD};
 use serde_derive::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -387,6 +387,105 @@ impl ScopeSelectors {
     }
 }
 
+/// The selectors of a list of rules — a theme's, say — filed so that a stack
+/// is asked only of the rules that can match it.
+///
+/// Most selectors are one scope (`comment`, `string.quoted`), and one scope is
+/// a prefix only of scopes with its first atom: those are filed by it and found
+/// by two binary searches per scope of the stack. The rest are asked of the
+/// whole stack, as [`ScopeSelectors::does_match`] asks them.
+///
+/// Each selector carries its rule's `T` beside it, for a caller that walks the
+/// selectors itself and would rather not look the rule up for every one.
+#[derive(Debug, Clone)]
+pub struct SelectorIndex<T = ()> {
+    /// One-scope selectors with their rule, by first atom and then rule order.
+    singles: Vec<(Scope, u32, T)>,
+    others: Vec<(ScopeSelector, u32, T)>,
+}
+
+impl<T> Default for SelectorIndex<T> {
+    fn default() -> Self {
+        SelectorIndex {
+            singles: Vec::new(),
+            others: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy> SelectorIndex<T> {
+    /// The index of these rules' selectors, each with what it carries; a rule
+    /// is its position here.
+    pub fn new<'a>(rules: impl IntoIterator<Item = (&'a ScopeSelectors, T)>) -> SelectorIndex<T> {
+        let mut singles = Vec::new();
+        let mut others = Vec::new();
+        for (rule, (selectors, carried)) in rules.into_iter().enumerate() {
+            // Past `u32::MAX` rules, the last ones share a number and a tie.
+            let rule = u32::try_from(rule).unwrap_or(u32::MAX);
+            for selector in &selectors.selectors {
+                match selector.extract_single_scope() {
+                    Some(scope) => singles.push((scope, rule, carried)),
+                    None => others.push((selector.clone(), rule, carried)),
+                }
+            }
+        }
+        // Stable, so one atom's selectors stay in rule order.
+        singles.sort_by_key(|(scope, ..)| scope.atom_at(0));
+        SelectorIndex { singles, others }
+    }
+
+    /// The one-scope selectors that can be a prefix of a scope whose first atom
+    /// is `atom`: those filed under it, and the empty scope's, under atom 0,
+    /// which is a prefix of every scope.
+    #[inline]
+    pub(crate) fn singles_under(&self, atom: u16) -> impl Iterator<Item = &(Scope, u32, T)> {
+        let filed = |atom: u16| {
+            let from = self.singles.partition_point(|s| s.0.atom_at(0) < atom);
+            let to = self.singles.partition_point(|s| s.0.atom_at(0) <= atom);
+            &self.singles[from..to]
+        };
+        let own = match atom {
+            0 => &[][..],
+            _ => filed(atom),
+        };
+        filed(0).iter().chain(own)
+    }
+
+    /// The selectors that are not one scope, each with its rule.
+    #[inline]
+    pub(crate) fn others(&self) -> &[(ScopeSelector, u32, T)] {
+        &self.others
+    }
+
+    /// Every rule that matches `stack`, scored as [`ScopeSelectors::does_match`]
+    /// scores it, weakest first and a tie in rule order: the order to apply
+    /// them in, so that the strongest has the last say and, of equals, the
+    /// later rule.
+    pub fn matching(&self, stack: &[Scope]) -> Vec<(MatchPower, usize)> {
+        let mut found: Vec<(MatchPower, u32)> = Vec::new();
+        for (depth, &scope) in stack.iter().enumerate() {
+            for &(single, rule, _) in self.singles_under(scope.atom_at(0)) {
+                if single.is_prefix_of(scope) {
+                    found.push((MatchPower(atoms_at(single.len(), depth)), rule));
+                }
+            }
+        }
+        for (selector, rule, _) in &self.others {
+            if let Some(power) = selector.does_match(stack) {
+                found.push((power, *rule));
+            }
+        }
+        // A rule scores what its strongest selector does, at its deepest.
+        found.sort_unstable_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)));
+        found.dedup_by_key(|(_, rule)| *rule);
+        found.sort_unstable();
+        found
+            .into_iter()
+            .map(|(power, rule)| (power, rule as usize))
+            .collect()
+    }
+}
+
 impl FromStr for ScopeSelectors {
     type Err = ParseScopeError;
 
@@ -404,6 +503,45 @@ impl FromStr for ScopeSelectors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The index answers what asking every rule's `does_match` answers, rule
+    /// by rule, ordered weakest first with a tie going to the later rule.
+    #[test]
+    fn the_index_agrees_with_asking_every_rule() {
+        let rules: Vec<ScopeSelectors> = [
+            "comment",
+            "comment.line",
+            "source comment",
+            "string, comment.line.double-slash",
+            "comment - comment.block",
+            "source.rust & comment",
+            "meta.block > comment",
+            "",
+            "comment",
+            "keyword",
+        ]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+        let index = SelectorIndex::new(rules.iter().map(|rule| (rule, ())));
+        for stack in [
+            "source.rust meta.block comment.line.double-slash.rust",
+            "source.rust comment.block.rust",
+            "source.rust string.quoted.rust",
+            "text.plain",
+            "",
+        ] {
+            let stack: ScopeStack = stack.parse().unwrap();
+            let stack = stack.as_slice();
+            let mut expected: Vec<(MatchPower, usize)> = rules
+                .iter()
+                .enumerate()
+                .filter_map(|(rule, sel)| sel.does_match(stack).map(|power| (power, rule)))
+                .collect();
+            expected.sort_by_key(|(power, _)| *power);
+            assert_eq!(index.matching(stack), expected, "{stack:?}");
+        }
+    }
 
     /// What Sublime Text 4206's `score_selector` answers, asked by a plugin
     /// run inside it. Its scores

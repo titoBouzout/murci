@@ -695,5 +695,82 @@
     "source_line": 278
    }
   }
+ },
+ "MurciSchemeTies.sublime-color-scheme": {
+  "globals": {
+   "accent": "#660000",
+   "active_guide": "#636363",
+   "background": "#202020",
+   "block_caret": "#0000ff",
+   "block_caret_border": "#0000007f",
+   "block_caret_underline": "#000000",
+   "bluish": "#660000",
+   "caret": "#000000",
+   "cyanish": "#660000",
+   "find_area_highlight": "#ffe792",
+   "find_highlight": "#ffe792",
+   "find_highlight_foreground": "#000000",
+   "foreground": "#e0e0e0",
+   "greenish": "#660000",
+   "guide": "#3c3c3c",
+   "gutter": "#202020",
+   "gutter_foreground": "#808080",
+   "gutter_foreground_highlight": "#c3c3c3",
+   "highlight": "#080808",
+   "inactive_selection": "#999999",
+   "inactive_selection_border": "#0000cc",
+   "inactive_selection_foreground": "#00000000",
+   "invisibles": "#636363",
+   "line_highlight": "#e5e5e5",
+   "minimap_border": "#101010",
+   "misspelling": "#ff0000",
+   "orangish": "#660000",
+   "pinkish": "#660000",
+   "purplish": "#660000",
+   "redish": "#660000",
+   "rulers": "#505050",
+   "scroll_highlight": "#080808",
+   "scroll_selected_highlight": "#ffe792",
+   "selection": "#0000ff",
+   "selection_border": "#0000cc",
+   "selection_foreground": "#00000000",
+   "shadow": "#101010",
+   "stack_guide": "#636363",
+   "yellowish": "#660000"
+  },
+  "scopes": {
+   "probe.mix": {
+    "bold": false,
+    "foreground": "#440000",
+    "italic": false,
+    "source_column": 40,
+    "source_file": "Packages/murci-oracle/MurciSchemeTies.sublime-color-scheme",
+    "source_line": 16
+   },
+   "probe.mix2": {
+    "bold": false,
+    "foreground": "#660000",
+    "italic": false,
+    "source_column": 51,
+    "source_file": "Packages/murci-oracle/MurciSchemeTies.sublime-color-scheme",
+    "source_line": 19
+   },
+   "probe.tie": {
+    "bold": false,
+    "foreground": "#220000",
+    "italic": false,
+    "source_column": 40,
+    "source_file": "Packages/murci-oracle/MurciSchemeTies.sublime-color-scheme",
+    "source_line": 13
+   },
+   "source.x probe.deep": {
+    "bold": false,
+    "foreground": "#880000",
+    "italic": false,
+    "source_column": 41,
+    "source_file": "Packages/murci-oracle/MurciSchemeTies.sublime-color-scheme",
+    "source_line": 22
+   }
+  }
  }
 }
