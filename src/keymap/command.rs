@@ -1122,7 +1122,7 @@ impl Command {
             ("Edit Settings…".into(), Command::OpenSettings),
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
             ("Edit Theme…".into(), Command::OpenTheme),
-            ("Edit Interface Colors…".into(), Command::OpenColors),
+            ("Edit Window Colors…".into(), Command::OpenColors),
             ("Edit Keymap…".into(), Command::OpenKeymap),
             ("Edit Mousemap…".into(), Command::OpenMousemap),
             ("Edit Tab Menu…".into(), Command::OpenMenu(MenuId::Tab)),

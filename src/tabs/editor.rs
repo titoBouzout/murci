@@ -1830,7 +1830,7 @@ fn draw(
         );
     }
     if let Some(rail) = &bar {
-        draw_scrollbar(&full_painter, theme, rail);
+        draw_scrollbar(&full_painter, g, rail);
     }
     // The marks go on last, over the strip and over the thumb: a match under
     // the thumb is a match, and a mark the thumb covered would disappear
@@ -1853,7 +1853,7 @@ fn draw(
     let hrail = HRail::layout(&m, gutter_w, text_right, scroll_x, view_cols, &layout)
         .filter(|_| !wraps);
     if let Some(hrail) = &hrail {
-        draw_hscrollbar(&full_painter, theme, hrail);
+        draw_hscrollbar(&full_painter, g, hrail);
     }
 
     // ---- input ----------------------------------------------------------
@@ -5065,14 +5065,15 @@ fn draw_match_marks(
     }
 }
 
-fn draw_scrollbar(painter: &egui::Painter, theme: &Theme, rail: &Rail) {
+/// The thumb sits on the scheme's page, so it is the page's dim colour.
+fn draw_scrollbar(painter: &egui::Painter, g: &crate::user::color_scheme::Globals, rail: &Rail) {
     painter.rect_filled(
         Rect::from_min_size(
             Pos2::new(rail.rect.left() + 2.0, rail.thumb.top()),
             Vec2::new(5.0, rail.thumb.height()),
         ),
         2.5,
-        theme.text_dim.gamma_multiply(0.5),
+        g.gutter_foreground.gamma_multiply(0.5),
     );
 }
 
@@ -5559,14 +5560,14 @@ impl HRail {
     }
 }
 
-fn draw_hscrollbar(painter: &egui::Painter, theme: &Theme, rail: &HRail) {
+fn draw_hscrollbar(painter: &egui::Painter, g: &crate::user::color_scheme::Globals, rail: &HRail) {
     painter.rect_filled(
         Rect::from_min_size(
             Pos2::new(rail.thumb.left(), rail.rect.top() + 2.0),
             Vec2::new(rail.thumb.width(), 5.0),
         ),
         2.5,
-        theme.text_dim.gamma_multiply(0.5),
+        g.gutter_foreground.gamma_multiply(0.5),
     );
 }
 

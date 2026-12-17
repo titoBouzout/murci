@@ -96,7 +96,7 @@ const FILES: &[File] = &[
     },
     File {
         group: Group::Colors,
-        title: "Colors",
+        title: "Window Colors",
         name: "colors.json",
         docs: crate::user::colors::Colors::DOCS,
         sections: crate::user::colors::SECTIONS,
