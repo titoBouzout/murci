@@ -62,7 +62,7 @@ use jumps::JUMP_LINES;
 use popup::{Popup, PopupKind};
 use shelf::Job;
 use settings_page::Group as SettingsGroup;
-use window::{Pane, Window, WindowId};
+use window::{Pane, Restored, Window, WindowId};
 use needle::Needle;
 use linked::Linked;
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
@@ -977,6 +977,9 @@ enum GitJob {
         /// goes when the commit lands, and stays — with what was written still
         /// in it — when it does not.
         from: Option<DocId>,
+        /// Whether its tab comes to the front when the answer lands: not for
+        /// one the session brought back, which would take the tab that was active.
+        focus: bool,
     },
     /// A branch list on its way, and the operation that will be finished by
     /// whichever branch is picked out of it.
@@ -6208,7 +6211,7 @@ impl AppState {
                 ));
                 return;
             }
-            self.git_dispatch(*run, doc, None, w);
+            self.git_dispatch(*run, doc, None, true, w);
             return;
         }
         let path = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.path.clone());
@@ -6853,6 +6856,27 @@ impl AppState {
             // do before the tabs are back — so it waits with `pending_active`.
             self.win_mut().pending_tab_scroll = (window.tab_scroll > 0.0).then_some(window.tab_scroll);
             for tab in window.tabs.into_iter().take(session::MAX_FILES) {
+                let before = self.win().tabs.len();
+                let path = tab.path.clone();
+                self.restore_tab(tab, w);
+                let restored = match (self.win().tabs.len() > before, self.win().active_tab_id(), path) {
+                    (true, Some(id), _) => Restored::Tab(id),
+                    (_, _, Some(path)) => Restored::Path(path),
+                    _ => Restored::Missing,
+                };
+                self.win_mut().pending_order.push(restored);
+            }
+        }
+        self.window = first;
+        // Nothing may be left over from a restore: a window whose tabs all
+        // arrived synchronously has no read to land, so this is its only
+        // chance to be pointed at the tab it was showing.
+        self.settle_pending_active();
+    }
+
+    /// Put one tab of a session back in the current window: made on the spot,
+    /// or a file asked for.
+    fn restore_tab(&mut self, tab: session::TabSession, w: &Workers) {
                 // Git output: the command is what was kept, so it is asked
                 // again. The tab appears at once holding the command line and
                 // fills as the answer arrives — the same path a re-run takes,
@@ -6860,7 +6884,7 @@ impl AppState {
                 // the truth when the editor was closed.
                 if let Some(git) = tab.git {
                     self.restore_git_tab(git, &tab.view, w);
-                    continue;
+                    return;
                 }
                 // A find-files tab: the row comes back with what was typed in
                 // it, and the walk is asked again — so what you left open is
@@ -6868,11 +6892,11 @@ impl AppState {
                 // closed.
                 if let Some(find) = tab.find {
                     self.restore_find_tab(find, &tab.view, w);
-                    continue;
+                    return;
                 }
                 if let Some(search) = tab.search {
                     self.restore_search_tab(search, w);
-                    continue;
+                    return;
                 }
                 // The scroll and the carets go in before the open, because the
                 // read is asynchronous and by the time the file lands nothing
@@ -6910,13 +6934,6 @@ impl AppState {
                         view.restore(&pending, doc, tab_width);
                     }
                 }
-            }
-        }
-        self.window = first;
-        // Nothing may be left over from a restore: a window whose tabs all
-        // arrived synchronously has no read to land, so this is its only
-        // chance to be pointed at the tab it was showing.
-        self.settle_pending_active();
     }
 
     /// Bring back a tab that was git output, by running its command again.
@@ -6939,7 +6956,7 @@ impl AppState {
             rel: git.rel,
         };
         let run = op.plan(&repo, &self.git_settings.clone());
-        self.git_dispatch(run, None, None, w);
+        self.git_dispatch(run, None, None, false, w);
         let Some(id) = self.win().active_tab_id() else {
             return;
         };
@@ -7048,10 +7065,27 @@ impl AppState {
             if self.opening.values().any(|waiting| waiting.contains(&id)) {
                 continue;
             }
+            let Some(win) = self.win_by(id) else { continue };
+            let ranks = self.restored_ranks(win);
             let Some(win) = self.win_by_mut(id) else { continue };
             let index = win.pending_active.take();
-            if let Some(index) = index.filter(|i| *i < win.tabs.len()) {
-                win.active_tab = Some(index);
+            let order = std::mem::take(&mut win.pending_order);
+            if order.is_empty() {
+                if let Some(index) = index.filter(|i| *i < win.tabs.len()) {
+                    win.active_tab = Some(index);
+                }
+            } else {
+                let mut ranked: Vec<(usize, Tab)> = ranks.into_iter().zip(win.tabs.drain(..)).collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                // The tab it was showing, or the nearest before it when that
+                // one did not come back: a file deleted while the editor was closed.
+                let active = index.and_then(|index| {
+                    ranked.iter().rposition(|(rank, _)| *rank <= index).or((!ranked.is_empty()).then_some(0))
+                });
+                win.tabs = ranked.into_iter().map(|(_, tab)| tab).collect();
+                if active.is_some() {
+                    win.active_tab = active;
+                }
             }
             // The strip has its tabs now, so an offset means something again.
             // Whether it is more than they take up is the tab bar's to say,
@@ -7060,6 +7094,44 @@ impl AppState {
                 win.tab_scroll = scroll;
             }
         }
+    }
+
+    /// Where each tab of a restoring window stands in the session's order, by
+    /// its index there; a tab the session did not name ranks after them all.
+    fn restored_ranks(&self, win: &Window) -> Vec<usize> {
+        let order = &win.pending_order;
+        let mut claimed = vec![false; order.len()];
+        win.tabs
+            .iter()
+            .map(|tab| {
+                let path = self.views.get(&tab.id).and_then(|v| self.docs.get(v.doc)).and_then(|d| d.path.as_deref());
+                let found = order.iter().enumerate().position(|(at, slot)| {
+                    !claimed[at]
+                        && match slot {
+                            Restored::Tab(id) => *id == tab.id,
+                            Restored::Path(want) => path == Some(want.as_path()),
+                            Restored::Missing => false,
+                        }
+                });
+                match found {
+                    Some(at) => {
+                        claimed[at] = true;
+                        at
+                    }
+                    None => order.len(),
+                }
+            })
+            .collect()
+    }
+
+    /// The tab a restoring window will show once it settles, if it is in the strip yet.
+    fn pending_tab(&self, win: &Window) -> Option<TabId> {
+        let index = win.pending_active?;
+        if win.pending_order.is_empty() {
+            return win.tabs.get(index).map(|tab| tab.id);
+        }
+        let ranks = self.restored_ranks(win);
+        win.tabs.iter().zip(ranks).find(|(_, rank)| *rank == index).map(|(tab, _)| tab.id)
     }
 
     /// What an editor with nothing to show shows: an empty buffer, ready to be
@@ -7202,7 +7274,7 @@ impl AppState {
         let cfg = self.git_settings.clone();
         for repo in &repos {
             let run = op.plan(repo, &cfg);
-            self.git_dispatch(run, None, from, w);
+            self.git_dispatch(run, None, from, true, w);
         }
     }
 
@@ -7320,6 +7392,7 @@ impl AppState {
         run: crate::git::Run,
         doc: Option<DocId>,
         from: Option<DocId>,
+        focus: bool,
         w: &Workers,
     ) {
         if run.steps.is_empty() {
@@ -7370,6 +7443,7 @@ impl AppState {
                 text: String::new(),
                 cancel: std::sync::Arc::clone(&cancel),
                 from,
+                focus,
             },
         );
         crate::workers::git::run(&w.actions, req, run, cancel);
@@ -7404,7 +7478,7 @@ impl AppState {
         if self.win_by(pending.window).is_some() {
             self.window = pending.window;
         }
-        self.git_dispatch(pending.run, pending.doc, pending.from, w);
+        self.git_dispatch(pending.run, pending.doc, pending.from, true, w);
         if self.win_by(window).is_some() {
             self.window = window;
         }
@@ -7520,6 +7594,7 @@ impl AppState {
             window,
             text,
             from,
+            focus,
             ..
         }) = self.git_jobs.remove(&req)
         else {
@@ -7558,7 +7633,8 @@ impl AppState {
                     false => text.clone(),
                 };
                 match doc {
-                    Some(doc) => self.focus_doc(doc),
+                    Some(doc) if focus => self.focus_doc(doc),
+                    Some(_) => {}
                     None => {
                         let doc = self.git_buffer(&run, None, w);
                         self.git_append(doc, &format!("{said}\n"), w);
@@ -7589,7 +7665,8 @@ impl AppState {
 
         match doc {
             // Already read as it arrived; there is nothing left to place.
-            Some(doc) => self.focus_doc(doc),
+            Some(doc) if focus => self.focus_doc(doc),
+            Some(_) => {}
             // A short operation that turned out to have plenty to say — a
             // `pull` that merged twelve files — is a report, not a line.
             None if text.chars().count() > GIT_STATUS_MAX => {
@@ -10207,7 +10284,7 @@ impl AppState {
             // A pending index that no tab has yet means this window is showing
             // nothing it will still be showing a moment from now.
             let on_show = match win.pending_active {
-                Some(index) => win.tabs.get(index).map(|tab| tab.id),
+                Some(_) => self.pending_tab(win),
                 None => win.active_tab_id(),
             };
             let priority = match win.id == self.window {
@@ -34896,6 +34973,45 @@ fn main(el: DOMElement)
         assert!(back.docs[doc].git.is_some());
         assert!(pump(&mut back, &w, &rx, |back| back.git_jobs.is_empty()));
         assert!(back.docs[doc].text.to_string().contains("a.txt"));
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// A git tab the session brings back runs again behind the tab that was
+    /// active, and its answer landing does not bring it to the front.
+    #[test]
+    fn a_restored_git_tab_leaves_the_active_tab_in_front() {
+        let Some(root) = a_repository("session-focus") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        state.apply(Action::OpenPath(file.clone()), &w);
+        assert!(pump(&mut state, &w, &rx, |state| state.opening.is_empty()));
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 2);
+        state.win_mut().active_tab = Some(0);
+
+        let mut back = AppState::default();
+        back.restore_session(state.session(), &w);
+        // The file lands after the git tab was made, and the strip is put
+        // back in the session's order; then the answer lands, usually later.
+        assert!(pump(&mut back, &w, &rx, |back| back.opening.is_empty()));
+        back.settle_pending_active();
+        assert!(pump(&mut back, &w, &rx, |back| back.git_jobs.is_empty()));
+        let titles: Vec<String> = back.win().tabs.iter().map(|t| back.docs[back.views[&t.id].doc].title()).collect();
+        assert_eq!(titles, ["a.txt", "Status: a.txt"]);
+        assert_eq!(back.win().active_tab, Some(0), "the git tab took the front");
 
         let _ = crate::workers::delete::dir_all(&root);
     }

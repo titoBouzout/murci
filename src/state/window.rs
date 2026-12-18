@@ -22,6 +22,17 @@ use crate::state::tab::Tab;
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
+/// One tab of a restored session, as far as its place in the strip goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Restored {
+    /// Already in the strip.
+    Tab(crate::state::tab::TabId),
+    /// A file on its way: the first tab onto it is this one.
+    Path(std::path::PathBuf),
+    /// Nothing came of it.
+    Missing,
+}
+
 /// The window the editor starts as, and the one the platform's own window is
 /// built for before there is an `AppState` to ask.
 #[cfg(target_os = "linux")]
@@ -115,8 +126,13 @@ pub struct Window {
     /// remember, because the window manager will not be asked twice for the
     /// same answer and F11 has to know which way it is toggling.
     pub fullscreen: bool,
-    /// Which tab a restored session wants showing, applied as its files arrive.
+    /// Which tab a restored session wants showing, applied as its files arrive:
+    /// an index into `pending_order` when there is one, into `tabs` otherwise.
     pub pending_active: Option<usize>,
+    /// The restored tabs in the session's order. A tab made on the spot (git,
+    /// find, a buffer with its own text) is in the strip before a file whose
+    /// read is still on its way, so the order is put back once the last lands.
+    pub pending_order: Vec<Restored>,
     /// And how far its strip was scrolled. It cannot simply be assigned: the
     /// tab bar clamps the offset to what the tabs it has actually take up, and
     /// a restored window has none of them yet — the first frame would clamp
@@ -248,6 +264,7 @@ impl Window {
             status: String::new(),
             fullscreen: false,
             pending_active: None,
+            pending_order: Vec::new(),
             pending_tab_scroll: None,
             palette: None,
             dialog: None,
