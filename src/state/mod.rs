@@ -30985,6 +30985,7 @@ fn main(el: DOMElement)
         assert_eq!(kept, 1);
         assert!(!state.would_lose_work(view), "the clone keeps it");
         // A second search showing it holds it too; still written once.
+        state.apply(Action::SelectTab(0), &w);
         state.apply(Action::StartSearch { scopes: vec![closed.parent().unwrap().to_path_buf()] }, &w);
         let second = state.active_tab_id().unwrap();
         state.apply(Action::SetShelfQuery { view: second, text: "needle".into() }, &w);
@@ -30996,6 +30997,7 @@ fn main(el: DOMElement)
             matches: 1,
         };
         state.apply(Action::SearchResults { generation, files: vec![hit], done: true }, &w);
+        assert_ne!(second, view, "a second tab of results");
         let session = state.window_session(state.win());
         let kept = session.tabs.iter().filter(|t| t.path.as_deref() == Some(closed.as_path())).count();
         assert_eq!(kept, 1, "two tabs of results holding it write it once");
@@ -31080,6 +31082,49 @@ fn main(el: DOMElement)
         assert!(state.doc_by_path(&closed).is_none(), "nothing holds a deleted file open");
         assert!(shown(&state).contains("needle c"));
         let _ = crate::workers::delete::dir_all(open.parent().unwrap());
+    }
+
+    /// Two tabs of results over one file: typing in one shows in the other,
+    /// and closing one without saving lets go of what only it held.
+    #[test]
+    fn two_tabs_of_results_share_their_files() {
+        let (mut state, w, _rx, _tab, view, _open, closed) = results_over("let needle = 1;\n", "needle c\n");
+        let first = state.views[&view].doc;
+        // From the file's tab: from the results it would ask that tab again.
+        state.apply(Action::SelectTab(0), &w);
+        state.apply(Action::StartSearch { scopes: vec![closed.parent().unwrap().to_path_buf()] }, &w);
+        let other_view = state.active_tab_id().unwrap();
+        state.apply(Action::SetShelfQuery { view: other_view, text: "needle".into() }, &w);
+        state.run_find_in_files(other_view, &w);
+        let generation = state.shelves[&other_view].find().unwrap().generation;
+        let hit = found::FileHits {
+            path: closed.clone(),
+            lines: vec![found::Line { line: 0, text: "needle c".into(), col: Some(0) }],
+            matches: 1,
+        };
+        state.apply(Action::SearchResults { generation, files: vec![hit], done: true }, &w);
+        let second = state.views[&other_view].doc;
+        // The first tab opens the file; the second links it as it lands.
+        let pos = state.docs[first].text.to_string().find("needle c").unwrap();
+        let pos = state.docs[first].text.byte_to_char(pos);
+        state.apply(Action::SelectTab(state.win().tabs.iter().position(|t| t.id == view).unwrap()), &w);
+        state.apply(Action::PlaceCursor { tab: view, pos, extend: false }, &w);
+        state.apply(Action::FileLoaded { path: closed.clone(), text: Rope::from_str("needle c\n"), disk: None }, &w);
+        type_at(&mut state, &w, view, pos, "!");
+        assert!(state.docs[second].text.to_string().contains("!needle c"), "{}", state.docs[second].text);
+        assert!(state.results_dirty(first) && state.results_dirty(second));
+        // Either tab can be closed without losing it: the other holds it.
+        assert!(!state.would_lose_work(view));
+        let index = state.win().tabs.iter().position(|t| t.id == view).unwrap();
+        state.apply(Action::CloseTab(index), &w);
+        assert!(state.win().dialog.is_none(), "nothing to ask");
+        let held = state.doc_by_path(&closed).expect("the other tab still holds it");
+        assert!(state.docs[held].is_dirty());
+        // The last one asks; Don't Save lets it go.
+        assert!(state.would_lose_work(other_view));
+        state.apply(Action::CloseView(other_view), &w);
+        assert!(state.doc_by_path(&closed).is_none());
+        let _ = crate::workers::delete::dir_all(closed.parent().unwrap());
     }
 
     /// Replace All opens what it has to, replaces in the files themselves,
