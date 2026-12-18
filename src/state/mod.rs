@@ -31192,7 +31192,7 @@ fn main(el: DOMElement)
         assert_eq!(shown(&state), before);
 
         // Undone in the file's own tab, what the results typed goes there too.
-        while state.docs[file].history.steps().len() > 0 {
+        while !state.docs[file].history.steps().is_empty() {
             state.apply(Action::Undo { tab }, &w);
         }
         assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;\r\nb\r\n");
