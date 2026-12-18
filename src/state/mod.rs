@@ -31015,6 +31015,73 @@ fn main(el: DOMElement)
         let _ = crate::workers::delete::dir_all(open.parent().unwrap());
     }
 
+    /// The links survive what happens to files: a reload, a deletion of the
+    /// lines shown, a paste of lines, a rename, a file deleted from disk.
+    #[test]
+    fn linked_results_follow_what_happens_to_their_files() {
+        let (mut state, w, _rx, tab, view, open, closed) =
+            results_over("one\nneedle a\nthree\nneedle b\nfive\n", "needle c\n");
+        let results = state.views[&view].doc;
+        let file = state.views[&tab].doc;
+        let shown = |state: &AppState| state.docs[results].text.to_string();
+        assert!(shown(&state).contains("needle a\n..\nneedle b"), "{}", shown(&state));
+
+        // Rewritten on disk: a line above, and the first match changed.
+        state.apply(
+            Action::FileReloaded { path: open.clone(), text: Rope::from_str("zero\none\nneedle A\nthree\nneedle b\nfive\n"), disk: None },
+            &w,
+        );
+        assert!(
+            shown(&state).contains(&format!("{}:\nneedle A\n..\nneedle b", open.display())),
+            "lines added above do not pull the excerpt up: {}",
+            shown(&state)
+        );
+
+        // The lines of an excerpt deleted in the file: it shows the line that
+        // is there now, and nothing is torn.
+        let line = state.docs[file].text.line_to_char(2);
+        let end = state.docs[file].text.line_to_char(3);
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: line, cursor: end, goal_col: None, primary: true }]);
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        assert!(shown(&state).contains(&format!("{}:\nthree\n..\nneedle b", open.display())), "{}", shown(&state));
+
+        // Several lines pasted into the results land in the file, and the
+        // block grows by them.
+        let at = state.docs[results].text.to_string().find("needle b").unwrap();
+        let at = state.docs[results].text.byte_to_char(at);
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(at)]);
+        state.apply(Action::Edit { tab: view, op: EditOp::Paste("x\ny\n".into()) }, &w);
+        assert!(state.docs[file].text.to_string().contains("x\ny\nneedle b"), "{}", state.docs[file].text);
+        assert!(shown(&state).contains("x\ny\nneedle b\n"), "{}", shown(&state));
+        let line = state.docs[results].text.char_to_line(at);
+        let text_of = |id: DocId| state.docs.get(id).map(|d| d.text.clone());
+        let linked = state.docs[results].linked.as_deref().unwrap();
+        let place = linked.place(&state.docs[results].text, line + 2, text_of);
+        assert_eq!(place, Some((open.clone(), state.docs[file].text.to_string().lines().position(|l| l == "needle b").unwrap())));
+
+        // Renamed: the header follows, and the lines are still the file's.
+        let renamed = open.with_file_name("renamed.rs");
+        state.apply(Action::PathMoved { from: open.clone(), to: renamed.clone() }, &w);
+        assert!(shown(&state).contains(&format!("{}:\nthree", renamed.display())), "{}", shown(&state));
+        assert!(!shown(&state).contains(&format!("{}:", open.display())));
+        let at = state.docs[results].text.to_string().find("three").unwrap();
+        let at = state.docs[results].text.byte_to_char(at);
+        type_at(&mut state, &w, view, at, "3");
+        assert!(state.docs[file].text.to_string().contains("3three"));
+
+        // The other file, opened for the results only and left clean, is
+        // let go when it is deleted; its lines stay as they were.
+        let pos = state.docs[results].text.to_string().find("needle c").unwrap();
+        let pos = state.docs[results].text.byte_to_char(pos);
+        state.apply(Action::PlaceCursor { tab: view, pos, extend: false }, &w);
+        state.apply(Action::FileLoaded { path: closed.clone(), text: Rope::from_str("needle c\n"), disk: None }, &w);
+        assert!(state.doc_by_path(&closed).is_some());
+        state.apply(Action::PathsDeleted(vec![closed.clone()]), &w);
+        assert!(state.doc_by_path(&closed).is_none(), "nothing holds a deleted file open");
+        assert!(shown(&state).contains("needle c"));
+        let _ = crate::workers::delete::dir_all(open.parent().unwrap());
+    }
+
     /// Replace All opens what it has to, replaces in the files themselves,
     /// leaves them unsaved, and is one undo in the results.
     #[test]

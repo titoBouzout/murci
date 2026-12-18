@@ -659,11 +659,14 @@ impl Linked {
                 links.set(slot, start, end.wrapping_add_signed(delta));
                 inside.push((links.indices[slot], start));
             } else {
+                // A place inside what was replaced keeps its distance from
+                // the end of it: a file rewritten on disk arrives as one
+                // splice from the first difference to the last, and lines
+                // added above an excerpt must not pull it up to the top.
                 let map = |pos: usize, right: bool| match pos {
                     p if p < a || (p == a && !right) => p,
                     p if p >= b => p.wrapping_add_signed(delta),
-                    _ if right => a + inserted,
-                    _ => a,
+                    p => (p as isize + delta).clamp(a as isize, (a + inserted) as isize) as usize,
                 };
                 links.set(slot, map(start, false), map(end, true));
                 links.mark(slot);
