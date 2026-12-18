@@ -436,10 +436,10 @@ impl Palette {
             .into_iter()
             .map(|entry| Row::plain(entry.caption, Value::Scheme(entry.name)))
             .collect();
-        let selected = rows
-            .iter()
-            .position(|row| matches!(&row.value, Value::Scheme(name) if name == current))
-            .unwrap_or(0);
+        // An original whose changes are gone is listed under the plain name.
+        let stem = current.strip_suffix(crate::user::color_scheme::ORIGINAL);
+        let at = |wanted: &str| rows.iter().position(|row| matches!(&row.value, Value::Scheme(name) if name == wanted));
+        let selected = at(current).or_else(|| stem.and_then(at)).unwrap_or(0);
         // The one palette that shows you the answer as you walk past it.
         Palette::new(
             Kind::ColorScheme,

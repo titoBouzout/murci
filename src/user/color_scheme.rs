@@ -208,10 +208,9 @@ impl ColorScheme {
     /// to fix whichever of the two it was.
     pub fn load(name: &str, rev: u64) -> (ColorScheme, Vec<String>) {
         let (name, base, laid, mut errors) = base_source(name);
+        // Said for the original too: a change made to it is written there.
         let (custom, more) = SchemeFile::read(custom_name_of(&name, laid));
-        if laid {
-            errors.extend(more);
-        }
+        errors.extend(more);
         let own_file = base.is_none();
         // Its complaints are made once, by the merge in `from_source`.
         let base = base.unwrap_or_else(|| Arc::new(Source::default().with(&custom, "", &mut Vec::new())));

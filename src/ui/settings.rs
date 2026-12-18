@@ -937,7 +937,7 @@ fn file_heading(state: &AppState, file: &File, size: f32) -> egui::text::LayoutJ
     );
     // The scheme's file is named after whichever scheme is in force.
     let name = match file.group {
-        Group::ColorScheme => format!("{}.{}", state.scheme().name, crate::user::color_scheme::EXTENSION),
+        Group::ColorScheme => format!("{}.{}", state.scheme().custom_name(), crate::user::color_scheme::EXTENSION),
         _ => file.name.to_string(),
     };
     job.append(
