@@ -16941,18 +16941,33 @@ impl AppState {
         let mut before: Vec<Caret> = view.carets().to_vec();
         // In a tab of results only the lines of files take an edit: a caret on
         // a file's name is left out of it rather than refusing the others.
+        // And a line break typed there is the file's own: the tab's line
+        // ending, for this edit, is the one the files under the carets use.
+        let mut mixed = false;
         if let Some(linked) = self.docs.get(doc_id).and_then(|d| d.linked.as_deref()) {
             let kept: Vec<Caret> = before.iter().filter(|c| linked.holds(c.range())).copied().collect();
             if kept.is_empty() {
                 self.set_status("only the lines of files can be edited here");
                 return;
             }
+            let mut endings: Vec<document::LineEnding> = kept
+                .iter()
+                .filter_map(|c| linked.to_source(c.cursor))
+                .filter_map(|(doc, _)| self.docs.get(doc).map(|d| d.line_ending))
+                .collect();
+            endings.sort_by_key(|e| e.as_str());
+            endings.dedup();
+            mixed = endings.len() > 1;
+            let ending = endings.first().copied().unwrap_or_default();
             if kept.len() < before.len() {
                 self.set_status("carets outside the lines of files were left out");
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.set_carets(kept);
                     before = view.carets().to_vec();
                 }
+            }
+            if let Some(doc) = self.docs.get_mut(doc_id) {
+                doc.line_ending = ending;
             }
         }
         let Some(view) = self.views.get(&tab) else {
@@ -16996,6 +17011,17 @@ impl AppState {
             return;
         };
         if self.docs[doc_id].linked.is_some() && !edits.is_empty() {
+            // Files that end their lines differently cannot share one line
+            // break; nothing is passed on.
+            if mixed && edits.iter().any(|e| e.inserted.contains(['\n', '\r'])) {
+                if let Some(doc) = self.docs.get_mut(doc_id) {
+                    for edit in edits.iter().rev() {
+                        doc.apply_edit(&edit.inverse());
+                    }
+                }
+                self.set_status("these files end their lines differently: break the lines in each on its own");
+                return;
+            }
             self.edit_linked(tab, doc_id, edits, (before, after), grouping(&op), w);
             return;
         }
@@ -31125,6 +31151,81 @@ fn main(el: DOMElement)
         state.apply(Action::CloseView(other_view), &w);
         assert!(state.doc_by_path(&closed).is_none());
         let _ = crate::workers::delete::dir_all(closed.parent().unwrap());
+    }
+
+    /// Typing through the results groups like typing anywhere, undoes from
+    /// either side, keeps a file's own line endings, and grows an excerpt by
+    /// the lines Enter makes at its end.
+    #[test]
+    fn typing_through_results_is_typing_in_the_file() {
+        let (mut state, w, _rx, tab, view, _open, _closed) =
+            results_over("a\r\nlet needle = 1;\r\nb\r\n", "x\n");
+        let results = state.views[&view].doc;
+        let file = state.views[&tab].doc;
+        let shown = |state: &AppState| state.docs[results].text.to_string();
+        let end = shown(&state).find("= 1;").unwrap() + "= 1;".len();
+        let end = state.docs[results].text.byte_to_char(end);
+
+        // A word typed is one step, in the file's history and in the tab's.
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(end)]);
+        for c in ["/", "/", " ", "x"] {
+            state.apply(Action::Edit { tab: view, op: EditOp::Insert(c.into()) }, &w);
+        }
+        assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;// x\r\nb\r\n");
+        assert_eq!(state.docs[results].linked.as_ref().unwrap().undo.len(), 1, "{:?}", state.docs[results].linked.as_ref().unwrap().undo);
+
+        // Enter at the end of the excerpt: the line is the file's, with the
+        // file's ending, and the excerpt grows by it.
+        state.apply(Action::Edit { tab: view, op: EditOp::Newline }, &w);
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert("z".into()) }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;// x\r\nz\r\nb\r\n");
+        assert!(shown(&state).contains("let needle = 1;// x\r\nz\n\n"), "{:?}", shown(&state));
+        // The caret is after the z, where it was typed.
+        let caret = state.views[&view].cursor();
+        assert_eq!(state.docs[results].text.char(caret - 1), 'z');
+
+        // Backspace at the start of a block would eat the header's line break.
+        let start = state.docs[results].text.line_to_char(3);
+        let before = shown(&state);
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(start)]);
+        state.apply(Action::Edit { tab: view, op: EditOp::Backspace }, &w);
+        assert_eq!(shown(&state), before);
+
+        // Undone in the file's own tab, what the results typed goes there too.
+        while state.docs[file].history.steps().len() > 0 {
+            state.apply(Action::Undo { tab }, &w);
+        }
+        assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;\r\nb\r\n");
+        assert!(shown(&state).contains("let needle = 1;\n"), "{:?}", shown(&state));
+        // And the tab's own undo has nothing left that is still on top.
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;\r\nb\r\n");
+        let _ = crate::workers::delete::dir_all(_open.parent().unwrap());
+    }
+
+    /// One line break cannot be both of two files' endings: refused, and
+    /// typing anything else at the same carets goes through.
+    #[test]
+    fn a_line_break_across_files_that_end_lines_differently_is_refused() {
+        let (mut state, w, _rx, tab, view, open, closed) = results_over("let needle\r\n", "needle\n");
+        let results = state.views[&view].doc;
+        let file = state.views[&tab].doc;
+        state.apply(Action::SelectTab(state.win().tabs.iter().position(|t| t.id == view).unwrap()), &w);
+        let pos = state.docs[results].text.to_string().rfind("needle").unwrap();
+        let pos = state.docs[results].text.byte_to_char(pos);
+        state.apply(Action::PlaceCursor { tab: view, pos, extend: false }, &w);
+        state.apply(Action::FileLoaded { path: closed.clone(), text: Rope::from_str("needle\n"), disk: None }, &w);
+        let other = state.doc_by_path(&closed).unwrap();
+        let first = state.docs[results].text.line_to_char(3);
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret { primary: false, ..Caret::at(first) }, Caret::at(pos)]);
+        let before = state.docs[results].text.to_string();
+        state.apply(Action::Edit { tab: view, op: EditOp::Newline }, &w);
+        assert_eq!(state.docs[results].text.to_string(), before);
+        assert!(state.win().status.starts_with("these files end their lines differently"), "{}", state.win().status);
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert("#".into()) }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "#let needle\r\n");
+        assert_eq!(state.docs[other].text.to_string(), "#needle\n");
+        let _ = crate::workers::delete::dir_all(open.parent().unwrap());
     }
 
     /// Replace All opens what it has to, replaces in the files themselves,
