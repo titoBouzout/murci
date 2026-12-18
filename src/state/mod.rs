@@ -3542,7 +3542,7 @@ impl AppState {
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
-            Action::LspLog { language, root, log } => self.show_lsp_log(language, root, log, w),
+            Action::LspLog { server, root, log } => self.show_lsp_log(server, root, log, w),
             Action::LspQuestion { asked, message, choices } => self.ask_for_server(asked, message, choices, w),
             Action::LspAnswer { asked, choice } => w.lsp.answer(asked, choice),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
@@ -13480,9 +13480,6 @@ impl AppState {
         let root = self.served_root(document);
         w.lsp.server(op, language, root.clone());
         if op == ServerOp::Restart {
-            // Files whose server had already given up are announced nowhere,
-            // so nothing would bring the new one to them: they are asked now.
-            // Those still announced come back through `LspServerLost`.
             self.set_status(format!("restarting the {} language server", language.name()));
         }
         if op == ServerOp::Stop {
@@ -13528,20 +13525,20 @@ impl AppState {
     /// A server's stderr, in a tab of its own.
     /// Asking again refreshes the tab already showing it rather than opening
     /// another.
-    fn show_lsp_log(&mut self, language: Language, root: Root, log: Option<String>, w: &Workers) {
+    fn show_lsp_log(&mut self, server: String, root: Root, log: Option<String>, w: &Workers) {
         let Some(log) = log else {
-            self.set_status(format!("the {} language server has not run here", language.name()));
+            self.set_status(format!("{server} has not run here"));
             return;
         };
         let text = match log.trim().is_empty() {
             true => Rope::from_str("It has written nothing to stderr.\n"),
             false => Rope::from_str(&log),
         };
-        // Named by its project too: two projects run two servers, and the
-        // log of one is not the log of the other.
+        // Named by the server, which several languages may share, and by its
+        // project: two projects run two servers, and one's log is not the other's.
         let title = match root.as_deref().and_then(|r| r.file_name()) {
-            Some(project) => format!("{} language server log: {}", language.name(), project.to_string_lossy()),
-            None => format!("{} language server log", language.name()),
+            Some(project) => format!("{server} log: {}", project.to_string_lossy()),
+            None => format!("{server} log"),
         };
         let showing = self
             .docs
@@ -32760,7 +32757,7 @@ fn main(el: DOMElement)
         let (mut state, w, _) = with_a_file();
         let tabs = state.win().tabs.len();
         for log in ["first\n", "second\n"] {
-            state.apply(Action::LspLog { language: Language::Rust, root: None, log: Some(log.into()) }, &w);
+            state.apply(Action::LspLog { server: "rust-analyzer".into(), root: None, log: Some(log.into()) }, &w);
         }
         assert_eq!(state.win().tabs.len(), tabs + 1);
         let view = state.active_tab_id().unwrap();
