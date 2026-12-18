@@ -274,6 +274,9 @@ struct PendingAsk {
     asked: Option<popup::Asked>,
 }
 
+/// How many servers' questions may wait for the dialog at once.
+const SERVER_QUESTIONS: usize = 8;
+
 /// Why a question cannot be put to any server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refusal {
@@ -561,6 +564,10 @@ pub struct AppState {
     /// what it said when it started, keyed like `lsp`. Read on exactly one
     /// thing: whether the character just typed is worth a round trip.
     pub lsp_triggers: HashMap<(Language, Root), Vec<char>>,
+    /// Servers' questions waiting for the dialog to be free, oldest first,
+    /// with their message and answers. A few at most: past
+    /// `SERVER_QUESTIONS` the oldest is told no.
+    server_questions: std::collections::VecDeque<(ServerQuestion, String, Vec<String>)>,
 
     /// Every root folder this editor has ever been pointed at, sorted, as it
     /// stands in `folders.json`. Shared by every window: it is a list of places
@@ -1169,6 +1176,7 @@ impl Default for AppState {
             carrying: None,
             close_after_save: HashMap::new(),
             lsp_triggers: HashMap::new(),
+            server_questions: std::collections::VecDeque::new(),
             asks: HashMap::new(),
             chases: HashMap::new(),
             next_ask: 1,
@@ -2372,6 +2380,7 @@ impl AppState {
                 if let Some(action) = answer {
                     self.apply(action, w);
                 }
+                self.ask_server_questions();
             }
             Action::RestoreDefaultConfig => {
                 // The confirmation names the folder, because "restore
@@ -13497,14 +13506,27 @@ impl AppState {
         choices: Vec<String>,
         w: &Workers,
     ) {
-        let answer = |choice: Option<String>| Action::LspAnswer { asked: asked.clone(), choice };
-        // One dialog at a time, and the one up is somebody else's question: a
-        // server is told no rather than left waiting for a dialog that never
-        // came.
+        // One dialog at a time: a question arriving while another is up waits
+        // its turn, and a server asking faster than anyone answers is told no
+        // about its oldest rather than queueing forever.
+        self.server_questions.push_back((asked, message, choices));
+        while self.server_questions.len() > SERVER_QUESTIONS {
+            if let Some((oldest, _, _)) = self.server_questions.pop_front() {
+                w.lsp.answer(oldest, None);
+            }
+        }
+        self.ask_server_questions();
+    }
+
+    /// Put the oldest waiting server question up, if the dialog is free.
+    fn ask_server_questions(&mut self) {
         if self.win().dialog.is_some() {
-            w.lsp.answer(asked, None);
             return;
         }
+        let Some((asked, message, choices)) = self.server_questions.pop_front() else {
+            return;
+        };
+        let answer = |choice: Option<String>| Action::LspAnswer { asked: asked.clone(), choice };
         let mut buttons: Vec<dialog::Button> = choices
             .iter()
             .map(|title| dialog::Button::new(title.clone(), answer(Some(title.clone()))))
@@ -32749,6 +32771,24 @@ fn main(el: DOMElement)
         for command in &commands {
             assert!(command.to_action_for(&state, &Target::None).is_none(), "{command:?} in plain text");
         }
+    }
+
+    /// A second question waits for the first to be answered rather than being
+    /// answered no unseen.
+    #[test]
+    fn a_servers_second_question_waits_its_turn() {
+        let (mut state, w, _) = with_a_file();
+        for (server, message) in [("rust-analyzer", "first"), ("gopls", "second")] {
+            state.apply(
+                Action::LspQuestion { asked: ServerQuestion::about(server), message: message.into(), choices: Vec::new() },
+                &w,
+            );
+        }
+        assert_eq!(state.win().dialog.as_ref().map(|d| d.message.as_str()), Some("first"));
+        state.apply(Action::AnswerDialog(0), &w);
+        assert_eq!(state.win().dialog.as_ref().map(|d| d.message.as_str()), Some("second"));
+        state.apply(Action::AnswerDialog(0), &w);
+        assert!(state.win().dialog.is_none());
     }
 
     /// Reading the log again refreshes the tab already showing it.
