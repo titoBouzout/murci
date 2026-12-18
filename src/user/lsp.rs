@@ -287,6 +287,32 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("servers", "The Servers"),
 ];
 
+
+/// What a server asking for a section of its settings is given.
+///
+/// The dotted path into what `lsp.json` says about it — `rust-analyzer.cargo`
+/// is `settings["rust-analyzer"]["cargo"]` — with the server's own name at the
+/// front of it optional, because a person writing the file writes what is
+/// under the server, not the server's name again. A path that leads nowhere is
+/// `null`, which every server reads as "you were told nothing, use your own
+/// default".
+pub fn section_of(settings: &Value, section: &str) -> Value {
+    let walk = |from: &Value, parts: &[&str]| -> Option<Value> {
+        let mut at = from;
+        for part in parts {
+            at = at.get(part)?;
+        }
+        Some(at.clone())
+    };
+    let parts: Vec<&str> = section.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return settings.clone();
+    }
+    walk(settings, &parts)
+        .or_else(|| walk(settings, &parts[1..]))
+        .unwrap_or(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,11 +366,11 @@ mod tests {
         let wanted = serde_json::json!({ "features": "all" });
         // Written under the server's name, and written without it: a server
         // asking for `rust-analyzer.cargo` gets the same answer either way.
-        assert_eq!(crate::workers::lsp::section_of(&named, "rust-analyzer.cargo"), wanted);
-        assert_eq!(crate::workers::lsp::section_of(&settings, "rust-analyzer.cargo"), wanted);
+        assert_eq!(section_of(&named, "rust-analyzer.cargo"), wanted);
+        assert_eq!(section_of(&settings, "rust-analyzer.cargo"), wanted);
         // And nothing there is nothing said, never a guess.
         assert_eq!(
-            crate::workers::lsp::section_of(&settings, "gopls.buildFlags"),
+            section_of(&settings, "gopls.buildFlags"),
             serde_json::Value::Null
         );
     }

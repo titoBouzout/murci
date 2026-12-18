@@ -1,0 +1,41 @@
+//! How a server is installed into the editor's own folder.
+
+use super::*;
+use std::path::PathBuf;
+use crate::syntax::Language;
+
+/// One command of an install, ready to run: no placeholders left, so what is
+/// shown to the user and what is executed are the same strings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanStep {
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// How to install a server, and where it will land.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub command: String,
+    pub steps: Vec<PlanStep>,
+    pub root: PathBuf,
+}
+
+/// The first candidate for a language that we can actually install, expanded.
+/// `None` when every one of them needs a package manager we should not drive.
+pub fn install_plan(language: Language) -> Option<Plan> {
+    let known = candidates(language)
+        .iter()
+        .find(|known| !known.install.is_empty())?;
+    Some(Plan {
+        command: known.command.to_string(),
+        steps: known
+            .install
+            .iter()
+            .map(|step| PlanStep {
+                argv: step.argv.iter().map(|a| expand(a)).collect(),
+                env: expand_env(step.env),
+            })
+            .collect(),
+        root: crate::user::servers_dir()?,
+    })
+}

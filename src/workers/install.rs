@@ -6,7 +6,7 @@
 //! happening in the same document — and the UI thread never waits on it.
 //!
 //! Nothing here decides *what* to run: the argv comes from the registry in
-//! `lsp.rs`, and the user has seen it before this is called.
+//! `lsp::registry`, and the user has seen it before this is called.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};

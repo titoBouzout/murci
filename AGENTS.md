@@ -362,7 +362,7 @@ answers, and every colour function, are measured from Sublime
   line, and comment/indent rules come from `.tmPreferences`
   (`Syntaxes::rules_for`). Add to `Language` in `src/syntax/mod.rs` only for an
   LSP id or menu entry. Users drop `.sublime-syntax` into `user/syntaxes/`.
-- **An LSP server**: a row in `candidates` in `src/workers/lsp.rs`, best first,
+- **An LSP server**: a row in `candidates` in `src/workers/lsp/registry.rs`, best first,
   installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
   globally or as root. `MURCI_LSP_<LANG>` overrides (empty disables).
 - **A preference**: a field on `Settings` and a line in `APP_DOCS` or
