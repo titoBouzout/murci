@@ -6513,7 +6513,17 @@ impl AppState {
         // shows, and comes back as tabs of those files.
         let mut written = written;
         for tab in win.tabs.iter() {
-            for (doc, hidden) in self.links_unsaved(tab.id) {
+            // Once per tab of results, from its first view in any window.
+            let Some(results) = self.results_doc(tab.id) else { continue };
+            let first = self
+                .windows
+                .iter()
+                .flat_map(|other| other.tabs.iter())
+                .find(|other| self.views.get(&other.id).is_some_and(|v| v.doc == results));
+            if first.is_none_or(|first| first.id != tab.id) {
+                continue;
+            }
+            for (doc, hidden) in self.results_unsaved(results) {
                 let Some(document) = self.docs.get(doc) else { continue };
                 let text = document.text.to_string();
                 if document.path.is_none() || text.len() > session::MAX_UNSAVED {
@@ -10315,7 +10325,12 @@ impl AppState {
             syntax_choice: chosen,
             text: document.text.clone(),
             dirty,
-            window: document.highlight_window,
+            // A composed document is short and coloured whole, before it is
+            // ever drawn; a tab of results only where it is being looked at.
+            window: match results.is_none() && !document.segments.is_empty() {
+                true => (0, usize::MAX),
+                false => document.highlight_window,
+            },
             reach: document.highlight_reach,
             segments: results.unwrap_or_else(|| document.segments.clone()),
             // Empty when the checker is off, and then the colourer does not
@@ -14245,9 +14260,7 @@ impl AppState {
             .get(&view)
             .and_then(|v| self.docs.get_mut(v.doc))
             .and_then(|doc| doc.linked.take());
-        if let Some(last) = last {
-            self.drop_links(*last, true, w);
-        }
+        let surfaced = last.map_or(0, |last| self.drop_links(*last, true, w));
         self.empty_answer_tab(view, find_title(&query));
         let scope = self.scope_words(&find.roots);
         if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
@@ -14270,19 +14283,21 @@ impl AppState {
                 head,
             )));
         }
-        self.set_status(format!("looking through {scope}…"));
+        self.set_status(match surfaced {
+            0 => format!("looking through {scope}…"),
+            n => format!("looking through {scope}… ({n} files changed through the last results are open in tabs, unsaved)"),
+        });
         // One list of questions for the editor, whichever box was typed in:
         // somebody who searched a tree for a word is as likely to look for it
         // in a file next as the other way round.
         self.remember_search(query.clone());
-        // The open documents under the roots are searched as they are, saved
-        // or not: bounded by what is open, and a rope is a refcount.
+        // The open documents are searched as they are, saved or not: bounded
+        // by what is open, and a rope is a refcount. All of them, since which
+        // are under the roots is only known once the walk has resolved them.
         let open = self
             .docs
             .values()
-            .filter_map(|doc| Some((doc.path.clone()?, doc)))
-            .filter(|(path, _)| roots.iter().any(|root| path.starts_with(root)))
-            .map(|(path, doc)| (path, doc.text.clone()))
+            .filter_map(|doc| Some((doc.path.clone()?, doc.text.clone())))
             .collect();
         w.fs.search(crate::workers::fs::Search {
             roots,
@@ -14516,7 +14531,7 @@ impl AppState {
     /// it that nothing else shows becomes a tab of its own instead — a new
     /// search is not a reason to lose what was typed through the last one.
     /// Closing the tab is, once it has asked.
-    fn drop_links(&mut self, linked: linked::Linked, keep: bool, w: &Workers) {
+    fn drop_links(&mut self, linked: linked::Linked, keep: bool, w: &Workers) -> usize {
         let mut surfaced = 0;
         for (doc, view) in linked.views {
             if keep && self.unsaved_alone(doc, view) {
@@ -14526,9 +14541,7 @@ impl AppState {
                 self.release_view(view, w);
             }
         }
-        if surfaced > 0 {
-            self.set_status(format!("{surfaced} files changed through the results are open in tabs, unsaved"));
-        }
+        surfaced
     }
 
     /// Whether `doc` holds work nothing but `view` would keep.
@@ -14545,6 +14558,12 @@ impl AppState {
         if self.views.iter().any(|(id, v)| *id != view && v.doc == results) {
             return Vec::new();
         }
+        self.results_unsaved(results)
+    }
+
+    /// The files a tab of results holds open with unsaved work nothing else
+    /// would keep, whichever view of the results is asking.
+    fn results_unsaved(&self, results: DocId) -> Vec<(DocId, TabId)> {
         let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return Vec::new() };
         linked
             .views
@@ -14665,12 +14684,14 @@ impl AppState {
                 (document.history.state(), document.history.steps().len(), Vec::new())
             });
             document.apply_edit(&mapped);
-            let Some(tab_doc) = self.docs.get_mut(results) else { continue };
-            for e in linked.source_edit(doc, &mapped) {
-                tab_doc.apply_edit(&e);
-                shown.push(e);
-            }
+            let onto_tab = linked.source_edit(doc, &mapped);
             list.push(mapped);
+            if let Some(tab_doc) = self.docs.get_mut(results) {
+                for e in onto_tab {
+                    tab_doc.apply_edit(&e);
+                    shown.push(e);
+                }
+            }
         }
         for doc in &order {
             let Some(text) = self.docs.get(*doc).map(|d| d.text.clone()) else { continue };
@@ -30886,6 +30907,13 @@ fn main(el: DOMElement)
         type_at(&mut state, &w, view, pos, "a ");
         assert_eq!(state.docs[other].text.to_string(), "a needle here\n");
         assert!(state.would_lose_work(view), "closing the results would lose it");
+        // Quitting keeps it, as a tab of its own — once, however many views
+        // of the results there are.
+        state.apply(Action::CloneTab(state.win().tabs.iter().position(|t| t.id == view).unwrap()), &w);
+        let session = state.window_session(state.win());
+        let kept = session.tabs.iter().filter(|t| t.path.as_deref() == Some(closed.as_path())).count();
+        assert_eq!(kept, 1);
+        assert!(!state.would_lose_work(view), "the clone keeps it");
 
         // Saving the results saves the files changed through them.
         state.apply(Action::SelectTab(state.win().tabs.iter().position(|t| t.id == view).unwrap()), &w);
