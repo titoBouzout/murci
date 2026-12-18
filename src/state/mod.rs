@@ -13639,7 +13639,10 @@ impl AppState {
                 prose(
                     &mut text,
                     &mut segments,
-                    "\nPick one above and press Install. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                    match plans.len() {
+                        1 => "\nPress Install above to run it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                        _ => "\nPick one above and press Install. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                    },
                 );
             }
             None => prose(
@@ -13694,7 +13697,11 @@ impl AppState {
         if offer && choices.len() > 1 {
             for (index, choice) in choices.iter().enumerate() {
                 let picked = plan.as_ref().is_some_and(|plan| plan.command == choice.command);
-                buttons.push(shelf::Button::new(choice.command.clone(), Command::PickServer(index)).on(picked));
+                buttons.push(
+                    shelf::Button::new(choice.command.clone(), Command::PickServer(index))
+                        .on(picked)
+                        .hinted(choice.needs),
+                );
             }
         }
         if offer {
@@ -32837,6 +32844,14 @@ fn main(el: DOMElement)
         let offered = picks(&state);
         assert_eq!(offered.len(), plans.len());
         assert_eq!(offered[0], (plans[0].command.clone(), true));
+        // Each says what it needs, which is what the choice is between.
+        let hints: Vec<Option<String>> = state.shelves[&view]
+            .buttons
+            .iter()
+            .filter(|b| matches!(b.command, Command::PickServer(_)))
+            .map(|b| b.hint.clone())
+            .collect();
+        assert!(hints.iter().zip(&plans).all(|(hint, plan)| hint.as_deref() == Some(plan.needs)));
         assert!(offered[1..].iter().all(|(_, on)| !on));
         // Every one of them is written out, so what runs is what was read.
         let text = state.docs[state.views[&view].doc].text.to_string();

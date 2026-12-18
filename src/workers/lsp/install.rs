@@ -16,6 +16,9 @@ pub struct PlanStep {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub command: String,
+    /// What the install needs on this machine (`Known::hint`): what tells one
+    /// candidate from another when picking.
+    pub needs: &'static str,
     pub steps: Vec<PlanStep>,
     pub root: PathBuf,
 }
@@ -32,6 +35,7 @@ pub fn install_plans(language: Language) -> Vec<Plan> {
         .filter(|known| !known.install.is_empty())
         .map(|known| Plan {
             command: known.command.to_string(),
+            needs: known.hint,
             steps: known
                 .install
                 .iter()
