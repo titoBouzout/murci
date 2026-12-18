@@ -8813,6 +8813,25 @@ impl AppState {
         for view in views {
             self.release_view(view, w);
         }
+        // A server's question up in this window is still owed an answer: it
+        // goes back to the front of the queue, for a window that stays.
+        let owed = self.windows[index].dialog.take().and_then(|dialog| {
+            let cancel = dialog.buttons.get(dialog.cancel)?;
+            let Some(Action::LspAnswer { asked, .. }) = &cancel.action else {
+                return None;
+            };
+            let choices = dialog
+                .buttons
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != dialog.cancel)
+                .map(|(_, b)| b.caption.clone())
+                .collect();
+            Some((asked.clone(), dialog.message.clone(), choices))
+        });
+        if let Some(owed) = owed {
+            self.server_questions.push_front(owed);
+        }
         self.windows.remove(index);
         self.focus_order.retain(|other| *other != id);
         // The one asymmetry between windows, and it is the platform's, not
@@ -8844,6 +8863,7 @@ impl AppState {
             true => to,
             false => closing,
         };
+        self.ask_server_questions();
         // A file was open in this window and nowhere else: nobody watches its
         // folder for it any more.
         self.sync_doc_watches(w);
@@ -32789,6 +32809,25 @@ fn main(el: DOMElement)
         assert_eq!(state.win().dialog.as_ref().map(|d| d.message.as_str()), Some("second"));
         state.apply(Action::AnswerDialog(0), &w);
         assert!(state.win().dialog.is_none());
+    }
+
+    /// A window closed with a server's question up hands the question to a
+    /// window that stays, rather than leaving the server unanswered.
+    #[test]
+    fn a_servers_question_outlives_the_window_it_was_asked_in() {
+        let (mut state, w, _) = with_a_file();
+        let second = state.open_window();
+        state.window = second;
+        state.apply(
+            Action::LspQuestion { asked: ServerQuestion::about("gopls"), message: "Fetch?".into(), choices: vec!["Fetch".into()] },
+            &w,
+        );
+        assert!(state.win().dialog.is_some());
+        state.close_window(second, &w);
+        let dialog = state.win().dialog.as_ref().expect("asked again in the window that stayed");
+        assert_eq!(dialog.message, "Fetch?");
+        let captions: Vec<&str> = dialog.buttons.iter().map(|b| b.caption.as_str()).collect();
+        assert_eq!(captions, ["Fetch", "Dismiss"]);
     }
 
     /// Reading the log again refreshes the tab already showing it.
