@@ -1,5 +1,5 @@
-// The editor's own page laid over the built-in Monokai Extended, which is the
-// default: its gutter and background, not the tmTheme's.
+// Murci, the default: the editor's own page laid over the built-in Monokai
+// Extended — its gutter and background, not the tmTheme's.
 {
   "globals": {
     "background": "#1e2024",

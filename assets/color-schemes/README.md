@@ -25,7 +25,7 @@ says what the text under the caret is, which is the name to write a rule about.
 Around thirty schemes are built in — Dracula, Nord, gruvbox, Solarized,
 Catppuccin, Monokai, OneHalf, GitHub and the rest, curated by the `bat`
 project. **Select Color Scheme…** lists those and yours together. The default,
-Monokai Extended, wears the editor's own page and gutter over the scheme's.
+Murci, is Monokai Extended wearing the editor's own page and gutter.
 
 A file here called `Dracula.tmTheme` *replaces* the built-in `Dracula` rather
 than sitting beside it.

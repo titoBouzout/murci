@@ -70,7 +70,7 @@ const CUSTOMIZED: &str = " (User)";
 pub const README: &str = "color-schemes/README.md";
 
 /// The scheme the editor comes up in when nothing says otherwise.
-pub const DEFAULT: &str = "Monokai Extended";
+pub const DEFAULT: &str = "Murci";
 
 /// One scheme the switcher can offer.
 pub struct Entry {
@@ -700,20 +700,31 @@ static LICENCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licences.gz")
 /// The compiled-in scheme of this name, decoded now: only the one in force is
 /// ever read, so startup pays for one scheme rather than every one there is.
 fn built_in(name: &str) -> Option<Source> {
-    let (_, bytes) = SCHEMES.iter().find(|(n, _)| *n == name)?;
-    let source = Source::from_theme(&syntect::dumps::from_binary(bytes));
-    Some(match LAYERS.iter().find(|(n, _)| *n == name) {
-        Some((_, text)) => {
+    match OWN.iter().find(|(n, ..)| *n == name) {
+        Some((_, under, text)) => {
             let layer: SchemeFile = super::jsonc::from_str(text).unwrap_or_default();
-            source.with(&layer, name, &mut Vec::new())
+            Some(compiled(under)?.with(&layer, name, &mut Vec::new()))
         }
-        None => source,
-    })
+        None => compiled(name),
+    }
 }
 
-/// What the editor lays over a built-in scheme of its own accord, as a
-/// customization would: part of the scheme, so a reset comes back to it.
-const LAYERS: &[(&str, &str)] = &[(DEFAULT, include_str!("color_scheme/monokai-extended.sublime-color-scheme"))];
+/// A scheme out of `SCHEMES`, as its author wrote it.
+fn compiled(name: &str) -> Option<Source> {
+    let (_, bytes) = SCHEMES.iter().find(|(n, _)| *n == name)?;
+    Some(Source::from_theme(&syntect::dumps::from_binary(bytes)))
+}
+
+/// The editor's own schemes: one of `SCHEMES` with a layer laid over it as a
+/// customization would be, under a name of its own so the one under it stays
+/// as its author wrote it. A reset on the settings page comes back to the layer.
+const OWN: &[(&str, &str, &str)] =
+    &[(DEFAULT, "Monokai Extended", include_str!("color_scheme/murci.sublime-color-scheme"))];
+
+/// Every scheme compiled in, the editor's own first.
+fn built_in_names() -> impl Iterator<Item = &'static str> {
+    OWN.iter().map(|(name, ..)| *name).chain(SCHEMES.iter().map(|(name, _)| *name))
+}
 
 /// Every scheme there is, the built-ins first and then the user's, each sorted
 /// by name. One directory listing, and only when the switcher is opened.
@@ -735,10 +746,10 @@ fn entries(themes: &[String], customs: &[String]) -> Vec<Entry> {
         false => out.push(Entry { caption, name: name.to_string() }),
     };
     let mut out = Vec::new();
-    for (name, _) in SCHEMES {
+    for name in built_in_names() {
         both(&mut out, name.to_string(), name, has(themes, name) || has(customs, name));
     }
-    let built_in = |name: &str| SCHEMES.iter().any(|(n, _)| *n == name);
+    let built_in = |name: &str| built_in_names().any(|n| n == name);
     let mut user = Vec::new();
     for name in themes.iter().filter(|name| !built_in(name)) {
         both(&mut user, format!("{USER_PREFIX}{name}"), name, has(customs, name));
@@ -1126,10 +1137,10 @@ mod tests {
     /// answer — what a reset on the settings page goes back to.
     #[test]
     fn the_default_scheme_wears_the_editors_page() {
-        for (name, text) in LAYERS {
+        for (name, under, text) in OWN {
             let layer: SchemeFile = crate::user::jsonc::from_str(text).unwrap();
             let mut errors = Vec::new();
-            built_in(name).unwrap().with(&layer, name, &mut errors);
+            compiled(under).unwrap().with(&layer, name, &mut errors);
             assert!(errors.is_empty(), "{name}: {errors:?}");
         }
         let scheme = ColorScheme::default();
@@ -1144,6 +1155,9 @@ mod tests {
         assert_eq!(scheme.globals().find_highlight, Color32::from_rgb(0x5c, 0x4a, 0x1e));
         assert_eq!(scheme.globals().find_highlight_foreground.a(), 0);
         assert_eq!(scheme.globals().selection_border.a(), 0, "no line round a selection");
+        // And the scheme under it is left as its author wrote it.
+        let (under, _) = ColorScheme::load(OWN[0].1, 0);
+        assert_ne!(under.globals().background, scheme.globals().background);
     }
 
     /// Sublime's own licence is compiled in, and it is the primary set's: the
