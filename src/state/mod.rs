@@ -14814,7 +14814,9 @@ impl AppState {
             .filter_map(|(id, d)| {
                 let linked = d.linked.as_deref()?;
                 let view = linked.replacing?;
-                (!linked.closed().iter().any(|path| self.linking.contains(path))).then_some((id, view))
+                // Still being read, for this tab or for a tab of its own.
+                let pending = |path: &PathBuf| self.linking.contains(path) || self.opening.contains_key(path);
+                (!linked.closed().iter().any(pending)).then_some((id, view))
             })
             .collect();
         for (results, view) in ready {
