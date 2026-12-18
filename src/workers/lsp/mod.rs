@@ -1517,7 +1517,12 @@ while True:
         };
         assert!(log.contains("hello from stderr"), "{log}");
 
+        // A question the server never answers — the stand-in ignores what it
+        // does not know — is failed when the server goes, not left owed.
+        handle.query(7, Ask::Definition, path.clone(), Language::Go, None, 0, 0, Detail::None);
         handle.server(ServerOp::Restart, Language::Go, None);
+        let owed = wait(&|a| matches!(a, Action::LspReply { request: 7, .. }));
+        assert!(matches!(owed, Action::LspReply { reply: LspReply::Failed(_), .. }));
         let lost = wait(&|a| matches!(a, Action::LspServerLost { .. }));
         assert!(matches!(lost, Action::LspServerLost { language: Language::Go, reopen: true, .. }));
         // The state answers a lost file by announcing it again.
@@ -1532,6 +1537,13 @@ while True:
                 "the old process ending was taken for the new one failing"
             );
         }
+        // Stopped, its log is still there to read: a server that is gone is
+        // the one whose log is wanted.
+        handle.server(ServerOp::Stop, Language::Go, None);
+        wait(&|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Stopped, .. }));
+        handle.server(ServerOp::Log, Language::Go, None);
+        let Action::LspLog { log, .. } = wait(&|a| matches!(a, Action::LspLog { .. })) else { unreachable!() };
+        assert!(log.is_some_and(|log| log.contains("hello from stderr")));
         handle.shutdown();
     }
 

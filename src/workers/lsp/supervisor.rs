@@ -29,8 +29,6 @@ pub(super) type Pending = Arc<Mutex<HashMap<i64, (u64, Ask, PathBuf)>>>;
 pub(super) struct Server {
     child: Child,
     writer: Writer,
-    /// The end of what it wrote to stderr, at most [`LOG_KEEP`] bytes.
-    log: Arc<Mutex<String>>,
     /// The command that actually started, which is not always the first one we
     /// would have tried.
     command: String,
@@ -186,6 +184,10 @@ pub(super) fn run(
     // dying. One entry per language/root that has ever crashed, which is
     // bounded by the servers there are, not by the crashes.
     let mut crashes: HashMap<Key, (Instant, u32)> = HashMap::new();
+    // The end of what each server wrote to stderr, at most [`LOG_KEEP`] bytes.
+    // Outlives the process, because a server that died is the one whose log
+    // is worth reading; bounded by the servers there are, like `crashes`.
+    let mut logs: HashMap<Key, Arc<Mutex<String>>> = HashMap::new();
     // The roots that are folders on a sidebar, from the last `Roots`. Only
     // these are ever a server's working directory — see [`working_dir`]. Empty
     // until the first one arrives, which errs the safe way: a server started
@@ -241,8 +243,10 @@ pub(super) fn run(
                             if let Some(mut server) = servers.remove(&key) {
                                 had_files = !server.open.is_empty();
                                 let _ = server.child.kill();
+                                abandon(&server, &actions, "the language server was stopped");
                             }
                             pending.retain(|_, batch| batch.key != key);
+                            logs.remove(&key);
                             // A root nobody is in should have no files in it
                             // either, so this is a disagreement rather than a
                             // tidy-up: something is still open on a server
@@ -266,21 +270,24 @@ pub(super) fn run(
                     LspMessage::Server { op, language, root } => {
                         let Some(key) = registry.key(language, root) else { continue };
                         if op == ServerOp::Log {
-                            let log = servers
-                                .get(&key)
-                                .map(|server| server.log.lock().map(|log| log.clone()).unwrap_or_default());
+                            let log = logs.get(&key).map(|log| log.lock().map(|log| log.clone()).unwrap_or_default());
                             let _ = actions.send(Action::LspLog { language, log });
                             continue;
                         }
                         let had_files = servers.remove(&key).is_some_and(|mut server| {
                             let _ = server.child.kill();
+                            abandon(&server, &actions, "the language server was stopped");
                             !server.open.is_empty()
                         });
                         pending.retain(|_, batch| batch.key != key);
                         // Asked for by name, so the strikes against it are
                         // forgiven: a restart is somebody trying again.
                         crashes.remove(&key);
-                        registry.announce(&actions, &key, LspStatus::Stopped);
+                        // A restart says nothing here: the files it hands back
+                        // start the replacement, and that says `Starting`.
+                        if op == ServerOp::Stop {
+                            registry.announce(&actions, &key, LspStatus::Stopped);
+                        }
                         if had_files {
                             for language in registry.languages(&key.0) {
                                 let _ = actions.send(Action::LspServerLost {
@@ -306,7 +313,7 @@ pub(super) fn run(
                         // conversation before this one: the server is about to
                         // be given the text itself.
                         pending.remove(&path);
-                        let Some(server) = ensure(&mut servers, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
+                        let Some(server) = ensure(&mut servers, &mut logs, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
                         // If we were holding it open to answer a question, give
                         // it back first: what follows is the same file with a
                         // rope behind it, and two `didOpen`s for one file is a
@@ -416,7 +423,7 @@ pub(super) fn run(
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = ensure(&mut servers, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
+                        let Some(server) = ensure(&mut servers, &mut logs, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!("no server for {}", language.name())),
@@ -777,6 +784,7 @@ pub(super) fn run(
                         // process running, and nothing else would ever end it.
                         let had_files = servers.remove(&key).is_some_and(|mut server| {
                             let _ = server.child.kill();
+                            abandon(&server, &actions, &why);
                             !server.open.is_empty()
                         });
                         // A crash is not the end of the server, it is the end
@@ -1152,6 +1160,15 @@ pub(super) fn send_notification(server: &mut Server, method: &str, params: Value
     }
 }
 
+/// Fail every question a server that is going away still owes an answer to:
+/// nothing else would ever answer them, and a save may be waiting behind one.
+pub(super) fn abandon(server: &Server, actions: &Sender<Action>, why: &str) {
+    let owed = server.pending.lock().map(|mut owed| std::mem::take(&mut *owed)).unwrap_or_default();
+    for (request, _, _) in owed.into_values() {
+        let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(why.to_string()) });
+    }
+}
+
 /// Whether a server rooted here hears about a change at `path`: only inside
 /// its own project. One rooted nowhere serves loose files and hears of all.
 pub(super) fn watches(root: Option<&Path>, path: &Path) -> bool {
@@ -1186,6 +1203,7 @@ pub(super) fn working_dir(root: Option<&Path>, on_show: &[PathBuf]) -> Option<Pa
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ensure<'a>(
     servers: &'a mut HashMap<Key, Server>,
+    logs: &mut HashMap<Key, Arc<Mutex<String>>>,
     registry: &Registry,
     language: Language,
     root: Root,
@@ -1300,6 +1318,7 @@ pub(super) fn ensure<'a>(
     // keep the tail: when a server dies on startup, that text is the only thing
     // that explains why, and it is the log a person asks to see.
     let stderr_tail: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    logs.insert(key.clone(), Arc::clone(&stderr_tail));
     if let Some(stderr) = child.stderr.take() {
         let tail = Arc::clone(&stderr_tail);
         std::thread::spawn(move || {
@@ -1505,7 +1524,6 @@ pub(super) fn ensure<'a>(
         Server {
             child,
             writer,
-            log: stderr_tail,
             command: spec_command,
             initialized: false,
             queued: Vec::new(),

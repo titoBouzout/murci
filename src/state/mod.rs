@@ -284,6 +284,8 @@ enum Refusal {
     Generated,
     /// Its server was looked for and is not on this machine.
     NotInstalled,
+    /// Its server was stopped by name, and stays so until restarted.
+    Stopped,
 }
 
 /// What a refused question gets.
@@ -324,6 +326,7 @@ impl Refusal {
             Refusal::NoServer(language) => format!("no language server for {}", language.name()),
             Refusal::Generated => "a generated file: not sent to the language server".into(),
             Refusal::NotInstalled => "the language server is not installed".into(),
+            Refusal::Stopped => "the language server is stopped: restart it to ask".into(),
         }
     }
 }
@@ -10946,6 +10949,11 @@ impl AppState {
             false => None,
         };
         let root = referred.or_else(|| self.root_for(&path));
+        // A server stopped by name stays stopped: showing one of its files is
+        // not asking for it back. Restarting it is.
+        if self.docs.get(doc).is_some_and(|d| self.lsp_status(d.language, &root) == LspStatus::Stopped) {
+            return;
+        }
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -11155,8 +11163,10 @@ impl AppState {
             return Err(Refusal::Generated);
         }
         let root = self.query_root(doc, &path);
-        if matches!(self.lsp_status(language, &root), LspStatus::NotInstalled(_)) {
-            return Err(Refusal::NotInstalled);
+        match self.lsp_status(language, &root) {
+            LspStatus::NotInstalled(_) => return Err(Refusal::NotInstalled),
+            LspStatus::Stopped => return Err(Refusal::Stopped),
+            _ => {}
         }
         Ok((path, language, line, character, root))
     }
@@ -13425,8 +13435,13 @@ impl AppState {
             self.set_status(format!("no language server for {}", language.name()));
             return;
         }
-        w.lsp.server(op, language, self.query_root(doc, &path));
+        let root = self.query_root(doc, &path);
+        w.lsp.server(op, language, root.clone());
         if op == ServerOp::Restart {
+            // Stopped by name is what a restart takes back.
+            if self.lsp_status(language, &root) == LspStatus::Stopped {
+                self.lsp.remove(&(language, root));
+            }
             // Files whose server had already given up are announced nowhere,
             // so nothing would bring the new one to them: they are asked now.
             // Those still announced come back through `LspServerLost`.
@@ -32639,7 +32654,7 @@ fn main(el: DOMElement)
         use Response::*;
         let rust = Refusal::NoServer(Language::Rust);
         // Nobody asked: the underlines, a typed letter, a bracket, a save.
-        for why in [Refusal::NoFile, rust, Refusal::Generated, Refusal::NotInstalled] {
+        for why in [Refusal::NoFile, rust, Refusal::Generated, Refusal::NotInstalled, Refusal::Stopped] {
             assert_eq!(why.response(Ask::Occurrences, true, false), Clear);
             assert_eq!(why.response(Ask::Complete, true, false), Clear);
             assert_eq!(why.response(Ask::Signature, true, false), Clear);
@@ -32652,6 +32667,27 @@ fn main(el: DOMElement)
         assert_eq!(Refusal::NotInstalled.response(Ask::Hover, true, false), Explain);
         assert_eq!(Refusal::NoFile.response(Ask::Definition, false, false), Redirect);
         assert_eq!(Refusal::Generated.response(Ask::Hover, false, false), Explain);
+        assert_eq!(Refusal::Stopped.response(Ask::Hover, false, false), Explain);
+    }
+
+    /// A server stopped by name stays stopped while its files are looked at,
+    /// and a restart is what brings it back.
+    #[test]
+    fn a_stopped_server_stays_stopped_until_restarted() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let root = state.root_for(state.docs[doc].path.as_deref().unwrap());
+        state.apply(
+            Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status: LspStatus::Stopped },
+            &w,
+        );
+        state.notify_lsp_open(doc, &w);
+        assert!(!state.docs[doc].lsp_open, "showing the file restarted the server");
+        state.apply(Action::LspQuery { view: tab, kind: Ask::Hover, at: None, auto: false }, &w);
+        assert!(!state.docs[doc].lsp_open, "a question restarted the server");
+        state.apply(Action::LspServer { view: tab, op: ServerOp::Restart }, &w);
+        assert_ne!(state.lsp_status(Language::Rust, &root), LspStatus::Stopped);
+        assert!(state.docs[doc].lsp_open, "the restart announced the file");
     }
 
     /// A server's question is a dialog of its own answers, and the keyboard
