@@ -429,11 +429,13 @@ pub(super) fn run(
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
+                        let given_up = registry.key(language, root.clone()).is_some_and(|key| given_up(&crashes, &key));
                         let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
-                            let _ = actions.send(Action::LspReply {
-                                request,
-                                reply: LspReply::Failed(format!("no server for {}", language.name())),
-                            });
+                            let why = match given_up {
+                                true => "it kept crashing: restart it to try again".to_string(),
+                                false => format!("no server for {}", language.name()),
+                            };
+                            let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(why) });
                             continue;
                         };
                         // A question about a file it has never been told about
@@ -1166,6 +1168,12 @@ pub(super) fn send_notification(server: &mut Server, method: &str, params: Value
     }
 }
 
+/// Whether a server died more often than `MAX_CRASHES` inside the window,
+/// and is not to be started again until it is restarted by name.
+pub(super) fn given_up(crashes: &HashMap<Key, (Instant, u32)>, key: &Key) -> bool {
+    crashes.get(key).is_some_and(|(at, strikes)| *strikes > MAX_CRASHES && at.elapsed() < CRASH_WINDOW)
+}
+
 /// Settle what a server that is going away leaves open: every question it
 /// still owes an answer to fails — nothing else would answer them, and a save
 /// may be waiting behind one — and the questions it asked the user go too.
@@ -1238,7 +1246,7 @@ pub(super) fn ensure<'a>(
     // and starting it for the next file that asks is the respawn loop the
     // count is there to stop. Its status already says it failed; a restart
     // by name forgives it.
-    if crashes.get(&key).is_some_and(|(at, strikes)| *strikes > MAX_CRASHES && at.elapsed() < CRASH_WINDOW) {
+    if given_up(crashes, &key) {
         return None;
     }
     let root = key.1.clone();

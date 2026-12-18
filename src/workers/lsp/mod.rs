@@ -1637,6 +1637,16 @@ while True:
         }
         open();
         assert_eq!(starts(Duration::from_millis(500)), (0, 0), "started again after giving up");
+        // Asked about by name, it says why there is no answer.
+        handle.query(5, Ask::Hover, path.clone(), Language::Ruby, None, 0, 0, Detail::None);
+        let reply = loop {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Action::LspReply { request: 5, reply }) => break reply,
+                Ok(_) => continue,
+                Err(_) => panic!("the question was never answered"),
+            }
+        };
+        assert!(matches!(&reply, LspReply::Failed(why) if why.contains("kept crashing")), "{reply:?}");
         handle.server(ServerOp::Restart, Language::Ruby, None);
         open();
         assert_eq!(starts(Duration::from_secs(10)).0, 1, "a restart forgives it");
