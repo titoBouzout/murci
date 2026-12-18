@@ -13809,8 +13809,21 @@ impl AppState {
 
     /// Whether an install of this language is running: the shelf that would
     /// know is the one being rebuilt, so the answer comes from the job list.
+    ///
+    /// Any install of a server this language could use counts: one server may
+    /// answer several languages, and installing it from a JavaScript file is
+    /// installing TypeScript's too — a second run into the same folder at once
+    /// is two package managers writing over each other.
     fn installing(&self, language: Language) -> bool {
-        self.running_jobs.contains(&shelf::Job::Server(language))
+        let installable = |l: Language| {
+            crate::workers::lsp::candidates(l).iter().filter(|known| !known.install.is_empty())
+        };
+        self.running_jobs.iter().any(|job| match job {
+            shelf::Job::Server(other) => {
+                installable(*other).any(|a| installable(language).any(|b| a.command == b.command))
+            }
+            _ => false,
+        })
     }
 
     /// Run what the shelf on this view is offering.
@@ -13842,7 +13855,9 @@ impl AppState {
                 false => self.run_find_files(view, w),
             },
             Some(shelf::Job::Server(language)) => {
-                let Some(plan) = shelf.plan().cloned() else {
+                // Enter on an offer whose server is already being installed —
+                // from here, or from another language it serves.
+                let Some(plan) = shelf.plan().cloned().filter(|_| !self.installing(language)) else {
                     return;
                 };
                 self.running_jobs.insert(shelf::Job::Server(language));
@@ -13867,9 +13882,15 @@ impl AppState {
         self.append_to_job(shelf::Job::Server(language), &note, w);
         let view = self.job_view(shelf::Job::Server(language));
         let plan = view.and_then(|view| self.shelves.get(&view)).and_then(|s| s.plan().cloned());
-        if let Some(view) = view {
-            let shelf = self.install_shelf(language, plan.clone(), Some(ok));
-            self.shelves.insert(view, shelf);
+        let languages = plan.as_ref().map_or_else(|| vec![language], |plan| plan.languages());
+        // Every offer this install answered: the one it was run from, and any
+        // for a language the same server serves, which waited on it.
+        for served in &languages {
+            if let Some(view) = self.job_view(shelf::Job::Server(*served)) {
+                let plan = self.shelves.get(&view).and_then(|s| s.plan().cloned());
+                let shelf = self.install_shelf(*served, plan, Some(ok));
+                self.shelves.insert(view, shelf);
+            }
         }
         self.set_status(if ok {
             format!("installed the {} language server", language.name())
@@ -13882,7 +13903,6 @@ impl AppState {
         // Announce every open document the new server answers for again —
         // every language it serves, not only the one it was installed from:
         // the previous `didOpen` went to a server that could not be spawned.
-        let languages = plan.map_or_else(|| vec![language], |plan| plan.languages());
         self.lsp.retain(|(served, _), _| !languages.contains(served));
         let docs: Vec<DocId> = self
             .docs
@@ -32890,6 +32910,16 @@ fn main(el: DOMElement)
         state.sync_lsp_roots(&w);
         assert_eq!(state.lsp_status(Language::Rust, &kept), LspStatus::Stopped);
         assert_eq!(state.lsp_status(Language::Rust, &gone), LspStatus::NotConfigured);
+    }
+
+    /// An install of a server shared by several languages is each of theirs:
+    /// an offer from another of them waits on it instead of running it again.
+    #[test]
+    fn an_install_from_one_language_is_running_for_the_languages_it_shares() {
+        let (mut state, _w, _) = with_a_file();
+        state.running_jobs.insert(shelf::Job::Server(Language::JavaScript));
+        assert!(state.installing(Language::TypeScript));
+        assert!(!state.installing(Language::Rust));
     }
 
     /// Reading the log again refreshes the tab already showing it.
