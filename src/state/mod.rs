@@ -3004,6 +3004,13 @@ impl AppState {
                         doc.dirty.everything_from(0);
                     }
                     self.request_highlight(id, w);
+                    // Its lines in a tab of results are coloured as it is.
+                    for results in self.linking_docs(id) {
+                        if let Some(doc) = self.docs.get_mut(results) {
+                            doc.highlights.stale();
+                        }
+                        self.request_highlight(results, w);
+                    }
                 }
             }
             Action::PinSyntax(name) => {
@@ -10272,17 +10279,20 @@ impl AppState {
             linked
                 .runs(&document.text, first, last)
                 .into_iter()
-                .map(|(start_line, end_line, path)| Segment {
+                .map(|(start_line, end_line, file)| Segment {
                     start_line,
                     end_line,
-                    language: path.map_or(Language::PlainText, Language::from_path),
-                    name: match path {
+                    language: file.map_or(Language::PlainText, |(path, _)| Language::from_path(path)),
+                    // What the file's own tab is coloured as, when it is open:
+                    // a syntax picked for it beats its extension here too.
+                    name: match file {
                         None => Some(results.clone()),
-                        Some(path) => pin_key(Some(path))
+                        Some((_, Some(doc))) => self.syntax_choice_for(doc),
+                        Some((path, None)) => pin_key(Some(path))
                             .and_then(|key| self.settings().syntax_by_extension.get(&key))
                             .map(|name| std::sync::Arc::from(name.as_str())),
                     },
-                    path: path.map(std::sync::Arc::from),
+                    path: file.map(|(path, _)| std::sync::Arc::from(path)),
                 })
                 .collect(),
         )
@@ -14518,8 +14528,8 @@ impl AppState {
         let Some(editor) = self.views.get(&view) else { return };
         let results = editor.doc;
         let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return };
-        // Asked after every action, so the common answer is the cheap one.
-        if linked.all_linked() {
+        // Asked after every action, so the common answers are the cheap ones.
+        if linked.all_linked() || !linked.wants_opening() {
             return;
         }
         let wanted: Vec<PathBuf> = linked
@@ -14751,7 +14761,10 @@ impl AppState {
             view.set_carets(after.iter().map(|c| c.clamped(len)).collect());
         }
         let carets_after = self.carets_in_files(results, &after);
-        let mut step = linked::Step { docs: Vec::new(), before, after };
+        let flat = |carets: &HashMap<DocId, Vec<Caret>>| -> Vec<(DocId, Caret)> {
+            carets.iter().flat_map(|(doc, list)| list.iter().map(|c| (*doc, *c))).collect()
+        };
+        let mut step = linked::Step { docs: Vec::new(), before: flat(&carets_before), after: flat(&carets_after) };
         let mut joined = Vec::new();
         for doc in order {
             let Some((was, depth, list)) = made.remove(&doc) else { continue };
@@ -14817,7 +14830,7 @@ impl AppState {
         // Nothing could be taken back: the step stays where it was, for when
         // what is on top of it in those files has been undone first.
         if !done_any && let Some(view) = self.views.get_mut(&tab) {
-            view.set_carets(had);
+            view.set_carets(had.clone());
         }
         if !done_any && !skipped.is_empty() {
             if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
@@ -14834,9 +14847,15 @@ impl AppState {
             return;
         }
         let len = self.docs.get(results).map_or(0, |d| d.len_chars());
-        let carets = if undo { &step.before } else { &step.after };
+        let carets = self
+            .docs
+            .get(results)
+            .and_then(|d| d.linked.as_deref())
+            .map(|linked| linked.carets_to_tab(if undo { &step.before } else { &step.after }))
+            .filter(|carets| !carets.is_empty())
+            .unwrap_or_else(|| had.iter().map(|c| c.clamped(len)).collect());
         if let Some(view) = self.views.get_mut(&tab) {
-            view.set_carets(carets.iter().map(|c| c.clamped(len)).collect());
+            view.set_carets(carets);
         }
         if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
             match undo {
@@ -14900,6 +14919,11 @@ impl AppState {
             }
         }
         let before = self.views.get(&view).map(|v| v.carets().to_vec()).unwrap_or_default();
+        let before: Vec<(DocId, Caret)> = self
+            .carets_in_files(results, &before)
+            .into_iter()
+            .flat_map(|(doc, list)| list.into_iter().map(move |c| (doc, c)))
+            .collect();
         let mut step = linked::Step { docs: Vec::new(), before: before.clone(), after: before };
         let mut files = 0;
         for (doc, list) in splices {

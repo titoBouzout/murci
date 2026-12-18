@@ -76,11 +76,14 @@ pub struct Took {
     pub now: u64,
 }
 
+/// A step of the tab's undo: what each file recorded, and where the carets
+/// were in the files, which is where undo puts them back — the tab's own
+/// offsets move whenever any file shown above them does.
 #[derive(Clone, Debug)]
 pub struct Step {
     pub docs: Vec<Took>,
-    pub before: Vec<Caret>,
-    pub after: Vec<Caret>,
+    pub before: Vec<(DocId, Caret)>,
+    pub after: Vec<(DocId, Caret)>,
 }
 
 /// Prefix sums over the excerpts' `gap + len`, grown at the end only.
@@ -173,6 +176,10 @@ impl Shifts {
         sum
     }
 }
+
+/// A run of the tab's lines, `start..end`, and the file whose lines they are
+/// — with its document, when it is open — or `None` for the tab's own lines.
+pub type Run<'a> = (usize, usize, Option<(&'a Path, Option<DocId>)>);
 
 /// The excerpts linked to one document, in the order they are in it, and
 /// where each is. Not the tab's order: two folders searched that hold one
@@ -399,6 +406,32 @@ impl Linked {
         Ok(out)
     }
 
+    /// Where character `pos` of `doc` is in the tab, when a block shows it.
+    pub fn to_tab(&self, doc: DocId, pos: usize) -> Option<usize> {
+        let links = self.by_doc.get(&doc)?;
+        let (mut lo, mut hi) = (0, links.indices.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match links.span(mid).0 > pos {
+                true => hi = mid,
+                false => lo = mid + 1,
+            }
+        }
+        let slot = lo.checked_sub(1)?;
+        let (start, end) = links.span(slot);
+        (pos <= end).then(|| self.block(links.indices[slot]).0 + pos - start)
+    }
+
+    /// Carets in the files, as carets in the tab: those no block shows go.
+    pub fn carets_to_tab(&self, carets: &[(DocId, Caret)]) -> Vec<Caret> {
+        carets
+            .iter()
+            .filter_map(|(doc, caret)| {
+                Some(Caret { cursor: self.to_tab(*doc, caret.cursor)?, anchor: self.to_tab(*doc, caret.anchor)?, ..*caret })
+            })
+            .collect()
+    }
+
     /// Whether `from..to` lies inside one block.
     pub fn holds(&self, (from, to): (usize, usize)) -> bool {
         self.locate(from, to).is_some()
@@ -465,6 +498,15 @@ impl Linked {
     /// by document, so it costs the files open, not the excerpts.
     pub fn all_linked(&self) -> bool {
         self.by_doc.values().map(|links| links.indices.len()).sum::<usize>() == self.excerpts.len()
+    }
+
+    /// Whether some file not open yet has not been asked for: what makes
+    /// looking at where the carets are worth doing. Stops at the first.
+    pub fn wants_opening(&self) -> bool {
+        self.by_path.iter().any(|(path, indices)| {
+            !self.requested.contains(path)
+                && indices.iter().any(|&i| matches!(self.excerpts[i].src, Src::Unlinked { .. }))
+        })
     }
 
     /// Paths with an excerpt not yet linked, among the excerpts the carets
@@ -717,9 +759,9 @@ impl Linked {
     }
 
     /// Line runs of the tab with what colours each: `None` for the head, the
-    /// headers and the gaps, a file's path for its blocks. Only the runs that
-    /// touch `first..last`.
-    pub fn runs(&self, tab: &Rope, first: usize, last: usize) -> Vec<(usize, usize, Option<&Path>)> {
+    /// headers and the gaps, a file's path — and its document, when it is open
+    /// — for its blocks. Only the runs that touch `first..last`.
+    pub fn runs(&self, tab: &Rope, first: usize, last: usize) -> Vec<Run<'_>> {
         let mut out = Vec::new();
         let lines = tab.len_lines();
         let mut line = first.min(lines);
@@ -741,7 +783,8 @@ impl Linked {
             };
             let (start, end) = self.block(index);
             let (from, to) = (tab.char_to_line(start), tab.char_to_line(end) + 1);
-            out.push((from, to, Some(self.excerpts[index].path.as_path())));
+            let doc = self.span_of(index).map(|(doc, _, _)| doc);
+            out.push((from, to, Some((self.excerpts[index].path.as_path(), doc))));
             line = to.max(line + 1);
         }
         out
@@ -911,6 +954,10 @@ mod tests {
         apply(&mut tab, &mapped);
         assert_eq!(tab.to_string(), "S\n\n/p/a.rs:\nAa\n..\nCc\n\n/p/a.rs:\nAa\n..\nCc");
         assert_eq!(linked.to_source(tab.len_chars()), Some((doc, text.len_chars() - 1)));
+        // And back: a place in the file is a place in the tab.
+        let cc = text.line_to_char(2);
+        assert_eq!(linked.to_tab(doc, cc).map(|at| tab.char(at)), Some('C'));
+        assert_eq!(linked.to_tab(doc, text.line_to_char(1)), None, "line 2 is in no block");
     }
 
     /// An edit typed in the tab is mapped to its document, and one that
