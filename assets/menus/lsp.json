@@ -6,7 +6,6 @@
   { "caption": "-" },
   { "caption": "Rename Symbol…", "command": "rename_symbol" },
   { "caption": "Code Actions…", "command": "code_actions" },
-  { "caption": "Format", "command": "format" },
   { "caption": "-" },
   { "caption": "Restart", "command": "restart_language_server" },
   { "caption": "Stop", "command": "stop_language_server" },

@@ -15,6 +15,7 @@
   { "caption": "-" },
   { "caption": "{action}", "command": "toggle_comment" },
   { "caption": "{action}", "command": "toggle_block_comment" },
+  { "caption": "Format", "command": "format" },
   { "caption": "-" },
   { "caption": "Title Case", "command": "title_case" },
   { "caption": "Upper Case", "command": "uppercase" },
