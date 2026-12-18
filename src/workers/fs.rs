@@ -1578,7 +1578,10 @@ fn search(search: Search, actions: Sender<Action>) {
     let mut batched = 0usize;
 
     for root in &roots {
-        let walk = WalkBuilder::new(root)
+        // Canonical, as the editor names an open file: a hit is linked to the
+        // buffer of that name, and an open buffer is searched as it is.
+        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let walk = WalkBuilder::new(&root)
             .hidden(false)
             .filter_entry({
                 let skip = skip.clone();

@@ -313,6 +313,11 @@ impl Linked {
         Ok(out)
     }
 
+    /// Whether `from..to` lies inside one block.
+    pub fn holds(&self, (from, to): (usize, usize)) -> bool {
+        self.locate(from, to).is_some()
+    }
+
     /// Where `at` characters into block `index` is in its document.
     pub fn source_of(&self, index: usize, at: usize) -> Option<usize> {
         match self.excerpts.get(index)?.src {

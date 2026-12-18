@@ -4235,6 +4235,16 @@ impl AppState {
                 self.settle_pending_active();
                 // Lines of it shown in a tab of results are its lines now.
                 self.link_doc(doc);
+                // The tab that asked for it went while it was being read:
+                // nothing holds it, so it is not kept.
+                if for_links && !self.views.values().any(|v| v.doc == doc) {
+                    self.docs.remove(doc);
+                    w.ipc.retract(path.clone());
+                    w.highlight.drop_doc(doc);
+                    w.prose.drop_doc(doc);
+                    self.replace_when_ready(w);
+                    return;
+                }
                 self.replace_when_ready(w);
                 // Not asked for colours here: the view has not laid out, so
                 // all it could ask for is the top of the file. Its first frame
@@ -4465,7 +4475,7 @@ impl AppState {
                     view.clamp(len);
                 }
                 // The tabs of results showing lines of it say what it says now.
-                self.mirror(id, std::slice::from_ref(&mirrored));
+                self.mirror(id, std::slice::from_ref(&mirrored), None);
                 // And the places you were working in it, for the reason the
                 // carets have: a rewrite above one moves the text under it,
                 // and a place that kept its offset would send back to a line
@@ -14383,27 +14393,42 @@ impl AppState {
         for edit in edits {
             doc.apply_edit(edit);
         }
-        self.follow_edits(None, results, edits);
+        self.follow_views(None, results, edits);
+    }
+
+    /// Map edits made to `doc` through a tab's links and apply them to the
+    /// tab's text, while its links are out of it. Returns what was applied.
+    fn map_into(results: &mut Document, linked: &mut Linked, doc: DocId, text: &Rope, edits: &[Edit]) -> Vec<Edit> {
+        let mut out = Vec::new();
+        for edit in edits {
+            for mapped in linked.source_edit(doc, edit) {
+                results.apply_edit(&mapped);
+                out.push(mapped);
+            }
+        }
+        for mapped in linked.settle(doc, text, &results.text) {
+            results.apply_edit(&mapped);
+            out.push(mapped);
+        }
+        out
     }
 
     /// Carry edits made to `doc` onto every tab of results showing lines of
-    /// it. `edits` are in the order they were applied.
-    fn mirror(&mut self, doc: DocId, edits: &[Edit]) {
-        let results = self.linking_docs(doc);
+    /// it, but `except`. `edits` are in the order they were applied.
+    fn mirror(&mut self, doc: DocId, edits: &[Edit], except: Option<DocId>) {
+        let results: Vec<DocId> = self.linking_docs(doc).into_iter().filter(|id| Some(*id) != except).collect();
         if results.is_empty() {
             return;
         }
         let Some(text) = self.docs.get(doc).map(|d| d.text.clone()) else { return };
         for id in results {
-            let Some(mut linked) = self.docs.get_mut(id).and_then(|d| d.linked.take()) else { continue };
-            for edit in edits {
-                let mapped = linked.source_edit(doc, edit);
-                self.apply_to_results(id, &mapped);
+            let Some(document) = self.docs.get_mut(id) else { continue };
+            let Some(mut linked) = document.linked.take() else { continue };
+            let applied = Self::map_into(document, &mut linked, doc, &text, edits);
+            document.linked = Some(linked);
+            if !applied.is_empty() {
+                self.follow_views(None, id, &applied);
             }
-            let tab = self.docs[id].text.clone();
-            let settled = linked.settle(doc, &text, &tab);
-            self.docs[id].linked = Some(linked);
-            self.apply_to_results(id, &settled);
         }
     }
 
@@ -14624,22 +14649,48 @@ impl AppState {
             }
         };
         let carets_before = self.carets_in_files(results, &before);
+        // Each edit lands in its file, and the table follows it before the
+        // next one is mapped; the views of every file, and the tab's, follow
+        // once at the end rather than once per caret.
+        let Some(mut linked) = self.docs.get_mut(results).and_then(|d| d.linked.take()) else { return };
         let mut order: Vec<DocId> = Vec::new();
         let mut made: HashMap<DocId, (u64, usize, Vec<Edit>)> = HashMap::new();
+        let mut shown: Vec<Edit> = Vec::new();
         for (edit, (doc, index, at)) in edits.iter().zip(plan) {
-            let Some(start) = self.docs[results].linked.as_ref().and_then(|l| l.source_of(index, at)) else { continue };
+            let Some(start) = linked.source_of(index, at) else { continue };
             let mapped = Edit { start, removed: edit.removed.clone(), inserted: edit.inserted.clone() };
             let Some(document) = self.docs.get_mut(doc) else { continue };
-            made.entry(doc).or_insert_with(|| {
+            let (_, _, list) = made.entry(doc).or_insert_with(|| {
                 order.push(doc);
                 (document.history.state(), document.history.steps().len(), Vec::new())
             });
             document.apply_edit(&mapped);
-            self.follow_edits(None, doc, std::slice::from_ref(&mapped));
-            if let Some((_, _, list)) = made.get_mut(&doc) {
-                list.push(mapped);
+            let Some(tab_doc) = self.docs.get_mut(results) else { continue };
+            for e in linked.source_edit(doc, &mapped) {
+                tab_doc.apply_edit(&e);
+                shown.push(e);
+            }
+            list.push(mapped);
+        }
+        for doc in &order {
+            let Some(text) = self.docs.get(*doc).map(|d| d.text.clone()) else { continue };
+            let Some(tab_doc) = self.docs.get_mut(results) else { continue };
+            for e in linked.settle(*doc, &text, &tab_doc.text) {
+                tab_doc.apply_edit(&e);
+                shown.push(e);
             }
         }
+        if let Some(tab_doc) = self.docs.get_mut(results) {
+            tab_doc.linked = Some(linked);
+        }
+        for doc in &order {
+            if let Some((_, _, list)) = made.get(doc) {
+                let list = list.clone();
+                self.follow_views(None, *doc, &list);
+                self.mirror(*doc, &list, Some(results));
+            }
+        }
+        self.follow_views(None, results, &shown);
         let len = self.docs.get(results).map_or(0, |d| d.len_chars());
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.iter().map(|c| c.clamped(len)).collect());
@@ -14681,6 +14732,7 @@ impl AppState {
             return;
         };
         let mut skipped: Vec<String> = Vec::new();
+        let mut done_any = false;
         for took in step.docs.iter_mut() {
             let Some(doc) = self.docs.get_mut(took.doc) else { continue };
             let on_top = match undo {
@@ -14695,9 +14747,26 @@ impl AppState {
             if undo {
                 took.was = doc.history.state();
             }
+            done_any = true;
             self.follow_edits(None, took.doc, &edits);
             self.request_highlight(took.doc, w);
             self.notify_lsp_change(took.doc, w);
+        }
+        // Nothing could be taken back: the step stays where it was, for when
+        // what is on top of it in those files has been undone first.
+        if !done_any && !skipped.is_empty() {
+            if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
+                match undo {
+                    true => linked.undo.push(step),
+                    false => linked.redo.push(step),
+                }
+            }
+            self.set_status(format!("changed since in its own tab, undo there first: {}", skipped.join(", ")));
+            return;
+        }
+        if !done_any {
+            self.set_status(if undo { "nothing to undo" } else { "nothing to redo" });
+            return;
         }
         let len = self.docs.get(results).map_or(0, |d| d.len_chars());
         let carets = if undo { &step.before } else { &step.after };
@@ -14745,11 +14814,13 @@ impl AppState {
         let pattern = linked.pattern.clone();
         let left = linked.closed().len();
         let mut splices: Vec<(DocId, Vec<crate::workers::format::Splice>)> = Vec::new();
+        // Two blocks an edit made overlap must not replace one line twice.
+        let mut seen: HashSet<(DocId, usize)> = HashSet::new();
         for (doc, start, end) in linked.blocks() {
             let Some(text) = self.docs.get(doc).map(|d| &d.text) else { continue };
             let (first, last) = (text.char_to_line(start), text.char_to_line(end));
             let mut list = Vec::new();
-            for line in first..=last {
+            for line in (first..=last).filter(|line| seen.insert((doc, *line))) {
                 let (from, to) = needle::content_range(text, line);
                 let now: String = text.slice(from..to).chars().collect();
                 if let Some(new) = needle::replaced(&now, &pattern, &replacement, preserve) {
@@ -16776,7 +16847,26 @@ impl AppState {
             return;
         };
         let doc_id = view.doc;
-        let before: Vec<Caret> = view.carets().to_vec();
+        let mut before: Vec<Caret> = view.carets().to_vec();
+        // In a tab of results only the lines of files take an edit: a caret on
+        // a file's name is left out of it rather than refusing the others.
+        if let Some(linked) = self.docs.get(doc_id).and_then(|d| d.linked.as_deref()) {
+            let kept: Vec<Caret> = before.iter().filter(|c| linked.holds(c.range())).copied().collect();
+            if kept.is_empty() {
+                self.set_status("only the lines of files can be edited here");
+                return;
+            }
+            if kept.len() < before.len() {
+                self.set_status("carets outside the lines of files were left out");
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.set_carets(kept);
+                    before = view.carets().to_vec();
+                }
+            }
+        }
+        let Some(view) = self.views.get(&tab) else {
+            return;
+        };
         // What this view is hiding, so a whole-line operation acts on the
         // *rows* the user is looking at: a folded block is one row, and taking
         // its head line alone would move a signature away from its body.
@@ -17099,6 +17189,14 @@ impl AppState {
     /// failure. Bounded by carets times edits in the other views of this one
     /// document; nothing here walks the document.
     fn follow_edits(&mut self, edited: Option<TabId>, doc: DocId, edits: &[Edit]) {
+        self.follow_views(edited, doc, edits);
+        // And every tab of results showing lines of it.
+        self.mirror(doc, edits, None);
+    }
+
+    /// The views of one document, and what is kept as places in it, carried
+    /// along with edits already applied to it.
+    fn follow_views(&mut self, edited: Option<TabId>, doc: DocId, edits: &[Edit]) {
         let len = self.docs.get(doc).map(|d| d.len_chars()).unwrap_or(0);
         // The prose report points at a character in this text, and the text
         // just moved: the word it is about has been typed over, or has slid
@@ -17166,8 +17264,6 @@ impl AppState {
             view.follow_cursor = false;
             view.center_cursor = false;
         }
-        // And every tab of results showing lines of it.
-        self.mirror(doc, edits);
     }
 
     fn move_cursor(&mut self, tab: TabId, motion: Motion, extend: bool) {
@@ -30753,14 +30849,23 @@ fn main(el: DOMElement)
         // Undo here would take back an edit that is no longer the file's last.
         state.apply(Action::Undo { tab: view }, &w);
         assert!(state.docs[file].text.to_string().contains("// "));
-        assert!(state.win().status.starts_with("left alone"), "{}", state.win().status);
-        // Taken back in the file first, then here, it goes.
+        assert!(state.win().status.starts_with("changed since"), "{}", state.win().status);
+        // Taken back in the file first, the step is still there to undo.
         state.apply(Action::Undo { tab }, &w);
-        state.apply(Action::Redo { tab: view }, &w);
         state.apply(Action::Undo { tab: view }, &w);
         assert_eq!(state.docs[file].text.to_string(), "fn main() {\n    let needle = 1;\n}\n");
         assert!(!state.docs[file].is_dirty() && !state.results_dirty(results));
         assert!(shown(&state).contains("    let needle = 1;\n"));
+
+        // Typing at two carets, one of them on a header, types at the other.
+        let header = state.docs[results].text.line_to_char(2);
+        let line = state.docs[results].text.line_to_char(3);
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(header), Caret::at(line)]);
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert("x".into()) }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "fn main() {\nx    let needle = 1;\n}\n");
+        assert_eq!(state.win().status, "carets outside the lines of files were left out");
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "fn main() {\n    let needle = 1;\n}\n");
 
         // A header is not a line of a file.
         let header = state.docs[results].text.line_to_char(2);
@@ -30818,6 +30923,19 @@ fn main(el: DOMElement)
         assert_eq!(state.docs[file].text.to_string(), "let needle = 1;\n");
         assert_eq!(state.docs[other].text.to_string(), "a needle\nb needle!\n");
         assert!(!state.results_dirty(results));
+
+        // One caret on every line of both files: one keystroke, both files,
+        // one undo.
+        let text = state.docs[results].text.clone();
+        let carets: Vec<Caret> = [3, 6, 7].iter().map(|&line| Caret { primary: false, ..Caret::at(text.line_to_char(line)) }).collect();
+        state.views.get_mut(&view).unwrap().set_carets(carets);
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert("> ".into()) }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "> let needle = 1;\n");
+        assert_eq!(state.docs[other].text.to_string(), "> a needle\n> b needle!\n");
+        assert_eq!(state.views[&view].carets().len(), 3, "every caret survives");
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[other].text.to_string(), "a needle\nb needle!\n");
+        assert_eq!(state.docs[file].text.to_string(), "let needle = 1;\n");
         let _ = crate::workers::delete::dir_all(open.parent().unwrap());
     }
 
