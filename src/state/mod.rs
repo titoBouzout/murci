@@ -32903,7 +32903,7 @@ fn main(el: DOMElement)
         let (mut state, w, _) = with_a_file();
         for (pid, message) in [(7, "dead, up"), (7, "dead, waiting"), (8, "alive")] {
             state.apply(
-                Action::LspQuestion { asked: ServerQuestion::from("gopls", pid), message: message.into(), choices: Vec::new() },
+                Action::LspQuestion { asked: ServerQuestion::of("gopls", pid), message: message.into(), choices: Vec::new() },
                 &w,
             );
         }

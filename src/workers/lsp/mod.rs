@@ -65,9 +65,9 @@ impl ServerQuestion {
 #[cfg(test)]
 impl ServerQuestion {
     pub fn about(server: &str) -> ServerQuestion {
-        ServerQuestion::from(server, 0)
+        ServerQuestion::of(server, 0)
     }
-    pub fn from(server: &str, pid: u32) -> ServerQuestion {
+    pub fn of(server: &str, pid: u32) -> ServerQuestion {
         ServerQuestion { server: server.into(), root: None, pid, id: Value::Null }
     }
 }
