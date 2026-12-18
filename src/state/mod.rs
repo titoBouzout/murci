@@ -13912,7 +13912,15 @@ impl AppState {
             .collect();
         for id in docs {
             if let Some(doc) = self.docs.get_mut(id) {
+                // Closed where it was announced first: a server already running
+                // for it — another candidate — must not hear `didOpen` twice.
+                if doc.lsp_open
+                    && let Some(path) = doc.path.clone()
+                {
+                    w.lsp.did_close(path, doc.language, doc.lsp_root.clone());
+                }
                 doc.lsp_open = false;
+                doc.lsp_root = None;
             }
             self.announce_if_shown(id, w);
         }
