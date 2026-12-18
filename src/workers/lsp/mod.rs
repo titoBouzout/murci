@@ -22,7 +22,7 @@ mod supervisor;
 mod transport;
 
 pub use install::{install_plans, Plan, PlanStep};
-pub use registry::{candidates, serves};
+pub use registry::{candidates, label_of, serves};
 use parse::*;
 use registry::*;
 use supervisor::*;

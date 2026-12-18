@@ -738,6 +738,21 @@ impl Document {
         }
     }
 
+    /// Put new text in a composed document in place of what it held: a
+    /// fresh answer to the same question, landing in the tab that asked.
+    pub fn refill(&mut self, text: Rope) {
+        self.text = text;
+        self.version += 1;
+        // The history described the last answer, which is not this one.
+        self.history.forget();
+        self.history.mark_saved();
+        self.replaced = true;
+        self.dirty.everything_from(0);
+        // Lines that did not change are already right when the frame lands,
+        // instead of the tab going white and coming back coloured.
+        self.highlights.stale();
+    }
+
     /// Whether the colourer has answered for this document yet: colours kept
     /// from the last run are drawn before it has, and do not stop it being asked.
     pub fn colourer_answered(&self) -> bool {

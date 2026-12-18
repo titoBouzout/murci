@@ -1875,6 +1875,33 @@ impl AppState {
         })
     }
 
+    /// The file a command about "this file's language server" means from a
+    /// view: its own, or, from a popup or a composed tab, the one the status
+    /// line is reporting — the same one whose server state is on show.
+    fn served_doc(&self, view: TabId) -> Option<DocId> {
+        self.views
+            .get(&view)
+            .map(|v| v.doc)
+            .filter(|d| self.docs.get(*d).is_some_and(|d| d.path.is_some()))
+            .or_else(|| self.reported_doc_id())
+            .filter(|d| self.docs.get(*d).is_some_and(|d| d.path.is_some()))
+    }
+
+    /// The project whose server a document talks to: the one it was announced
+    /// to, else the one it would be announced to.
+    fn served_root(&self, doc: &Document) -> Root {
+        match (doc.lsp_open, doc.path.as_deref()) {
+            (true, _) => doc.lsp_root.clone(),
+            (false, Some(path)) => self.root_for(path),
+            (false, None) => None,
+        }
+    }
+
+    /// What the server a document talks to is doing.
+    pub fn doc_lsp_status(&self, doc: &Document) -> LspStatus {
+        self.lsp_status(doc.language, &self.served_root(doc))
+    }
+
     /// What the server for this language in this project is doing.
     pub fn lsp_status(&self, language: Language, root: &Root) -> LspStatus {
         self.lsp
@@ -3496,7 +3523,7 @@ impl AppState {
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
-            Action::LspLog { language, log } => self.show_lsp_log(language, log),
+            Action::LspLog { language, log } => self.show_lsp_log(language, log, w),
             Action::LspQuestion { server, root, id, message, choices } => {
                 self.ask_for_server(server, root, id, message, choices, w)
             }
@@ -7843,20 +7870,7 @@ impl AppState {
         let id = match existing {
             Some(id) => {
                 if let Some(document) = self.docs.get_mut(id) {
-                    document.text = Rope::from_str(&header);
-                    document.version += 1;
-                    // The history described the last answer, which is not this
-                    // one — and this buffer has none to keep anyway.
-                    document.history.forget();
-                    document.history.mark_saved();
-                    document.replaced = true;
-                    document.dirty.everything_from(0);
-                    // The colours describe the answer as it was a moment ago,
-                    // and a re-run is usually a few lines different from that:
-                    // keeping them means the lines that did not change are
-                    // already right when the frame lands, instead of the tab
-                    // going white and coming back coloured.
-                    document.highlights.stale();
+                    document.refill(Rope::from_str(&header));
                     document.label = Some(run.title.clone());
                     document.syntax_choice = run.syntax.map(std::sync::Arc::from);
                     document.git = Some(Box::new(run.clone()));
@@ -13421,26 +13435,21 @@ impl AppState {
 
     /// Restart, stop or read the log of the server a view's file talks to.
     fn lsp_server(&mut self, view: TabId, op: ServerOp, w: &Workers) {
-        let file = self
-            .views
-            .get(&view)
-            .map(|v| v.doc)
-            .and_then(|id| Some((id, self.docs.get(id)?.path.clone()?)));
-        let Some((doc, path)) = file else {
+        let Some(document) = self.served_doc(view).and_then(|d| self.docs.get(d)) else {
             self.set_status("no file: there is no language server to ask");
             return;
         };
-        let language = self.docs[doc].language;
+        let language = document.language;
         if !crate::workers::lsp::serves(language) {
             self.set_status(format!("no language server for {}", language.name()));
             return;
         }
-        let root = self.query_root(doc, &path);
+        let root = self.served_root(document);
         w.lsp.server(op, language, root.clone());
         if op == ServerOp::Restart {
             // Stopped by name is what a restart takes back.
             if self.lsp_status(language, &root) == LspStatus::Stopped {
-                self.lsp.remove(&(language, root));
+                self.lsp.remove(&(language, root.clone()));
             }
             // Files whose server had already given up are announced nowhere,
             // so nothing would bring the new one to them: they are asked now.
@@ -13449,6 +13458,7 @@ impl AppState {
                 .docs
                 .iter()
                 .filter(|(_, d)| d.language == language && !d.lsp_open && d.path.is_some())
+                .filter(|(_, d)| self.served_root(d) == root)
                 .map(|(id, _)| id)
                 .collect();
             for id in idle {
@@ -13489,7 +13499,7 @@ impl AppState {
             .collect();
         buttons.push(dialog::Button::new("Dismiss", answer(None)));
         let dismiss = buttons.len() - 1;
-        let title = server.split_whitespace().next().unwrap_or(&server).to_string();
+        let title = crate::workers::lsp::label_of(&server).to_string();
         self.ask(dialog::Dialog {
             title,
             message,
@@ -13501,22 +13511,36 @@ impl AppState {
     }
 
     /// A server's stderr, in a tab of its own.
-    fn show_lsp_log(&mut self, language: Language, log: Option<String>) {
+    /// Asking again refreshes the tab already showing it rather than opening
+    /// another.
+    fn show_lsp_log(&mut self, language: Language, log: Option<String>, w: &Workers) {
         let Some(log) = log else {
-            self.set_status(format!("no {} language server is running", language.name()));
+            self.set_status(format!("the {} language server has not run here", language.name()));
             return;
         };
         let text = match log.trim().is_empty() {
-            true => "It has written nothing to stderr.\n".to_string(),
-            false => log,
+            true => Rope::from_str("It has written nothing to stderr.\n"),
+            false => Rope::from_str(&log),
         };
-        let id = self.docs.insert(Document::composed(
-            format!("{} language server log", language.name()),
-            Rope::from_str(&text),
-            Language::PlainText,
-            Vec::new(),
-        ));
-        self.open_doc_tab(id);
+        let title = format!("{} language server log", language.name());
+        let showing = self
+            .docs
+            .iter()
+            .find(|(_, d)| d.path.is_none() && d.label.as_deref() == Some(title.as_str()))
+            .map(|(id, _)| id);
+        let id = match showing {
+            Some(id) => {
+                self.docs[id].refill(text);
+                self.focus_doc(id);
+                id
+            }
+            None => {
+                let id = self.docs.insert(Document::composed(title, text, Language::PlainText, Vec::new()));
+                self.open_doc_tab(id);
+                id
+            }
+        };
+        self.request_highlight(id, w);
     }
 
     /// A tab saying which servers were looked for, and the exact command that
@@ -13530,13 +13554,7 @@ impl AppState {
         // about the offer rather than about anything anybody is editing. The
         // same fallback the status line reports through, and for the same
         // reason — see `reported_doc_id`.
-        let doc = self
-            .views
-            .get(&view)
-            .map(|v| v.doc)
-            .filter(|d| self.docs.get(*d).is_some_and(|d| d.path.is_some()))
-            .or_else(|| self.reported_doc_id());
-        let Some(language) = doc.and_then(|d| self.docs.get(d)).map(|d| d.language) else {
+        let Some(language) = self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.language) else {
             return;
         };
         let servers = crate::workers::lsp::candidates(language);
@@ -32670,6 +32688,19 @@ fn main(el: DOMElement)
         assert_eq!(Refusal::Stopped.response(Ask::Hover, false, false), Explain);
     }
 
+    /// Reading the log again refreshes the tab already showing it.
+    #[test]
+    fn a_servers_log_is_one_tab_however_often_it_is_read() {
+        let (mut state, w, _) = with_a_file();
+        let tabs = state.win().tabs.len();
+        for log in ["first\n", "second\n"] {
+            state.apply(Action::LspLog { language: Language::Rust, log: Some(log.into()) }, &w);
+        }
+        assert_eq!(state.win().tabs.len(), tabs + 1);
+        let view = state.active_tab_id().unwrap();
+        assert_eq!(state.docs[state.views[&view].doc].text.to_string(), "second\n");
+    }
+
     /// A server stopped by name stays stopped while its files are looked at,
     /// and a restart is what brings it back.
     #[test]
@@ -32683,6 +32714,8 @@ fn main(el: DOMElement)
         );
         state.notify_lsp_open(doc, &w);
         assert!(!state.docs[doc].lsp_open, "showing the file restarted the server");
+        // And the status line, reading a file announced nowhere, says so.
+        assert_eq!(state.doc_lsp_status(&state.docs[doc]), LspStatus::Stopped);
         state.apply(Action::LspQuery { view: tab, kind: Ask::Hover, at: None, auto: false }, &w);
         assert!(!state.docs[doc].lsp_open, "a question restarted the server");
         state.apply(Action::LspServer { view: tab, op: ServerOp::Restart }, &w);

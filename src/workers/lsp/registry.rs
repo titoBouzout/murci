@@ -393,6 +393,6 @@ impl Registry {
 
 /// What to call it in a sentence: the command, without the arguments that make
 /// the id unique.
-pub(super) fn label_of(id: &str) -> &str {
+pub fn label_of(id: &str) -> &str {
     id.split_whitespace().next().unwrap_or(id)
 }

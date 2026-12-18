@@ -724,7 +724,7 @@ fn lsp(
         super::tooltip::on(state, &response, hint);
         response.clicked().then_some(Action::RunCommand(command))
     };
-    let status = state.lsp_status(doc.language, &doc.lsp_root);
+    let status = state.doc_lsp_status(doc);
     // A missing server is the one status you can do something about, and since
     // the sidebar no longer carries a list of servers this is the only place
     // that offers it: not a dim fact you may click, but a button saying what
