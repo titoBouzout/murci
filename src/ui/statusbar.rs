@@ -712,6 +712,18 @@ fn lsp(
         }
     }
 
+    // A fact on the line that runs a command when clicked, drawn like the
+    // counts beside it.
+    let mut link = |text: String, hint: &str, command: Command| {
+        let response = ui
+            .scope_builder(egui::UiBuilder::new(), |ui| {
+                ui.style_mut().spacing.button_padding.x = pad;
+                ui.selectable_label(false, small(text))
+            })
+            .inner;
+        super::tooltip::on(state, &response, hint);
+        response.clicked().then_some(Action::RunCommand(command))
+    };
     let status = state.lsp_status(doc.language, &doc.lsp_root);
     // A missing server is the one status you can do something about, and since
     // the sidebar no longer carries a list of servers this is the only place
@@ -755,23 +767,32 @@ fn lsp(
         // sits where the file's own identity is read. Silence here means it
         // works — the same way nothing is said about the file being readable.
         LspStatus::Running(_) => {}
-        // The two that are not silence say what is happening, not who: a
-        // server on its way up is why an ask has not answered yet, and one
-        // that fell over is why nothing will.
-        LspStatus::Starting(_) => {
-            fact(ui, pad, small("LSP: starting…".into()));
-        }
+        // The rest say what is happening, not who: a server on its way up or
+        // busy is why an ask has not answered yet, and one that fell over is
+        // why nothing will. Each is a click away from the thing to do about
+        // it — what the server has been saying, or starting it again.
+        LspStatus::Starting(_) => actions.extend(link(
+            "LSP: starting…".into(),
+            "the language server is starting: click to read what it has said",
+            Command::ShowLanguageServerLog,
+        )),
         // What it is busy with, in its own words. Same reason as starting: it
         // is why an answer has not come yet, and it will stop being true.
-        LspStatus::Working(what) => {
-            fact(ui, pad, small(format!("LSP: {what}")));
-        }
-        LspStatus::Failed(error) => {
-            fact(ui, pad, small(format!("LSP: failed: {error}")));
-        }
-        LspStatus::Stopped => {
-            fact(ui, pad, small("LSP: stopped".into()));
-        }
+        LspStatus::Working(what) => actions.extend(link(
+            format!("LSP: {what}"),
+            "what the language server is busy with: click to read what it has said",
+            Command::ShowLanguageServerLog,
+        )),
+        LspStatus::Failed(error) => actions.extend(link(
+            format!("LSP: failed: {error}"),
+            "the language server stopped: click to start it again",
+            Command::RestartLanguageServer,
+        )),
+        LspStatus::Stopped => actions.extend(link(
+            "LSP: stopped".into(),
+            "the language server was stopped: click to start it again",
+            Command::RestartLanguageServer,
+        )),
         LspStatus::NotConfigured => {
             fact(ui, pad, small("LSP: no server".into()));
         }
