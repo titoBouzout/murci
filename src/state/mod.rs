@@ -5299,7 +5299,16 @@ impl AppState {
                     }
                 }
                 if reopen {
-                    for id in lost {
+                    // And the files of this server that were announced nowhere
+                    // — its last process gave up on them — come back with it.
+                    let idle: Vec<DocId> = self
+                        .docs
+                        .iter()
+                        .filter(|(id, d)| d.language == language && !d.lsp_open && !lost.contains(id))
+                        .filter(|(_, d)| d.path.is_some() && self.served_root(d) == root)
+                        .map(|(id, _)| id)
+                        .collect();
+                    for id in lost.into_iter().chain(idle) {
                         self.announce_if_shown(id, w);
                     }
                 }
@@ -12123,12 +12132,8 @@ impl AppState {
     /// a file that need not be open at all — has no announcement to go by, so
     /// it is asked of whichever project contains it.
     fn query_root(&self, doc: DocId, path: &Path) -> Option<PathBuf> {
-        match self
-            .docs
-            .get(doc)
-            .filter(|d| d.lsp_open && d.path.as_deref() == Some(path))
-        {
-            Some(document) => document.lsp_root.clone(),
+        match self.docs.get(doc).filter(|d| d.path.as_deref() == Some(path)) {
+            Some(document) => self.served_root(document),
             None => self.root_for(path),
         }
     }
@@ -13452,16 +13457,6 @@ impl AppState {
             // Files whose server had already given up are announced nowhere,
             // so nothing would bring the new one to them: they are asked now.
             // Those still announced come back through `LspServerLost`.
-            let idle: Vec<DocId> = self
-                .docs
-                .iter()
-                .filter(|(_, d)| d.language == language && !d.lsp_open && d.path.is_some())
-                .filter(|(_, d)| self.served_root(d) == root)
-                .map(|(id, _)| id)
-                .collect();
-            for id in idle {
-                self.announce_if_shown(id, w);
-            }
             self.set_status(format!("restarting the {} language server", language.name()));
         }
     }
@@ -32711,6 +32706,9 @@ fn main(el: DOMElement)
         assert!(!state.docs[doc].lsp_open, "a question restarted the server");
         state.apply(Action::LspServer { view: tab, op: ServerOp::Restart }, &w);
         assert_ne!(state.lsp_status(Language::Rust, &root), LspStatus::Stopped);
+        // What the worker answers a restart with, whether or not the server
+        // had any files: every file of it comes back, announced nowhere or not.
+        state.apply(Action::LspServerLost { language: Language::Rust, root, reopen: true }, &w);
         assert!(state.docs[doc].lsp_open, "the restart announced the file");
     }
 

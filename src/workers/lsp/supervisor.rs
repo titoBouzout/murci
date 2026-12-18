@@ -288,7 +288,10 @@ pub(super) fn run(
                         if op == ServerOp::Stop {
                             registry.announce(&actions, &key, LspStatus::Stopped);
                         }
-                        if had_files {
+                        // A restart hands back every language it answers for,
+                        // with files or without: one whose server had given up
+                        // has files announced nowhere, waiting for exactly this.
+                        if had_files || op == ServerOp::Restart {
                             for language in registry.languages(&key.0) {
                                 let _ = actions.send(Action::LspServerLost {
                                     language,
