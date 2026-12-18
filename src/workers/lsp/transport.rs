@@ -377,6 +377,35 @@ pub(super) fn read_loop(
                     let _ = actions.send(Action::LspApplyEdit { fixes });
                 }
             }
+            // A question for the user, with the answers it offers: a project
+            // to reload, a toolchain to fetch. Asked through the state, which
+            // owns the dialogs; the answer comes back as `LspMessage::Answer`.
+            (Some("window/showMessageRequest"), Some(id)) => {
+                let params = msg.get("params");
+                let message = params
+                    .and_then(|p| p.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let choices: Vec<String> = params
+                    .and_then(|p| p.get("actions"))
+                    .and_then(|a| a.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.get("title")?.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let _ = actions.send(Action::LspQuestion {
+                    server: key.0.clone(),
+                    root: key.1.clone(),
+                    id: id.clone(),
+                    message,
+                    choices,
+                });
+            }
             // What it was configured with. Answered by the supervisor, which
             // is where what the user said lives — see [`Internal::Configure`].
             (Some("workspace/configuration"), Some(id)) => {

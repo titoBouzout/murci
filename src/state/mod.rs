@@ -3493,6 +3493,10 @@ impl AppState {
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
             Action::LspLog { language, log } => self.show_lsp_log(language, log),
+            Action::LspQuestion { server, root, id, message, choices } => {
+                self.ask_for_server(server, root, id, message, choices, w)
+            }
+            Action::LspAnswer { server, root, id, choice } => w.lsp.answer(server, root, id, choice),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
             Action::RunShelf { view } => self.run_shelf(view, w),
             Action::StopShelf { view } => self.stop_shelf(view),
@@ -13436,6 +13440,48 @@ impl AppState {
             }
             self.set_status(format!("restarting the {} language server", language.name()));
         }
+    }
+
+    /// A server's question, as a dialog whose buttons are its answers and a
+    /// Dismiss, which starts with the keyboard: what a server offers may
+    /// be a reload or a download, and Enter must not be how it was agreed to.
+    fn ask_for_server(
+        &mut self,
+        server: String,
+        root: Root,
+        id: serde_json::Value,
+        message: String,
+        choices: Vec<String>,
+        w: &Workers,
+    ) {
+        let answer = |choice: Option<String>| Action::LspAnswer {
+            server: server.clone(),
+            root: root.clone(),
+            id: id.clone(),
+            choice,
+        };
+        // One dialog at a time, and the one up is somebody else's question: a
+        // server is told no rather than left waiting for a dialog that never
+        // came.
+        if self.win().dialog.is_some() {
+            w.lsp.answer(server, root, id, None);
+            return;
+        }
+        let mut buttons: Vec<dialog::Button> = choices
+            .iter()
+            .map(|title| dialog::Button::new(title.clone(), answer(Some(title.clone()))))
+            .collect();
+        buttons.push(dialog::Button::new("Dismiss", answer(None)));
+        let dismiss = buttons.len() - 1;
+        let title = server.split_whitespace().next().unwrap_or(&server).to_string();
+        self.ask(dialog::Dialog {
+            title,
+            message,
+            buttons,
+            paths: Vec::new(),
+            default: dismiss,
+            cancel: dismiss,
+        });
     }
 
     /// A server's stderr, in a tab of its own.
@@ -32572,6 +32618,32 @@ fn main(el: DOMElement)
         assert_eq!(Refusal::NotInstalled.response(Ask::Hover, true, false), Explain);
         assert_eq!(Refusal::NoFile.response(Ask::Definition, false, false), Redirect);
         assert_eq!(Refusal::Generated.response(Ask::Hover, false, false), Explain);
+    }
+
+    /// A server's question is a dialog of its own answers, and the keyboard
+    /// starts on Dismiss: Enter never agrees to what a server proposes.
+    #[test]
+    fn a_servers_question_starts_on_dismiss() {
+        let (mut state, w, _) = with_a_file();
+        state.apply(
+            Action::LspQuestion {
+                server: "rust-analyzer".into(),
+                root: None,
+                id: serde_json::json!(4),
+                message: "Reload the workspace?".into(),
+                choices: vec!["Reload".into(), "Not now".into()],
+            },
+            &w,
+        );
+        let dialog = state.win().dialog.as_ref().expect("asked");
+        let captions: Vec<&str> = dialog.buttons.iter().map(|b| b.caption.as_str()).collect();
+        assert_eq!(captions, ["Reload", "Not now", "Dismiss"]);
+        assert_eq!((dialog.default, dialog.cancel), (2, 2));
+        assert!(matches!(
+            &dialog.buttons[0].action,
+            Some(Action::LspAnswer { choice: Some(title), .. }) if title == "Reload"
+        ));
+        assert!(matches!(&dialog.buttons[2].action, Some(Action::LspAnswer { choice: None, .. })));
     }
 
     /// Two projects run two servers of one kind, and one of them failing says

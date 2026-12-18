@@ -647,6 +647,11 @@ pub enum Action {
     /// A server's recent stderr, asked for by `ServerOp::Log`; `None` when no
     /// server is running for it.
     LspLog { language: Language, log: Option<String> },
+    /// A server asking the user something (`window/showMessageRequest`), with
+    /// the answers it offers in its order. `id` is the protocol's, handed back.
+    LspQuestion { server: String, root: Root, id: serde_json::Value, message: String, choices: Vec<String> },
+    /// The user's answer to one, by title; `None` dismissed it.
+    LspAnswer { server: String, root: Root, id: serde_json::Value, choice: Option<String> },
     /// Fetch the current Sublime syntax definitions into the user's folder and
     /// reload the colourer with them. Reports into a tab of its own.
     UpdateSyntaxes,

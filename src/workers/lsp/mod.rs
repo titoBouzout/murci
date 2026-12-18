@@ -563,6 +563,9 @@ pub enum LspMessage {
     /// Restart, stop or read the log of the server this language in this
     /// project talks to.
     Server { op: ServerOp, language: Language, root: Root },
+    /// What the user picked in answer to a server's `showMessageRequest`, by
+    /// title, or `None` when they dismissed it. `id` is the protocol's.
+    Answer { server: String, root: Root, id: Value, choice: Option<String> },
     Shutdown,
     Internal(Internal),
 }
@@ -714,6 +717,9 @@ impl LspHandle {
     }
     pub fn server(&self, op: ServerOp, language: Language, root: Root) {
         let _ = self.tx.send(LspMessage::Server { op, language, root });
+    }
+    pub fn answer(&self, server: String, root: Root, id: Value, choice: Option<String>) {
+        let _ = self.tx.send(LspMessage::Answer { server, root, id, choice });
     }
     pub fn shutdown(&self) {
         let _ = self.tx.send(LspMessage::Shutdown);

@@ -292,6 +292,15 @@ pub(super) fn run(
                         }
                     }
 
+                    LspMessage::Answer { server, root, id, choice } => {
+                        // Answered on whichever process now holds the key: a
+                        // server restarted since it asked is not waiting.
+                        if let Some(server) = servers.get(&(server, root)) {
+                            let result = choice.map_or(Value::Null, |title| json!({ "title": title }));
+                            let _ = server.writer.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                        }
+                    }
+
                     LspMessage::DidOpen { path, language, root, version, text } => {
                         // Whatever was in hand for this file described the
                         // conversation before this one: the server is about to
