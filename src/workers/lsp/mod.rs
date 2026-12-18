@@ -22,7 +22,7 @@ mod supervisor;
 mod transport;
 
 pub use install::{install_plan, Plan, PlanStep};
-pub use registry::{candidates, server_id, spec_for, specs_for};
+pub use registry::{candidates, serves};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -433,7 +433,7 @@ pub type Root = Option<PathBuf>;
 ///
 /// Not the project alone, because two languages in one folder are two servers.
 /// Not the language, because one server answers for several of them
-/// ([`server_id`]) — and keying by the language started one process per
+/// ([`Registry::key`]) — and keying by the language started one process per
 /// language, each of which had never been told about the other's files.
 /// And not the argv alone, because two windows on two projects want two
 /// servers of the same kind, each rooted where its own project is, or the
@@ -444,14 +444,8 @@ pub type Root = Option<PathBuf>;
 /// was opened on.
 type Key = (ServerId, Root);
 
-/// Which server, as [`server_id`] spells it — the argv, not the language.
+/// Which server, as [`Registry::key`] spells it — the argv, not the language.
 type ServerId = String;
-
-/// The server a file of this language in this project talks to, or `None` when
-/// no server is known for the language at all.
-fn key_of(language: Language, root: Root) -> Option<Key> {
-    Some((server_id(language)?, root))
-}
 
 pub enum LspMessage {
     /// Every root still worth a server, declared rather than diffed: the
@@ -707,9 +701,10 @@ impl LspHandle {
 pub fn spawn(actions: Sender<Action>) -> LspHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
     let self_tx = tx.clone();
+    let registry = Registry::from_env();
     std::thread::Builder::new()
         .name("lsp-supervisor".into())
-        .spawn(move || run(rx, self_tx, actions))
+        .spawn(move || run(rx, self_tx, actions, registry))
         .expect("spawn lsp supervisor");
     LspHandle { tx }
 }
@@ -800,22 +795,24 @@ mod tests {
 
     #[test]
     fn the_languages_one_server_answers_for_share_it() {
-        let js = server_id(Language::JavaScript).expect("a server for JavaScript");
-        assert_eq!(server_id(Language::TypeScript).as_ref(), Some(&js));
-        assert_eq!(server_id(Language::Tsx).as_ref(), Some(&js));
-        assert_ne!(server_id(Language::Rust), Some(js.clone()));
+        let registry = Registry::from_env();
+        let id = |language| registry.key(language, None).map(|(id, _)| id);
+        let js = id(Language::JavaScript).expect("a server for JavaScript");
+        assert_eq!(id(Language::TypeScript).as_ref(), Some(&js));
+        assert_eq!(id(Language::Tsx).as_ref(), Some(&js));
+        assert_ne!(id(Language::Rust), Some(js.clone()));
         // And the fan-out is the same relation read backwards: a status is
         // about the server, and it is filed against every language it answers
         // for.
-        let shared = languages_of(&js);
+        let shared: Vec<Language> = registry.languages(&js).collect();
         assert!(shared.contains(&Language::JavaScript));
         assert!(shared.contains(&Language::TypeScript));
         assert!(shared.contains(&Language::Tsx));
         assert!(!shared.contains(&Language::Rust));
         // A language nobody has a server for has no key at all, and so cannot
         // collide with one that has.
-        assert_eq!(server_id(Language::PlainText), None);
-        assert!(languages_of("").is_empty());
+        assert_eq!(id(Language::PlainText), None);
+        assert_eq!(registry.languages("").count(), 0);
         // The command is what a sentence calls it; the arguments are only
         // there to keep two servers apart.
         assert_eq!(

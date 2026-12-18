@@ -1,6 +1,7 @@
 //! Which server answers for a language, and how it is started.
 
 use super::*;
+use std::collections::HashMap;
 use crossbeam_channel::Sender;
 use crate::state::action::Action;
 use crate::syntax::Language;
@@ -278,7 +279,7 @@ pub(super) fn resolve(command: &str) -> String {
 /// What to try for a language, in order. Overridable per language with e.g.
 /// `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, which replaces the
 /// list outright; an empty value disables the server for that language.
-pub fn specs_for(language: Language) -> Vec<ServerSpec> {
+pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
     let key = format!("MURCI_LSP_{}", language.lsp_id().to_uppercase());
     if let Ok(value) = std::env::var(&key) {
         let value = value.trim();
@@ -306,13 +307,14 @@ pub fn specs_for(language: Language) -> Vec<ServerSpec> {
         .collect()
 }
 
-/// The first thing we would try — what a status label names before anything
-/// has been spawned, and what tells a caller whether we know a server at all.
-pub fn spec_for(language: Language) -> Option<ServerSpec> {
-    specs_for(language).into_iter().next()
+/// Whether any server is known for a language — what decides whether a
+/// question is worth asking at all. Read on the UI thread, which has no
+/// [`Registry`]; the same derivation answers both.
+pub fn serves(language: Language) -> bool {
+    !specs_for(language).is_empty()
 }
 
-/// Which *server* a language is served by: the argv we would start for it.
+/// Which *server* a list of candidates names: the argv of the first of them.
 ///
 /// This is the thing there is one of per project, and it is not the language.
 /// `typescript-language-server` answers for JavaScript, TypeScript and TSX
@@ -329,40 +331,67 @@ pub fn spec_for(language: Language) -> Option<ServerSpec> {
 /// somewhere else by hand (`MURCI_LSP_JAVASCRIPT`) resolves to a
 /// different argv and therefore to a server of its own, which is the whole
 /// point of saying so.
-pub fn server_id(language: Language) -> Option<String> {
-    let spec = spec_for(language)?;
-    let mut id = spec.command;
-    for arg in spec.args {
-        id.push(' ');
-        id.push_str(&arg);
-    }
-    Some(id)
+fn id_of(spec: &ServerSpec) -> ServerId {
+    std::iter::once(spec.command.as_str())
+        .chain(spec.args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// Every language this server answers for — who a status is about, and whose
-/// files have to be announced again when it dies.
-pub(super) fn languages_of(id: &str) -> Vec<Language> {
-    Language::ALL
-        .iter()
-        .copied()
-        .filter(|language| server_id(*language).as_deref() == Some(id))
-        .collect()
+/// Every language's servers, worked out once when the worker starts: the
+/// registry and `MURCI_LSP_*` do not change while it runs, so no message has
+/// to read the environment again to find out where it goes.
+pub(super) struct Registry {
+    served: HashMap<Language, (ServerId, Vec<ServerSpec>)>,
+}
+
+impl Registry {
+    pub(super) fn from_env() -> Registry {
+        let served = Language::ALL
+            .iter()
+            .filter_map(|&language| {
+                let specs = specs_for(language);
+                Some((language, (id_of(specs.first()?), specs)))
+            })
+            .collect();
+        Registry { served }
+    }
+
+    /// The server a file of this language in this project talks to, or `None`
+    /// when no server is known for the language at all.
+    pub(super) fn key(&self, language: Language, root: Root) -> Option<Key> {
+        Some((self.served.get(&language)?.0.clone(), root))
+    }
+
+    /// What to try for a language, best first.
+    pub(super) fn specs(&self, language: Language) -> &[ServerSpec] {
+        self.served.get(&language).map_or(&[], |(_, specs)| specs)
+    }
+
+    /// Every language this server answers for — who a status is about, and
+    /// whose files have to be announced again when it dies.
+    pub(super) fn languages<'a>(&'a self, id: &'a str) -> impl Iterator<Item = Language> + 'a {
+        self.served
+            .iter()
+            .filter(move |(_, (served, _))| served == id)
+            .map(|(language, _)| *language)
+    }
+
+    /// Say the same thing about every language this server answers for. A
+    /// status is about the server, and there is one of those per project, not
+    /// per language.
+    pub(super) fn announce(&self, actions: &Sender<Action>, id: &str, status: LspStatus) {
+        for language in self.languages(id) {
+            let _ = actions.send(Action::LspStatusChanged {
+                language,
+                status: status.clone(),
+            });
+        }
+    }
 }
 
 /// What to call it in a sentence: the command, without the arguments that make
 /// the id unique.
 pub(super) fn label_of(id: &str) -> &str {
     id.split_whitespace().next().unwrap_or(id)
-}
-
-/// Say the same thing about every language this server answers for. A status
-/// is about the server, and there is one of those per project, not per
-/// language.
-pub(super) fn announce(actions: &Sender<Action>, id: &str, status: LspStatus) {
-    for language in languages_of(id) {
-        let _ = actions.send(Action::LspStatusChanged {
-            language,
-            status: status.clone(),
-        });
-    }
 }

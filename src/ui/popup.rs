@@ -314,7 +314,7 @@ fn asks_for(state: &crate::state::AppState, popup: &Popup) -> Vec<(&'static str,
             .and_then(|v| state.docs.get(v.doc))
             .map(|d| d.language)
     });
-    match language.is_some_and(|l| crate::workers::lsp::spec_for(l).is_some()) {
+    match language.is_some_and(crate::workers::lsp::serves) {
         true => vec![
             ("definition", Ask::Definition),
             ("type", Ask::TypeDefinition),

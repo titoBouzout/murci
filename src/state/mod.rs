@@ -11071,7 +11071,7 @@ impl AppState {
             }
             return;
         };
-        if crate::workers::lsp::spec_for(language).is_none() {
+        if !crate::workers::lsp::serves(language) {
             give_up(self, w);
             if quiet {
                 return nothing_here(self);
@@ -11357,7 +11357,7 @@ impl AppState {
     fn chase_by_name(&mut self, chase: Chase, w: &Workers) {
         let word = chase.word.clone();
         let from = chase.from.clone();
-        if crate::workers::lsp::spec_for(from.language).is_none() {
+        if !crate::workers::lsp::serves(from.language) {
             return;
         }
         let request = self.file_ask(Ask::Named, &from, Asking::step(chase), true);
@@ -11434,7 +11434,7 @@ impl AppState {
             .filter(|doc| doc.lsp_open)
             .map(|doc| (doc.language, doc.lsp_root.clone()));
         let (language, root) = announced.unwrap_or((at.language, at.root));
-        if crate::workers::lsp::spec_for(language).is_none() {
+        if !crate::workers::lsp::serves(language) {
             return;
         }
         // What actually went out, which is what an answer to it remembers: the

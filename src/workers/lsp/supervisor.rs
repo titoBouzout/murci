@@ -167,7 +167,12 @@ impl Tuning {
     }
 }
 
-pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Action>) {
+pub(super) fn run(
+    rx: Receiver<LspMessage>,
+    self_tx: Sender<LspMessage>,
+    actions: Sender<Action>,
+    registry: Registry,
+) {
     let mut servers: HashMap<Key, Server> = HashMap::new();
     let mut pending: HashMap<PathBuf, Batch> = HashMap::new();
     let mut tuning = Tuning::default();
@@ -241,7 +246,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                             // pointing at a killed server is the same silence,
                             // whichever of us was wrong about the root.
                             if had_files {
-                                for language in languages_of(&key.0) {
+                                for language in registry.languages(&key.0) {
                                     let _ = actions.send(Action::LspServerLost {
                                         language,
                                         root: key.1.clone(),
@@ -257,7 +262,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                         // conversation before this one: the server is about to
                         // be given the text itself.
                         pending.remove(&path);
-                        let Some(server) = ensure(&mut servers, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
+                        let Some(server) = ensure(&mut servers, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
                         // If we were holding it open to answer a question, give
                         // it back first: what follows is the same file with a
                         // rope behind it, and two `didOpen`s for one file is a
@@ -285,7 +290,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                         // without splices makes the batch textual for good —
                         // half a description of how a file got here is worse
                         // than none.
-                        let Some(key) = key_of(language, root) else { continue };
+                        let Some(key) = registry.key(language, root) else { continue };
                         match pending.get_mut(&path) {
                             Some(batch) if batch.key == key => {
                                 batch.version = version;
@@ -367,7 +372,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = ensure(&mut servers, language, root, &on_show, &self_tx, &actions, &tuning) else {
+                        let Some(server) = ensure(&mut servers, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!("no server for {}", language.name())),
@@ -437,7 +442,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                         // the server has not been told about is a command run
                         // against the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let server = key_of(language, root).and_then(|key| servers.get_mut(&key));
+                        let server = registry.key(language, root).and_then(|key| servers.get_mut(&key));
                         let Some(server) = server else {
                             reply(LspReply::Failed(format!("no server for {}", language.name())));
                             continue;
@@ -500,7 +505,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
 
                     LspMessage::DidSave { path, language, root } => {
                         flush_one(&mut servers, &mut pending, &path);
-                        if let Some(server) = key_of(language, root).and_then(|key| servers.get_mut(&key)) {
+                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
                             send_notification(server, "textDocument/didSave", json!({
                                 "textDocument": { "uri": file_uri(&path) }
                             }));
@@ -509,7 +514,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
 
                     LspMessage::DidClose { path, language, root } => {
                         pending.remove(&path);
-                        if let Some(server) = key_of(language, root).and_then(|key| servers.get_mut(&key)) {
+                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
                             server.open.remove(&path);
                             server.held.remove(&path);
                             server.diagnostics.remove(&path);
@@ -523,7 +528,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                         // Every language this one answers for: the trigger
                         // characters and the status below are the server's, and
                         // the editor files both of them per language.
-                        let languages = languages_of(&key.0);
+                        let languages: Vec<Language> = registry.languages(&key.0).collect();
                         // The characters this server wants to be asked at:
                         // `.` for nearly everything, `::` for rust-analyzer,
                         // a quote for the servers that complete a path inside
@@ -614,7 +619,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                                     });
                                 }
                             }
-                            announce(&actions, &key.0, LspStatus::Running(server.command.clone()));
+                            registry.announce(&actions, &key.0, LspStatus::Running(server.command.clone()));
                         }
                     }
 
@@ -636,7 +641,7 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                             Some(what) => LspStatus::Working(what),
                             None => LspStatus::Running(server.command.clone()),
                         };
-                        announce(&actions, &key.0, status);
+                        registry.announce(&actions, &key.0, status);
                     }
 
                     // What changed on disk, for the servers that care: a branch
@@ -730,8 +735,8 @@ pub(super) fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions
                             _ => 1,
                         };
                         crashes.insert(key.clone(), (now, strikes));
-                        announce(&actions, &key.0, LspStatus::Failed(why));
-                        for language in languages_of(&key.0) {
+                        registry.announce(&actions, &key.0, LspStatus::Failed(why));
+                        for language in registry.languages(&key.0) {
                             let _ = actions.send(Action::LspServerLost {
                                 language,
                                 root: key.1.clone(),
@@ -1115,8 +1120,10 @@ pub(super) fn working_dir(root: Option<&Path>, on_show: &[PathBuf]) -> Option<Pa
 /// The language is what says *which* server and how to start it; the server
 /// itself is shared with every other language that resolves to the same argv,
 /// which is what [`Key`] is keyed by.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ensure<'a>(
     servers: &'a mut HashMap<Key, Server>,
+    registry: &Registry,
     language: Language,
     root: Root,
     on_show: &[PathBuf],
@@ -1124,7 +1131,7 @@ pub(super) fn ensure<'a>(
     actions: &Sender<Action>,
     tuning: &Tuning,
 ) -> Option<&'a mut Server> {
-    let Some(key) = key_of(language, root) else {
+    let Some(key) = registry.key(language, root) else {
         // No server known for the language at all, so nothing to say about it
         // to anybody else: this one is per language, not per server.
         let _ = actions.send(Action::LspStatusChanged {
@@ -1138,7 +1145,7 @@ pub(super) fn ensure<'a>(
     }
     let root = key.1.clone();
     let root = root.as_deref();
-    let specs = specs_for(language);
+    let specs = registry.specs(language);
     if specs.is_empty() {
         let _ = actions.send(Action::LspStatusChanged {
             language,
@@ -1147,7 +1154,7 @@ pub(super) fn ensure<'a>(
         return None;
     }
 
-    announce(actions, &key.0, LspStatus::Starting(specs[0].command.clone()));
+    registry.announce(actions, &key.0, LspStatus::Starting(specs[0].command.clone()));
 
     // Down the list until one of them is installed. Only "not found" moves on:
     // a server that exists and failed for its own reasons is the answer, and
@@ -1155,7 +1162,7 @@ pub(super) fn ensure<'a>(
     let mut child = None;
     let mut spec_command = specs[0].command.clone();
     let mut last_error: Option<LspStatus> = None;
-    for spec in &specs {
+    for spec in specs {
         // What `lsp.json` says about this one, if anything: the arguments it
         // is to be started with instead of ours, and the environment it wants
         // on top of the environment it needs. Both are read here rather than
@@ -1225,7 +1232,7 @@ pub(super) fn ensure<'a>(
                     .join(", "),
             )
         });
-        announce(actions, &key.0, status);
+        registry.announce(actions, &key.0, status);
         return None;
     };
 
