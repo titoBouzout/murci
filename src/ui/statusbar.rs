@@ -793,9 +793,12 @@ fn lsp(
             "the language server was stopped: click to start it again",
             Command::RestartLanguageServer,
         )),
-        LspStatus::NotConfigured => {
-            fact(ui, pad, small("LSP: no server".into()));
-        }
+        // Either the worker has not said anything yet, which `Starting` is a
+        // moment away from saying, or no server is meant to read this file —
+        // plain text, or one turned off with `MURCI_LSP_*`. Neither is
+        // something to do, and "no server" over a text file is the line
+        // talking about a feature the file never had.
+        LspStatus::NotConfigured => {}
     }
     actions
 }
