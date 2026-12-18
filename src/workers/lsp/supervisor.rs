@@ -261,12 +261,9 @@ pub(super) fn run(
                             .cloned()
                             .collect();
                         for key in dead {
-                            let mut had_files = false;
-                            if let Some(mut server) = servers.remove(&key) {
-                                had_files = !server.open.is_empty();
-                                let _ = server.child.kill();
-                                abandon(&server, &actions, "the language server was stopped");
-                            }
+                            let had_files = servers
+                                .remove(&key)
+                                .is_some_and(|server| retire(server, &actions, "the language server was stopped"));
                             pending.retain(|_, batch| batch.key != key);
                             logs.remove(&key);
                             // A root nobody is in should have no files in it
@@ -296,11 +293,9 @@ pub(super) fn run(
                             let _ = actions.send(Action::LspLog { server: label_of(&key.0).to_string(), language, root: key.1.clone(), log });
                             continue;
                         }
-                        let had_files = servers.remove(&key).is_some_and(|mut server| {
-                            let _ = server.child.kill();
-                            abandon(&server, &actions, "the language server was stopped");
-                            !server.open.is_empty()
-                        });
+                        let had_files = servers
+                            .remove(&key)
+                            .is_some_and(|server| retire(server, &actions, "the language server was stopped"));
                         pending.retain(|_, batch| batch.key != key);
                         // Asked for by name, so the strikes against it are
                         // forgiven: a restart is somebody trying again.
@@ -814,11 +809,7 @@ pub(super) fn run(
                         }
                         // A reader that gave up on a garbled stream leaves the
                         // process running, and nothing else would ever end it.
-                        let had_files = servers.remove(&key).is_some_and(|mut server| {
-                            let _ = server.child.kill();
-                            abandon(&server, &actions, &why);
-                            !server.open.is_empty()
-                        });
+                        let had_files = servers.remove(&key).is_some_and(|server| retire(server, &actions, &why));
                         // A crash is not the end of the server, it is the end
                         // of *that* process: the files are still open in the
                         // editor and the user is still typing in them. Unless
@@ -1198,15 +1189,31 @@ pub(super) fn given_up(crashes: &HashMap<Key, (Instant, u32)>, key: &Key) -> boo
     crashes.get(key).is_some_and(|(at, strikes)| *strikes > MAX_CRASHES && at.elapsed() < CRASH_WINDOW)
 }
 
-/// Settle what a server that is going away leaves open: every question it
-/// still owes an answer to fails — nothing else would answer them, and a save
-/// may be waiting behind one — and the questions it asked the user go too.
-pub(super) fn abandon(server: &Server, actions: &Sender<Action>, why: &str) {
+/// End a server taken out of the map, and settle what it leaves open: every
+/// question it still owes an answer to fails — nothing else would answer them,
+/// and a save may be waiting behind one — and the questions it asked the user
+/// go too. Whether it had files open, which then need a server again.
+///
+/// Killed, which a process that already ended shrugs off, and reaped on a
+/// thread of its own: a process never waited for stays in the process table
+/// until the editor exits, one per restart, and a wait must not hold up the
+/// supervisor.
+pub(super) fn retire(mut server: Server, actions: &Sender<Action>, why: &str) -> bool {
+    let _ = server.child.kill();
     let owed = server.pending.lock().map(|mut owed| std::mem::take(&mut *owed)).unwrap_or_default();
     for (request, _, _) in owed.into_values() {
         let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(why.to_string()) });
     }
     let _ = actions.send(Action::LspProcessEnded(server.child.id()));
+    let had_files = !server.open.is_empty();
+    let mut child = server.child;
+    // A thread that cannot start costs one zombie, and nothing else is lost.
+    let _ = std::thread::Builder::new()
+        .name("lsp-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    had_files
 }
 
 /// Whether a server rooted here hears about a change at `path`: only inside
