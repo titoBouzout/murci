@@ -794,6 +794,16 @@ mod tests {
     }
 
     #[test]
+    fn a_server_hears_only_of_changes_in_its_own_project() {
+        let root = Path::new("/work/one");
+        assert!(watches(Some(root), Path::new("/work/one/src/lib.rs")));
+        assert!(!watches(Some(root), Path::new("/work/two/src/lib.rs")));
+        // A prefix of the name is not the folder.
+        assert!(!watches(Some(root), Path::new("/work/one-more/x.rs")));
+        assert!(watches(None, Path::new("/anywhere/x.rs")));
+    }
+
+    #[test]
     fn the_languages_one_server_answers_for_share_it() {
         let registry = Registry::from_env();
         let id = |language| registry.key(language, None).map(|(id, _)| id);

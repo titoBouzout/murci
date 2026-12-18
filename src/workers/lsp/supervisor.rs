@@ -654,7 +654,7 @@ pub(super) fn run(
                         if servers.is_empty() {
                             continue;
                         }
-                        let events: Vec<Value> = paths
+                        let events: Vec<(&PathBuf, Value)> = paths
                             .iter()
                             .map(|path| {
                                 // 1 created, 2 changed, 3 deleted. The stat is
@@ -662,17 +662,22 @@ pub(super) fn run(
                                 // is off the UI thread, and it is one per
                                 // change actually reported.
                                 let kind = if path.exists() { 2 } else { 3 };
-                                json!({ "uri": file_uri(path), "type": kind })
+                                (path, json!({ "uri": file_uri(path), "type": kind }))
                             })
                             .collect();
-                        if events.is_empty() {
-                            continue;
-                        }
-                        for server in servers.values_mut() {
+                        for ((_, root), server) in servers.iter_mut() {
+                            let changes: Vec<&Value> = events
+                                .iter()
+                                .filter(|(path, _)| watches(root.as_deref(), path))
+                                .map(|(_, event)| event)
+                                .collect();
+                            if changes.is_empty() {
+                                continue;
+                            }
                             send_notification(
                                 server,
                                 "workspace/didChangeWatchedFiles",
-                                json!({ "changes": events }),
+                                json!({ "changes": changes }),
                             );
                         }
                     }
@@ -1093,6 +1098,12 @@ pub(super) fn send_notification(server: &mut Server, method: &str, params: Value
     } else {
         server.queued.push(msg);
     }
+}
+
+/// Whether a server rooted here hears about a change at `path`: only inside
+/// its own project. One rooted nowhere serves loose files and hears of all.
+pub(super) fn watches(root: Option<&Path>, path: &Path) -> bool {
+    root.is_none_or(|root| path.starts_with(root))
 }
 
 /// Where a server is *run*, which is not the same question as what it is
