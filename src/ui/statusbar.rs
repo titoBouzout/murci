@@ -713,7 +713,7 @@ fn lsp(
     }
 
     // A fact on the line that runs a command when clicked, drawn like the
-    // counts beside it.
+    // counts beside it. Its words may be a server's, so they are made one line.
     let mut link = |text: String, hint: &str, command: Command| {
         let response = ui
             .scope_builder(egui::UiBuilder::new(), |ui| {
@@ -779,12 +779,12 @@ fn lsp(
         // What it is busy with, in its own words. Same reason as starting: it
         // is why an answer has not come yet, and it will stop being true.
         LspStatus::Working(what) => actions.extend(link(
-            format!("LSP: {what}"),
+            one_line(&format!("LSP: {what}")),
             "what the language server is busy with: click to read what it has said",
             Command::ShowLanguageServerLog,
         )),
         LspStatus::Failed(error) => actions.extend(link(
-            format!("LSP: failed: {error}"),
+            one_line(&format!("LSP: failed: {error}")),
             "the language server stopped: click to start it again (its log says why)",
             Command::RestartLanguageServer,
         )),
