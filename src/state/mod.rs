@@ -11031,15 +11031,16 @@ impl AppState {
         // being read when the referral is recorded, and anything else
         // announced in between — a tab restored, a file the pointer opened —
         // would otherwise consume it and leave the jump to guess.
-        let referred = match self.referred.as_ref().is_some_and(|(at, _)| *at == path) {
-            true => self.referred.take().map(|(_, root)| root),
-            false => None,
-        };
-        let root = referred.or_else(|| self.root_for(&path));
+        let referred = self.referred.as_ref().filter(|(at, _)| *at == path).map(|(_, root)| root.clone());
+        let root = referred.clone().or_else(|| self.root_for(&path));
         // A server stopped by name stays stopped: showing one of its files is
-        // not asking for it back. Restarting it is.
+        // not asking for it back. Restarting it is — and the referral waits
+        // for that, rather than being spent on an announcement that never went.
         if self.docs.get(doc).is_some_and(|d| self.lsp_status(d.language, &root) == LspStatus::Stopped) {
             return;
+        }
+        if referred.is_some() {
+            self.referred = None;
         }
         let Some(document) = self.docs.get_mut(doc) else {
             return;
