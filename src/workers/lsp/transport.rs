@@ -3,7 +3,6 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ChildStdin;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crossbeam_channel::Sender;
 use serde_json::{json, Value};
@@ -65,16 +64,13 @@ pub(super) fn read_loop(
     supervisor: Sender<LspMessage>,
     actions: Sender<Action>,
     writer: Writer,
-    stderr_tail: Arc<Mutex<String>>,
+    stderr_tail: Log,
     pending: Pending,
 ) {
     // Give the stderr drain a moment to catch a startup failure message.
     let why = |fallback: &str| -> String {
         std::thread::sleep(Duration::from_millis(120));
-        let tail = stderr_tail
-            .lock()
-            .map(|t| t.trim().to_string())
-            .unwrap_or_default();
+        let tail = read_log(&stderr_tail);
         let last = tail.lines().rev().find(|l| !l.trim().is_empty());
         match last {
             Some(line) => line.trim().to_string(),

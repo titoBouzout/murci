@@ -119,6 +119,28 @@ pub(super) const MAX_SILENT: u32 = 3;
 /// the last thing that went wrong, never a session's worth of chatter.
 pub(super) const LOG_KEEP: usize = 64 * 1024;
 
+/// The end of what a server wrote to stderr, as bytes.
+pub(super) type Log = Arc<Mutex<Vec<u8>>>;
+
+/// Add what a server wrote to its log, keeping about `keep` bytes of it.
+///
+/// Bytes, decoded when read: a character split across two reads is whole by
+/// then. Trimmed only once it reaches twice `keep`, not shifted on every
+/// read, and at a line's start, so what is kept reads from one.
+pub(super) fn keep_tail(tail: &mut Vec<u8>, more: &[u8], keep: usize) {
+    tail.extend_from_slice(more);
+    if tail.len() > 2 * keep {
+        let cut = tail.len() - keep;
+        let cut = tail[cut..].iter().position(|b| *b == b'\n').map_or(cut, |at| cut + at + 1);
+        tail.drain(..cut);
+    }
+}
+
+/// A log as text.
+pub(super) fn read_log(log: &Log) -> String {
+    log.lock().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
+}
+
 /// The edits in hand for one file, waiting for the flush.
 ///
 /// Both forms of the same thing: the splices, and the text they produce. Which
@@ -187,7 +209,7 @@ pub(super) fn run(
     // The end of what each server wrote to stderr, at most [`LOG_KEEP`] bytes.
     // Outlives the process, because a server that died is the one whose log
     // is worth reading; bounded by the servers there are, like `crashes`.
-    let mut logs: HashMap<Key, Arc<Mutex<String>>> = HashMap::new();
+    let mut logs: HashMap<Key, Log> = HashMap::new();
     // The roots that are folders on a sidebar, from the last `Roots`. Only
     // these are ever a server's working directory — see [`working_dir`]. Empty
     // until the first one arrives, which errs the safe way: a server started
@@ -270,7 +292,7 @@ pub(super) fn run(
                     LspMessage::Server { op, language, root } => {
                         let Some(key) = registry.key(language, root) else { continue };
                         if op == ServerOp::Log {
-                            let log = logs.get(&key).map(|log| log.lock().map(|log| log.clone()).unwrap_or_default());
+                            let log = logs.get(&key).map(read_log);
                             let _ = actions.send(Action::LspLog { server: label_of(&key.0).to_string(), root: key.1.clone(), log });
                             continue;
                         }
@@ -1219,7 +1241,7 @@ pub(super) fn working_dir(root: Option<&Path>, on_show: &[PathBuf]) -> Option<Pa
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ensure<'a>(
     servers: &'a mut HashMap<Key, Server>,
-    logs: &mut HashMap<Key, Arc<Mutex<String>>>,
+    logs: &mut HashMap<Key, Log>,
     crashes: &HashMap<Key, (Instant, u32)>,
     registry: &Registry,
     language: Language,
@@ -1341,7 +1363,7 @@ pub(super) fn ensure<'a>(
     // Drain stderr so a chatty server can never fill its pipe and block, but
     // keep the tail: when a server dies on startup, that text is the only thing
     // that explains why, and it is the log a person asks to see.
-    let stderr_tail: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let stderr_tail: Log = Arc::new(Mutex::new(Vec::new()));
     logs.insert(key.clone(), Arc::clone(&stderr_tail));
     if let Some(stderr) = child.stderr.take() {
         let tail = Arc::clone(&stderr_tail);
@@ -1353,13 +1375,7 @@ pub(super) fn ensure<'a>(
                     break;
                 }
                 if let Ok(mut tail) = tail.lock() {
-                    tail.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if let Some(cut) = (tail.len().saturating_sub(LOG_KEEP)..tail.len())
-                        .find(|&at| tail.is_char_boundary(at))
-                        .filter(|&at| at > 0)
-                    {
-                        tail.drain(..cut);
-                    }
+                    keep_tail(&mut tail, &buf[..n], LOG_KEEP);
                 }
             }
         });

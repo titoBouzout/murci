@@ -809,7 +809,7 @@ mod tests {
             supervisor,
             actions,
             writer,
-            Arc::new(Mutex::new(String::new())),
+            Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(HashMap::new())),
         );
         let said = heard.try_iter().find_map(|msg| match msg {
@@ -837,7 +837,7 @@ mod tests {
             supervisor,
             actions,
             writer,
-            Arc::new(Mutex::new(String::new())),
+            Arc::new(Mutex::new(Vec::new())),
             pending,
         );
         let answer = actions_rx.try_iter().find_map(|action| match action {
@@ -865,7 +865,7 @@ mod tests {
             supervisor,
             actions,
             writer,
-            Arc::new(Mutex::new(String::new())),
+            Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(HashMap::new())),
         );
         let asked = actions_rx.try_iter().find_map(|action| match action {
@@ -874,6 +874,20 @@ mod tests {
         });
         let (asked, message, choices) = asked.expect("the question was passed on");
         assert_eq!((asked.pid, asked.id, message, choices), (41, json!("q1"), "Reload?".into(), vec!["Reload".to_string()]));
+    }
+
+    #[test]
+    fn a_log_keeps_whole_characters_and_starts_at_a_line() {
+        let mut tail = Vec::new();
+        let word = "héllo\n".as_bytes();
+        // The é split across two reads.
+        keep_tail(&mut tail, &word[..2], 8);
+        keep_tail(&mut tail, &word[2..], 8);
+        assert_eq!(String::from_utf8_lossy(&tail), "héllo\n");
+        keep_tail(&mut tail, b"one\ntwo\nthree\n", 8);
+        let kept = String::from_utf8_lossy(&tail).into_owned();
+        assert!(kept.len() <= 16 && kept.ends_with("three\n"), "{kept}");
+        assert!(kept.starts_with("two") || kept.starts_with("three"), "{kept}");
     }
 
     #[test]
