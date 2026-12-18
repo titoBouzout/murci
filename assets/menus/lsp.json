@@ -1,0 +1,14 @@
+[
+  { "caption": "Go to Definition", "command": "goto_definition" },
+  { "caption": "Go to Type Definition", "command": "goto_type_definition" },
+  { "caption": "Go to Implementation", "command": "goto_implementation" },
+  { "caption": "Find References", "command": "find_references" },
+  { "caption": "-" },
+  { "caption": "Rename Symbol…", "command": "rename_symbol" },
+  { "caption": "Code Actions…", "command": "code_actions" },
+  { "caption": "Format", "command": "format" },
+  { "caption": "-" },
+  { "caption": "Restart", "command": "restart_language_server" },
+  { "caption": "Stop", "command": "stop_language_server" },
+  { "caption": "Show Log", "command": "show_language_server_log" }
+]

@@ -32,17 +32,21 @@ use serde_json::Value;
 
 use crate::keymap::Command;
 
-/// The one included menu that ships with the editor, named here because it is
-/// in [`super::TEMPLATES`] and in two of the three menus below.
+/// The included menus that ship with the editor, named here because they are
+/// in [`super::TEMPLATES`] and in the menus below.
 pub const GIT: &str = "menus/git.json";
 pub const DEFAULT_GIT: &str = include_str!("../../assets/menus/git.json");
+pub const LSP: &str = "menus/lsp.json";
+pub const DEFAULT_LSP: &str = include_str!("../../assets/menus/lsp.json");
 
 /// The built-in text of an included file, for the copies the editor ships:
-/// the user folder gets `menus/git.json` written into it, but a folder from
-/// before it existed has not got it yet, and the entry that names it must not
-/// vanish for the one run that notices.
+/// the user folder gets each written into it, but a folder from before one
+/// existed has not got it yet, and the entry that names it must not vanish
+/// for the one run that notices.
 fn built_in(name: &str) -> Option<&'static str> {
-    (name == GIT).then_some(DEFAULT_GIT)
+    [(GIT, DEFAULT_GIT), (LSP, DEFAULT_LSP)]
+        .into_iter()
+        .find_map(|(file, text)| (file == name).then_some(text))
 }
 
 /// Which menu a right-click opens.
@@ -290,10 +294,12 @@ mod tests {
             assert!(errors.is_empty(), "{:?}: {:?}", id, errors);
             assert!(!entries.is_empty(), "{id:?} is empty");
         }
-        let mut errors = Vec::new();
-        let entries = parse(DEFAULT_GIT, "test", &mut errors);
-        assert!(errors.is_empty(), "{errors:?}");
-        assert!(!entries.is_empty(), "the git menu is empty");
+        for included in [DEFAULT_GIT, DEFAULT_LSP] {
+            let mut errors = Vec::new();
+            let entries = parse(included, "test", &mut errors);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert!(!entries.is_empty(), "an included menu is empty");
+        }
     }
 
     /// A `file` that names nothing takes its own caption with it: no submenu,

@@ -133,6 +133,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     // Not a menu a right-click opens: the list two of them include, which is
     // why it is named here rather than by a `MenuId`.
     (menus::GIT, menus::DEFAULT_GIT),
+    (menus::LSP, menus::DEFAULT_LSP),
     (
         SYNTAXES_README,
         include_str!("../../assets/syntaxes/README.md"),
