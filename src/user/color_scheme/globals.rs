@@ -127,7 +127,7 @@ globals! {
     selection_border_width: f32, "How thick that line is.";
     inactive_selection: Color32, "Behind selected text in a view that does not have the keyboard.";
     inactive_selection_foreground: Color32, "Selected text in a view that does not have the keyboard. Transparent leaves it its own colour.";
-    find_highlight: Color32, "Behind every other place the search under the tab bar matches.";
+    find_highlight: Color32, "Behind every other place the search under the tab bar matches, and what a tab of find results marks.";
     find_highlight_foreground: Color32, "The text of those matches, over its own colours. Transparent leaves it its own colour.";
     highlight: Color32, "The outline round them, and round what a tab of find results marks.";
     scroll_highlight: Color32, "Where those are, down the scrollbar and on the minimap.";

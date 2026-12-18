@@ -1056,11 +1056,37 @@ fn draw(
         // is painted under the text, because a rule's background goes under the
         // selection and its foreground over it.
         let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
-        let row_matches: Vec<(usize, usize)> = matched
+        let mut row_matches: Vec<(usize, usize)> = matched
             .iter()
             .copied()
             .filter(|&(at, end)| end > abs_start && at <= abs_end)
             .collect();
+        // A tab of find results marks what its query matches in the lines of
+        // files it shows, as the search under the tab bar does, worked out from
+        // the text as it is now: edited or not, the marks never disagree with the line.
+        if let Some(found) = doc.linked.as_deref()
+            && found.line_in(&doc.text, line.line).is_some()
+        {
+            let (_, line_end) = crate::state::needle::content_range(&doc.text, line.line);
+            // A window around the row rather than the whole line: a result can
+            // be a minified file's whole line, and only the row is drawn. A
+            // match longer than the reach, cut by the window, is marked short.
+            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start);
+            let to = (abs_end + FOUND_REACH).min(line_end);
+            if from < to {
+                let window: String = doc.text.slice(from..to).chars().collect();
+                row_matches.extend(
+                    found
+                        .pattern
+                        .spans(&window)
+                        .into_iter()
+                        .map(|(start, end)| (from + start, from + end))
+                        .filter(|&(at, end)| end > abs_start && at <= abs_end),
+                );
+                row_matches.sort_unstable();
+                row_matches.dedup();
+            }
+        }
         let runs = text_runs(&RowText {
             scheme,
             doc,
@@ -1096,39 +1122,6 @@ fn draw(
                 let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
                 painter.rect_filled(band, 0.0, g.find_highlight);
                 painter.rect_stroke(band, 0.0, Stroke::new(1.0, g.highlight), egui::StrokeKind::Inside);
-            }
-        }
-
-        // A tab of find results marks what its query matches in the lines of
-        // files it shows, worked out from the text as it is now: edited or
-        // not, the marks never disagree with the line under them.
-        if let Some(found) = doc.linked.as_deref()
-            && found.line_in(&doc.text, line.line).is_some()
-        {
-            let (_, line_end) = crate::state::needle::content_range(&doc.text, line.line);
-            // A window around the row rather than the whole line: a result can
-            // be a minified file's whole line, and only the row is drawn. A
-            // match longer than the reach, cut by the window, is marked short.
-            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start);
-            let to = (abs_end + FOUND_REACH).min(line_end);
-            if from < to {
-                let window: String = doc.text.slice(from..to).chars().collect();
-                for (start, end) in found.pattern.spans(&window) {
-                    let (start, end) = (from + start, from + end);
-                    if end <= abs_start || start > abs_end {
-                        continue;
-                    }
-                    let x1 = x_of(start.clamp(abs_start, abs_end) - line.start);
-                    let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
-                    if x2 > x1 {
-                        painter.rect_stroke(
-                            Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
-                            0.0,
-                            Stroke::new(1.0, g.highlight),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                }
             }
         }
 
