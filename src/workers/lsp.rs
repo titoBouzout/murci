@@ -1117,7 +1117,7 @@ type Pending = Arc<Mutex<HashMap<i64, (u64, Ask, PathBuf)>>>;
 
 struct Server {
     child: Child,
-    writer: Sender<Value>,
+    writer: Writer,
     /// The command that actually started, which is not always the first one we
     /// would have tried.
     command: String,
@@ -1405,6 +1405,13 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             });
                             if let Some(id) = found {
                                 server.waiting.retain(|(_, waiting)| *waiting != id);
+                                // Still held for a server that is starting: it never
+                                // goes, so there is nothing to call off there.
+                                let held = server.queued_queries.len();
+                                server.queued_queries.retain(|(queued, ..)| *queued != id);
+                                if server.queued_queries.len() < held {
+                                    break;
+                                }
                                 let _ = server.writer.send(json!({
                                     "jsonrpc": "2.0",
                                     "method": "$/cancelRequest",
@@ -2563,13 +2570,26 @@ fn ensure<'a>(
     servers.get_mut(&key)
 }
 
+/// The way to a server's stdin, which its own thread writes.
+///
+/// A message waits as the text it will be written as, not as a `Value`: a
+/// tree costs many times its text, and a server too busy to read (indexing)
+/// leaves a `didChange` and a question per keystroke waiting here.
+#[derive(Clone)]
+struct Writer(Sender<String>);
+
+impl Writer {
+    fn send(&self, msg: Value) -> Result<(), crossbeam_channel::SendError<String>> {
+        self.0.send(msg.to_string())
+    }
+}
+
 /// A dedicated writer thread: a server that stops reading its stdin must never
 /// block the supervisor.
-fn spawn_writer(mut stdin: ChildStdin) -> Sender<Value> {
-    let (tx, rx) = crossbeam_channel::unbounded::<Value>();
+fn spawn_writer(mut stdin: ChildStdin) -> Writer {
+    let (tx, rx) = crossbeam_channel::unbounded::<String>();
     std::thread::spawn(move || {
-        while let Ok(msg) = rx.recv() {
-            let body = msg.to_string();
+        while let Ok(body) = rx.recv() {
             if write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).is_err() {
                 break;
             }
@@ -2578,7 +2598,7 @@ fn spawn_writer(mut stdin: ChildStdin) -> Sender<Value> {
             }
         }
     });
-    tx
+    Writer(tx)
 }
 
 /// The largest message this will read from a server, in bytes.
@@ -2602,7 +2622,7 @@ fn read_loop(
     key: Key,
     supervisor: Sender<LspMessage>,
     actions: Sender<Action>,
-    writer: Sender<Value>,
+    writer: Writer,
     stderr_tail: Arc<Mutex<String>>,
     pending: Pending,
 ) {
@@ -3661,8 +3681,8 @@ mod tests {
         let plumbing = || {
             let (supervisor, heard) = crossbeam_channel::unbounded::<LspMessage>();
             let (actions, _actions_rx) = crossbeam_channel::unbounded::<Action>();
-            let (writer, _writer_rx) = crossbeam_channel::unbounded::<Value>();
-            (supervisor, heard, actions, writer, _actions_rx, _writer_rx)
+            let (writer, _writer_rx) = crossbeam_channel::unbounded::<String>();
+            (supervisor, heard, actions, Writer(writer), _actions_rx, _writer_rx)
         };
 
         // Sixty-four megabytes is far past anything asked for here; a
