@@ -3554,6 +3554,7 @@ impl AppState {
             Action::LspLog { server, root, log } => self.show_lsp_log(server, root, log, w),
             Action::LspQuestion { asked, message, choices } => self.ask_for_server(asked, message, choices, w),
             Action::LspAnswer { asked, choice } => w.lsp.answer(asked, choice),
+            Action::LspProcessEnded(pid) => self.forget_server_questions(pid),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
             Action::RunShelf { view } => self.run_shelf(view, w),
             Action::StopShelf { view } => self.stop_shelf(view),
@@ -8816,10 +8817,7 @@ impl AppState {
         // A server's question up in this window is still owed an answer: it
         // goes back to the front of the queue, for a window that stays.
         let owed = self.windows[index].dialog.take().and_then(|dialog| {
-            let cancel = dialog.buttons.get(dialog.cancel)?;
-            let Some(Action::LspAnswer { asked, .. }) = &cancel.action else {
-                return None;
-            };
+            let asked = dialog.server_question()?;
             let choices = dialog
                 .buttons
                 .iter()
@@ -13533,6 +13531,18 @@ impl AppState {
         while self.server_questions.len() > SERVER_QUESTIONS {
             if let Some((oldest, _, _)) = self.server_questions.pop_front() {
                 w.lsp.answer(oldest, None);
+            }
+        }
+        self.ask_server_questions();
+    }
+
+    /// Take back what a process that has gone asked: waiting, or up in a
+    /// window, where answering it would answer nobody.
+    fn forget_server_questions(&mut self, pid: u32) {
+        self.server_questions.retain(|(asked, _, _)| !asked.asked_by(pid));
+        for win in &mut self.windows {
+            if win.dialog.as_ref().and_then(|d| d.server_question()).is_some_and(|asked| asked.asked_by(pid)) {
+                win.dialog = None;
             }
         }
         self.ask_server_questions();
@@ -32828,6 +32838,22 @@ fn main(el: DOMElement)
         assert_eq!(dialog.message, "Fetch?");
         let captions: Vec<&str> = dialog.buttons.iter().map(|b| b.caption.as_str()).collect();
         assert_eq!(captions, ["Fetch", "Dismiss"]);
+    }
+
+    /// What a process that has gone asked is taken back, whether it is up or
+    /// still waiting, and the next one waiting goes up.
+    #[test]
+    fn a_dead_servers_questions_are_taken_back() {
+        let (mut state, w, _) = with_a_file();
+        for (pid, message) in [(7, "dead, up"), (7, "dead, waiting"), (8, "alive")] {
+            state.apply(
+                Action::LspQuestion { asked: ServerQuestion::from("gopls", pid), message: message.into(), choices: Vec::new() },
+                &w,
+            );
+        }
+        state.apply(Action::LspProcessEnded(7), &w);
+        assert_eq!(state.win().dialog.as_ref().map(|d| d.message.as_str()), Some("alive"));
+        assert!(state.server_questions.is_empty());
     }
 
     /// Reading the log again refreshes the tab already showing it.

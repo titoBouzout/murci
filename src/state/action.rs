@@ -654,6 +654,8 @@ pub enum Action {
     LspQuestion { asked: ServerQuestion, message: String, choices: Vec<String> },
     /// The user's answer to one, by title; `None` dismissed it.
     LspAnswer { asked: ServerQuestion, choice: Option<String> },
+    /// A server's process has gone, by pid: what it asked the user is moot.
+    LspProcessEnded(u32),
     /// Fetch the current Sublime syntax definitions into the user's folder and
     /// reload the colourer with them. Reports into a tab of its own.
     UpdateSyntaxes,

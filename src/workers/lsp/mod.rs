@@ -55,10 +55,20 @@ pub struct ServerQuestion {
     id: Value,
 }
 
+impl ServerQuestion {
+    /// Whether this was asked by the process with this pid.
+    pub fn asked_by(&self, pid: u32) -> bool {
+        self.pid == pid
+    }
+}
+
 #[cfg(test)]
 impl ServerQuestion {
     pub fn about(server: &str) -> ServerQuestion {
-        ServerQuestion { server: server.into(), root: None, pid: 0, id: Value::Null }
+        ServerQuestion::from(server, 0)
+    }
+    pub fn from(server: &str, pid: u32) -> ServerQuestion {
+        ServerQuestion { server: server.into(), root: None, pid, id: Value::Null }
     }
 }
 

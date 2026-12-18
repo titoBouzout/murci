@@ -1166,13 +1166,15 @@ pub(super) fn send_notification(server: &mut Server, method: &str, params: Value
     }
 }
 
-/// Fail every question a server that is going away still owes an answer to:
-/// nothing else would ever answer them, and a save may be waiting behind one.
+/// Settle what a server that is going away leaves open: every question it
+/// still owes an answer to fails — nothing else would answer them, and a save
+/// may be waiting behind one — and the questions it asked the user go too.
 pub(super) fn abandon(server: &Server, actions: &Sender<Action>, why: &str) {
     let owed = server.pending.lock().map(|mut owed| std::mem::take(&mut *owed)).unwrap_or_default();
     for (request, _, _) in owed.into_values() {
         let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(why.to_string()) });
     }
+    let _ = actions.send(Action::LspProcessEnded(server.child.id()));
 }
 
 /// Whether a server rooted here hears about a change at `path`: only inside

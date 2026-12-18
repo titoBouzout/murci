@@ -67,6 +67,15 @@ impl Button {
 }
 
 impl Dialog {
+    /// The server question this dialog is, when it is one: what Dismiss
+    /// answers for it.
+    pub fn server_question(&self) -> Option<&crate::workers::lsp::ServerQuestion> {
+        match self.buttons.get(self.cancel)?.action.as_ref()? {
+            Action::LspAnswer { asked, .. } => Some(asked),
+            _ => None,
+        }
+    }
+
     /// The common shape: an affirmative answer and a Cancel beside it.
     ///
     /// The affirmative is asked about because it is the one that cannot be
