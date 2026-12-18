@@ -876,6 +876,17 @@ mod tests {
         assert_eq!((asked.pid, asked.id, message, choices), (41, json!("q1"), "Reload?".into(), vec!["Reload".to_string()]));
     }
 
+    /// One install of a shared server is every language's that it answers.
+    #[test]
+    fn an_install_is_every_language_the_server_answers_for() {
+        let plan = install_plans(Language::JavaScript).into_iter().next().expect("installable");
+        let languages = plan.languages();
+        for language in [Language::JavaScript, Language::TypeScript, Language::Tsx] {
+            assert!(languages.contains(&language), "{language:?}");
+        }
+        assert!(!languages.contains(&Language::Rust));
+    }
+
     #[test]
     fn a_log_keeps_whole_characters_and_starts_at_a_line() {
         let mut tail = Vec::new();

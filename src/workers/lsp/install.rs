@@ -23,6 +23,18 @@ pub struct Plan {
     pub root: PathBuf,
 }
 
+impl Plan {
+    /// Every language the installed server answers for: one install of
+    /// `typescript-language-server` is JavaScript's, TypeScript's and TSX's.
+    pub fn languages(&self) -> Vec<Language> {
+        Language::ALL
+            .iter()
+            .copied()
+            .filter(|language| candidates(*language).iter().any(|known| known.command == self.command))
+            .collect()
+    }
+}
+
 /// Every candidate for a language that we can actually install, expanded, in
 /// the registry's order. Empty when every one of them needs a package manager
 /// we should not drive.

@@ -13865,9 +13865,10 @@ impl AppState {
             format!("\nfailed: {detail}")
         };
         self.append_to_job(shelf::Job::Server(language), &note, w);
-        if let Some(view) = self.job_view(shelf::Job::Server(language)) {
-            let plan = self.shelves.get(&view).and_then(|s| s.plan().cloned());
-            let shelf = self.install_shelf(language, plan, Some(ok));
+        let view = self.job_view(shelf::Job::Server(language));
+        let plan = view.and_then(|view| self.shelves.get(&view)).and_then(|s| s.plan().cloned());
+        if let Some(view) = view {
+            let shelf = self.install_shelf(language, plan.clone(), Some(ok));
             self.shelves.insert(view, shelf);
         }
         self.set_status(if ok {
@@ -13878,13 +13879,15 @@ impl AppState {
         if !ok {
             return;
         }
-        // Announce every open document of that language again: the previous
-        // `didOpen` went to a server that could not be spawned.
-        self.lsp.retain(|(served, _), _| *served != language);
+        // Announce every open document the new server answers for again —
+        // every language it serves, not only the one it was installed from:
+        // the previous `didOpen` went to a server that could not be spawned.
+        let languages = plan.map_or_else(|| vec![language], |plan| plan.languages());
+        self.lsp.retain(|(served, _), _| !languages.contains(served));
         let docs: Vec<DocId> = self
             .docs
             .iter()
-            .filter(|(_, d)| d.language == language && d.path.is_some())
+            .filter(|(_, d)| languages.contains(&d.language) && d.path.is_some())
             .map(|(id, _)| id)
             .collect();
         for id in docs {
