@@ -749,7 +749,9 @@ pub(super) fn run(
                         for ((_, root), server) in servers.iter_mut() {
                             let changes: Vec<&Value> = events
                                 .iter()
-                                .filter(|(path, _)| watches(root.as_deref(), path))
+                                // Its own project, and whatever it has open
+                                // outside it — a dependency it sent us to.
+                                .filter(|(path, _)| watches(root.as_deref(), path) || server.open.contains_key(*path))
                                 .map(|(_, event)| event)
                                 .collect();
                             if changes.is_empty() {
