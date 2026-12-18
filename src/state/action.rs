@@ -641,6 +641,8 @@ pub enum Action {
     /// Offer to install the language server this view's file would use: a
     /// popup saying what is missing and exactly what would be run.
     OfferInstall { view: TabId },
+    /// Pick which of the servers an install offer lists Install will run.
+    PickServer { view: TabId, index: usize },
     /// Restart, stop or read the log of the language server this view's file
     /// talks to.
     LspServer { view: TabId, op: ServerOp },

@@ -560,6 +560,9 @@ pub enum Command {
     /// naming what was looked for and what would be run, with the offer to run
     /// it on the shelf above.
     InstallLanguageServer,
+    /// On an install offer, pick the server at this place in its list as the
+    /// one Install runs.
+    PickServer(usize),
     /// Kill the language server this file talks to and start it again, which
     /// is also how a changed `lsp.json` reaches one already running.
     RestartLanguageServer,
@@ -1587,6 +1590,9 @@ impl Command {
             "goto_declaration" | "go_to_declaration" => Command::Goto { kind: Ask::Declaration },
             "find_references" | "goto_references" | "references" => Command::Goto { kind: Ask::References },
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
+            "pick_server" | "pick_language_server" => Command::PickServer(
+                usize::try_from(integer("index", 0)?).map_err(|_| "`index` must not be negative".to_string())?,
+            ),
             "restart_language_server" | "restart_lsp" => Command::RestartLanguageServer,
             "stop_language_server" | "stop_lsp" => Command::StopLanguageServer,
             "show_language_server_log" | "lsp_log" => Command::ShowLanguageServerLog,
@@ -2507,6 +2513,7 @@ impl Command {
                 Action::CloseCompletion
             }
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
+            Command::PickServer(index) => Action::PickServer { view: shelved(state, tab)?, index: *index },
             Command::RestartLanguageServer => Action::LspServer { view: view?, op: ServerOp::Restart },
             Command::StopLanguageServer => Action::LspServer { view: view?, op: ServerOp::Stop },
             Command::ShowLanguageServerLog => Action::LspServer { view: view?, op: ServerOp::Log },

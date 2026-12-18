@@ -20,22 +20,27 @@ pub struct Plan {
     pub root: PathBuf,
 }
 
-/// The first candidate for a language that we can actually install, expanded.
-/// `None` when every one of them needs a package manager we should not drive.
-pub fn install_plan(language: Language) -> Option<Plan> {
-    let known = candidates(language)
+/// Every candidate for a language that we can actually install, expanded, in
+/// the registry's order. Empty when every one of them needs a package manager
+/// we should not drive.
+pub fn install_plans(language: Language) -> Vec<Plan> {
+    let Some(root) = crate::user::servers_dir() else {
+        return Vec::new();
+    };
+    candidates(language)
         .iter()
-        .find(|known| !known.install.is_empty())?;
-    Some(Plan {
-        command: known.command.to_string(),
-        steps: known
-            .install
-            .iter()
-            .map(|step| PlanStep {
-                argv: step.argv.iter().map(|a| expand(a)).collect(),
-                env: expand_env(step.env),
-            })
-            .collect(),
-        root: crate::user::servers_dir()?,
-    })
+        .filter(|known| !known.install.is_empty())
+        .map(|known| Plan {
+            command: known.command.to_string(),
+            steps: known
+                .install
+                .iter()
+                .map(|step| PlanStep {
+                    argv: step.argv.iter().map(|a| expand(a)).collect(),
+                    env: expand_env(step.env),
+                })
+                .collect(),
+            root: root.clone(),
+        })
+        .collect()
 }

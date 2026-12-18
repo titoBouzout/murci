@@ -3491,6 +3491,7 @@ impl AppState {
                 }
             }
             Action::OfferInstall { view } => self.offer_install(view, w),
+            Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
             Action::LspLog { language, log } => self.show_lsp_log(language, log),
             Action::LspQuestion { server, root, id, message, choices } => {
@@ -13528,9 +13529,10 @@ impl AppState {
             self.set_status(format!("no language server exists for {}", language.name()));
             return;
         }
-        // The first candidate we can install is the one offered; the rest are
-        // listed so the choice is visible rather than hidden.
-        let plan = crate::workers::lsp::install_plan(language);
+        // Every candidate that can be installed is offered, the first picked;
+        // each one's commands are written out, so whichever is picked, what
+        // runs is what was shown.
+        let plans = crate::workers::lsp::install_plans(language);
 
         let mut text = format!("# No language server for {}\n\n", language.name());
         text.push_str("Tried, in order:\n\n");
@@ -13541,51 +13543,60 @@ impl AppState {
             start_line: 0,
             end_line: text.lines().count(),
             language: Language::Markdown,
-                    ..Default::default()
+            ..Default::default()
         }];
-        match &plan {
+        let prose = |text: &mut String, segments: &mut Vec<Segment>, words: &str| {
+            let start = text.lines().count();
+            text.push_str(words);
+            segments.push(Segment {
+                start_line: start,
+                end_line: text.lines().count(),
+                language: Language::Markdown,
+                ..Default::default()
+            });
+        };
+        match plans.first() {
             Some(plan) => {
-                text.push_str(&format!(
-                    "\nInstalling {} into the editor's own folder\n{}\nruns exactly this, and nothing else:\n\n",
-                    plan.command,
-                    plan.root.display(),
-                ));
-                // The commands are shell, and read as shell.
-                segments[0].end_line = text.lines().count();
-                let start = text.lines().count();
-                for step in &plan.steps {
-                    for (key, value) in &step.env {
-                        text.push_str(&format!("{key}={value} "));
+                prose(
+                    &mut text,
+                    &mut segments,
+                    &format!("\nAn install goes into the editor's own folder\n{}\n", plan.root.display()),
+                );
+                for plan in &plans {
+                    prose(
+                        &mut text,
+                        &mut segments,
+                        &format!("\nInstalling {} runs exactly this, and nothing else:\n\n", plan.command),
+                    );
+                    // The commands are shell, and read as shell.
+                    let start = text.lines().count();
+                    for step in &plan.steps {
+                        for (key, value) in &step.env {
+                            text.push_str(&format!("{key}={value} "));
+                        }
+                        text.push_str(&format!("{}\n", step.argv.join(" ")));
                     }
-                    text.push_str(&format!("{}\n", step.argv.join(" ")));
+                    segments.push(Segment {
+                        start_line: start,
+                        end_line: text.lines().count(),
+                        language: Language::Bash,
+                        ..Default::default()
+                    });
                 }
-                let after = text.lines().count();
-                segments.push(Segment {
-                    start_line: start,
-                    end_line: after,
-                    language: Language::Bash,
-                                    ..Default::default()
-                });
-                text.push_str("\nPress Install above to run it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n");
-                segments.push(Segment {
-                    start_line: after,
-                    end_line: text.lines().count(),
-                    language: Language::Markdown,
-                                    ..Default::default()
-                });
+                prose(
+                    &mut text,
+                    &mut segments,
+                    "\nPick one above and press Install. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                );
             }
-            None => {
-                let start = text.lines().count();
-                text.push_str("\nNone of these can be installed from here: get one by hand, or point `MURCI_LSP_");
-                text.push_str(&language.lsp_id().to_uppercase());
-                text.push_str("` at a server you already have.\n");
-                segments.push(Segment {
-                    start_line: start,
-                    end_line: text.lines().count(),
-                    language: Language::Markdown,
-                                    ..Default::default()
-                });
-            }
+            None => prose(
+                &mut text,
+                &mut segments,
+                &format!(
+                    "\nNone of these can be installed from here: get one by hand, or point `MURCI_LSP_{}` at a server you already have.\n",
+                    language.lsp_id().to_uppercase()
+                ),
+            ),
         }
 
         let document = Document::composed(
@@ -13594,7 +13605,7 @@ impl AppState {
             Language::Markdown,
             segments,
         );
-        let shelf = self.install_shelf(language, plan, None);
+        let shelf = self.install_shelf(language, plans.into_iter().next(), None);
         self.open_job_tab(document, shelf, w);
     }
 
@@ -13625,6 +13636,14 @@ impl AppState {
         // is the one case where pressing it again is the point.
         let offer = plan.is_some() && !running && outcome != Some(true);
         let mut buttons = Vec::new();
+        // Which server to install, when there is more than one to pick from.
+        let choices = crate::workers::lsp::install_plans(language);
+        if offer && choices.len() > 1 {
+            for (index, choice) in choices.iter().enumerate() {
+                let picked = plan.as_ref().is_some_and(|plan| plan.command == choice.command);
+                buttons.push(shelf::Button::new(choice.command.clone(), Command::PickServer(index)).on(picked));
+            }
+        }
         if offer {
             let caption = match outcome {
                 Some(false) => "Try Again",
@@ -13648,6 +13667,21 @@ impl AppState {
             busy: running,
             history: None,
         }
+    }
+
+    /// Make the server at `index` of the install offer the one Install runs.
+    fn pick_server(&mut self, view: TabId, index: usize) {
+        let Some(shelf::Job::Server(language)) = self.shelves.get(&view).and_then(|s| s.job()) else {
+            return;
+        };
+        if self.installing(language) {
+            return;
+        }
+        let Some(plan) = crate::workers::lsp::install_plans(language).into_iter().nth(index) else {
+            return;
+        };
+        let shelf = self.install_shelf(language, Some(plan), None);
+        self.shelves.insert(view, shelf);
     }
 
     /// Whether an install of this language is running: the shelf that would
@@ -32644,6 +32678,44 @@ fn main(el: DOMElement)
             Some(Action::LspAnswer { choice: Some(title), .. }) if title == "Reload"
         ));
         assert!(matches!(&dialog.buttons[2].action, Some(Action::LspAnswer { choice: None, .. })));
+    }
+
+    /// A language with several servers that can be installed offers each of
+    /// them, the first picked; picking another is what Install then runs.
+    #[test]
+    fn an_install_offer_picks_among_the_servers_it_can_install() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(crate::testing::temp_path("offered.py")),
+            Rope::from_str("x = 1\n"),
+        ));
+        state.docs[doc].language = Language::Python;
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::OfferInstall { view: tab }, &w);
+        let view = state.win().tabs[state.win().active_tab.unwrap()].id;
+        let plans = crate::workers::lsp::install_plans(Language::Python);
+        assert!(plans.len() > 1, "python has more than one server to offer");
+        let picks = |state: &AppState| -> Vec<(String, bool)> {
+            state.shelves[&view]
+                .buttons
+                .iter()
+                .filter(|b| matches!(b.command, Command::PickServer(_)))
+                .map(|b| (b.caption.clone(), b.on))
+                .collect()
+        };
+        let offered = picks(&state);
+        assert_eq!(offered.len(), plans.len());
+        assert_eq!(offered[0], (plans[0].command.clone(), true));
+        assert!(offered[1..].iter().all(|(_, on)| !on));
+        // Every one of them is written out, so what runs is what was read.
+        let text = state.docs[state.views[&view].doc].text.to_string();
+        assert!(plans.iter().all(|plan| text.contains(&plan.steps[0].argv.join(" "))));
+
+        state.apply(Action::PickServer { view, index: 1 }, &w);
+        assert_eq!(state.shelves[&view].plan().map(|p| p.command.clone()), Some(plans[1].command.clone()));
+        assert_eq!(picks(&state)[1], (plans[1].command.clone(), true));
     }
 
     /// Two projects run two servers of one kind, and one of them failing says

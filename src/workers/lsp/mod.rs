@@ -21,7 +21,7 @@ mod registry;
 mod supervisor;
 mod transport;
 
-pub use install::{install_plan, Plan, PlanStep};
+pub use install::{install_plans, Plan, PlanStep};
 pub use registry::{candidates, serves};
 use parse::*;
 use registry::*;
@@ -1547,10 +1547,7 @@ while True:
         }
         let root_text = root.to_string_lossy().into_owned();
 
-        for language in Language::ALL {
-            let Some(plan) = install_plan(*language) else {
-                continue;
-            };
+        for plan in Language::ALL.iter().flat_map(|language| install_plans(*language)) {
             assert_eq!(plan.root, root);
             // rustup is the one documented exception: a toolchain component
             // belongs to the toolchain, and rustup is already per-user.
@@ -1566,7 +1563,7 @@ while True:
                 assert!(
                     mentions,
                     "{}: `{}` does not write into {root_text}",
-                    language.name(),
+                    plan.command,
                     step.argv.join(" ")
                 );
                 // And no placeholder survives into something we would run.
