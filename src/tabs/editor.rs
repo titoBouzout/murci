@@ -1456,6 +1456,22 @@ fn draw(
         }
     }
 
+    // Rulers, over the rows so a band or a selection cannot hide one: a column
+    // is a fixed x on every row, so one line per ruler. Not in a popup's answer.
+    if !chrome.is_bare() {
+        let text_area = painter.clip_rect().intersect(Rect::from_min_max(
+            Pos2::new(rect.left() + gutter_w, rect.top()),
+            rect.max,
+        ));
+        let ruled = painter.with_clip_rect(text_area);
+        for &col in &state.settings().rulers {
+            let x = (text_x0 + col as f32 * char_w).round() + 0.5;
+            if x >= text_area.left() && x <= text_area.right() {
+                ruled.vline(x, text_area.y_range(), Stroke::new(1.0, g.rulers));
+            }
+        }
+    }
+
     // The rules a composed document marked: an empty line the renderer left
     // where a `---` was, drawn as the line across the popup that it means.
     // Bounded by the rows on screen and found by binary search, so a document
@@ -5776,7 +5792,7 @@ fn handle_keys(
                     Key::Backspace => actions.push(Action::Edit {
                         tab,
                         op: if cmd {
-                            EditOp::DeleteWordBack
+                            EditOp::DeleteWord { forward: false }
                         } else {
                             EditOp::Backspace
                         },

@@ -548,8 +548,8 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                                 },
                             );
                         }
-                        // What a keystroke does by itself, a rule between one
-                        // trigger and the next: `AutoEdits::GROUPS` is what
+                        // What an edit or a save does by itself, a rule between
+                        // one trigger and the next: `AutoEdits::GROUPS` is what
                         // says which rows read together.
                         for group in crate::user::settings::AutoEdits::GROUPS {
                             ui.separator();
@@ -595,6 +595,7 @@ fn caption_of(setting: &str) -> String {
         AutoEdits::BRACKETS => "Indent After a Bracket",
         AutoEdits::REINDENT_PASTE => "Reindent Pasted Text",
         AutoEdits::LISTS => "Continue Lists",
+        AutoEdits::FINAL_NEWLINE => "Final Newline on Save",
         other => other,
     }
     .to_string()

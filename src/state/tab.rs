@@ -537,7 +537,11 @@ pub enum EditOp {
     PasteIndented(String),
     Backspace,
     Delete,
-    DeleteWordBack,
+    /// To the edge of the word beside the caret, the way the word motions go.
+    DeleteWord { forward: bool },
+    /// To the very start of the caret's line, indentation and all, or to its
+    /// end short of the terminator.
+    DeleteToLine { end: bool },
     Newline,
     Indent,
     Outdent,
@@ -580,10 +584,31 @@ pub enum EditOp {
     /// same replacement worn three different ways at three different matches.
     /// One edit and one undo step, however many matches there were.
     Fill(Vec<String>),
+    /// Swap what is either side of each caret. With a selection at every one
+    /// of several carets, the selections rotate one caret down instead.
+    Transpose(Transpose),
+    /// Pull the line after each caret's up onto it, or join every line a
+    /// selection touches, leaving a space where the break and indent were.
+    JoinLines,
+    /// Wrap each selection in an opening and closing tag of this name, or the
+    /// caret's line when there is none, with a caret on each name to rename it.
+    WrapInTag(String),
     /// Write the closing tag of the innermost tag still open at each caret.
     /// The `>` writes one as a tag is finished; this is the same answer asked
     /// for later, from wherever the caret has got to.
     CloseTag,
+}
+
+/// What `EditOp::Transpose` swaps.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Transpose {
+    /// The characters either side of the caret, or the two before it at the
+    /// end of a line.
+    Chars,
+    /// The word at or before the caret with the next word on its line.
+    Words,
+    /// The line above the caret's lines with them, leaving the caret below.
+    Lines,
 }
 
 /// What a fold command does to the block it is aimed at.

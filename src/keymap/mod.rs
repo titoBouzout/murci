@@ -316,8 +316,15 @@ impl Keymap {
                     .events
                     .iter()
                     .any(|e| key_chord_pressed(e, binding.modifiers, key));
-                if !pressed || binding.command.to_action_for(state, target).is_none() {
+                if !pressed {
                     continue;
+                }
+                // And an edit is the field's while one has the keyboard: the
+                // view it would land in is the text behind the field.
+                match binding.command.to_action_for(state, target) {
+                    None => continue,
+                    Some(Action::Edit { .. }) if typing => continue,
+                    Some(_) => {}
                 }
                 // Key repeat can deliver the same chord more than once.
                 for _ in 0..consume_key_exact(input, binding.modifiers, key) {
@@ -902,6 +909,49 @@ mod tests {
                 .any(|e| matches!(e, egui::Event::Text(_))),
             "{leftover:?}"
         );
+    }
+
+    /// While a field has the keyboard an editing chord is the field's: Ctrl+Delete
+    /// in the find row deletes a word of the query, not of the file behind it.
+    #[test]
+    fn an_editing_chord_is_left_to_a_focused_field() {
+        let keymap = Keymap::default();
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let press = || {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+            input.events.push(egui::Event::Key {
+                key: Key::Delete,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            });
+            input
+        };
+        let fire = |ctx: &egui::Context, field: bool| {
+            let mut actions = Vec::new();
+            let _ = crate::testing::frame(ctx, press(), |ui| {
+                actions = keymap.dispatch(&state, ui.ctx());
+                if field {
+                    let mut text = String::from("query");
+                    ui.add(egui::TextEdit::singleline(&mut text).id(egui::Id::unique("field")));
+                }
+            });
+            actions
+        };
+
+        let free = egui::Context::default();
+        assert!(matches!(fire(&free, false).as_slice(), [Action::Edit { .. }]));
+
+        let typing = egui::Context::default();
+        let _ = crate::testing::frame(&typing, egui::RawInput::default(), |ui| {
+            let mut text = String::from("query");
+            ui.add(egui::TextEdit::singleline(&mut text).id(egui::Id::unique("field"))).request_focus();
+        });
+        assert!(fire(&typing, true).is_empty());
     }
 
     /// Adding a modifier means a different chord, not the same chord with an

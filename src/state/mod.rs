@@ -65,7 +65,7 @@ use settings_page::Group as SettingsGroup;
 use window::{Pane, Restored, Window, WindowId};
 use needle::Needle;
 use linked::Linked;
-use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
+use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId, Transpose};
 use filetree::Place;
 
 /// Every native dialog the editor opens goes through here, and under test
@@ -3668,6 +3668,14 @@ impl AppState {
                     view.center_cursor = false;
                 }
                 self.scrolled(tab, moved, w);
+            }
+            // The same request an arrival makes, answered by the frame that
+            // knows how many rows the view holds.
+            Action::CenterCaret { tab } => {
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.follow_cursor = true;
+                    view.center_cursor = true;
+                }
             }
             // The caret came back into view by itself — the text moved under
             // it, or the user scrolled back to where they were typing — so
@@ -10245,22 +10253,9 @@ impl AppState {
         self.notify_lsp_change(doc_id, w);
     }
 
-    /// Take the trailing whitespace off the lines that have been edited, as one
-    /// undoable transaction, on the way to disk.
-    ///
-    /// Bounded by what has been typed, not by what the file holds: `touched`
-    /// carries the lines that have been edited since the buffer last matched
-    /// the disk, and only those are read. A file just opened is `All` — the
-    /// spaces already in it are the ones this was turned on to remove — and
-    /// after that a save costs the lines somebody actually wrote in.
-    ///
-    /// Where a caret is makes no difference. Saving is the user asking for the
-    /// file the setting describes, and a line left with its spaces because
-    /// somebody happened to be resting on it is the one line that does not
-    /// match — an exception nobody can see, which comes back as a diff later.
-    /// The carets ride the edits like any other (`map_position`), so one
-    /// sitting in the whitespace lands at the end of the text that is left.
-    fn trim_trailing(&mut self, tab: TabId, doc_id: DocId, w: &Workers) {
+    /// What saving does to the text first: trailing blanks off, and a final
+    /// terminator on, each as the settings say. One undo step for both.
+    fn tidy_for_save(&mut self, tab: TabId, doc_id: DocId, w: &Workers) {
         let before: Vec<Caret> = self
             .views
             .get(&tab)
@@ -10271,53 +10266,16 @@ impl AppState {
         if doc.read_only {
             return;
         }
-        let text = &doc.text;
-        let last = text.len_lines();
-        let lines: Vec<usize> = match &doc.touched {
-            document::Touched::All => (0..last).collect(),
-            document::Touched::Lines(lines) => {
-                lines.iter().copied().filter(|l| *l < last).collect()
-            }
-        };
-
-        // Built against the text as it stands, then applied back to front, so
-        // that every `start` is still true when its splice runs.
-        let mut edits: Vec<Edit> = Vec::new();
-        for line in lines {
-            let start = text.line_to_char(line);
-            let end = start + text.line(line).len_chars();
-            // The terminator is not trailing whitespace: taking it would join
-            // this line to the next one.
-            let end = {
-                let mut end = end;
-                while end > start {
-                    match text.char(end - 1) {
-                        '\n' | '\r' => end -= 1,
-                        _ => break,
-                    }
-                }
-                end
-            };
-            let mut from = end;
-            while from > start {
-                match text.char(from - 1) {
-                    ' ' | '\t' => from -= 1,
-                    _ => break,
-                }
-            }
-            if from == end {
-                continue;
-            }
-            edits.push(Edit {
-                start: from,
-                removed: text.slice(from..end).to_string(),
-                inserted: String::new(),
-            });
+        let final_newline = self.settings().auto_edits(doc.syntax.as_deref()).final_newline;
+        // Bottom-up like the trims below it, so the one at the very end goes
+        // first and the trim of the last line still finds its blanks.
+        let mut edits: Vec<Edit> = final_newline_edit(doc).filter(|_| final_newline).into_iter().collect();
+        if self.settings().trim_trailing_whitespace_on_save {
+            edits.extend(trailing_blanks(doc));
         }
         if edits.is_empty() {
             return;
         }
-        edits.reverse();
 
         let Some(doc) = self.docs.get_mut(doc_id) else { return };
         for edit in &edits {
@@ -11923,9 +11881,7 @@ impl AppState {
         let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
             return;
         };
-        if self.settings().trim_trailing_whitespace_on_save {
-            self.trim_trailing(tab, doc_id, w);
-        }
+        self.tidy_for_save(tab, doc_id, w);
         let Some(doc) = self.docs.get(doc_id) else { return };
         // `saving` is what says the write is in flight; the reply says what
         // the file holds when it lands. Between the two, a notification about
@@ -18275,6 +18231,24 @@ fn word_left(text: &Rope, mut pos: usize) -> usize {
     pos
 }
 
+/// `word_left` the other way: past the blanks after `pos`, then the run of one
+/// class after them — what deleting a word forward takes.
+fn word_end(text: &Rope, mut pos: usize) -> usize {
+    let mut chars = text.chars_at(pos.min(text.len_chars()));
+    let mut next = chars.next();
+    while next.is_some_and(char::is_whitespace) {
+        pos += 1;
+        next = chars.next();
+    }
+    let Some(c) = next else { return pos };
+    let class = char_class(c);
+    while next.is_some_and(|c| char_class(c) == class) {
+        pos += 1;
+        next = chars.next();
+    }
+    pos
+}
+
 fn word_right(text: &Rope, mut pos: usize) -> usize {
     let len = text.len_chars();
     if pos >= len {
@@ -18346,6 +18320,66 @@ fn grouping(op: &EditOp) -> history::Grouping {
         EditOp::Delete => history::Grouping::DeletingForward,
         _ => history::Grouping::Alone,
     }
+}
+
+/// The trailing whitespace off the lines that have been edited, bottom-up.
+///
+/// Bounded by what has been typed, not by what the file holds: `touched`
+/// carries the lines that have been edited since the buffer last matched
+/// the disk, and only those are read. A file just opened is `All` — the
+/// spaces already in it are the ones this was turned on to remove — and
+/// after that a save costs the lines somebody actually wrote in.
+///
+/// Where a caret is makes no difference. Saving is the user asking for the
+/// file the setting describes, and a line left with its spaces because
+/// somebody happened to be resting on it is the one line that does not
+/// match — an exception nobody can see, which comes back as a diff later.
+/// The carets ride the edits like any other (`map_position`), so one
+/// sitting in the whitespace lands at the end of the text that is left.
+fn trailing_blanks(doc: &Document) -> Vec<Edit> {
+    let text = &doc.text;
+    let last = text.len_lines();
+    let lines: Vec<usize> = match &doc.touched {
+        document::Touched::All => (0..last).collect(),
+        document::Touched::Lines(lines) => lines.iter().copied().filter(|l| *l < last).collect(),
+    };
+    // Built against the text as it stands, then turned back to front, so
+    // that every `start` is still true when its splice runs.
+    let mut edits: Vec<Edit> = Vec::new();
+    for line in lines {
+        let start = text.line_to_char(line);
+        let end = start + text.line(line).len_chars();
+        // The terminator is not trailing whitespace: taking it would join
+        // this line to the next one.
+        let mut end = end;
+        while end > start && matches!(text.char(end - 1), '\n' | '\r') {
+            end -= 1;
+        }
+        let mut from = end;
+        while from > start && matches!(text.char(from - 1), ' ' | '\t') {
+            from -= 1;
+        }
+        if from == end {
+            continue;
+        }
+        edits.push(Edit {
+            start: from,
+            removed: text.slice(from..end).to_string(),
+            inserted: String::new(),
+        });
+    }
+    edits.reverse();
+    edits
+}
+
+/// The line terminator a file without a final one is given on save, in the
+/// file's own line ending. Nothing for an empty file.
+fn final_newline_edit(doc: &Document) -> Option<Edit> {
+    let len = doc.text.len_chars();
+    if len == 0 || matches!(doc.text.char(len - 1), '\n' | '\r') {
+        return None;
+    }
+    Some(Edit { start: len, removed: String::new(), inserted: doc.line_ending.as_str().to_string() })
 }
 
 /// The name of the tag being opened immediately before `at`, if that is what
@@ -19987,6 +20021,11 @@ fn apply_at_carets(
         tags.scan,
     );
 
+    // Selections at every one of several carets swap places: each takes the
+    // text of the one before it, and the first the last's.
+    let rotate = matches!(op, EditOp::Transpose(Transpose::Chars))
+        && targets.len() > 1
+        && targets.iter().all(Caret::has_selection);
     // A paste of exactly one line per caret is a multi-caret copy coming home:
     // each caret takes its own line back. Anything else — one line, or a count
     // that does not line up — goes in whole at every caret, which is what
@@ -19995,25 +20034,36 @@ fn apply_at_carets(
     // and a paste that is one line per caret is a column coming home whichever
     // it is — each caret takes its own line, and one line has no block shape to
     // lay out anyway.
-    let split: Option<Vec<&str>> = match op {
+    let split: Option<Vec<String>> = match op {
         EditOp::Paste(text) | EditOp::PasteIndented(text) if targets.len() > 1 => {
-            let parts: Vec<&str> = text.split('\n').collect();
+            let parts: Vec<String> = text.split('\n').map(str::to_string).collect();
             (parts.len() == targets.len()).then_some(parts)
         }
         // Already one per caret, by construction: this op exists to say so.
-        EditOp::Fill(parts) => Some(parts.iter().map(String::as_str).collect()),
+        EditOp::Fill(parts) => Some(parts.clone()),
+        _ if rotate => {
+            let mut parts: Vec<String> = targets
+                .iter()
+                .map(|c| doc.text.slice(c.range().0..c.range().1).to_string())
+                .collect();
+            parts.rotate_right(1);
+            Some(parts)
+        }
         _ => None,
     };
 
     let mut edits: Vec<Edit> = Vec::new();
     let mut after: Vec<Caret> = Vec::new();
     let mut delta: isize = 0;
+    let asked = op;
     for (index, caret) in targets.iter().enumerate() {
         let caret = caret.shifted(delta);
         let own;
+        // A `Paste`, not an `Insert`: a part is text arriving, never a key
+        // typed, so a `(` that lands on a selection replaces it, not wraps it.
         let op = match &split {
             Some(parts) => {
-                own = EditOp::Insert(parts.get(index).copied().unwrap_or_default().to_string());
+                own = EditOp::Paste(parts.get(index).cloned().unwrap_or_default());
                 &own
             }
             None => op,
@@ -20049,14 +20099,18 @@ fn apply_at_carets(
         // otherwise a Title Case over six carets would leave six bare carets
         // and nothing to press lowercase on next. A transform is the same
         // gesture: what it wrote stays selected, so the decode that undoes an
-        // encode has something to act on.
+        // encode has something to act on. Rotated selections stay to go round again.
         let next = match (op, built.first()) {
-            (EditOp::Case(_) | EditOp::Transform(_), Some(edit)) if caret.has_selection() => Caret {
-                anchor: edit.start,
-                cursor: edit.start + edit.inserted.chars().count(),
-                goal_col: None,
-                primary: caret.primary,
-            },
+            (op, Some(edit))
+                if caret.has_selection() && (rotate || matches!(op, EditOp::Case(_) | EditOp::Transform(_))) =>
+            {
+                Caret {
+                    anchor: edit.start,
+                    cursor: edit.start + edit.inserted.chars().count(),
+                    goal_col: None,
+                    primary: caret.primary,
+                }
+            }
             _ if wraps => {
                 let (start, end) = caret.range();
                 let (anchor, cursor) = match caret.cursor >= caret.anchor {
@@ -20085,8 +20139,17 @@ fn apply_at_carets(
                 primary: caret.primary,
             },
         };
+        // A wrap leaves a caret on each of the two names, so what is typed
+        // next renames the pair. Built closer first, then opener.
+        if let (EditOp::WrapInTag(tag), [close, open]) = (asked, built.as_slice()) {
+            let name = tag_name(tag).chars().count();
+            let at = close.start + open.inserted.chars().count() + 2;
+            after.push(Caret { anchor: open.start + 1, cursor: open.start + 1 + name, goal_col: None, primary: caret.primary });
+            after.push(Caret { anchor: at, cursor: at + name, goal_col: None, primary: false });
+        } else {
+            after.push(next);
+        }
         edits.extend(built);
-        after.push(next);
     }
 
     // No text changed. The carets may still have moved — sliding a line past
@@ -20112,6 +20175,11 @@ fn added(view: &EditorView, add: bool, caret: Caret) -> Vec<Caret> {
     carets
 }
 
+/// The name a tag is closed with: `div class="a"` is closed by `div`.
+fn tag_name(tag: &str) -> &str {
+    tag.split_whitespace().next().unwrap_or_default()
+}
+
 /// Whether an operation rewrites whole lines *for this caret*, rather than
 /// acting at the caret itself.
 ///
@@ -20128,7 +20196,9 @@ fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
         | EditOp::DeleteLines
         | EditOp::MoveLines { .. }
         | EditOp::SortLines
-        | EditOp::SwapQuotes => true,
+        | EditOp::SwapQuotes
+        | EditOp::JoinLines
+        | EditOp::Transpose(Transpose::Lines) => true,
         EditOp::Indent => {
             let len = doc.len_chars();
             let (start, end) = caret.range();
@@ -20498,30 +20568,29 @@ fn build_edits(
             }
         }
 
-        EditOp::DeleteWordBack => {
-            if has_sel {
-                (
-                    vec![Edit {
-                        start: sel_start,
-                        removed: slice(sel_start, sel_end),
-                        inserted: String::new(),
-                    }],
-                    sel_start,
-                )
+        EditOp::DeleteWord { .. } | EditOp::DeleteToLine { .. } => {
+            let (start, end) = if has_sel {
+                (sel_start, sel_end)
             } else {
-                let start = word_left(text, cursor_before);
-                if start == cursor_before {
-                    return None;
+                let line = text.char_to_line(cursor_before);
+                match op {
+                    EditOp::DeleteWord { forward: false } => (word_left(text, cursor_before), cursor_before),
+                    EditOp::DeleteWord { forward: true } => (cursor_before, word_end(text, cursor_before)),
+                    EditOp::DeleteToLine { end: false } => (text.line_to_char(line), cursor_before),
+                    _ => (cursor_before, doc.line_range(line).1.max(cursor_before)),
                 }
-                (
-                    vec![Edit {
-                        start,
-                        removed: slice(start, cursor_before),
-                        inserted: String::new(),
-                    }],
-                    start,
-                )
+            };
+            if start == end {
+                return None;
             }
+            (
+                vec![Edit {
+                    start,
+                    removed: slice(start, end),
+                    inserted: String::new(),
+                }],
+                start,
+            )
         }
 
         EditOp::Newline => {
@@ -21168,8 +21237,173 @@ fn build_edits(
             (edits, after)
         }
 
+        EditOp::Transpose(Transpose::Chars) => {
+            // Several selections rotate, in the loop that walks the carets; one
+            // has nothing to swap with.
+            if has_sel {
+                return None;
+            }
+            let (line_start, line_end) = doc.line_range(text.char_to_line(cursor_before));
+            // At a line's end the two before the caret swap and it stays; elsewhere
+            // it moves past both, so pressing again carries the character along.
+            let (start, mid, end, after) = if cursor_before >= line_end {
+                let mid = grapheme_step(text, cursor_before, false);
+                (grapheme_step(text, mid, false), mid, cursor_before, cursor_before)
+            } else {
+                let end = grapheme_step(text, cursor_before, true).min(line_end);
+                (grapheme_step(text, cursor_before, false), cursor_before, end, end)
+            };
+            if start < line_start || start >= mid || mid >= end {
+                return None;
+            }
+            (
+                vec![Edit {
+                    start,
+                    removed: slice(start, end),
+                    inserted: slice(mid, end) + &slice(start, mid),
+                }],
+                after,
+            )
+        }
+
+        EditOp::Transpose(Transpose::Words) => {
+            // The word the caret is in, else the one before it, with the next one;
+            // at a line's end the last two. Never past the line.
+            let (line_start, line_end) = doc.line_range(text.char_to_line(cursor_before));
+            let at = cursor_before.clamp(line_start, line_end);
+            let word = |pos: usize| is_word_char(text.char(pos), separators);
+            let before = |from: usize| {
+                let mut back = from;
+                while back > line_start && !word(back - 1) {
+                    back -= 1;
+                }
+                (back > line_start).then(|| word_at(text, back, separators))
+            };
+            // At the start of a word it is the one before that swaps with it,
+            // unless there is none.
+            let here = match word_at(text, at, separators) {
+                (start, end) if start < at && at < end => (start, end),
+                (start, end) => match before(at) {
+                    Some(word) => word,
+                    None if start == at && at < end => (start, end),
+                    None => return None,
+                },
+            };
+            let mut next = here.1;
+            while next < line_end && !word(next) {
+                next += 1;
+            }
+            let (first, second) = match next < line_end {
+                true => (here, word_at(text, next, separators)),
+                false => (before(here.0)?, here),
+            };
+            (
+                vec![Edit {
+                    start: first.0,
+                    removed: slice(first.0, second.1),
+                    inserted: slice(second.0, second.1) + &slice(first.1, second.0) + &slice(first.0, first.1),
+                }],
+                second.1,
+            )
+        }
+
+        EditOp::Transpose(Transpose::Lines) => {
+            // The line above goes below the caret's lines, and the caret to the
+            // start of the line after it, so pressing again drags it on down.
+            let first = text.char_to_line(sel_start);
+            let last = text.char_to_line(sel_end);
+            if first == 0 {
+                return None;
+            }
+            let above = text.line_to_char(first - 1);
+            let start = text.line_to_char(first);
+            let end = if last + 1 < text.len_lines() { text.line_to_char(last + 1) } else { len };
+            let upper = slice(above, start);
+            let block = slice(start, end);
+            let (upper_core, upper_term) = split_terminator(&upper);
+            let (block_core, block_term) = split_terminator(&block);
+            // Each keeps the other's terminator, so the file ends as it did.
+            let inserted = format!("{block_core}{upper_term}{upper_core}{block_term}");
+            let after = above + inserted.chars().count();
+            let removed = slice(above, end);
+            if removed == inserted {
+                return Some((Vec::new(), after));
+            }
+            (vec![Edit { start: above, removed, inserted }], after)
+        }
+
+        EditOp::JoinLines => {
+            // A bare caret, or a selection on one line, pulls the next line up.
+            let first = text.char_to_line(sel_start);
+            let final_line = text.len_lines() - 1;
+            let mut last = text.char_to_line(sel_end).max(first + 1).min(final_line);
+            // The empty line after a final terminator is not a line: joining
+            // it would only take the file's last newline away.
+            if last == final_line && doc.line_range(last).0 == len {
+                last = last.saturating_sub(1);
+            }
+            if last <= first {
+                return None;
+            }
+            let blank = |pos: usize| matches!(text.char(pos), ' ' | '\t');
+            let mut edits = Vec::new();
+            for line in (first..last).rev() {
+                let (line_start, line_end) = doc.line_range(line);
+                let (next_start, next_end) = doc.line_range(line + 1);
+                let mut from = line_end;
+                while from > line_start && blank(from - 1) {
+                    from -= 1;
+                }
+                let mut to = next_start;
+                while to < next_end && blank(to) {
+                    to += 1;
+                }
+                // A space between two things, and nothing against an empty side.
+                let joiner = match from == line_start || to == next_end {
+                    true => String::new(),
+                    false => " ".to_string(),
+                };
+                edits.push(Edit { start: from, removed: slice(from, to), inserted: joiner });
+            }
+            // Where the first of them was joined: built bottom-up, so the last
+            // edit is the topmost and nothing above it moved.
+            let after = edits.last()?.start;
+            (edits, after)
+        }
+
+        EditOp::WrapInTag(tag) => {
+            let name = tag_name(tag);
+            if name.is_empty() {
+                return None;
+            }
+            // No selection wraps what is on the caret's line, its indentation
+            // and trailing blanks left outside; a blank line gets an empty pair.
+            let (start, end) = if has_sel {
+                (sel_start, sel_end)
+            } else {
+                let (line_start, line_end) = doc.line_range(text.char_to_line(cursor_before));
+                let mut start = line_start;
+                while start < line_end && text.char(start).is_whitespace() {
+                    start += 1;
+                }
+                let mut end = line_end;
+                while end > start && text.char(end - 1).is_whitespace() {
+                    end -= 1;
+                }
+                match start == line_end {
+                    true => (cursor_before, cursor_before),
+                    false => (start, end),
+                }
+            };
+            let close = Edit { start: end, removed: String::new(), inserted: format!("</{name}>") };
+            let open = Edit { start, removed: String::new(), inserted: format!("<{}>", tag.trim()) };
+            // The carets are placed by the loop over the carets, which sees
+            // both edits; this one is what is left when the wrap is undone.
+            (vec![close, open], start)
+        }
+
         // Never reached: `Fill` says "one string per caret", and the loop that
-        // walks the carets has already handed this one its own `Insert` by the
+        // walks the carets has already handed this one its own `Paste` by the
         // time an op arrives here. The arm is what states that, rather than a
         // catch-all that would swallow a real op somebody forgot.
         EditOp::Fill(_) => return None,
@@ -22426,6 +22660,190 @@ mod tests {
             assert_eq!(uuid.matches('-').count(), 4, "{uuid}");
         }
         assert!(text.ends_with("() {}\n"), "the selection was replaced: {text}");
+    }
+
+    #[test]
+    fn transposing_swaps_what_is_either_side_of_the_caret() {
+        let chars = || EditOp::Transpose(Transpose::Chars);
+        assert_eq!(at_carets("abc\n", &[(1, 1)], chars()), ("bac\n".into(), vec![(2, 2)]));
+        // At the end of a line the two before the caret, and the caret stays.
+        assert_eq!(at_carets("abc\n", &[(3, 3)], chars()), ("acb\n".into(), vec![(3, 3)]));
+        // Never across a line break.
+        assert!(apply("ab\ncd", 3..3, chars()).is_none());
+        assert!(apply("a\nb", 1..1, chars()).is_none());
+        // One grapheme is one character here.
+        assert_eq!(apply("e\u{301}x", 2..2, chars()).unwrap(), "xe\u{301}");
+        // Every caret swaps its own pair.
+        assert_eq!(at_carets("ab\ncd\n", &[(1, 1), (4, 4)], chars()).0, "ba\ndc\n");
+    }
+
+    /// Selections at several carets rotate, and stay selected so it can go round
+    /// again; a bracket handed on is text, not a keystroke that wraps.
+    #[test]
+    fn transposing_selections_rotates_them() {
+        let chars = || EditOp::Transpose(Transpose::Chars);
+        let (text, carets) = at_carets("one two three", &[(0, 3), (4, 7), (8, 13)], chars());
+        assert_eq!(text, "three one two");
+        assert_eq!(carets, [(0, 5), (6, 9), (10, 13)]);
+        assert_eq!(at_carets("( x )", &[(0, 1), (4, 5)], chars()).0, ") x (");
+        // One selection has nothing to swap with.
+        assert!(apply("abc", 0..2, chars()).is_none());
+    }
+
+    #[test]
+    fn transposing_words_swaps_with_the_next_word() {
+        let words = || EditOp::Transpose(Transpose::Words);
+        // Inside a word, or before one: that word and the next, caret after both.
+        assert_eq!(at_carets("foo bar baz", &[(1, 1)], words()), ("bar foo baz".into(), vec![(7, 7)]));
+        assert_eq!(at_carets("foo bar baz", &[(4, 4)], words()), ("bar foo baz".into(), vec![(7, 7)]));
+        // What is between them stays between them.
+        assert_eq!(apply("a, b", 0..0, words()).unwrap(), "b, a");
+        // At the end of a line, the last two.
+        assert_eq!(apply("foo bar baz\n", 11..11, words()).unwrap(), "foo baz bar\n");
+        // One word on the line has nothing to swap with, and the next line is
+        // not asked.
+        assert!(apply("foo\nbar", 1..1, words()).is_none());
+    }
+
+    #[test]
+    fn transposing_lines_moves_the_line_above_below() {
+        let lines = || EditOp::Transpose(Transpose::Lines);
+        assert_eq!(at_carets("a\nb\nc\n", &[(2, 2)], lines()), ("b\na\nc\n".into(), vec![(4, 4)]));
+        // A block of lines takes the one above below all of it.
+        assert_eq!(at_carets("a\nb\nc\nd\n", &[(2, 5)], lines()).0, "b\nc\na\nd\n");
+        // The file ends as it did: without a terminator, still without one.
+        assert_eq!(at_carets("a\nb", &[(2, 2)], lines()), ("b\na".into(), vec![(3, 3)]));
+        assert!(apply("a\nb\n", 0..0, lines()).is_none());
+    }
+
+    #[test]
+    fn joining_lines_leaves_one_space_where_the_break_was() {
+        assert_eq!(at_carets("a  \n   b\nc\n", &[(0, 0)], EditOp::JoinLines), ("a b\nc\n".into(), vec![(1, 1)]));
+        // A selection joins every line it touches.
+        assert_eq!(at_carets("a\n b\n  c\nd\n", &[(0, 6)], EditOp::JoinLines).0, "a b c\nd\n");
+        // Nothing against an empty side.
+        assert_eq!(apply("a\n\nb", 0..0, EditOp::JoinLines).unwrap(), "a\nb");
+        // The last line has nothing to pull up, and the file keeps its newline.
+        assert_eq!(apply("a\nb", 0..0, EditOp::JoinLines).unwrap(), "a b");
+        assert!(apply("a\n", 0..0, EditOp::JoinLines).is_none());
+        assert!(apply("a\nb\n", 2..2, EditOp::JoinLines).is_none());
+        // Every caret joins its own line; two on one line join it once.
+        assert_eq!(at_carets("a\nb\nc\nd\n", &[(0, 0), (4, 4)], EditOp::JoinLines).0, "a b\nc d\n");
+        assert_eq!(at_carets("ab\nc\nd\n", &[(0, 0), (1, 1)], EditOp::JoinLines).0, "ab c\nd\n");
+    }
+
+    #[test]
+    fn deleting_forward_and_to_the_ends_of_the_line() {
+        let forward = || EditOp::DeleteWord { forward: true };
+        assert_eq!(at_carets("foo bar", &[(0, 0)], forward()), (" bar".into(), vec![(0, 0)]));
+        assert_eq!(apply("foo bar", 3..3, forward()).unwrap(), "foo");
+        assert_eq!(apply("a.b", 1..1, forward()).unwrap(), "ab");
+        assert!(apply("foo", 3..3, forward()).is_none());
+        assert_eq!(apply("foo bar", 1..1, EditOp::DeleteWord { forward: false }).unwrap(), "oo bar");
+
+        let start = || EditOp::DeleteToLine { end: false };
+        let end = || EditOp::DeleteToLine { end: true };
+        assert_eq!(at_carets("x\n  abc\n", &[(5, 5)], start()), ("x\nbc\n".into(), vec![(2, 2)]));
+        assert_eq!(apply("abc\r\ndef", 1..1, end()).unwrap(), "a\r\ndef");
+        assert!(apply("abc\n", 0..0, start()).is_none());
+        assert!(apply("abc\n", 3..3, end()).is_none());
+        // A selection is what goes, whichever of them it is.
+        assert_eq!(apply("abcdef", 1..3, end()).unwrap(), "adef");
+        // Each caret its own line.
+        assert_eq!(at_carets("ab\ncd\n", &[(1, 1), (4, 4)], end()).0, "a\nc\n");
+    }
+
+    /// The pair goes round the selection, or round what is on the line, and a
+    /// caret on each name means what is typed next renames both.
+    #[test]
+    fn wrapping_in_a_tag_puts_a_caret_on_each_name() {
+        let wrap = |tag: &str| EditOp::WrapInTag(tag.into());
+        let (text, carets) = at_carets("x hello y", &[(2, 7)], wrap("p"));
+        assert_eq!(text, "x <p>hello</p> y");
+        assert_eq!(carets, [(3, 4), (12, 13)]);
+        let (text, carets) = at_carets("  hi  \n", &[(0, 0)], wrap("div class=\"a\""));
+        assert_eq!(text, "  <div class=\"a\">hi</div>  \n");
+        assert_eq!(carets, [(3, 6), (21, 24)]);
+        assert_eq!(at_carets("\n", &[(0, 0)], wrap("p")), ("<p></p>\n".into(), vec![(1, 2), (5, 6)]));
+        // Every caret wraps its own, and they each keep both names.
+        let (text, carets) = at_carets("a\nb\n", &[(0, 1), (2, 3)], wrap("i"));
+        assert_eq!(text, "<i>a</i>\n<i>b</i>\n");
+        assert_eq!(carets, [(1, 2), (6, 7), (10, 11), (15, 16)]);
+    }
+
+    #[test]
+    fn numbers_count_down_the_carets() {
+        let (mut state, w, tab) = with_a_file();
+        if let Some(view) = state.views.get_mut(&tab) {
+            view.set_carets(vec![
+                Caret { anchor: 0, cursor: 0, goal_col: None, primary: true },
+                Caret { anchor: 3, cursor: 7, goal_col: None, primary: false },
+                Caret { anchor: 12, cursor: 12, goal_col: None, primary: false },
+            ]);
+        }
+        let action = Command::InsertNumbers { start: 9, step: -4 }
+            .to_action_for(&state, &crate::keymap::command::Target::None)
+            .unwrap();
+        state.apply(action, &w);
+        let doc = state.views[&tab].doc;
+        assert_eq!(state.docs[doc].text.to_string(), "9fn 5() {}1\n");
+    }
+
+    #[test]
+    fn saving_ends_the_file_with_a_line_break_unless_its_language_says_not() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.settings_mut().trim_trailing_whitespace_on_save = true;
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        let set = |state: &mut AppState, text: &str| {
+            state.docs.get_mut(doc).unwrap().text = Rope::from_str(text);
+            state.docs.get_mut(doc).unwrap().touched = document::Touched::All;
+        };
+
+        set(&mut state, "a  \nb  ");
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a\nb\n");
+        // Trimmed and ended in one step.
+        assert_eq!(state.docs[doc].history.steps().len(), 1);
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a  \nb  ");
+
+        // In the file's own line ending, and never into an empty file.
+        set(&mut state, "a");
+        state.docs.get_mut(doc).unwrap().line_ending = document::LineEnding::Crlf;
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a\r\n");
+        set(&mut state, "");
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "");
+
+        // Off in one language, and only there.
+        state.docs.get_mut(doc).unwrap().syntax = Some("Odd".into());
+        state.settings_mut().auto_edits_off.insert(
+            "Odd".into(),
+            vec![crate::user::settings::AutoEdits::FINAL_NEWLINE.into()],
+        );
+        set(&mut state, "a");
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a");
+        state.docs.get_mut(doc).unwrap().syntax = Some("Other".into());
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a\r\n");
+    }
+
+    /// Centring is asked of the frame, which knows how tall the view is; the
+    /// carets are not moved to get there.
+    #[test]
+    fn centring_asks_the_view_to_put_its_caret_in_the_middle() {
+        let (mut state, w, tab) = with_a_file();
+        state.views.get_mut(&tab).unwrap().follow_cursor = false;
+        let carets = state.views[&tab].carets().to_vec();
+        state.apply(Action::CenterCaret { tab }, &w);
+        let view = &state.views[&tab];
+        assert!(view.follow_cursor && view.center_cursor);
+        assert_eq!(view.carets(), carets.as_slice());
     }
 
     #[test]
@@ -26115,7 +26533,7 @@ mod tests {
             .unwrap()
             .set_carets(vec![Caret { anchor: at, cursor: at, goal_col: None, primary: true }]);
 
-        state.trim_trailing(tab, doc, &w);
+        state.tidy_for_save(tab, doc, &w);
         assert_eq!(
             state.docs.get(doc).unwrap().text.to_string(),
             "one\ntwo\nthree\n\n"
@@ -26146,7 +26564,7 @@ mod tests {
         state.docs.get_mut(doc).unwrap().text = Rope::from_str("a  \nb  \nc  \n");
         // As if it had just been written out: nothing has been typed since.
         state.docs.get_mut(doc).unwrap().touched.saved();
-        state.trim_trailing(tab, doc, &w);
+        state.tidy_for_save(tab, doc, &w);
         assert_eq!(
             state.docs.get(doc).unwrap().text.to_string(),
             "a  \nb  \nc  \n",
@@ -26165,7 +26583,7 @@ mod tests {
             state.docs.get(doc).unwrap().touched,
             Touched::Lines(vec![1])
         );
-        state.trim_trailing(tab, doc, &w);
+        state.tidy_for_save(tab, doc, &w);
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "a  \nbX\nc  \n");
     }
 

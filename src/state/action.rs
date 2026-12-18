@@ -700,6 +700,8 @@ pub enum Action {
     /// characters into a line the furthest of them goes.
     HighlightWindow { doc: DocId, first: usize, last: usize, reach: usize },
     Scroll { tab: TabId, dx: f32, dy: f32 },
+    /// Scroll the line the view follows into the middle of it, moving no caret.
+    CenterCaret { tab: TabId },
     /// Put the view here. `follow` says whose idea it was: the editor
     /// following its caret keeps the view following it, and a scroll the user
     /// asked for — the rail, the wheel's glide — stops it, which is the only

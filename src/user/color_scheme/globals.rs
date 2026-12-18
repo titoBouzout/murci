@@ -133,6 +133,7 @@ globals! {
     scroll_highlight: Color32, "Where those are, down the scrollbar and on the minimap.";
     scroll_selected_highlight: Color32, "Where the match the caret is on is, down the scrollbar.";
     guide: Color32, "The hairline down each level of indentation.";
+    rulers: Color32, "The lines ruled down the columns `rulers` in editor.json names.";
     brackets_options: Marks, "How the bracket the caret touches and the one answering it are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`, `bold`, `italic`.";
     brackets_foreground: Color32, "What they are marked in.";
     brackets_background: Color32, "A box behind them. Not one of Sublime's — a .tmTheme's `bracketsBackground` — so transparent, drawing none, unless a scheme says.";
@@ -236,6 +237,7 @@ impl Globals {
             scroll_highlight: said("scroll_highlight").unwrap_or_else(|| mix(caret, background, 0.75)),
             scroll_selected_highlight: said("scroll_selected_highlight").unwrap_or(find_highlight),
             guide: said("guide").map(flat).unwrap_or_else(|| mix(foreground, background, 0.15)),
+            rulers: said("rulers").map(flat).unwrap_or_else(|| mix(foreground, background, 0.25)),
             brackets_options: Marks { underline: Underline::Plain, ..Marks::default() },
             brackets_foreground: said("brackets_foreground").map(flat).unwrap_or(foreground),
             brackets_background: said("brackets_background").unwrap_or(Color32::TRANSPARENT),

@@ -8,6 +8,9 @@
   // The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it.
   "font": "",
 
+  // The columns a vertical line is ruled down, in every view: [80, 100]. Drawn in the color scheme's rulers colour. Empty draws none.
+  "rulers": [],
+
   // Wrap long lines to the width of the view instead of scrolling sideways. A view that has been wrapped by hand keeps its own answer; this is what the rest use.
   "word_wrap": false,
 
@@ -107,7 +110,7 @@
   // Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. In prose only — Markdown, plain text, a file nobody has a definition for — because a - at the front of a line is an item there and is a minus sign or a sequence entry in code. Where it applies it also beats what the language would have said about the indent. Return on an item with nothing in it ends the list.
   "continue_lists": true,
 
-  // Which of the automatic edits above are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name.
+  // Which of the automatic edits are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, and ensure_newline_at_eof_on_save. Set from the status bar's whitespace menu, under the language's own name.
   "auto_edits_off": {},
 
   // Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off.
@@ -139,6 +142,9 @@
 
   // Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference.
   "trim_trailing_whitespace_on_save": true,
+
+  // Give a file that does not end in a line terminator one when saving, in the file's own line ending. An empty file stays empty. Off in one language through auto_edits_off.
+  "ensure_newline_at_eof_on_save": true,
 
   // What a language indents with, for the files that have not said: {"Go": {"tabs": true}, "Python": {"width": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name.
   "indent_by_syntax": {},

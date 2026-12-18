@@ -133,6 +133,9 @@ pub struct Settings {
     /// Changing it rebuilds the glyph atlas, which happens on the frame the
     /// setting is reloaded and not again.
     pub font: String,
+    /// The columns a vertical line is ruled down, in every view: `[80, 100]`.
+    /// Drawn in the color scheme's `rulers` colour.
+    pub rulers: Vec<usize>,
     pub sidebar_side: Side,
     pub sidebar_visible: bool,
     /// Whether a row in the sidebar's tree slides to where it now belongs
@@ -453,6 +456,9 @@ pub struct Settings {
     /// and deliberately: the spaces already in the file are the ones this was
     /// turned on to remove.
     pub trim_trailing_whitespace_on_save: bool,
+    /// Whether saving gives a file with no final line terminator one, in its own
+    /// line ending. An automatic edit, so `auto_edits_off` turns it off per language.
+    pub ensure_newline_at_eof_on_save: bool,
     /// What a language indents with, for the files that have not said:
     /// `{"Go": {"tabs": true}, "Python": {"width": 4}}`.
     ///
@@ -537,6 +543,7 @@ impl Default for Settings {
             .to_vec(),
             embed_over_definition: false,
             font: String::new(),
+            rulers: Vec::new(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
             tree_animation: false,
@@ -577,6 +584,7 @@ impl Default for Settings {
             place_dwell_ms: 900,
             match_tags: true,
             trim_trailing_whitespace_on_save: true,
+            ensure_newline_at_eof_on_save: true,
             indent_by_syntax: std::collections::BTreeMap::new(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
@@ -701,9 +709,9 @@ impl SyntaxIndent {
     }
 }
 
-/// What a keystroke in one document is allowed to do by itself: follow the
-/// language's indentation rules on Return, move a line that closes a block as
-/// it is typed, carry a list marker down.
+/// What a keystroke or a save in one document is allowed to do by itself:
+/// follow the language's indentation rules on Return, move a line that closes
+/// a block as it is typed, carry a list marker down, end the file on save.
 ///
 /// Resolved by [`Settings::auto_edits`] from the switch and the per-language
 /// list together, and passed into the edit path the way the tab width and the
@@ -725,6 +733,8 @@ pub struct AutoEdits {
     pub reindent_paste: bool,
     /// Return carries a list marker down.
     pub lists: bool,
+    /// A save gives a file with no final terminator one.
+    pub final_newline: bool,
 }
 
 impl AutoEdits {
@@ -739,15 +749,17 @@ impl AutoEdits {
     pub const BRACKETS: &'static str = "indent_brackets";
     pub const REINDENT_PASTE: &'static str = "reindent_paste";
     pub const LISTS: &'static str = "continue_lists";
-    /// All of them, in the order they are offered, grouped by the keystroke
-    /// that sets them off: what Return does by itself, what typing a closing
-    /// token does, what a paste does. A menu draws a rule between the groups
+    pub const FINAL_NEWLINE: &'static str = "ensure_newline_at_eof_on_save";
+    /// All of them, in the order they are offered, grouped by what sets them
+    /// off: what Return does by itself, what typing a closing token does, what
+    /// a paste does, what a save does. A menu draws a rule between the groups
     /// and a list ignores them, so the order and the grouping are said once
     /// here rather than once per place that offers them.
     pub const GROUPS: &'static [&'static [&'static str]] = &[
         &[Self::INDENT, Self::BRACKETS, Self::CLOSE_BLOCKS, Self::LISTS],
         &[Self::DEDENT, Self::PAIRS],
         &[Self::REINDENT_PASTE],
+        &[Self::FINAL_NEWLINE],
     ];
 
     /// The answer for the switch of this name, `None` for a name that is none.
@@ -760,6 +772,7 @@ impl AutoEdits {
             Self::BRACKETS => self.brackets,
             Self::REINDENT_PASTE => self.reindent_paste,
             Self::LISTS => self.lists,
+            Self::FINAL_NEWLINE => self.final_newline,
             _ => return None,
         })
     }
@@ -776,6 +789,7 @@ impl AutoEdits {
         brackets: true,
         reindent_paste: true,
         lists: true,
+        final_newline: true,
     };
 }
 
@@ -810,7 +824,7 @@ impl Settings {
         self.indent_of(syntax).width.unwrap_or(self.tab_width).clamp(1, 16)
     }
 
-    /// Which automatic edits a keystroke in this document may make.
+    /// Which automatic edits a keystroke or a save in this document may make.
     ///
     /// Two answers in one place, so nothing downstream has to remember there
     /// are two: the switch itself, and the languages it has been turned off in
@@ -829,6 +843,7 @@ impl Settings {
             brackets: on(AutoEdits::BRACKETS, self.indent_brackets),
             reindent_paste: on(AutoEdits::REINDENT_PASTE, self.reindent_paste),
             lists: on(AutoEdits::LISTS, self.continue_lists),
+            final_newline: on(AutoEdits::FINAL_NEWLINE, self.ensure_newline_at_eof_on_save),
         }
     }
 
@@ -1082,6 +1097,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("font_size", "Size of the text in the editor, in points."),
     ("tab_width", "How many columns wide a tab character is drawn."),
     ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
+    ("rulers", "The columns a vertical line is ruled down, in every view: [80, 100]. Drawn in the color scheme's rulers colour. Empty draws none."),
 
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways. A view that has been wrapped by hand keeps its own answer; this is what the rest use."),
     ("minimap", "Draw the miniature of the document instead of a plain scrollbar. Per view once a view says otherwise, like word_wrap."),
@@ -1116,7 +1132,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("indent_brackets", "Whether an unclosed bracket at the end of a line indents the line after it. The half of the indentation that is counted rather than matched — no pattern can count brackets — and which brackets count is the language's to say."),
     ("reindent_paste", "Whether text that arrives laid out for where it lands is laid out by the language's rules. Off, such a paste puts back exactly what was copied. What the language says about preserving what it came with is read either way; this decides whether it is asked at all."),
     ("continue_lists", "Whether Return continues a list: a -, * or + bullet, a numbered item, a > quote, a - [ ] task box. In prose only — Markdown, plain text, a file nobody has a definition for — because a - at the front of a line is an item there and is a minus sign or a sequence entry in code. Where it applies it also beats what the language would have said about the indent. Return on an item with nothing in it ends the list."),
-    ("auto_edits_off", "Which of the automatic edits above are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches above. Set from the status bar's whitespace menu, under the language's own name."),
+    ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, and ensure_newline_at_eof_on_save. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
@@ -1127,6 +1143,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("place_lines", "How big a place is, in lines: what back and forward treat as one thing you were working on. Moving the caret inside one is that place moving, not a new one, so an hour in one function is one step back and it returns to where you left off. Larger is a coarser trail, smaller a finer one."),
     ("place_dwell_ms", "How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly."),
     ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference."),
+    ("ensure_newline_at_eof_on_save", "Give a file that does not end in a line terminator one when saving, in the file's own line ending. An empty file stays empty. Off in one language through auto_edits_off."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),

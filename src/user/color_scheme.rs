@@ -1014,7 +1014,7 @@ mod tests {
             "background", "foreground", "caret", "block_caret", "line_highlight", "invisibles",
             "misspelling", "gutter", "gutter_foreground", "gutter_foreground_highlight", "selection",
             "find_highlight", "find_highlight_foreground", "highlight", "scroll_highlight",
-            "scroll_selected_highlight", "guide", "shadow",
+            "scroll_selected_highlight", "guide", "rulers", "shadow",
         ];
         let mut checked = 0;
         for (file, answer) in answers.as_object().unwrap() {

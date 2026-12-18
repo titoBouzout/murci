@@ -179,6 +179,9 @@ enum Kind {
     /// entry may hold a space — `--pretty=format:%h %s` is one argument — and
     /// a separator that can appear inside an entry is not a separator.
     Lines,
+    /// The same box, a whole number to a line: what an empty list's type
+    /// cannot say it holds.
+    Numbers,
     /// Not shown at all: a shape a row cannot hold, set from somewhere the
     /// user is already pointing at the thing it is about.
     Skip,
@@ -249,6 +252,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // be typed past `http:/`.
         "server" => Kind::TextOnBlur,
         "popup_width" => Kind::MaybeFloat,
+        "rulers" => Kind::Numbers,
         _ => match value {
             Value::Bool(_) => Kind::Bool,
             Value::Number(n) if n.is_f64() => Kind::Float,
@@ -1482,26 +1486,31 @@ fn widget(
             changed.then(|| Value::from(number))
         }
         Kind::Color => color(state, ui, value),
-        Kind::Lines => lines(state, ui, value),
+        Kind::Lines => lines(state, ui, value, false),
+        Kind::Numbers => lines(state, ui, value, true),
         Kind::Skip => None,
     }
 }
 
-/// A list of strings, one to a line, handed over when the box is left.
+/// A list of strings, or of whole numbers, one to a line, handed over when the
+/// box is left. A line that is not a number is dropped from a list of them.
 ///
 /// On blur rather than per keystroke for the reason the font's field is: the
 /// half-typed state of a list is a list — an entry deleted down to nothing is
 /// an empty entry, and applying that would put an empty argument in front of
 /// git. So it is held in egui's memory while it is being typed in, and what
 /// comes out of it drops the blank lines.
-fn lines(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
+fn lines(state: &AppState, ui: &mut egui::Ui, value: &Value, numbers: bool) -> Option<Value> {
     let id = ui.scope_id().with("lines");
     let live: Vec<String> = value
         .as_array()
         .map(|items| {
             items
                 .iter()
-                .map(|item| item.as_str().unwrap_or_default().to_string())
+                .map(|item| match item {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1530,12 +1539,12 @@ fn lines(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
     if !response.lost_focus() {
         return None;
     }
-    let now: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect();
+    let now: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    if numbers {
+        let now: Vec<u64> = now.iter().filter_map(|line| line.parse().ok()).collect();
+        let was: Vec<u64> = live.iter().filter_map(|line| line.parse().ok()).collect();
+        return (now != was).then(|| Value::from(now));
+    }
     (now != live).then(|| Value::from(now))
 }
 

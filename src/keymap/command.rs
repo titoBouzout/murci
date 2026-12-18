@@ -16,7 +16,7 @@ use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
 use crate::state::shelf;
 use crate::state::document::Severity;
-use crate::state::tab::{Case, EditOp, Occurrence, TabId, Transform};
+use crate::state::tab::{Case, EditOp, Occurrence, TabId, Transform, Transpose};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
@@ -381,6 +381,25 @@ pub enum Command {
     DeleteLine,
     /// Swap them with the line above or below.
     MoveLines { down: bool },
+    /// Swap the characters, words or lines either side of each caret; with a
+    /// selection at every caret, rotate the selections instead.
+    Transpose(Transpose),
+    /// Pull the next line up onto each caret's, or join a selection's lines.
+    JoinLines,
+    /// Delete to the edge of the word beside each caret, either way.
+    DeleteWord { forward: bool },
+    /// Delete to the start of each caret's line, or to its end.
+    DeleteToLine { end: bool },
+    /// Type a number at every caret, counting from `start` by `step` in caret
+    /// order: 1, 2, 3 down a column.
+    InsertNumbers { start: isize, step: isize },
+    /// Wrap each selection, or each caret's line, in a tag, a caret on each
+    /// name. The tag may carry attributes; only its name closes it.
+    WrapInTag(String),
+    /// Scroll the view by this many lines, leaving every caret where it is.
+    ScrollLines(f32),
+    /// Scroll the caret's line into the middle of the view.
+    CenterCaret,
     /// Hide the block at each caret, show it again, or swap the two. Pointed
     /// at a character — the arrow in the gutter, a right click — the block at
     /// that line instead.
@@ -827,6 +846,16 @@ impl Command {
             ("Close Tag".into(), Command::CloseTag),
             ("Move Line Up".into(), Command::MoveLines { down: false }),
             ("Move Line Down".into(), Command::MoveLines { down: true }),
+            ("Transpose Characters".into(), Command::Transpose(Transpose::Chars)),
+            ("Transpose Words".into(), Command::Transpose(Transpose::Words)),
+            ("Transpose Lines".into(), Command::Transpose(Transpose::Lines)),
+            ("Join Lines".into(), Command::JoinLines),
+            ("Delete Word Forward".into(), Command::DeleteWord { forward: true }),
+            ("Delete to Start of Line".into(), Command::DeleteToLine { end: false }),
+            ("Delete to End of Line".into(), Command::DeleteToLine { end: true }),
+            ("Insert Numbers at Carets".into(), Command::InsertNumbers { start: 1, step: 1 }),
+            ("Wrap in Tag".into(), Command::WrapInTag("p".into())),
+            ("Center Caret Line".into(), Command::CenterCaret),
             ("Title Case".into(), Command::Recase(Case::Title)),
             ("lowercase".into(), Command::Recase(Case::Lower)),
             ("UPPERCASE".into(), Command::Recase(Case::Upper)),
@@ -1129,6 +1158,13 @@ impl Command {
                 Command::ToggleAutoEdit {
                     syntax: None,
                     setting: crate::user::settings::AutoEdits::LISTS.into(),
+                },
+            ),
+            (
+                "Final Newline on Save Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::FINAL_NEWLINE.into(),
                 },
             ),
             ("Settings…".into(), Command::Settings),
@@ -1488,6 +1524,25 @@ impl Command {
             "close_tag" => Command::CloseTag,
             "move_line_up" | "move_lines_up" => Command::MoveLines { down: false },
             "move_line_down" | "move_lines_down" => Command::MoveLines { down: true },
+            "transpose" | "transpose_chars" => Command::Transpose(Transpose::Chars),
+            "transpose_words" => Command::Transpose(Transpose::Words),
+            "transpose_lines" => Command::Transpose(Transpose::Lines),
+            "join_lines" => Command::JoinLines,
+            "delete_word" => Command::DeleteWord { forward: flag("forward")? },
+            "delete_to_line_start" | "delete_to_hard_bol" => Command::DeleteToLine { end: false },
+            "delete_to_line_end" | "delete_to_hard_eol" => Command::DeleteToLine { end: true },
+            "insert_numbers" => Command::InsertNumbers {
+                start: integer("start", 1)?,
+                step: integer("step", 1)?,
+            },
+            // Not `string`, which lowercases: a component's tag keeps its capitals.
+            "wrap_in_tag" | "wrap_with_tag" => Command::WrapInTag(match args.get("tag") {
+                None => "p".into(),
+                Some(Value::String(tag)) if !tag.trim().is_empty() => tag.trim().to_string(),
+                Some(other) => return Err(format!("`tag` must be a tag name, got {other}")),
+            }),
+            "scroll_lines" => Command::ScrollLines(number("amount", 1.0)?),
+            "center_caret" | "show_at_center" => Command::CenterCaret,
             "fold" => Command::Fold,
             "unfold" => Command::Unfold,
             "toggle_fold" => Command::ToggleFold,
@@ -2204,6 +2259,20 @@ impl Command {
             Command::SwapQuotes => edit(EditOp::SwapQuotes)?,
             Command::CloseTag => edit(EditOp::CloseTag)?,
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
+            Command::Transpose(what) => edit(EditOp::Transpose(*what))?,
+            Command::JoinLines => edit(EditOp::JoinLines)?,
+            Command::DeleteWord { forward } => edit(EditOp::DeleteWord { forward: *forward })?,
+            Command::DeleteToLine { end } => edit(EditOp::DeleteToLine { end: *end })?,
+            // One number per caret, in caret order, which is what `Fill` takes.
+            Command::InsertNumbers { start, step } => {
+                let carets = state.views.get(&view?)?.carets().len();
+                edit(EditOp::Fill(
+                    (0isize..).take(carets).map(|i| start.saturating_add(step.saturating_mul(i)).to_string()).collect(),
+                ))?
+            }
+            Command::WrapInTag(tag) => edit(EditOp::WrapInTag(tag.clone()))?,
+            Command::ScrollLines(lines) => Action::Scroll { tab: view?, dx: 0.0, dy: *lines },
+            Command::CenterCaret => Action::CenterCaret { tab: view? },
             Command::Fold => Action::Fold {
                 tab: view?,
                 at: at(),
