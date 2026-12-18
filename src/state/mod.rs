@@ -10921,7 +10921,7 @@ impl AppState {
     /// what the open documents were announced under — a file can outlive the
     /// window whose project it was found in, and it must keep the server it
     /// has been talking to.
-    fn sync_lsp_roots(&self, w: &Workers) {
+    fn sync_lsp_roots(&mut self, w: &Workers) {
         // The folders on show, which are also the only ones a server may be
         // *run* in: a root worked out from a loose file's own folder is a
         // guess at where a manifest might be, and never somewhere to run a
@@ -10943,6 +10943,20 @@ impl AppState {
             .collect();
         roots.sort();
         roots.dedup();
+        // What a server in a project nobody is in was doing is over with it —
+        // stopped by name included: a folder opened again starts afresh. An
+        // open file's project is somebody's, announced or not.
+        let mut kept: Vec<Root> = self
+            .docs
+            .values()
+            .filter(|doc| doc.path.is_some())
+            .map(|doc| self.served_root(doc))
+            .chain(roots.iter().cloned())
+            .collect();
+        kept.sort();
+        kept.dedup();
+        self.lsp.retain(|(_, root), _| kept.binary_search(root).is_ok());
+        self.lsp_triggers.retain(|(_, root), _| kept.binary_search(root).is_ok());
         w.lsp.roots(roots, on_show);
     }
 
@@ -32854,6 +32868,25 @@ fn main(el: DOMElement)
         state.apply(Action::LspProcessEnded(7), &w);
         assert_eq!(state.win().dialog.as_ref().map(|d| d.message.as_str()), Some("alive"));
         assert!(state.server_questions.is_empty());
+    }
+
+    /// A project nobody is in any more takes its servers' states with it, so a
+    /// folder opened again starts afresh; an open file keeps its project's.
+    #[test]
+    fn closing_a_project_forgets_its_servers_states() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let kept = state.served_root(&state.docs[doc]);
+        let gone = Some(PathBuf::from("/nobody/is/here"));
+        for root in [&kept, &gone] {
+            state.apply(
+                Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status: LspStatus::Stopped },
+                &w,
+            );
+        }
+        state.sync_lsp_roots(&w);
+        assert_eq!(state.lsp_status(Language::Rust, &kept), LspStatus::Stopped);
+        assert_eq!(state.lsp_status(Language::Rust, &gone), LspStatus::NotConfigured);
     }
 
     /// Reading the log again refreshes the tab already showing it.
