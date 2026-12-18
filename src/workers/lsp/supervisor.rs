@@ -293,7 +293,7 @@ pub(super) fn run(
                         let Some(key) = registry.key(language, root) else { continue };
                         if op == ServerOp::Log {
                             let log = logs.get(&key).map(read_log);
-                            let _ = actions.send(Action::LspLog { server: label_of(&key.0).to_string(), root: key.1.clone(), log });
+                            let _ = actions.send(Action::LspLog { server: label_of(&key.0).to_string(), language, root: key.1.clone(), log });
                             continue;
                         }
                         let had_files = servers.remove(&key).is_some_and(|mut server| {

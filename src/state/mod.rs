@@ -3551,7 +3551,7 @@ impl AppState {
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
-            Action::LspLog { server, root, log } => self.show_lsp_log(server, root, log, w),
+            Action::LspLog { server, language, root, log } => self.show_lsp_log(server, language, root, log, w),
             Action::LspQuestion { asked, message, choices } => self.ask_for_server(asked, message, choices, w),
             Action::LspAnswer { asked, choice } => w.lsp.answer(asked, choice),
             Action::LspProcessEnded(pid) => self.forget_server_questions(pid),
@@ -6348,6 +6348,11 @@ impl AppState {
                 return;
             }
             self.git_dispatch(*run, doc, None, true, w);
+            return;
+        }
+        // A server's log is read again, from the server: it has gone on writing.
+        if let Some((_, language, root)) = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.server_log.clone()) {
+            w.lsp.server(ServerOp::Log, language, root);
             return;
         }
         let path = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.path.clone());
@@ -13592,7 +13597,7 @@ impl AppState {
     /// A server's stderr, in a tab of its own.
     /// Asking again refreshes the tab already showing it rather than opening
     /// another.
-    fn show_lsp_log(&mut self, server: String, root: Root, log: Option<String>, w: &Workers) {
+    fn show_lsp_log(&mut self, server: String, language: Language, root: Root, log: Option<String>, w: &Workers) {
         let Some(log) = log else {
             self.set_status(format!("{server} has not run here"));
             return;
@@ -13610,7 +13615,7 @@ impl AppState {
         let showing = self
             .docs
             .iter()
-            .find(|(_, d)| d.path.is_none() && d.label.as_deref() == Some(title.as_str()))
+            .find(|(_, d)| d.server_log.as_ref().is_some_and(|(s, _, r)| *s == server && *r == root))
             .map(|(id, _)| id);
         let id = match showing {
             Some(id) => {
@@ -13619,7 +13624,9 @@ impl AppState {
                 id
             }
             None => {
-                let id = self.docs.insert(Document::composed(title, text, Language::PlainText, Vec::new()));
+                let mut document = Document::composed(title, text, Language::PlainText, Vec::new());
+                document.server_log = Some((server, language, root));
+                let id = self.docs.insert(document);
                 self.open_doc_tab(id);
                 id
             }
@@ -32937,7 +32944,10 @@ fn main(el: DOMElement)
         let (mut state, w, _) = with_a_file();
         let tabs = state.win().tabs.len();
         for log in ["first\n", "second\n"] {
-            state.apply(Action::LspLog { server: "rust-analyzer".into(), root: None, log: Some(log.into()) }, &w);
+            state.apply(
+                Action::LspLog { server: "rust-analyzer".into(), language: Language::Rust, root: None, log: Some(log.into()) },
+                &w,
+            );
         }
         assert_eq!(state.win().tabs.len(), tabs + 1);
         let view = state.active_tab_id().unwrap();

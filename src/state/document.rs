@@ -654,6 +654,10 @@ pub struct Document {
     /// Boxed: one buffer in a session has one, and every other document should
     /// not carry the plan's width around.
     pub git: Option<Box<crate::git::Run>>,
+    /// The language server whose log this is — its name, and a language and
+    /// project that reach it — so reading the log again lands here, and a
+    /// reload reads it again.
+    pub server_log: Option<(String, crate::syntax::Language, crate::workers::lsp::Root)>,
     /// The commit this buffer is the message for.
     ///
     /// A commit message is a subject, a blank line and prose, so it is written
@@ -714,6 +718,7 @@ impl Document {
             read_only: false,
             git_branch: None,
             git: None,
+            server_log: None,
             commit: None,
             linked: None,
         }

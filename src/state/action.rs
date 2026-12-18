@@ -648,7 +648,7 @@ pub enum Action {
     LspServer { view: TabId, op: ServerOp },
     /// A server's recent stderr, by the name it is started under, asked for
     /// by `ServerOp::Log`; `None` when it has not run in that project.
-    LspLog { server: String, root: Root, log: Option<String> },
+    LspLog { server: String, language: Language, root: Root, log: Option<String> },
     /// A server asking the user something (`window/showMessageRequest`), with
     /// the answers it offers in its order. `id` is the protocol's, handed back.
     LspQuestion { asked: ServerQuestion, message: String, choices: Vec<String> },
