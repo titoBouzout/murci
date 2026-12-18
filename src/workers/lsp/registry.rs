@@ -280,12 +280,7 @@ pub(super) fn resolve(command: &str) -> String {
 /// `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, which replaces the
 /// list outright; an empty value disables the server for that language.
 pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
-    let key = format!("MURCI_LSP_{}", language.lsp_id().to_uppercase());
-    if let Ok(value) = std::env::var(&key) {
-        let value = value.trim();
-        if value.is_empty() {
-            return Vec::new();
-        }
+    if let Some(value) = override_of(language) {
         let mut parts = value.split_whitespace().map(str::to_string);
         let Some(command) = parts.next() else {
             return Vec::new();
@@ -311,7 +306,15 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
 /// question is worth asking at all. Read on the UI thread, which has no
 /// [`Registry`]; the same derivation answers both.
 pub fn serves(language: Language) -> bool {
-    !specs_for(language).is_empty()
+    match override_of(language) {
+        Some(value) => !value.trim().is_empty(),
+        None => !candidates(language).is_empty(),
+    }
+}
+
+/// What `MURCI_LSP_<LANG>` says for a language, if it is set at all.
+fn override_of(language: Language) -> Option<String> {
+    std::env::var(format!("MURCI_LSP_{}", language.lsp_id().to_uppercase())).ok()
 }
 
 /// Which *server* a list of candidates names: the argv of the first of them.
