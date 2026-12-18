@@ -43,6 +43,25 @@ pub enum LspStatus {
     Stopped,
 }
 
+/// Who asked the user something (`window/showMessageRequest`): the request,
+/// and the one process waiting for its answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerQuestion {
+    /// The server, as the registry spells it — what its dialog is titled by.
+    pub server: String,
+    pub root: Root,
+    pid: u32,
+    /// The protocol's, handed back untouched.
+    id: Value,
+}
+
+#[cfg(test)]
+impl ServerQuestion {
+    pub fn about(server: &str) -> ServerQuestion {
+        ServerQuestion { server: server.into(), root: None, pid: 0, id: Value::Null }
+    }
+}
+
 /// What can be done to a running server by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerOp {
@@ -564,8 +583,8 @@ pub enum LspMessage {
     /// project talks to.
     Server { op: ServerOp, language: Language, root: Root },
     /// What the user picked in answer to a server's `showMessageRequest`, by
-    /// title, or `None` when they dismissed it. `id` is the protocol's.
-    Answer { server: String, root: Root, id: Value, choice: Option<String> },
+    /// title, or `None` when they dismissed it.
+    Answer { asked: ServerQuestion, choice: Option<String> },
     Shutdown,
     Internal(Internal),
 }
@@ -718,8 +737,8 @@ impl LspHandle {
     pub fn server(&self, op: ServerOp, language: Language, root: Root) {
         let _ = self.tx.send(LspMessage::Server { op, language, root });
     }
-    pub fn answer(&self, server: String, root: Root, id: Value, choice: Option<String>) {
-        let _ = self.tx.send(LspMessage::Answer { server, root, id, choice });
+    pub fn answer(&self, asked: ServerQuestion, choice: Option<String>) {
+        let _ = self.tx.send(LspMessage::Answer { asked, choice });
     }
     pub fn shutdown(&self) {
         let _ = self.tx.send(LspMessage::Shutdown);
@@ -803,7 +822,7 @@ mod tests {
         let msg = format!("Content-Length: {}\r\n\r\n{body}", body.len());
         read_loop(
             std::io::Cursor::new(msg.into_bytes()),
-            key,
+            key.clone(),
             0,
             supervisor,
             actions,
@@ -821,6 +840,30 @@ mod tests {
         // The reader ran off the end of the pipe, which is a server that
         // closed its stdout — said once, and not as a failure of the message.
         assert!(heard.try_iter().count() >= 1);
+
+        // A question for the user goes to the state with the process that
+        // asked it, which is the only one its answer may go back to.
+        let (supervisor, _heard, actions, writer, actions_rx, _w) = plumbing();
+        let body = json!({ "jsonrpc": "2.0", "id": "q1", "method": "window/showMessageRequest",
+            "params": { "type": 3, "message": "Reload?", "actions": [{ "title": "Reload" }] } })
+            .to_string();
+        let msg = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        read_loop(
+            std::io::Cursor::new(msg.into_bytes()),
+            key,
+            41,
+            supervisor,
+            actions,
+            writer,
+            Arc::new(Mutex::new(String::new())),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let asked = actions_rx.try_iter().find_map(|action| match action {
+            Action::LspQuestion { asked, message, choices } => Some((asked, message, choices)),
+            _ => None,
+        });
+        let (asked, message, choices) = asked.expect("the question was passed on");
+        assert_eq!((asked.pid, asked.id, message, choices), (41, json!("q1"), "Reload?".into(), vec!["Reload".to_string()]));
     }
 
     #[test]

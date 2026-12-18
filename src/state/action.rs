@@ -11,7 +11,7 @@ use crate::state::filetree::{DirListing, SelectMode};
 use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
-use crate::workers::lsp::{Ask, LspReply, LspStatus, Root, ServerOp};
+use crate::workers::lsp::{Ask, LspReply, LspStatus, Root, ServerOp, ServerQuestion};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -651,9 +651,9 @@ pub enum Action {
     LspLog { language: Language, log: Option<String> },
     /// A server asking the user something (`window/showMessageRequest`), with
     /// the answers it offers in its order. `id` is the protocol's, handed back.
-    LspQuestion { server: String, root: Root, id: serde_json::Value, message: String, choices: Vec<String> },
+    LspQuestion { asked: ServerQuestion, message: String, choices: Vec<String> },
     /// The user's answer to one, by title; `None` dismissed it.
-    LspAnswer { server: String, root: Root, id: serde_json::Value, choice: Option<String> },
+    LspAnswer { asked: ServerQuestion, choice: Option<String> },
     /// Fetch the current Sublime syntax definitions into the user's folder and
     /// reload the colourer with them. Reports into a tab of its own.
     UpdateSyntaxes,

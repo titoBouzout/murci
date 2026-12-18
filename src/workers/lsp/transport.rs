@@ -398,13 +398,8 @@ pub(super) fn read_loop(
                             .collect()
                     })
                     .unwrap_or_default();
-                let _ = actions.send(Action::LspQuestion {
-                    server: key.0.clone(),
-                    root: key.1.clone(),
-                    id: id.clone(),
-                    message,
-                    choices,
-                });
+                let asked = ServerQuestion { server: key.0.clone(), root: key.1.clone(), pid, id: id.clone() };
+                let _ = actions.send(Action::LspQuestion { asked, message, choices });
             }
             // What it was configured with. Answered by the supervisor, which
             // is where what the user said lives — see [`Internal::Configure`].

@@ -299,12 +299,15 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Answer { server, root, id, choice } => {
-                        // Answered on whichever process now holds the key: a
-                        // server restarted since it asked is not waiting.
-                        if let Some(server) = servers.get(&(server, root)) {
+                    LspMessage::Answer { asked, choice } => {
+                        // Only to the process that asked: a server restarted
+                        // since then is not waiting, and never sent that id.
+                        let server = servers
+                            .get(&(asked.server, asked.root))
+                            .filter(|server| server.child.id() == asked.pid);
+                        if let Some(server) = server {
                             let result = choice.map_or(Value::Null, |title| json!({ "title": title }));
-                            let _ = server.writer.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                            let _ = server.writer.send(json!({ "jsonrpc": "2.0", "id": asked.id, "result": result }));
                         }
                     }
 

@@ -49,7 +49,7 @@ pub enum ClipboardJob {
     Text(String),
 }
 use crate::workers::highlight::{Dirty, HighlightRequest};
-use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus, Root, ServerOp};
+use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus, Root, ServerOp, ServerQuestion};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
@@ -3524,10 +3524,8 @@ impl AppState {
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
             Action::LspLog { language, log } => self.show_lsp_log(language, log, w),
-            Action::LspQuestion { server, root, id, message, choices } => {
-                self.ask_for_server(server, root, id, message, choices, w)
-            }
-            Action::LspAnswer { server, root, id, choice } => w.lsp.answer(server, root, id, choice),
+            Action::LspQuestion { asked, message, choices } => self.ask_for_server(asked, message, choices, w),
+            Action::LspAnswer { asked, choice } => w.lsp.answer(asked, choice),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
             Action::RunShelf { view } => self.run_shelf(view, w),
             Action::StopShelf { view } => self.stop_shelf(view),
@@ -13473,24 +13471,17 @@ impl AppState {
     /// be a reload or a download, and Enter must not be how it was agreed to.
     fn ask_for_server(
         &mut self,
-        server: String,
-        root: Root,
-        id: serde_json::Value,
+        asked: ServerQuestion,
         message: String,
         choices: Vec<String>,
         w: &Workers,
     ) {
-        let answer = |choice: Option<String>| Action::LspAnswer {
-            server: server.clone(),
-            root: root.clone(),
-            id: id.clone(),
-            choice,
-        };
+        let answer = |choice: Option<String>| Action::LspAnswer { asked: asked.clone(), choice };
         // One dialog at a time, and the one up is somebody else's question: a
         // server is told no rather than left waiting for a dialog that never
         // came.
         if self.win().dialog.is_some() {
-            w.lsp.answer(server, root, id, None);
+            w.lsp.answer(asked, None);
             return;
         }
         let mut buttons: Vec<dialog::Button> = choices
@@ -13499,7 +13490,7 @@ impl AppState {
             .collect();
         buttons.push(dialog::Button::new("Dismiss", answer(None)));
         let dismiss = buttons.len() - 1;
-        let title = crate::workers::lsp::label_of(&server).to_string();
+        let title = crate::workers::lsp::label_of(&asked.server).to_string();
         self.ask(dialog::Dialog {
             title,
             message,
@@ -32730,9 +32721,7 @@ fn main(el: DOMElement)
         let (mut state, w, _) = with_a_file();
         state.apply(
             Action::LspQuestion {
-                server: "rust-analyzer".into(),
-                root: None,
-                id: serde_json::json!(4),
+                asked: ServerQuestion::about("rust-analyzer"),
                 message: "Reload the workspace?".into(),
                 choices: vec!["Reload".into(), "Not now".into()],
             },
