@@ -14793,10 +14793,20 @@ impl AppState {
     /// the last thing done, so a later edit made in the file's own tab is
     /// never what this takes back. Those files are named and left alone.
     fn undo_linked(&mut self, tab: TabId, results: DocId, undo: bool, w: &Workers) {
-        let step = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()).and_then(|linked| match undo {
-            true => linked.undo.pop(),
-            false => linked.redo.pop(),
-        });
+        // A step whose files have all been closed since has nothing left to
+        // take back: it goes, and the one under it is the one undone.
+        let step = loop {
+            let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) else { break None };
+            let Some(step) = (match undo {
+                true => linked.undo.pop(),
+                false => linked.redo.pop(),
+            }) else {
+                break None;
+            };
+            if step.docs.iter().any(|took| self.docs.contains_key(took.doc)) {
+                break Some(step);
+            }
+        };
         let Some(mut step) = step else {
             self.set_status(if undo { "nothing to undo" } else { "nothing to redo" });
             return;
@@ -14834,7 +14844,7 @@ impl AppState {
         if !done_any && let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(had.clone());
         }
-        if !done_any && !skipped.is_empty() {
+        if !done_any {
             if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
                 match undo {
                     true => linked.undo.push(step),
@@ -14842,10 +14852,6 @@ impl AppState {
                 }
             }
             self.set_status(format!("changed since in its own tab, undo there first: {}", skipped.join(", ")));
-            return;
-        }
-        if !done_any {
-            self.set_status(if undo { "nothing to undo" } else { "nothing to redo" });
             return;
         }
         let len = self.docs.get(results).map_or(0, |d| d.len_chars());
@@ -14879,9 +14885,11 @@ impl AppState {
             .filter_map(|(id, d)| {
                 let linked = d.linked.as_deref()?;
                 let view = linked.replacing?;
-                // Still being read, for this tab or for a tab of its own.
-                let pending = |path: &PathBuf| self.linking.contains(path) || self.opening.contains_key(path);
-                (!linked.closed().iter().any(pending)).then_some((id, view))
+                // Still being read, for this tab or for a tab of its own. Asked
+                // of what is being read, not of every excerpt: this runs on
+                // every file that lands while thousands are opened to replace.
+                let pending = self.linking.iter().chain(self.opening.keys()).any(|path| linked.waits_for(path));
+                (!pending).then_some((id, view))
             })
             .collect();
         for (results, view) in ready {
@@ -31152,6 +31160,32 @@ fn main(el: DOMElement)
         assert!(state.would_lose_work(other_view));
         state.apply(Action::CloseView(other_view), &w);
         assert!(state.doc_by_path(&closed).is_none());
+        let _ = crate::workers::delete::dir_all(closed.parent().unwrap());
+    }
+
+    /// A step of the results' undo whose files have all been closed since is
+    /// passed over, and the one under it is undone.
+    #[test]
+    fn undo_in_results_passes_over_steps_in_closed_files() {
+        let (mut state, w, _rx, tab, view, _open, closed) = results_over("needle\n", "a needle\n");
+        let results = state.views[&view].doc;
+        let file = state.views[&tab].doc;
+        let at = |state: &AppState, what: &str| {
+            let pos = state.docs[results].text.to_string().find(what).unwrap();
+            state.docs[results].text.byte_to_char(pos)
+        };
+        let pos = at(&state, "needle\n");
+        type_at(&mut state, &w, view, pos, "1");
+        let pos = at(&state, "a needle");
+        state.apply(Action::PlaceCursor { tab: view, pos, extend: false }, &w);
+        state.apply(Action::FileLoaded { path: closed.clone(), text: Rope::from_str("a needle\n"), disk: None }, &w);
+        type_at(&mut state, &w, view, pos, "2");
+        let gone = state.doc_by_path(&closed).unwrap();
+        state.docs[gone].history.mark_saved();
+        state.apply(Action::PathsDeleted(vec![closed.clone()]), &w);
+        assert!(state.doc_by_path(&closed).is_none());
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[file].text.to_string(), "needle\n");
         let _ = crate::workers::delete::dir_all(closed.parent().unwrap());
     }
 

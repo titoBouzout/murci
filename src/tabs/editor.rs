@@ -514,7 +514,12 @@ fn draw(
     // A tab of results numbers its lines as the files do.
     let results = doc.linked.as_deref();
     let numbers_w = if numbers {
-        digits(line_count.max(results.map_or(0, |l| l.widest()))) as f32 * char_w
+        // An open file's numbers can outgrow what the search saw: its own
+        // length bounds them. Bounded by the files open.
+        let widest = results.map_or(0, |l| {
+            l.docs().filter_map(|id| state.docs.get(id)).map(|d| d.text.len_lines()).fold(l.widest(), usize::max)
+        });
+        digits(line_count.max(widest)) as f32 * char_w
     } else {
         0.0
     };

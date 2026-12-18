@@ -40,8 +40,9 @@ pub enum Src {
     /// The file is not open: the block is what the search read, from this line.
     Unlinked { line: usize },
     /// The block is a range of `doc`: whole lines, the last one's terminator
-    /// left out. Where, is the `slot`-th entry of that document's [`Links`].
-    Linked { doc: DocId, slot: usize },
+    /// left out. Where, is the `slot`-th entry of the `run`-th of that
+    /// document's [`Links`].
+    Linked { doc: DocId, run: usize, slot: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +57,9 @@ struct Excerpt {
     /// Whether the separator in front of it names its file: the first excerpt
     /// of each file the walk reported.
     heads: bool,
+    /// The first excerpt of the listing it is in: the walk reports a file
+    /// once per folder searched that holds it.
+    listing: usize,
 }
 
 /// Why an edit in the tab was not passed on.
@@ -181,9 +185,11 @@ impl Shifts {
 /// — with its document, when it is open — or `None` for the tab's own lines.
 pub type Run<'a> = (usize, usize, Option<(&'a Path, Option<DocId>)>);
 
-/// The excerpts linked to one document, in the order they are in it, and
-/// where each is. Not the tab's order: two folders searched that hold one
-/// file list it twice, and its excerpts start over in the second listing.
+/// The excerpts of one listing of a document, in the order they are in it,
+/// and where each is. One per listing: within one, starts and ends both stay
+/// in order through every edit, which is what lets a lookup stop at the first
+/// that ends short of an edit; two listings linked at different times need
+/// not agree.
 ///
 /// Positions are kept less the shift in front of them, so an edit moves every
 /// excerpt after it with one addition rather than one per excerpt.
@@ -232,6 +238,75 @@ impl Links {
     fn is_stale(&self, slot: usize) -> bool {
         self.crossed[slot]
     }
+
+    /// The first slot that starts past `pos`.
+    fn past(&self, pos: usize) -> usize {
+        let (mut lo, mut hi) = (0, self.indices.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match self.span(mid).0 > pos {
+                true => hi = mid,
+                false => lo = mid + 1,
+            }
+        }
+        lo
+    }
+
+    /// Carry the excerpts over an edit of `a..b` that inserted `inserted`
+    /// characters: those it falls inside are pushed onto `inside` with where
+    /// they started, those it crosses an end of are marked stale.
+    fn follow(&mut self, a: usize, b: usize, inserted: usize, inside: &mut Vec<(usize, usize)>) {
+        let delta = inserted as isize - (b - a) as isize;
+        // The first excerpt that starts past the edit: it and every one after
+        // it only move.
+        let after = self.past(b);
+        // The ones before it that reach the edit, back to the first that ends
+        // short of it.
+        let mut touched = Vec::new();
+        let mut slot = after;
+        while slot > 0 && self.span(slot - 1).1 >= a {
+            slot -= 1;
+            touched.push(slot);
+        }
+        if after < self.indices.len() {
+            self.shift.add(after, delta);
+        }
+        for &slot in touched.iter().rev() {
+            let (start, end) = self.span(slot);
+            if !self.is_stale(slot) && a >= start && b <= end {
+                self.set(slot, start, end.wrapping_add_signed(delta));
+                inside.push((self.indices[slot], start));
+            } else {
+                // A place inside what was replaced keeps its distance from
+                // the end of it: a file rewritten on disk arrives as one
+                // splice from the first difference to the last, and lines
+                // added above an excerpt must not pull it up to the top.
+                let map = |pos: usize, right: bool| match pos {
+                    p if p < a || (p == a && !right) => p,
+                    p if p >= b => p.wrapping_add_signed(delta),
+                    p => (p as isize + delta).clamp(a as isize, (a + inserted) as isize) as usize,
+                };
+                self.set(slot, map(start, false), map(end, true));
+                self.mark(slot);
+            }
+        }
+    }
+
+    /// Derive the stale slots again as whole lines of `text`, pushing each
+    /// one's excerpt and new range onto `spans`.
+    fn settle(&mut self, text: &Rope, spans: &mut Vec<(usize, usize, usize)>) {
+        let len = text.len_chars();
+        for slot in std::mem::take(&mut self.stale) {
+            self.crossed[slot] = false;
+            let (start, end) = self.span(slot);
+            let first = text.char_to_line(start.min(len));
+            let from = text.line_to_char(first);
+            let last = text.char_to_line(end.min(len).max(from));
+            let to = content_range(text, last).1.max(from);
+            self.set(slot, from, to);
+            spans.push((self.indices[slot], from, to));
+        }
+    }
 }
 
 /// The excerpts of one results tab, and the step history of edits made in it.
@@ -244,8 +319,9 @@ pub struct Linked {
     head: String,
     excerpts: Vec<Excerpt>,
     sums: Sums,
-    /// The excerpts of each linked document, and of each file, in order.
-    by_doc: HashMap<DocId, Links>,
+    /// The excerpts of each linked document, a run per listing, and of each
+    /// file, in order.
+    by_doc: HashMap<DocId, Vec<Links>>,
     by_path: HashMap<PathBuf, Vec<usize>>,
     /// Files this tab has asked to open, so a caret resting in one that will
     /// not open does not ask again on every keystroke.
@@ -310,6 +386,7 @@ impl Linked {
     /// consecutive lines is an excerpt.
     pub fn append(&mut self, hits: &FileHits) -> String {
         let mut out = String::new();
+        let listing = self.excerpts.len();
         let mut runs: Vec<(usize, Vec<&str>)> = Vec::new();
         for line in &hits.lines {
             match runs.last_mut() {
@@ -327,6 +404,7 @@ impl Linked {
                 gap: 0,
                 len: text.chars().count(),
                 heads: run == 0,
+                listing,
             });
             let gap = self.gap_text(index);
             let gap_chars = gap.chars().count();
@@ -360,8 +438,8 @@ impl Linked {
     /// The document and range block `index` stands for, when it is linked.
     fn span_of(&self, index: usize) -> Option<(DocId, usize, usize)> {
         match self.excerpts.get(index)?.src {
-            Src::Linked { doc, slot } => {
-                let (start, end) = self.by_doc.get(&doc)?.span(slot);
+            Src::Linked { doc, run, slot } => {
+                let (start, end) = self.by_doc.get(&doc)?.get(run)?.span(slot);
                 Some((doc, start, end))
             }
             Src::Unlinked { .. } => None,
@@ -409,18 +487,11 @@ impl Linked {
 
     /// Where character `pos` of `doc` is in the tab, when a block shows it.
     pub fn to_tab(&self, doc: DocId, pos: usize) -> Option<usize> {
-        let links = self.by_doc.get(&doc)?;
-        let (mut lo, mut hi) = (0, links.indices.len());
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            match links.span(mid).0 > pos {
-                true => hi = mid,
-                false => lo = mid + 1,
-            }
-        }
-        let slot = lo.checked_sub(1)?;
-        let (start, end) = links.span(slot);
-        (pos <= end).then(|| self.block(links.indices[slot]).0 + pos - start)
+        self.by_doc.get(&doc)?.iter().find_map(|links| {
+            let slot = links.past(pos).checked_sub(1)?;
+            let (start, end) = links.span(slot);
+            (pos <= end).then(|| self.block(links.indices[slot]).0 + pos - start)
+        })
     }
 
     /// Carets in the files, as carets in the tab: those no block shows go.
@@ -498,7 +569,7 @@ impl Linked {
     /// Whether every excerpt is linked: nothing for a caret to open. Counted
     /// by document, so it costs the files open, not the excerpts.
     pub fn all_linked(&self) -> bool {
-        self.by_doc.values().map(|links| links.indices.len()).sum::<usize>() == self.excerpts.len()
+        self.by_doc.values().flatten().map(|links| links.indices.len()).sum::<usize>() == self.excerpts.len()
     }
 
     /// Whether some file not open yet has not been asked for: what makes
@@ -565,13 +636,9 @@ impl Linked {
         if indices.is_empty() {
             return Vec::new();
         }
-        // What is linked to it already keeps where it is.
-        let mut spans: Vec<(usize, usize, usize)> = self.by_doc.get(&doc).map_or_else(Vec::new, |links| {
-            (0..links.indices.len()).map(|slot| {
-                let (start, end) = links.span(slot);
-                (links.indices[slot], start, end)
-            }).collect()
-        });
+        // What is linked to it already keeps where it is; each listing
+        // linked now is a run of its own.
+        let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(indices.len());
         let mut out = Vec::new();
         // Back to front, so each edit leaves the blocks before it where they were.
         for &index in indices.iter().rev() {
@@ -586,12 +653,16 @@ impl Linked {
             spans.push((index, from, to));
             out.extend(self.rewrite(index, from, to, text, tab));
         }
-        spans.sort_unstable_by_key(|&(index, start, _)| (start, index));
-        let links = Links::of(spans);
-        for (slot, &index) in links.indices.iter().enumerate() {
-            self.excerpts[index].src = Src::Linked { doc, slot };
+        let keyed: Vec<(usize, (usize, usize, usize))> =
+            spans.into_iter().rev().map(|span| (self.excerpts[span.0].listing, span)).collect();
+        let runs = self.by_doc.entry(doc).or_default();
+        for listing in keyed.chunk_by(|x, y| x.0 == y.0) {
+            let run = runs.len();
+            for (slot, &(_, (index, _, _))) in listing.iter().enumerate() {
+                self.excerpts[index].src = Src::Linked { doc, run, slot };
+            }
+            runs.push(Links::of(listing.iter().map(|x| x.1).collect()));
         }
-        self.by_doc.insert(doc, links);
         out
     }
 
@@ -621,58 +692,21 @@ impl Linked {
     /// excerpt's end only moves that end; [`Linked::settle`] derives the block
     /// again once the operation's edits have all been mapped.
     ///
-    /// Logarithmic in the excerpts of `doc`, plus the ones the edit touches:
+    /// Logarithmic in the excerpts of each listing of `doc`, plus the ones the
+    /// edit touches:
     /// typing at a caret in each of thousands of them is one pass, not a pass
     /// per caret.
     pub fn source_edit(&mut self, doc: DocId, edit: &Edit) -> Vec<Edit> {
-        let Some(links) = self.by_doc.get_mut(&doc) else {
+        let Some(runs) = self.by_doc.get_mut(&doc) else {
             return Vec::new();
         };
         let a = edit.start;
-        let b = a + edit.removed.chars().count();
+        let removed = edit.removed.chars().count();
         let inserted = edit.inserted.chars().count();
-        let delta = inserted as isize - (b - a) as isize;
-        // The first excerpt that starts past the edit: it and every one after
-        // it only move.
-        let (mut lo, mut hi) = (0, links.indices.len());
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            match links.span(mid).0 > b {
-                true => hi = mid,
-                false => lo = mid + 1,
-            }
-        }
-        let after = lo;
-        // The ones before it that reach the edit, back to the first that ends
-        // short of it.
-        let mut touched = Vec::new();
-        let mut slot = after;
-        while slot > 0 && links.span(slot - 1).1 >= a {
-            slot -= 1;
-            touched.push(slot);
-        }
-        if after < links.indices.len() {
-            links.shift.add(after, delta);
-        }
+        let delta = inserted as isize - removed as isize;
         let mut inside = Vec::new();
-        for &slot in touched.iter().rev() {
-            let (start, end) = links.span(slot);
-            if !links.is_stale(slot) && a >= start && b <= end {
-                links.set(slot, start, end.wrapping_add_signed(delta));
-                inside.push((links.indices[slot], start));
-            } else {
-                // A place inside what was replaced keeps its distance from
-                // the end of it: a file rewritten on disk arrives as one
-                // splice from the first difference to the last, and lines
-                // added above an excerpt must not pull it up to the top.
-                let map = |pos: usize, right: bool| match pos {
-                    p if p < a || (p == a && !right) => p,
-                    p if p >= b => p.wrapping_add_signed(delta),
-                    p => (p as isize + delta).clamp(a as isize, (a + inserted) as isize) as usize,
-                };
-                links.set(slot, map(start, false), map(end, true));
-                links.mark(slot);
-            }
+        for links in runs.iter_mut() {
+            links.follow(a, a + removed, inserted, &mut inside);
         }
         let mut out = Vec::new();
         for (index, start) in inside {
@@ -688,21 +722,12 @@ impl Linked {
     /// the document now holds: whole lines, from the line its start is on to
     /// the end of the line its end is on.
     pub fn settle(&mut self, doc: DocId, text: &Rope, tab: &Rope) -> Vec<Edit> {
-        let Some(links) = self.by_doc.get_mut(&doc) else {
+        let Some(runs) = self.by_doc.get_mut(&doc) else {
             return Vec::new();
         };
-        let stale = std::mem::take(&mut links.stale);
-        let len = text.len_chars();
-        let mut spans = Vec::with_capacity(stale.len());
-        for slot in stale {
-            links.crossed[slot] = false;
-            let (start, end) = links.span(slot);
-            let first = text.char_to_line(start.min(len));
-            let from = text.line_to_char(first);
-            let last = text.char_to_line(end.min(len).max(from));
-            let to = content_range(text, last).1.max(from);
-            links.set(slot, from, to);
-            spans.push((links.indices[slot], from, to));
+        let mut spans = Vec::new();
+        for links in runs.iter_mut() {
+            links.settle(text, &mut spans);
         }
         // Back to front in the tab, so each edit leaves the blocks before it
         // where they were.
@@ -716,7 +741,7 @@ impl Linked {
     /// The document is going: its excerpts keep the text they show, as lines
     /// of a file nothing has open.
     pub fn unlink(&mut self, doc: DocId, text: &Rope) {
-        if let Some(links) = self.by_doc.remove(&doc) {
+        for links in self.by_doc.remove(&doc).into_iter().flatten() {
             for (slot, &index) in links.indices.iter().enumerate() {
                 let start = links.span(slot).0.min(text.len_chars());
                 self.excerpts[index].src = Src::Unlinked { line: text.char_to_line(start) };
@@ -963,6 +988,37 @@ mod tests {
         let cc = text.line_to_char(2);
         assert_eq!(linked.to_tab(doc, cc).map(|at| tab.char(at)), Some('C'));
         assert_eq!(linked.to_tab(doc, text.line_to_char(1)), None, "line 2 is in no block");
+    }
+
+    /// Two listings of one file linked when the file had changed in between
+    /// need not agree: an excerpt of one can hold a line that falls between
+    /// two of the other, and an edit there still lands in it.
+    #[test]
+    fn listings_that_disagree_each_follow() {
+        let mut docs: slotmap::SlotMap<DocId, ()> = slotmap::SlotMap::with_key();
+        let doc = docs.insert(());
+        let mut linked = table("S\n");
+        let mut tab = Rope::from_str("S\n");
+        let more = linked.append(&hits("/p/a.rs", &[(0, "a"), (1, "b"), (2, "c")]));
+        tab.insert(tab.len_chars(), &more);
+        let mut text = Rope::from_str("a\nb\nc\n");
+        let edits = linked.link(doc, Path::new("/p/a.rs"), &text, &tab);
+        apply(&mut tab, &edits);
+        let more = linked.append(&hits("/p/a.rs", &[(0, "a"), (2, "c")]));
+        tab.insert(tab.len_chars(), &more);
+        let edits = linked.link(doc, Path::new("/p/a.rs"), &text, &tab);
+        apply(&mut tab, &edits);
+        assert_eq!(tab.to_string(), "S\n\n/p/a.rs:\na\nb\nc\n\n/p/a.rs:\na\n..\nc");
+        let edit = Edit { start: 3, removed: String::new(), inserted: "B".into() };
+        apply(&mut text, std::slice::from_ref(&edit));
+        let mapped = linked.source_edit(doc, &edit);
+        apply(&mut tab, &mapped);
+        assert_eq!(tab.to_string(), "S\n\n/p/a.rs:\na\nbB\nc\n\n/p/a.rs:\na\n..\nc");
+        let edit = Edit { start: 5, removed: String::new(), inserted: "C".into() };
+        apply(&mut text, std::slice::from_ref(&edit));
+        let mapped = linked.source_edit(doc, &edit);
+        apply(&mut tab, &mapped);
+        assert_eq!(tab.to_string(), "S\n\n/p/a.rs:\na\nbB\nCc\n\n/p/a.rs:\na\n..\nCc");
     }
 
     /// An edit typed in the tab is mapped to its document, and one that
