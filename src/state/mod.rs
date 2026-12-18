@@ -1906,12 +1906,21 @@ impl AppState {
             .is_some_and(|d| d.path.is_none() || crate::workers::lsp::serves(d.language))
     }
 
-    /// Whether the file a server command from this view means has a server
-    /// at all (see `served_doc`).
+    /// Which server a server command from this view means, as a language and
+    /// project that reach it: a log tab's own, else that of the file the view
+    /// stands for (`served_doc`). `None` when no server could read it.
+    fn served(&self, view: TabId) -> Option<(Language, Root)> {
+        let own = self.views.get(&view).and_then(|v| self.docs.get(v.doc));
+        if let Some((_, language, root)) = own.and_then(|d| d.server_log.clone()) {
+            return Some((language, root));
+        }
+        let doc = self.served_doc(view).and_then(|d| self.docs.get(d))?;
+        crate::workers::lsp::serves(doc.language).then(|| (doc.language, self.served_root(doc)))
+    }
+
+    /// Whether a server command from this view has a server to act on.
     pub fn has_server(&self, view: TabId) -> bool {
-        self.served_doc(view)
-            .and_then(|d| self.docs.get(d))
-            .is_some_and(|d| crate::workers::lsp::serves(d.language))
+        self.served(view).is_some()
     }
 
     /// The project whose server a document talks to: the one it was announced
@@ -13515,17 +13524,11 @@ impl AppState {
 
     /// Restart, stop or read the log of the server a view's file talks to.
     fn lsp_server(&mut self, view: TabId, op: ServerOp, w: &Workers) {
-        let Some(document) = self.served_doc(view).and_then(|d| self.docs.get(d)) else {
-            self.set_status("no file: there is no language server to ask");
+        let Some((language, root)) = self.served(view) else {
+            self.set_status("no language server reads this");
             return;
         };
-        let language = document.language;
-        if !crate::workers::lsp::serves(language) {
-            self.set_status(format!("no language server for {}", language.name()));
-            return;
-        }
-        let root = self.served_root(document);
-        w.lsp.server(op, language, root.clone());
+        w.lsp.server(op, language, root);
         if op == ServerOp::Restart {
             self.set_status(format!("restarting the {} language server", language.name()));
         }
@@ -32952,6 +32955,13 @@ fn main(el: DOMElement)
         assert_eq!(state.win().tabs.len(), tabs + 1);
         let view = state.active_tab_id().unwrap();
         assert_eq!(state.docs[state.views[&view].doc].text.to_string(), "second\n");
+        // From the log itself, the server's commands mean that server.
+        use crate::keymap::{command::Target, Command};
+        assert!(matches!(
+            Command::RestartLanguageServer.to_action_for(&state, &Target::None),
+            Some(Action::LspServer { op: ServerOp::Restart, .. })
+        ));
+        assert_eq!(state.served(view), Some((Language::Rust, None)));
     }
 
     /// A server stopped by name stays stopped while its files are looked at,
