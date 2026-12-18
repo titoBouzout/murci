@@ -47,6 +47,11 @@ its `variables` and `globals` win, its `rules` come after the scheme's.
 
 A `.sublime-color-scheme` with no scheme of its name is a scheme of its own.
 
+The original is never lost: once `Dracula` is replaced or customized,
+**Select Color Scheme…** offers **Dracula** — the scheme as shipped, stored as
+`"color_scheme": "Dracula (original)"` — beside **Dracula (User)**, stored as
+`"Dracula"`. Customizing the original switches to **Dracula (User)**.
+
 **Customize Color Scheme** opens that file for the scheme in force, **Pick
 Scope Color…** (Ctrl+Alt+Shift+C) puts a color wheel on the scope under the
 caret and writes the rule for you, and the settings window's **Color Scheme**

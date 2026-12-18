@@ -22,6 +22,10 @@
 //! own and customising it edits it. The scope picker and the settings page
 //! write there.
 //!
+//! **The original stays reachable**: `<scheme> (original)` ([`ORIGINAL`]) is
+//! the scheme as shipped, with nothing of the user's laid over it, and the
+//! switcher offers it beside `<scheme> (User)` once the user has customised it.
+//!
 //! Nothing here runs at start-up beyond reading the one scheme in force, and
 //! the folder is listed only when the switcher is opened — both on a worker
 //! (`AppState::sync_scheme`, `Action::SchemesListed`), never in a frame.
@@ -56,6 +60,13 @@ pub const DIR: &str = "color-schemes";
 /// A scheme, or the customization of one, as Sublime names it.
 pub const EXTENSION: &str = "sublime-color-scheme";
 
+/// Said after a scheme's name, the scheme as shipped: the built-in under a
+/// `.tmTheme` of the user's of that name, and without its customization.
+pub const ORIGINAL: &str = " (original)";
+
+/// What the switcher says after the name of a scheme the user has changed.
+const CUSTOMIZED: &str = " (User)";
+
 pub const README: &str = "color-schemes/README.md";
 
 /// The scheme the editor comes up in when nothing says otherwise.
@@ -79,6 +90,10 @@ pub struct ColorScheme {
     pub name: String,
     /// The scheme as it was read, before the customization.
     base: Arc<Source>,
+    /// Whether `custom` is laid over `base`: false only for a scheme asked for
+    /// as shipped ([`ORIGINAL`]), which still holds the file so a change to it
+    /// is made to what is there.
+    laid: bool,
     /// Whether the scheme is a `.sublime-color-scheme` of the user's own, so
     /// `custom` is that file and `base` what it said when it was read.
     own_file: bool,
@@ -179,7 +194,7 @@ impl Default for ColorScheme {
         DEFAULT_SCHEME
             .get_or_init(|| {
                 let base = built_in(DEFAULT).unwrap_or_default();
-                ColorScheme::from_source(DEFAULT.to_string(), Arc::new(base), SchemeFile::default(), false, 0).0
+                ColorScheme::from_source(DEFAULT.to_string(), Arc::new(base), SchemeFile::default(), false, true, 0).0
             })
             .clone()
     }
@@ -192,15 +207,28 @@ impl ColorScheme {
     /// default in force and says so — the editor has to stay readable enough
     /// to fix whichever of the two it was.
     pub fn load(name: &str, rev: u64) -> (ColorScheme, Vec<String>) {
-        let (name, base, mut errors) = base_source(name);
-        let (custom, more) = SchemeFile::read(&name);
-        errors.extend(more);
+        let (name, base, laid, mut errors) = base_source(name);
+        let (custom, more) = SchemeFile::read(custom_name_of(&name, laid));
+        if laid {
+            errors.extend(more);
+        }
         let own_file = base.is_none();
         // Its complaints are made once, by the merge in `from_source`.
         let base = base.unwrap_or_else(|| Arc::new(Source::default().with(&custom, "", &mut Vec::new())));
-        let (scheme, more) = ColorScheme::from_source(name, base, custom, own_file, rev);
+        let (scheme, more) = ColorScheme::from_source(name, base, custom, own_file, laid, rev);
         errors.extend(more);
         (scheme, errors)
+    }
+
+    /// The name its customization goes by: the scheme's, without [`ORIGINAL`].
+    pub fn custom_name(&self) -> &str {
+        custom_name_of(&self.name, self.laid)
+    }
+
+    /// The customized scheme this is a change to: itself, or — for a scheme
+    /// as shipped — the one its customization is laid over.
+    fn customized(&self, custom: SchemeFile, rev: u64) -> (ColorScheme, Vec<String>) {
+        ColorScheme::from_source(self.custom_name().to_string(), self.base.clone(), custom, self.own_file, true, rev)
     }
 
     /// The same scheme with `scope` drawn in `rgba`: the rule for exactly that
@@ -208,7 +236,7 @@ impl ColorScheme {
     pub fn with_rule(&self, scope: &str, rgba: [u8; 4], rev: u64) -> (ColorScheme, Vec<String>) {
         let mut custom = self.custom.clone();
         custom.set_foreground(scope, rgba);
-        ColorScheme::from_source(self.name.clone(), self.base.clone(), custom, self.own_file, rev)
+        self.customized(custom, rev)
     }
 
     /// The same scheme with one global said, or — `None`, or what the scheme
@@ -227,7 +255,7 @@ impl ColorScheme {
                 custom.globals.remove(name);
             }
         }
-        ColorScheme::from_source(self.name.clone(), self.base.clone(), custom, self.own_file, rev)
+        self.customized(custom, rev)
     }
 
     fn from_source(
@@ -235,17 +263,25 @@ impl ColorScheme {
         base: Arc<Source>,
         custom: SchemeFile,
         own_file: bool,
+        laid: bool,
         rev: u64,
     ) -> (ColorScheme, Vec<String>) {
         let mut errors = Vec::new();
-        let label = format!("{name}.{EXTENSION}");
+        let label = format!("{}.{EXTENSION}", custom_name_of(&name, laid));
         // A scheme of the user's own is its file, as it stands now.
         let under = match own_file {
             true => Arc::new(Source::default()),
             false => base.clone(),
         };
-        let merged = under.with(&custom, &label, &mut errors);
-        let (globals, rules) = resolve(&merged, &name, &mut errors);
+        let merged;
+        let source = match laid {
+            true => {
+                merged = under.with(&custom, &label, &mut errors);
+                &merged
+            }
+            false => &*under,
+        };
+        let (globals, rules) = resolve(source, &name, &mut errors);
         // Only the globals: the rules have no say in what a row goes back to.
         let own = Globals::resolve(&base.globals, &Eval { variables: &base.variables }, &mut Vec::new()).written();
         let named = NAMED
@@ -263,6 +299,7 @@ impl ColorScheme {
             key: key_of(&name, rev),
             name,
             base,
+            laid,
             own_file,
             custom,
             written: globals.written(),
@@ -353,33 +390,61 @@ fn resolve(source: &Source, name: &str, errors: &mut Vec<String>) -> (Globals, R
     (globals, rules)
 }
 
-/// The scheme this name asks for, before any customization, and the name it
-/// answers to. `None` is a `.sublime-color-scheme` that is the scheme itself.
-fn base_source(name: &str) -> (String, Option<Arc<Source>>, Vec<String>) {
+/// The scheme this name asks for, before any customization, the name it
+/// answers to, and whether its customization is laid over it. `None` is a
+/// `.sublime-color-scheme` that is the scheme itself.
+fn base_source(name: &str) -> (String, Option<Arc<Source>>, bool, Vec<String>) {
     let mut errors = Vec::new();
+    // As shipped first, under a `.tmTheme` of the user's of the same name: that
+    // is what "original" asks for. A stem nothing answers to is a plain name.
+    if let Some(stem) = name.strip_suffix(ORIGINAL)
+        && let Some(source) = shipped(stem).or_else(|| user_theme(stem, &mut errors))
+    {
+        return (name.to_string(), Some(source), false, errors);
+    }
     // The user's first, so dropping `Dracula.tmTheme` in is how you replace a
     // built-in rather than having to invent a name.
-    if let Some(path) = user_path(name) {
-        match Source::read_tmtheme(&path) {
-            Ok((source, complaints)) => {
-                errors.extend(complaints.into_iter().map(|c| format!("{}: {c}", path.display())));
-                return (name.to_string(), Some(Arc::new(source)), errors);
-            }
-            Err(err) => errors.push(format!("{}: {err}", path.display())),
-        }
-    }
-    if name == DEFAULT {
-        return (name.to_string(), Some(ColorScheme::default().base), errors);
-    }
-    if let Some(source) = built_in(name) {
-        return (name.to_string(), Some(Arc::new(source)), errors);
+    if let Some(source) = user_theme(name, &mut errors).or_else(|| shipped(name)) {
+        return (name.to_string(), Some(source), true, errors);
     }
     // A `.sublime-color-scheme` with no scheme under it is a scheme itself.
     if custom_path(name).is_some_and(|path| path.is_file()) {
-        return (name.to_string(), None, errors);
+        return (name.to_string(), None, true, errors);
     }
     errors.push(format!("no color scheme called `{name}`"));
-    (DEFAULT.to_string(), Some(ColorScheme::default().base), errors)
+    (DEFAULT.to_string(), Some(ColorScheme::default().base), true, errors)
+}
+
+/// The compiled-in scheme of this name, as the editor ships it.
+fn shipped(name: &str) -> Option<Arc<Source>> {
+    match name == DEFAULT {
+        true => Some(ColorScheme::default().base),
+        false => built_in(name).map(Arc::new),
+    }
+}
+
+/// The user's `.tmTheme` of this name, read, and what was wrong with it.
+fn user_theme(name: &str, errors: &mut Vec<String>) -> Option<Arc<Source>> {
+    let path = user_path(name)?;
+    match Source::read_tmtheme(&path) {
+        Ok((source, complaints)) => {
+            errors.extend(complaints.into_iter().map(|c| format!("{}: {c}", path.display())));
+            Some(Arc::new(source))
+        }
+        Err(err) => {
+            errors.push(format!("{}: {err}", path.display()));
+            None
+        }
+    }
+}
+
+/// The name a scheme's customization goes by: its own, or for a scheme as
+/// shipped the one it is the original of.
+fn custom_name_of(name: &str, laid: bool) -> &str {
+    match laid {
+        true => name,
+        false => name.strip_suffix(ORIGINAL).unwrap_or(name),
+    }
 }
 
 impl Source {
@@ -654,29 +719,37 @@ const LAYERS: &[(&str, &str)] = &[(DEFAULT, include_str!("color_scheme/monokai-e
 /// Every scheme there is, the built-ins first and then the user's, each sorted
 /// by name. One directory listing, and only when the switcher is opened.
 pub fn list() -> Vec<Entry> {
-    let mut out: Vec<Entry> = SCHEMES
-        .iter()
-        .map(|(name, _)| Entry {
-            caption: name.to_string(),
-            name: name.to_string(),
-        })
-        .collect();
-    let themes = user_files("tmTheme");
+    let stems = |extension| user_files(extension).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    entries(&stems("tmTheme"), &stems(EXTENSION))
+}
+
+/// The switcher's rows, given the stems of the user's `.tmTheme` and
+/// `.sublime-color-scheme` files. A scheme the user has changed — replaced or
+/// customized — is offered twice: as shipped, and as changed.
+fn entries(themes: &[String], customs: &[String]) -> Vec<Entry> {
+    let has = |files: &[String], name: &str| files.iter().any(|n| n == name);
+    let both = |out: &mut Vec<Entry>, caption: String, name: &str, changed: bool| match changed {
+        true => {
+            out.push(Entry { caption: caption.clone(), name: format!("{name}{ORIGINAL}") });
+            out.push(Entry { caption: format!("{caption}{CUSTOMIZED}"), name: name.to_string() });
+        }
+        false => out.push(Entry { caption, name: name.to_string() }),
+    };
+    let mut out = Vec::new();
+    for (name, _) in SCHEMES {
+        both(&mut out, name.to_string(), name, has(themes, name) || has(customs, name));
+    }
+    let built_in = |name: &str| SCHEMES.iter().any(|(n, _)| *n == name);
+    let mut user = Vec::new();
+    for name in themes.iter().filter(|name| !built_in(name)) {
+        both(&mut user, format!("{USER_PREFIX}{name}"), name, has(customs, name));
+    }
     // A `.sublime-color-scheme` is a scheme of its own unless there is a
     // scheme of its name for it to be laid over.
-    let own = user_files(EXTENSION).into_iter().filter(|(name, _)| {
-        !SCHEMES.iter().any(|(n, _)| n == name) && !themes.iter().any(|(n, _)| n == name)
-    });
-    let mut user: Vec<Entry> = themes
-        .iter()
-        .cloned()
-        .chain(own)
-        .map(|(name, _)| Entry {
-            caption: format!("{USER_PREFIX}{name}"),
-            name,
-        })
-        .collect();
-    user.sort_by_key(|entry| entry.name.to_lowercase());
+    for name in customs.iter().filter(|name| !built_in(name) && !has(themes, name)) {
+        both(&mut user, format!("{USER_PREFIX}{name}"), name, false);
+    }
+    user.sort_by_key(|entry| entry.caption.to_lowercase());
     out.extend(user);
     out
 }
@@ -792,7 +865,7 @@ mod tests {
             }"##,
         )
         .unwrap();
-        let (scheme, errors) = ColorScheme::from_source(DEFAULT.into(), plain.base.clone(), custom.clone(), false, 1);
+        let (scheme, errors) = ColorScheme::from_source(DEFAULT.into(), plain.base.clone(), custom.clone(), false, true, 1);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(scheme.of_scopes(&string).fg, Color32::from_rgb(0, 255, 0));
         assert!(scheme.of_scopes(&string).font.bold);
@@ -815,7 +888,7 @@ mod tests {
             }],
             ..SchemeFile::default()
         };
-        let (bad, errors) = ColorScheme::from_source(DEFAULT.into(), plain.base.clone(), broken, false, 2);
+        let (bad, errors) = ColorScheme::from_source(DEFAULT.into(), plain.base.clone(), broken, false, true, 2);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(bad.of_scopes(&string), plain.of_scopes(&string));
     }
@@ -842,7 +915,7 @@ mod tests {
         )
         .unwrap();
         let base = Arc::new(Source::default().with(&file, "", &mut Vec::new()));
-        let (mine, errors) = ColorScheme::from_source("mine".into(), base, file.clone(), true, 0);
+        let (mine, errors) = ColorScheme::from_source("mine".into(), base, file.clone(), true, true, 0);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(mine.globals().caret, Color32::from_rgb(0, 255, 0));
         let (moved, _) = mine.with_global("caret", Some(Value::String("#123456".into())), 1);
@@ -882,7 +955,7 @@ mod tests {
         .unwrap();
         let (source, complaints) = Source::read_tmtheme(&path).unwrap();
         assert!(complaints.is_empty(), "{complaints:?}");
-        let (scheme, errors) = ColorScheme::from_source("t".into(), Arc::new(source), SchemeFile::default(), false, 0);
+        let (scheme, errors) = ColorScheme::from_source("t".into(), Arc::new(source), SchemeFile::default(), false, true, 0);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(scheme.globals().line_highlight, Color32::from_rgb(0x20, 0x20, 0x20));
         assert_eq!(scheme.globals().gutter, Color32::from_rgb(0x30, 0x30, 0x30));
@@ -907,7 +980,7 @@ mod tests {
             }"##,
         )
         .unwrap();
-        let (scheme, errors) = ColorScheme::from_source("t".into(), Arc::new(Source::default()), file, false, 0);
+        let (scheme, errors) = ColorScheme::from_source("t".into(), Arc::new(Source::default()), file, false, true, 0);
         assert!(errors.is_empty(), "{errors:?}");
         let plain = scheme.of_scopes(&stack("source.x"));
         assert_eq!(plain.fg, Color32::from_rgb(0x80, 0x80, 0x80));
@@ -938,7 +1011,7 @@ mod tests {
             let text = std::fs::read_to_string(probes.join(file)).unwrap();
             let custom: SchemeFile = crate::user::jsonc::from_str(&text).unwrap();
             let (scheme, errors) =
-                ColorScheme::from_source(file.clone(), Arc::new(Source::default()), custom, false, 0);
+                ColorScheme::from_source(file.clone(), Arc::new(Source::default()), custom, false, true, 0);
             // Sublime draws a colour it cannot read as transparent, which is
             // invisible text; here it is reported and the rule says nothing.
             let refused = ["probe.l_set_frac", "probe.l_mul", "probe.s_mul"];
@@ -985,6 +1058,52 @@ mod tests {
             }
         }
         assert!(checked > 100, "only {checked} answers were compared");
+    }
+
+    /// A scheme the user changed is offered as shipped and as changed; one
+    /// they did not is offered once, and their own schemes are theirs alone.
+    #[test]
+    fn a_changed_scheme_is_offered_as_shipped_and_as_changed() {
+        let names = |themes: &[&str], customs: &[&str]| {
+            let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            entries(&owned(themes), &owned(customs))
+                .into_iter()
+                .map(|entry| (entry.caption, entry.name))
+                .collect::<Vec<_>>()
+        };
+        let pair = |caption: &str, name: &str| (caption.to_string(), name.to_string());
+        let rows = names(&["Dracula", "mine", "solo"], &["Nord", "mine", "own"]);
+        for (caption, name) in [
+            pair("Nord", "Nord (original)"),
+            pair("Nord (User)", "Nord"),
+            pair("Dracula", "Dracula (original)"),
+            pair("Dracula (User)", "Dracula"),
+            pair("TwoDark", "TwoDark"),
+            pair("user: mine", "mine (original)"),
+            pair("user: mine (User)", "mine"),
+            pair("user: solo", "solo"),
+            pair("user: own", "own"),
+        ] {
+            assert!(rows.contains(&(caption.clone(), name.clone())), "{caption} → {name} in {rows:?}");
+        }
+        assert!(!rows.iter().any(|(c, _)| c == "user: Dracula" || c == "user: Nord"), "{rows:?}");
+        assert!(!rows.iter().any(|(_, n)| n == "TwoDark (original)"), "nothing changed, nothing doubled");
+    }
+
+    /// The original of a scheme lays no customization over it, and a change
+    /// made to it is a change to the customized scheme.
+    #[test]
+    fn a_change_to_the_original_is_made_to_the_customized_scheme() {
+        let (original, errors) = ColorScheme::load("Nord (original)", 0);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(original.name, "Nord (original)");
+        assert_eq!(original.custom_name(), "Nord");
+        let (changed, _) = original.with_rule("string", [1, 2, 3, 255], 1);
+        assert_eq!(changed.name, "Nord");
+        assert_eq!(changed.of_scopes(&stack_of("string")).fg, Color32::from_rgb(1, 2, 3));
+        let (unknown, errors) = ColorScheme::load("no such (original)", 0);
+        assert_eq!(unknown.name, DEFAULT);
+        assert!(!errors.is_empty());
     }
 
     #[test]

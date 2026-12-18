@@ -5524,7 +5524,7 @@ impl AppState {
         let flush = self
             .user_files_touched
             .remove(&crate::user::UserFile::ColorScheme)
-            .then(|| (self.scheme.name.clone(), self.scheme.custom.clone()));
+            .then(|| (self.scheme.custom_name().to_string(), self.scheme.custom.clone()));
         self.scheme_flushing = flush.clone();
         self.scheme_rev += 1;
         let rev = self.scheme_rev;
@@ -5934,7 +5934,7 @@ impl AppState {
         let git = self.git_settings.clone();
         let find = self.find_settings.clone();
         let format = self.format_settings.clone();
-        let scheme = (self.scheme.name.clone(), self.scheme.custom.clone());
+        let scheme = (self.scheme.custom_name().to_string(), self.scheme.custom.clone());
         std::thread::spawn(move || {
             let (name, path, written) = match file {
                 UserFile::ColorScheme => {
@@ -6013,7 +6013,7 @@ impl AppState {
             UserFile::Git => self.git_settings.save(),
             UserFile::Find => self.find_settings.save(),
             UserFile::Format => self.format_settings.save(),
-            UserFile::ColorScheme => self.scheme.custom.save(&self.scheme.name).map(|(_, text)| text),
+            UserFile::ColorScheme => self.scheme.custom.save(self.scheme.custom_name()).map(|(_, text)| text),
             _ => return None,
         })
     }
@@ -8186,7 +8186,7 @@ impl AppState {
                 git: (*self.git_settings).clone(),
                 find: (*self.find_settings).clone(),
                 format: (*self.format_settings).clone(),
-                scheme: (self.scheme.name.clone(), self.scheme.custom.globals.clone()),
+                scheme: (self.scheme.custom_name().to_string(), self.scheme.custom.globals.clone()),
             },
         );
         if let Some(win) = self.win_by_mut(id) {
@@ -8353,12 +8353,8 @@ impl AppState {
             // scheme again.
             SettingsGroup::ColorScheme => {
                 self.scheme_rev += 1;
-                let (scheme, errors) =
-                    self.scheme.with_global(&name, Some(value).filter(|v| !v.is_null()), self.scheme_rev);
-                self.scheme = scheme;
-                self.scheme_errors = errors;
-                self.repaint_highlights();
-                self.user_file_touched(crate::user::UserFile::ColorScheme);
+                let changed = self.scheme.with_global(&name, Some(value).filter(|v| !v.is_null()), self.scheme_rev);
+                self.scheme_changed(changed);
             }
         }
         self.touch_setting(group, name);
@@ -8518,7 +8514,7 @@ impl AppState {
                 let format = serde_json::to_value(&page.was.format).unwrap_or_default();
                 // Only while the scheme is the one the window opened on: the
                 // globals it held belong to that scheme's file.
-                let scheme = (page.was.scheme.0 == self.scheme.name).then_some(&page.was.scheme.1);
+                let scheme = (page.was.scheme.0 == self.scheme.custom_name()).then_some(&page.was.scheme.1);
                 for (group, name) in &page.touched {
                     if *group == SettingsGroup::ColorScheme {
                         if let Some(said) = scheme {
@@ -17227,10 +17223,29 @@ impl AppState {
         self.set_status(format!("color of {scope} in {}", self.scheme.name));
     }
 
+    /// Put a change to the scheme in force on, on its way to its file. A change
+    /// to a scheme as shipped is a change to the customized one, so the setting
+    /// follows it there, as a step the settings window's Cancel takes back.
+    fn scheme_changed(&mut self, (scheme, errors): (ColorScheme, Vec<String>)) {
+        if scheme.name != self.scheme.name {
+            self.settings_mut().color_scheme = scheme.name.clone();
+            self.touch_setting(SettingsGroup::Settings, "color_scheme".to_string());
+        }
+        self.scheme = scheme;
+        self.scheme_errors = errors;
+        self.repaint_highlights();
+        self.user_file_touched(crate::user::UserFile::ColorScheme);
+    }
+
     /// Open the scheme's overrides, as Sublime's "Customize Color Scheme" does.
     /// A missing file is written first, so the tab has a path to save to.
     fn customize_color_scheme(&mut self, w: &Workers) {
-        let name = self.scheme.name.clone();
+        let name = self.scheme.custom_name().to_string();
+        // Editing the customization of a scheme as shipped is asking to see it.
+        if name != self.scheme.name {
+            self.settings_mut().color_scheme = name.clone();
+            self.show_scheme(&name);
+        }
         let overrides = self.scheme.custom.clone();
         let tx = w.actions.clone();
         std::thread::spawn(move || {
@@ -17279,11 +17294,8 @@ impl AppState {
                     return;
                 }
                 self.scheme_rev += 1;
-                let (syntax, errors) = self.scheme.with_rule(&scope, rgba, self.scheme_rev);
-                self.scheme = syntax;
-                self.scheme_errors = errors;
-                self.repaint_highlights();
-                self.user_file_touched(crate::user::UserFile::ColorScheme);
+                let changed = self.scheme.with_rule(&scope, rgba, self.scheme_rev);
+                self.scheme_changed(changed);
                 if let Some(picker) = self.win_mut().picker.as_mut() {
                     picker.rgba = rgba;
                 }
@@ -28677,6 +28689,29 @@ aaaa bbbb cccc dddd";
 
     /// The scope wheel recolours the innermost scope in place, and the rule is
     /// the scheme's overrides' to write — not the document's.
+    /// A colour picked on a scheme as shipped goes into its customization, and
+    /// the setting follows it there: the change is what is on screen.
+    #[test]
+    fn a_colour_picked_on_the_original_switches_to_the_customized_scheme() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let mut settings = state.settings().clone();
+        settings.color_scheme = "Nord (original)".to_string();
+        state.apply_settings(settings);
+        read_user_files(&mut state, &w, &rx);
+        assert_eq!(state.scheme.name, "Nord (original)");
+        state.win_mut().picker = Some(crate::state::popup::ColorPick {
+            view: TabId(0),
+            rgba: [0, 0, 0, 255],
+            pointer: None,
+            target: PickTarget::Scope { scope: std::sync::Arc::from("string"), at: 0 },
+        });
+        state.apply(Action::ColorPicked { rgba: [1, 2, 3, 255] }, &w);
+        assert_eq!(state.scheme.name, "Nord");
+        assert_eq!(state.settings().color_scheme, "Nord");
+        assert!(state.unwritten_user_files().contains(&crate::user::UserFile::ColorScheme));
+    }
+
     #[test]
     fn the_scope_wheel_writes_a_rule_for_the_innermost_scope() {
         let (mut state, w, tab) = with_a_file();

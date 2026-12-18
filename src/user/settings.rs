@@ -91,7 +91,8 @@ pub struct Settings {
     pub gutter_diagnostics: bool,
     /// The color scheme: what the code and the page it is on are drawn in. The
     /// name of a `.tmTheme` or `.sublime-color-scheme` in `color-schemes/`, or
-    /// of one compiled in. A name nothing answers to leaves the built-in
+    /// of one compiled in; `<name> (original)` is that scheme as shipped, with
+    /// nothing of the user's laid over it. A name nothing answers to leaves the built-in
     /// default in force rather than being an error — the editor still has to
     /// be readable enough to fix the typo.
     ///
@@ -1092,7 +1093,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise."),
     ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise."),
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
-    ("color_scheme", "The color scheme, as Sublime Text means one: what the code and the page it is on are drawn in — caret, selection, gutter, guides. The name of a .tmTheme or .sublime-color-scheme in color-schemes/, or of one built in. The window around the page is theme/colors.json, which no scheme reaches."),
+    ("color_scheme", "The color scheme, as Sublime Text means one: what the code and the page it is on are drawn in — caret, selection, gutter, guides. The name of a .tmTheme or .sublime-color-scheme in color-schemes/, or of one built in. Followed by \" (original)\", the scheme as shipped, without the user's customization or replacement of it. The window around the page is theme/colors.json, which no scheme reaches."),
     ("warm_syntaxes", "Syntaxes kept ready from the start, by the name the status bar gives them, so the first file opened in one is coloured at once rather than after its patterns compile — a few milliseconds each, on the first file only. Each costs a megabyte or two for as long as the editor runs."),
     ("doc_examples", "Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour."),
     ("jsdoc_types", "Colour the type in braces after a JSDoc block tag — `@param {string|Foo} name`, `@returns {Promise<T>}` — as a TypeScript type, in JavaScript and TypeScript files alike, over as many lines as its braces take."),
