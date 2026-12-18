@@ -566,7 +566,7 @@ pub enum Command {
     /// Kill the language server this file talks to and start it again, which
     /// is also how a changed `lsp.json` reaches one already running.
     RestartLanguageServer,
-    /// Kill it, to have the memory back; a file that needs it starts it again.
+    /// Kill it, to have the memory back; it stays stopped until restarted.
     StopLanguageServer,
     /// What the language server has written to stderr lately, in a tab.
     ShowLanguageServerLog,

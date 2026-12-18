@@ -39,7 +39,7 @@ pub enum LspStatus {
     /// is that an answer is late for a reason and the reason is temporary.
     Working(String),
     Failed(String),
-    /// Stopped by name; started again when a file needs it.
+    /// Stopped by name, and kept so until restarted.
     Stopped,
 }
 
@@ -68,7 +68,7 @@ pub enum ServerOp {
     /// Kill it and start it again with what `lsp.json` says now, its files
     /// announced to the new one.
     Restart,
-    /// Kill it; the next file that needs it starts it again.
+    /// Kill it, and keep it stopped until it is restarted.
     Stop,
     /// What it has written to stderr lately (`Action::LspLog`).
     Log,

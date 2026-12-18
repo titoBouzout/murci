@@ -11693,7 +11693,12 @@ impl AppState {
                 if ask.save {
                     self.write_now(ask.view, w);
                 }
-                self.set_status(format!("{}: {err}", ask.kind.label()))
+                // The pointer asked, so nobody is waiting to be told it failed:
+                // a server restarted under a resting pointer must not leave
+                // the status line saying so.
+                if !ask.auto {
+                    self.set_status(format!("{}: {err}", ask.kind.label()))
+                }
             }
         }
     }
@@ -32672,6 +32677,20 @@ fn main(el: DOMElement)
         assert_eq!(Refusal::NoFile.response(Ask::Definition, false, false), Redirect);
         assert_eq!(Refusal::Generated.response(Ask::Hover, false, false), Explain);
         assert_eq!(Refusal::Stopped.response(Ask::Hover, false, false), Explain);
+    }
+
+    /// A question the pointer asked fails quietly — a restart abandons every
+    /// one in flight — while one asked by name says why.
+    #[test]
+    fn only_a_question_asked_out_loud_reports_its_failure() {
+        let (mut state, w, tab) = with_a_file();
+        for auto in [true, false] {
+            state.set_status("");
+            let request = ask(&mut state, tab, Ask::Definition);
+            state.asks.get_mut(&request).unwrap().auto = auto;
+            state.apply(Action::LspReply { request, reply: LspReply::Failed("the language server was stopped".into()) }, &w);
+            assert_eq!(state.win().status.is_empty(), auto, "auto: {auto}");
+        }
     }
 
     /// Reading the log again refreshes the tab already showing it.
