@@ -6523,7 +6523,7 @@ impl AppState {
             if first.is_none_or(|first| first.id != tab.id) {
                 continue;
             }
-            for (doc, hidden) in self.results_unsaved(results) {
+            for (doc, hidden) in self.session_unsaved(results) {
                 let Some(document) = self.docs.get(doc) else { continue };
                 let text = document.text.to_string();
                 if document.path.is_none() || text.len() > session::MAX_UNSAVED {
@@ -9742,7 +9742,9 @@ impl AppState {
         // A tab of find results is saved by saving the files changed through
         // it. Save As still writes the tab itself.
         if doc.linked.is_some() && !force_dialog {
-            self.save_links(doc_id, w);
+            if self.save_links(doc_id, w).is_empty() {
+                self.set_status("nothing to save");
+            }
             return;
         }
 
@@ -14516,6 +14518,10 @@ impl AppState {
         let Some(editor) = self.views.get(&view) else { return };
         let results = editor.doc;
         let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return };
+        // Asked after every action, so the common answer is the cheap one.
+        if linked.all_linked() {
+            return;
+        }
         let wanted: Vec<PathBuf> = linked
             .closed_under(editor.carets())
             .into_iter()
@@ -14573,6 +14579,36 @@ impl AppState {
             .collect()
     }
 
+    /// What a tab of results puts in the session: its files with unsaved work
+    /// that no tab shows, each written once — by the first tab of results
+    /// holding it, when two do.
+    fn session_unsaved(&self, results: DocId) -> Vec<(DocId, TabId)> {
+        let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return Vec::new() };
+        let in_tabs: HashSet<DocId> = self
+            .windows
+            .iter()
+            .flat_map(|win| win.tabs.iter().map(|t| t.id).chain(win.popups.iter().map(|p| p.id)))
+            .filter_map(|id| self.views.get(&id).map(|v| v.doc))
+            .collect();
+        let first_holder = |doc: DocId| {
+            self.docs
+                .iter()
+                .filter(|(_, d)| d.linked.as_ref().is_some_and(|l| l.views.contains_key(&doc)))
+                .map(|(id, _)| id)
+                .min()
+        };
+        linked
+            .views
+            .iter()
+            .filter(|(doc, _)| {
+                self.docs.get(**doc).is_some_and(|d| d.is_dirty() && !d.read_only)
+                    && !in_tabs.contains(*doc)
+                    && first_holder(**doc) == Some(results)
+            })
+            .map(|(doc, view)| (*doc, *view))
+            .collect()
+    }
+
     /// Whether any file a tab of results shows lines of has unsaved changes:
     /// the tab's dirty mark.
     pub fn results_dirty(&self, results: DocId) -> bool {
@@ -14603,9 +14639,6 @@ impl AppState {
         for (path, view) in views {
             self.save_view(view, w, false, true);
             saved.push(path);
-        }
-        if saved.is_empty() {
-            self.set_status("nothing to save");
         }
         saved
     }
@@ -14711,7 +14744,8 @@ impl AppState {
                 self.mirror(*doc, &list, Some(results));
             }
         }
-        self.follow_views(None, results, &shown);
+        // The typing view's own carets are `after`, set below.
+        self.follow_views(Some(tab), results, &shown);
         let len = self.docs.get(results).map_or(0, |d| d.len_chars());
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.iter().map(|c| c.clamped(len)).collect());
@@ -14752,6 +14786,13 @@ impl AppState {
             self.set_status(if undo { "nothing to undo" } else { "nothing to redo" });
             return;
         };
+        // The carets of the view asking are the step's, set below: down to
+        // one while the files move, so following thousands of edits is not
+        // done for carets about to be replaced.
+        let had = self.views.get(&tab).map(|v| v.carets().to_vec()).unwrap_or_default();
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.collapse();
+        }
         let mut skipped: Vec<String> = Vec::new();
         let mut done_any = false;
         for took in step.docs.iter_mut() {
@@ -14775,6 +14816,9 @@ impl AppState {
         }
         // Nothing could be taken back: the step stays where it was, for when
         // what is on top of it in those files has been undone first.
+        if !done_any && let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(had);
+        }
         if !done_any && !skipped.is_empty() {
             if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
                 match undo {
@@ -30916,6 +30960,21 @@ fn main(el: DOMElement)
         let kept = session.tabs.iter().filter(|t| t.path.as_deref() == Some(closed.as_path())).count();
         assert_eq!(kept, 1);
         assert!(!state.would_lose_work(view), "the clone keeps it");
+        // A second search showing it holds it too; still written once.
+        state.apply(Action::StartSearch { scopes: vec![closed.parent().unwrap().to_path_buf()] }, &w);
+        let second = state.active_tab_id().unwrap();
+        state.apply(Action::SetShelfQuery { view: second, text: "needle".into() }, &w);
+        state.run_find_in_files(second, &w);
+        let generation = state.shelves[&second].find().unwrap().generation;
+        let hit = found::FileHits {
+            path: closed.clone(),
+            lines: vec![found::Line { line: 0, text: "a needle here".into(), col: Some(2) }],
+            matches: 1,
+        };
+        state.apply(Action::SearchResults { generation, files: vec![hit], done: true }, &w);
+        let session = state.window_session(state.win());
+        let kept = session.tabs.iter().filter(|t| t.path.as_deref() == Some(closed.as_path())).count();
+        assert_eq!(kept, 1, "two tabs of results holding it write it once");
 
         // Saving the results saves the files changed through them.
         state.apply(Action::SelectTab(state.win().tabs.iter().position(|t| t.id == view).unwrap()), &w);
