@@ -19,8 +19,8 @@ A scheme's `rules` are **scope selectors** with a style each — `foreground`,
 `selection`, `gutter`, `gutter_foreground`, `guide`, `brackets_options`, and
 the rest Sublime documents; one a scheme leaves out gets the answer Sublime
 gives. Colours are CSS, `var(name)` out of `variables`, or minihtml's
-`color(var(blue) blend(#fff 50%) alpha(0.8))`. The status bar's **Show Scope**
-says what the text under the caret is, which is the name to write a rule about.
+`color(var(blue) blend(#fff 50%) alpha(0.8))`. **Show Scope Name**
+(Ctrl+Alt+Shift+P) says what the text under the caret is, which is the name to write a rule about.
 
 Around thirty schemes are built in — Dracula, Nord, gruvbox, Solarized,
 Catppuccin, Monokai, OneHalf, GitHub and the rest, curated by the `bat`

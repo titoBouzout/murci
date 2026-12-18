@@ -1,8 +1,7 @@
 # Murci
 
 A native, multiplatform code editor in pure Rust. `eframe`/`egui` shell, a
-command palette, a tab bar, a flippable sidebar with pluggable panels, a lazy
-file tree, and a viewport-virtualized editor widget with Sublime-syntax
+command palette, a tab bar, a sidebar holding a lazy file tree, and a viewport-virtualized editor widget with Sublime-syntax
 highlighting and an LSP client.
 
 Short for *murciélago* — a bat, which is what the icon is.
@@ -56,8 +55,9 @@ It defaults to `~/.local/opt/murci`; name your own in an untracked `local.mk`
 
 ### What you need
 
-- **A Rust toolchain.** Edition 2024 and let-chains, so **1.88 or newer**;
-  built and tested here with 1.97.
+- **A Rust toolchain**, as new as the newest `rust-version` among the
+  dependencies (`cargo metadata` lists them); built and tested here with a
+  current stable.
 - **`mold`.** `.cargo/config.toml` links with it unconditionally
   (`dnf install mold`, `apt install mold`). Without it the build **fails at
   the link step** rather than falling back — deliberately, because the memory
@@ -68,12 +68,13 @@ It defaults to `~/.local/opt/murci`; name your own in an untracked `local.mk`
   Oniguruma ported to Rust. Nothing needs development headers: winit dlopens Wayland,
   X11 and xkbcommon at *runtime* (`wayland-dlopen`, `x11-dlopen`), so a
   desktop that runs anything else already has them.
-- **`curl` at runtime**, for the prose checker only: it is how a check reaches
-  the LanguageTool server, and Linux, macOS and Windows all ship it.
+- **`curl` at runtime**, for the prose checker (it is how a check reaches the
+  LanguageTool server) and for **Update Sublime Syntaxes…**, which also needs
+  `tar`. Linux, macOS and Windows all ship both.
 - **`clippy`**, for `make check` only (`rustup component add clippy`, or your
   distribution's `clippy` package).
 - **Network for crates.io**, once. Not for the syntax definitions: `.syntaxes/`
-  is committed, 1,100 files of it, so the compiled-in syntax set is built from
+  is committed, so the compiled-in syntax set is built from
   what the clone already has. `make syntaxes` is what asks upstream for a
   fresh look, and `MURCI_SYNTAXES_OFFLINE=1` never asks at all.
 

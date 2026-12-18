@@ -28,9 +28,10 @@ you thought was unrecognised may already be coloured.
 Sublime does it from *Tools → Developer → New Syntax from …*.
 
 
-## Code → Update Sublime Syntaxes…
+## Update Sublime Syntaxes…
 
-Fetches definitions from Sublime's own package repository into `Packages/` in
+A command in the palette (Ctrl+Shift+P by default). It fetches definitions from
+Sublime's own package repository into `Packages/` in
 this folder, replacing whatever a previous run put there. It needs `curl` and
 `tar`, reports what it did in a popup, and re-colours every open file when it
 finishes — no restart.
@@ -40,10 +41,9 @@ between builds — when upstream has moved and you would rather not rebuild. Wha
 it writes wins over what was compiled in, because this folder always does.
 
 Definitions are rewritten on the way in, exactly as the build rewrites them:
-Sublime's syntax format has three constructs `syntect` does not implement —
-`extends`, `meta_prepend`/`meta_append`, and an `embed` that also pops — and
-without that rewriting most of upstream will not load at all. Packages are
-still taken **whole or not at all**: a package where even one file fails to
+the few upstream patterns a backtracking regex engine cannot answer in time are
+replaced by ones that match the same text, so a fetched copy never shadows a
+compiled-in one that was fixed. Packages are taken **whole or not at all**: a package where even one file fails to
 parse is left alone, because the alternative is a main definition overriding a
 working one while the embedded definitions it delegates to are missing. The
 popup names every package it took and every one it skipped.
@@ -59,7 +59,7 @@ collection. The nesting matters: definitions reference each other as
 are what make embedded languages work, so the tree is copied as it stands
 rather than flattened.
 
-A file this parser cannot read is reported and left behind. A file that is
-broken outright makes the loader skip this whole folder and fall back to the
-compiled-in sets, with a line on stderr saying so — the editor never comes up
-without colours.
+A file here that will not load costs that file and nothing else: it is
+skipped with a line on stderr naming it, and the rest of the folder loads. Only
+a folder that cannot be read at all falls back to the compiled-in set — the
+editor never comes up without colours.

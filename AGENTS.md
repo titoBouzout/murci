@@ -195,7 +195,7 @@ No backward compatibility: no released versions, no other readers.
 
 Every file of answers — `settings.json`, `editor.json`, `theme.json`,
 `colors.json`, `lsp.json`, `language-tool.json`, `git.json`, `find.json`,
-`format.json` — is rows in the settings window, built from each file's `DOCS`
+`format.json`, and a color scheme's `globals` — is rows in the settings window, built from each file's `DOCS`
 table and the value's type.
 
 - **No list of settings in `src/ui/settings.rs`** — only what a type cannot
@@ -278,12 +278,14 @@ holder.
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
 tools/          budget.sh (timeouts for long targets), sublime-oracle/, syntect-drift.sh
-build.rs        fetches Sublime's syntaxes, rewrites what syntect cannot read
-                (src/syntax/cdata.rs, untangle.rs, shared via #[path]), compiles the set in
+build.rs        fetches Sublime's syntaxes, rewrites patterns a backtracking engine
+                cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
+                compiles the set in
 src/
   main.rs       bootstrap, CLI args
   hygiene.rs    repository self-checks: no machine-specific paths, every make
                 target on `make help`, every MURCI_* in the README
+  testing.rs    the one folder the tests may write in
   app.rs        drains the action channel, renders the shell
   state/        AppState, Action, Document, History, tabs, Derived<T>, file tree, shelf, find results
   keymap/       keymap/mousemap parsing, chord dispatch, Command
@@ -310,26 +312,27 @@ the platform config dir only if the install folder is read-only), laid out as
 `assets/` is. Templates are compiled in, missing ones are created on demand,
 existing files are never rewritten or migrated.
 
-- `settings/`: `settings.json` (the application: zoom, font, sidebar side,
-  pointer) and `editor.json` (the code: font size, wrap, minimap, caret, syntax
-  colours) — one struct, two files; plus `lsp.json`, `language-tool.json`,
-  `git.json` (argv per Git-menu operation), `find.json` (names find-in-files
+- `settings/`: `settings.json` (the application: zoom, sidebar side, pointer,
+  window) and `editor.json` (the code: font, font size, wrap, minimap, caret,
+  color scheme) — one struct, two files; plus `lsp.json`, `language-tool.json`
+  with `language-tool-ignore.json` (the words it accepts), `git.json` (argv per Git-menu operation), `find.json` (names find-in-files
   skips), `format.json` (formatters, then the language server).
 - `theme/`: `theme.json` (every gap and size) and `colors.json` (every
   interface colour).
 - `color-schemes/`: `.tmTheme` and `.sublime-color-scheme` schemes, chosen by
-  `color_scheme` in `editor.json`; many compiled in from `two-face`.
+  `color_scheme` in `editor.json`; many compiled in from the set `bat` curates.
   `<scheme>.sublime-color-scheme` beside a scheme of that name customizes it,
   as in Sublime.
 - `shortcuts/`: `keymap.json`, `mousemap.json`, and the `-tree` variants used
   only while the file tree has the keyboard.
+- `menus/`: the context menus, one file per surface.
 - `session/`: `session.json` (what was open), `places.bin` (recent positions),
-  `undo.bin` (undo stacks, read on first Ctrl+Z), `language-tool.json`.
+  `undo.bin` (undo stacks, read on first Ctrl+Z), `folders.json` (the folders
+  on offer), `language-tool.json` (files the prose checker skips).
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
 
-All files are JSON with comments, read by `user::jsonc`. `settings.json`,
-`editor.json` and `theme.json` are written by `user::documented` from a `DOCS`
-table; a test fails if an entry is undescribed or the template drifted
+All files are JSON with comments, read by `user::jsonc`. Every file of answers
+is written by `user::documented` from its `DOCS` table; a test fails if an entry is undescribed or the template drifted
 (`MURCI_REGEN=1 cargo test` regenerates).
 
 **Theme ≠ color scheme**, divided where Sublime divides them. `colors.json` is
@@ -411,14 +414,14 @@ answers, and every colour function, are measured from Sublime
 
 1. Narrow: `make corpus LANG=Java` prints every failure;
    `MURCI_CONFORMANCE=<file>` keeps all of one file's.
-2. Read `target/*/build/murci-*/out/sublimehq.report`: skipped definitions and
+2. Read `target/*/build/murci/*/out/sublimehq.report`: skipped definitions and
    unresolved references. One (`Dockerfile (with bash) -> source.json/array`)
    is the expected baseline; a second is the problem.
 3. Dump scope stacks per operation in a temporary `#[cfg(test)]` module, with
    each level's `meta_scope`/`meta_content_scope`/`clear_scopes`.
 4. Check which definition answered (`Syntaxes::tier_of`/`index_of`).
 5. Bisect the pipeline: `MURCI_SYNTAXES_OFFLINE=1` pins definitions; read the
-   staged files under `target/*/build/murci-*/out/packages/`. `touch build.rs`
+   staged files under `target/*/build/murci/*/out/packages/`. `touch build.rs`
    after changing `vendor/syntect` before measuring how the set is built.
 6. Count with temporary atomics when the question is "how often".
 

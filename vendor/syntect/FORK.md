@@ -74,9 +74,9 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
 - **Ours, for #564:** a pattern the engine cannot compile, reached by a
   search, is `ParsingError::RegexCompile` from `parse_line` rather than a
   panic — a dump built with one engine and read with the other, or a
-  definition made in code. #564 itself is not merged: it threads an
-  `ignore_errors` flag through `ParseState::new` and every search of a
-  parser since rewritten, and its load-time half was already here.
+  definition made in code. #564 is merged for its authorship with `next`'s
+  tree: its `ParseState::new` flag and fallible `Regex::search` are left out,
+  and `ParseState::ignore_bad_patterns` is its option (below).
 - **Ours, for #562:** a merge into a built set (`into_builder`,
   `add_from_folder`, `build`) unpacks only the syntaxes it changes or reads,
   links those again, and leaves every other one packed as it was. Each syntax
@@ -443,7 +443,7 @@ these say, which is how a build broken for months reached #705:
 | what is not asked | **5,097** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **1.8 s**, plus 20 s for the debug prefilter half, which builds Ferroni and syntect unoptimised (2.1 s in release), on a balanced power profile. Nothing is left out |
 | `make bench` | **16.6–17.5 / 13.4–14.2 / 7.0–8.1** µs per line (Rust / TypeScript / HTML), regex compilation excluded; the set loads in 1.3–1.5 ms. The peak it prints is RSS, which counts the binary's own pages: byte-identical builds have peaked 6 MB apart, so a memory change is judged by a counting allocator, not by that figure |
-| the build | 211 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
+| the build | 212 of Sublime's definitions, 0 skipped, 137 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
 second — which is what it always claimed to be and was not: `MURCI_CORPUS`
@@ -582,12 +582,13 @@ Recorded so they are not re-investigated.
   not use.
   **#722** is a README line; the open PRs are under "What `next` carries".
 - **#704 — CVE-2019-16163.** Affects `onig ^5.0` as resolved by syntect 3.x and
-  4.x. We resolve onig 6.5.3 / onig_sys 69.9.3. Not affected.
+  4.x. `next` asks for onig 6, and this editor builds Ferroni and resolves no
+  `onig` at all. Not affected.
 - **#574 — merging two syntax sets panics.** The report adds syntaxes from
   *another* set's builder. Our user-folder merge is `into_builder()` on our own set
   plus `add_from_folder`, the supported path. Re-check if that ever changes.
-- **#297 — `ParseState` is not `Send`/`Sync` with onig.** Checkpoints are created
-  and read on the highlight worker and never cross a thread.
+- **#297 — `ParseState` is not `Send`/`Sync` with onig.** Answered on `next`,
+  above: it is both on every engine.
 - **#623, #606 — `bincode` is unmaintained.** Change 47.
 - **#684 — collapsing a rule `scope:` against an atom it unwinds** — is
   contradicted by the application in all four shapes it could mean: ST keeps the
@@ -657,7 +658,7 @@ quantifiers and `\h`.
 - Raising prefilter coverage from 56% to 67% bought **no measurable time**. The
   engine calls being skipped are not the expensive ones, and an automaton that
   skips more of the same kind may buy nothing either.
-- Sublime does not use Oniguruma at all (build 4181, above), so its speed is not
+- Sublime does not use Oniguruma at all (build 4181), so its speed is not
   a target this can be tuned towards and no per-line comparison means anything.
 - **The one pathology anybody could name turned out not to exist.** Java and
   Markdown exceeding the corpus budget was the standing evidence that something
@@ -669,7 +670,7 @@ quantifiers and `\h`.
 next person who proposes it rather than as an open item: a plausible 3–5× with
 no measured pathology behind it is not a reason to write an Oniguruma literal
 extractor, the riskiest code anywhere in this work.
-Reopening it would need a profiler (`perf` is absent here) answering one
+Reopening it would need a profile (`make profile`) answering one
 question first — what share of the per-line cost is Oniguruma backtracking
 against `find_best_match` overhead — because that answer could make the whole
 step unnecessary.

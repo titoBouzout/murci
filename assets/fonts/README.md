@@ -1,7 +1,7 @@
 # Fonts
 
 Drop a font file in this folder — `.ttf` or `.otf` — and name it in
-`settings.json`:
+`settings/editor.json`, or in the settings window:
 
 ```jsonc
 {
@@ -34,8 +34,8 @@ A name that nothing answers to leaves the built-in font in force. That is
 deliberate: a typo here must not leave you with a window too broken to read
 the typo in.
 
-The font is read when the editor starts and again when `settings.json` is
-saved. It rebuilds the glyph atlas, which is the most expensive thing the text
+The font is read when the editor starts and again whenever the setting
+changes. It rebuilds the glyph atlas, which is the most expensive thing the text
 layer does, so it happens on that one frame and not on any of the frames after
 it.
 

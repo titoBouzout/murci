@@ -26,7 +26,7 @@ winit = { path = "vendor/winit" }
 ```
 
 which is patching rather than renaming on purpose: `eframe` reaches
-`egui-winit`, four crates reach `winit` and `two-face` reaches `syntect`
+`egui-winit`, four crates reach `winit` and `syntect` reaches `plist`
 without knowing, and a rename would leave each of them building the published
 copy beside ours.
 
@@ -194,8 +194,8 @@ arrive as a tab — with its carets, its scroll and its undo — while the same 
 dropped on a file manager arrives as the file it is showing. The path it
 carries is empty on purpose: what is in the air is already known to the program
 that put it there, and all that is wanted from the compositor is *which window*
-and *when*. It is named in three places — `source.rs` offers it, `mod.rs`
-prefers it, `src/app.rs` sends it — and the guard test checks all three agree.
+and *when*. It is named in two places — `src/app.rs` offers it through
+`start_drag`, `mod.rs` prefers it — and the guard test checks they agree.
 
 ## Updating to a new winit version
 
@@ -212,7 +212,7 @@ cargo builds both and the binary ends up with two event loops in it.
 2. Fetch that version's source and replace this directory with it:
 
    ```sh
-   VERSION=0.31.0                    # whatever step 1 printed
+   VERSION=…                         # whatever step 1 printed
    cargo fetch
    SRC=$(echo ~/.cargo/registry/src/*/winit-$VERSION)
    rm -rf vendor/winit
@@ -398,7 +398,7 @@ cargo builds both and the patch does nothing.
    what the crate needs to build:
 
    ```sh
-   VERSION=0.36.0                    # whatever step 1 printed
+   VERSION=…                         # whatever step 1 printed
    cargo fetch
    SRC=$(echo ~/.cargo/registry/src/*/egui-winit-$VERSION)
    rm -rf vendor/egui-winit
@@ -448,13 +448,13 @@ cargo builds both and the patch does nothing.
 ## If upstream fixes it
 
 If a future `egui-winit` emits the key event when it has no text to paste — or
-offers any other way to see the chord — delete this directory and the
-`[patch.crates-io]` section, and nothing else changes: the bindings are already
+offers any other way to see the chord — delete this directory and its
+`[patch.crates-io]` line, and nothing else changes: the bindings are already
 ordinary bindings and `paste_into` already asks the clipboard itself.
 
 ## If you would rather not carry it
 
-Delete `vendor/` and the `[patch.crates-io]` section, and delete the
+Delete `vendor/egui-winit` and its `[patch.crates-io]` line, and delete the
 `the_vendored_backend_is_still_patched` test with them. Everything keeps
 working except the one thing the patch is for: Ctrl+V on a clipboard that
 holds files and no text — a file manager's copy — which becomes unreachable,
