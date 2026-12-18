@@ -319,7 +319,7 @@ pub(super) fn run(
                         // conversation before this one: the server is about to
                         // be given the text itself.
                         pending.remove(&path);
-                        let Some(server) = ensure(&mut servers, &mut logs, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
+                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
                         // If we were holding it open to answer a question, give
                         // it back first: what follows is the same file with a
                         // rope behind it, and two `didOpen`s for one file is a
@@ -429,7 +429,7 @@ pub(super) fn run(
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = ensure(&mut servers, &mut logs, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
+                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!("no server for {}", language.name())),
@@ -1212,6 +1212,7 @@ pub(super) fn working_dir(root: Option<&Path>, on_show: &[PathBuf]) -> Option<Pa
 pub(super) fn ensure<'a>(
     servers: &'a mut HashMap<Key, Server>,
     logs: &mut HashMap<Key, Arc<Mutex<String>>>,
+    crashes: &HashMap<Key, (Instant, u32)>,
     registry: &Registry,
     language: Language,
     root: Root,
@@ -1232,6 +1233,13 @@ pub(super) fn ensure<'a>(
     };
     if servers.contains_key(&key) {
         return servers.get_mut(&key);
+    }
+    // Given up on: it died more often than `MAX_CRASHES` inside the window,
+    // and starting it for the next file that asks is the respawn loop the
+    // count is there to stop. Its status already says it failed; a restart
+    // by name forgives it.
+    if crashes.get(&key).is_some_and(|(at, strikes)| *strikes > MAX_CRASHES && at.elapsed() < CRASH_WINDOW) {
+        return None;
     }
     let root = key.1.clone();
     let root = root.as_deref();

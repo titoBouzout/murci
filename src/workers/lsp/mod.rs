@@ -1600,6 +1600,49 @@ while True:
         handle.shutdown();
     }
 
+    /// A server that keeps dying is given up on: the next file that asks for
+    /// it does not start it again, and a restart by name does.
+    #[test]
+    fn a_server_that_keeps_dying_is_not_started_again_until_restarted() {
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        // Ruby, because nothing else in the tests goes near it.
+        unsafe {
+            std::env::set_var("MURCI_LSP_RUBY", "python3 -c exit(1)");
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        let path = crate::testing::temp_root().join("x.rb");
+        let open = || handle.did_open(path.clone(), Language::Ruby, None, 1, Rope::from_str("x = 1\n"));
+        let starts = |within: Duration| {
+            let until = std::time::Instant::now() + within;
+            let mut started = 0;
+            let mut failed = 0;
+            while let Ok(action) = rx.recv_deadline(until) {
+                match action {
+                    Action::LspStatusChanged { status: LspStatus::Starting(_), .. } => started += 1,
+                    Action::LspStatusChanged { status: LspStatus::Failed(_), .. } => {
+                        failed += 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            (started, failed)
+        };
+        for strike in 1..=MAX_CRASHES + 1 {
+            open();
+            assert_eq!(starts(Duration::from_secs(10)), (1, 1), "strike {strike}");
+        }
+        open();
+        assert_eq!(starts(Duration::from_millis(500)), (0, 0), "started again after giving up");
+        handle.server(ServerOp::Restart, Language::Ruby, None);
+        open();
+        assert_eq!(starts(Duration::from_secs(10)).0, 1, "a restart forgives it");
+        handle.shutdown();
+    }
+
     /// Installing a server must land in the editor's own folder and nowhere
     /// else — no root, no system prefix, no fighting with what a project put
     /// on `PATH` — and what we installed there has to be what then runs.
