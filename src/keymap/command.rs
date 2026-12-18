@@ -21,7 +21,7 @@ use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
 use crate::user::settings::CaretStyle;
-use crate::workers::lsp::Ask;
+use crate::workers::lsp::{Ask, ServerOp};
 
 /// What a command was invoked *on*. A keyboard chord has no target and acts on
 /// whatever is active; a context menu entry acts on the row or tab that was
@@ -560,6 +560,13 @@ pub enum Command {
     /// naming what was looked for and what would be run, with the offer to run
     /// it on the shelf above.
     InstallLanguageServer,
+    /// Kill the language server this file talks to and start it again, which
+    /// is also how a changed `lsp.json` reaches one already running.
+    RestartLanguageServer,
+    /// Kill it, to have the memory back; a file that needs it starts it again.
+    StopLanguageServer,
+    /// What the language server has written to stderr lately, in a tab.
+    ShowLanguageServerLog,
     UpdateSyntaxes,
     /// Run what the shelf under the tab bar is offering — the install it is
     /// showing the plan for, the fetch it has just finished. A command rather
@@ -988,6 +995,9 @@ impl Command {
                 "Install Language Server…".into(),
                 Command::InstallLanguageServer,
             ),
+            ("Restart Language Server".into(), Command::RestartLanguageServer),
+            ("Stop Language Server".into(), Command::StopLanguageServer),
+            ("Show Language Server Log".into(), Command::ShowLanguageServerLog),
             (
                 "Update Sublime Syntaxes…".into(),
                 Command::UpdateSyntaxes,
@@ -1577,6 +1587,9 @@ impl Command {
             "goto_declaration" | "go_to_declaration" => Command::Goto { kind: Ask::Declaration },
             "find_references" | "goto_references" | "references" => Command::Goto { kind: Ask::References },
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
+            "restart_language_server" | "restart_lsp" => Command::RestartLanguageServer,
+            "stop_language_server" | "stop_lsp" => Command::StopLanguageServer,
+            "show_language_server_log" | "lsp_log" => Command::ShowLanguageServerLog,
             "update_syntaxes" | "update_syntax_definitions" => Command::UpdateSyntaxes,
             "run_shelf" | "run_what_the_shelf_offers" => Command::RunShelf,
             "stop_shelf" | "cancel_shelf" => Command::StopShelf,
@@ -2494,6 +2507,9 @@ impl Command {
                 Action::CloseCompletion
             }
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
+            Command::RestartLanguageServer => Action::LspServer { view: view?, op: ServerOp::Restart },
+            Command::StopLanguageServer => Action::LspServer { view: view?, op: ServerOp::Stop },
+            Command::ShowLanguageServerLog => Action::LspServer { view: view?, op: ServerOp::Log },
             Command::UpdateSyntaxes => Action::UpdateSyntaxes,
             // The shelf is the tab's, so these mean the tab pointed at and
             // fall back to the active one — never the view the keyboard is in,

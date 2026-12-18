@@ -39,11 +39,25 @@ pub enum LspStatus {
     /// is that an answer is late for a reason and the reason is temporary.
     Working(String),
     Failed(String),
+    /// Stopped by name; started again when a file needs it.
+    Stopped,
+}
+
+/// What can be done to a running server by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerOp {
+    /// Kill it and start it again with what `lsp.json` says now, its files
+    /// announced to the new one.
+    Restart,
+    /// Kill it; the next file that needs it starts it again.
+    Stop,
+    /// What it has written to stderr lately (`Action::LspLog`).
+    Log,
 }
 
 // No `label` here. Each of these reads differently where it is shown — one is
 // a button, one is silence, the rest are a few words on the status line — and a
-// single string for all five is how "rust-analyzer" ended up on the line as if
+// single string for all of them is how "rust-analyzer" ended up on the line as if
 // the user had asked which server answered.
 
 /// A question put to a server: one request/response round trip.
@@ -546,6 +560,9 @@ pub enum LspMessage {
         language: Language,
         root: Root,
     },
+    /// Restart, stop or read the log of the server this language in this
+    /// project talks to.
+    Server { op: ServerOp, language: Language, root: Root },
     Shutdown,
     Internal(Internal),
 }
@@ -564,7 +581,9 @@ pub enum Internal {
     /// a cold rust-analyzer telling us it is indexing looks exactly like one
     /// that has stopped answering, and gets killed for saying so.
     Working(Key, Option<String>),
-    Exited(Key, String),
+    /// A server's process ended, by its pid: one killed on purpose may still
+    /// be saying so after its replacement has started.
+    Exited(Key, u32, String),
     /// The code actions a server just offered, exactly as it wrote them, on
     /// their way to being kept until one of them is picked. See
     /// [`Server::offered`].
@@ -693,6 +712,9 @@ impl LspHandle {
             root,
         });
     }
+    pub fn server(&self, op: ServerOp, language: Language, root: Root) {
+        let _ = self.tx.send(LspMessage::Server { op, language, root });
+    }
     pub fn shutdown(&self) {
         let _ = self.tx.send(LspMessage::Shutdown);
     }
@@ -748,6 +770,7 @@ mod tests {
         read_loop(
             std::io::Cursor::new(b"Content-Length: 1125899906842624\r\n\r\n".to_vec()),
             key.clone(),
+            0,
             supervisor,
             actions,
             writer,
@@ -755,7 +778,7 @@ mod tests {
             Arc::new(Mutex::new(HashMap::new())),
         );
         let said = heard.try_iter().find_map(|msg| match msg {
-            LspMessage::Internal(Internal::Exited(_, why)) => Some(why),
+            LspMessage::Internal(Internal::Exited(_, _, why)) => Some(why),
             _ => None,
         });
         let said = said.expect("the reader gave up on it");
@@ -775,6 +798,7 @@ mod tests {
         read_loop(
             std::io::Cursor::new(msg.into_bytes()),
             key,
+            0,
             supervisor,
             actions,
             writer,
@@ -1427,6 +1451,80 @@ while True:
         match hover {
             LspReply::Hover(markdown) => assert!(markdown.contains("function f()"), "{markdown}"),
             other => panic!("expected hover, got {other:?}"),
+        }
+        handle.shutdown();
+    }
+
+    /// A restart kills the server and hands its files back to be announced
+    /// again, and the killed process saying it ended is not taken for its
+    /// replacement failing. The log is what the server wrote to stderr.
+    #[test]
+    fn a_restart_hands_the_files_back_and_the_old_process_stays_quiet() {
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = crate::testing::temp_root().join("murci-lsp-restart");
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("chatty-server.py");
+        let chatty = FAKE_SERVER.replacen(
+            "import sys, json\n",
+            "import sys, json\nsys.stderr.write('hello from stderr\\n'); sys.stderr.flush()\n",
+            1,
+        );
+        std::fs::write(&script, chatty).expect("write fake server");
+        // Go, because nothing else in the tests goes near it.
+        unsafe {
+            std::env::set_var("MURCI_LSP_GO", format!("python3 {}", script.display()));
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        let path = dir.join("x.go");
+        let open = || handle.did_open(path.clone(), Language::Go, None, 1, Rope::from_str("package x\n"));
+        let wait = |want: &dyn Fn(&Action) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(action) if want(&action) => return action,
+                    Ok(Action::LspStatusChanged { status: LspStatus::Failed(why), .. }) => {
+                        panic!("the server was taken for failed: {why}")
+                    }
+                    Ok(_) => continue,
+                    Err(_) => panic!("nothing came"),
+                }
+            }
+        };
+        let running = |a: &Action| {
+            matches!(a, Action::LspStatusChanged { language: Language::Go, status: LspStatus::Running(_), .. })
+        };
+        open();
+        wait(&running);
+
+        let log = loop {
+            handle.server(ServerOp::Log, Language::Go, None);
+            let Action::LspLog { log, .. } = wait(&|a| matches!(a, Action::LspLog { .. })) else { unreachable!() };
+            let log = log.expect("a running server has a log");
+            if log.contains("hello") {
+                break log;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(log.contains("hello from stderr"), "{log}");
+
+        handle.server(ServerOp::Restart, Language::Go, None);
+        let lost = wait(&|a| matches!(a, Action::LspServerLost { .. }));
+        assert!(matches!(lost, Action::LspServerLost { language: Language::Go, reopen: true, .. }));
+        // The state answers a lost file by announcing it again.
+        open();
+        wait(&running);
+        // Long enough for the killed process's reader to have said it ended;
+        // a `Failed` in that time panics in `wait`.
+        let quiet = std::time::Instant::now() + Duration::from_millis(500);
+        while let Ok(action) = rx.recv_deadline(quiet) {
+            assert!(
+                !matches!(action, Action::LspStatusChanged { status: LspStatus::Failed(_), .. }),
+                "the old process ending was taken for the new one failing"
+            );
         }
         handle.shutdown();
     }

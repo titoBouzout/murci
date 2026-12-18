@@ -769,6 +769,9 @@ fn lsp(
         LspStatus::Failed(error) => {
             fact(ui, pad, small(format!("LSP: failed: {error}")));
         }
+        LspStatus::Stopped => {
+            fact(ui, pad, small("LSP: stopped".into()));
+        }
         LspStatus::NotConfigured => {
             fact(ui, pad, small("LSP: no server".into()));
         }

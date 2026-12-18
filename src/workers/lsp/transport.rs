@@ -53,12 +53,15 @@ pub(super) const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 /// buffer is let go rather than held for the rest of the session.
 pub(super) const KEEP_BUFFER: usize = 1024 * 1024;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read_loop(
     // Any reader, so the loop can be tested with a pipe of bytes rather than
     // only with a server on the end of it: what it does with a header nobody
     // should send is exactly what a test wants to pin.
     stdout: impl std::io::Read,
     key: Key,
+    // The process this reads, so its end is never taken for a replacement's.
+    pid: u32,
     supervisor: Sender<LspMessage>,
     actions: Sender<Action>,
     writer: Writer,
@@ -92,6 +95,7 @@ pub(super) fn read_loop(
                 Ok(0) => {
                     let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
                         key,
+                        pid,
                         why("server closed stdout"),
                     )));
                     return;
@@ -99,7 +103,7 @@ pub(super) fn read_loop(
                 Ok(_) => {}
                 Err(e) => {
                     let _ = supervisor
-                        .send(LspMessage::Internal(Internal::Exited(key, why(&e.to_string()))));
+                        .send(LspMessage::Internal(Internal::Exited(key, pid, why(&e.to_string()))));
                     return;
                 }
             }
@@ -126,6 +130,7 @@ pub(super) fn read_loop(
         if len > MAX_MESSAGE {
             let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
                 key,
+                pid,
                 format!("message of {len} bytes, past what this reads"),
             )));
             return;
@@ -135,6 +140,7 @@ pub(super) fn read_loop(
         if reader.read_exact(&mut body).is_err() {
             let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
                 key,
+                pid,
                 why("truncated message"),
             )));
             return;

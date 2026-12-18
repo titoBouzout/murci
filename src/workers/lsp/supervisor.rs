@@ -29,6 +29,8 @@ pub(super) type Pending = Arc<Mutex<HashMap<i64, (u64, Ask, PathBuf)>>>;
 pub(super) struct Server {
     child: Child,
     writer: Writer,
+    /// The end of what it wrote to stderr, at most [`LOG_KEEP`] bytes.
+    log: Arc<Mutex<String>>,
     /// The command that actually started, which is not always the first one we
     /// would have tried.
     command: String,
@@ -114,6 +116,10 @@ pub(super) const MAX_CRASHES: u32 = 3;
 /// wedged and killed — which is a crash as far as everything else here is
 /// concerned, so the files come back on its replacement.
 pub(super) const MAX_SILENT: u32 = 3;
+
+/// How much of a server's stderr is kept: enough to read what it said about
+/// the last thing that went wrong, never a session's worth of chatter.
+pub(super) const LOG_KEEP: usize = 64 * 1024;
 
 /// The edits in hand for one file, waiting for the flush.
 ///
@@ -253,6 +259,35 @@ pub(super) fn run(
                                         reopen: true,
                                     });
                                 }
+                            }
+                        }
+                    }
+
+                    LspMessage::Server { op, language, root } => {
+                        let Some(key) = registry.key(language, root) else { continue };
+                        if op == ServerOp::Log {
+                            let log = servers
+                                .get(&key)
+                                .map(|server| server.log.lock().map(|log| log.clone()).unwrap_or_default());
+                            let _ = actions.send(Action::LspLog { language, log });
+                            continue;
+                        }
+                        let had_files = servers.remove(&key).is_some_and(|mut server| {
+                            let _ = server.child.kill();
+                            !server.open.is_empty()
+                        });
+                        pending.retain(|_, batch| batch.key != key);
+                        // Asked for by name, so the strikes against it are
+                        // forgiven: a restart is somebody trying again.
+                        crashes.remove(&key);
+                        registry.announce(&actions, &key, LspStatus::Stopped);
+                        if had_files {
+                            for language in registry.languages(&key.0) {
+                                let _ = actions.send(Action::LspServerLost {
+                                    language,
+                                    root: key.1.clone(),
+                                    reopen: op == ServerOp::Restart,
+                                });
                             }
                         }
                     }
@@ -723,10 +758,18 @@ pub(super) fn run(
                         }));
                     }
 
-                    LspMessage::Internal(Internal::Exited(key, why)) => {
-                        let had_files = servers
-                            .remove(&key)
-                            .is_some_and(|server| !server.open.is_empty());
+                    LspMessage::Internal(Internal::Exited(key, pid, why)) => {
+                        // A process killed on purpose saying so late: its
+                        // replacement, if there is one, is not the one that ended.
+                        if servers.get(&key).is_none_or(|server| server.child.id() != pid) {
+                            continue;
+                        }
+                        // A reader that gave up on a garbled stream leaves the
+                        // process running, and nothing else would ever end it.
+                        let had_files = servers.remove(&key).is_some_and(|mut server| {
+                            let _ = server.child.kill();
+                            !server.open.is_empty()
+                        });
                         // A crash is not the end of the server, it is the end
                         // of *that* process: the files are still open in the
                         // editor and the user is still typing in them. Unless
@@ -1246,7 +1289,7 @@ pub(super) fn ensure<'a>(
     let stdout = child.stdout.take()?;
     // Drain stderr so a chatty server can never fill its pipe and block, but
     // keep the tail: when a server dies on startup, that text is the only thing
-    // that explains why.
+    // that explains why, and it is the log a person asks to see.
     let stderr_tail: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
     if let Some(stderr) = child.stderr.take() {
         let tail = Arc::clone(&stderr_tail);
@@ -1259,9 +1302,11 @@ pub(super) fn ensure<'a>(
                 }
                 if let Ok(mut tail) = tail.lock() {
                     tail.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    let len = tail.chars().count();
-                    if len > 600 {
-                        *tail = tail.chars().skip(len - 600).collect();
+                    if let Some(cut) = (tail.len().saturating_sub(LOG_KEEP)..tail.len())
+                        .find(|&at| tail.is_char_boundary(at))
+                        .filter(|&at| at > 0)
+                    {
+                        tail.drain(..cut);
                     }
                 }
             }
@@ -1276,12 +1321,14 @@ pub(super) fn ensure<'a>(
     let reader_tail = Arc::clone(&stderr_tail);
     let reader_pending = Arc::clone(&pending);
     let reader_key = key.clone();
+    let pid = child.id();
     std::thread::Builder::new()
         .name(format!("lsp-reader-{}", label_of(&key.0)))
         .spawn(move || {
             read_loop(
                 stdout,
                 reader_key,
+                pid,
                 reader_tx,
                 reader_actions,
                 reader_writer,
@@ -1449,6 +1496,7 @@ pub(super) fn ensure<'a>(
         Server {
             child,
             writer,
+            log: stderr_tail,
             command: spec_command,
             initialized: false,
             queued: Vec::new(),

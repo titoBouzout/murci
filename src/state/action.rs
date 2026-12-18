@@ -11,7 +11,7 @@ use crate::state::filetree::{DirListing, SelectMode};
 use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
-use crate::workers::lsp::{Ask, LspReply, LspStatus, Root};
+use crate::workers::lsp::{Ask, LspReply, LspStatus, Root, ServerOp};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -641,6 +641,12 @@ pub enum Action {
     /// Offer to install the language server this view's file would use: a
     /// popup saying what is missing and exactly what would be run.
     OfferInstall { view: TabId },
+    /// Restart, stop or read the log of the language server this view's file
+    /// talks to.
+    LspServer { view: TabId, op: ServerOp },
+    /// A server's recent stderr, asked for by `ServerOp::Log`; `None` when no
+    /// server is running for it.
+    LspLog { language: Language, log: Option<String> },
     /// Fetch the current Sublime syntax definitions into the user's folder and
     /// reload the colourer with them. Reports into a tab of its own.
     UpdateSyntaxes,

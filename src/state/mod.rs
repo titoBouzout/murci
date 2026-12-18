@@ -49,7 +49,7 @@ pub enum ClipboardJob {
     Text(String),
 }
 use crate::workers::highlight::{Dirty, HighlightRequest};
-use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus, Root};
+use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus, Root, ServerOp};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
@@ -3491,6 +3491,8 @@ impl AppState {
                 }
             }
             Action::OfferInstall { view } => self.offer_install(view, w),
+            Action::LspServer { view, op } => self.lsp_server(view, op, w),
+            Action::LspLog { language, log } => self.show_lsp_log(language, log),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
             Action::RunShelf { view } => self.run_shelf(view, w),
             Action::StopShelf { view } => self.stop_shelf(view),
@@ -13401,6 +13403,59 @@ impl AppState {
     }
 
     // ---- offering to install a missing server ------------------------------
+
+    /// Restart, stop or read the log of the server a view's file talks to.
+    fn lsp_server(&mut self, view: TabId, op: ServerOp, w: &Workers) {
+        let file = self
+            .views
+            .get(&view)
+            .map(|v| v.doc)
+            .and_then(|id| Some((id, self.docs.get(id)?.path.clone()?)));
+        let Some((doc, path)) = file else {
+            self.set_status("no file: there is no language server to ask");
+            return;
+        };
+        let language = self.docs[doc].language;
+        if !crate::workers::lsp::serves(language) {
+            self.set_status(format!("no language server for {}", language.name()));
+            return;
+        }
+        w.lsp.server(op, language, self.query_root(doc, &path));
+        if op == ServerOp::Restart {
+            // Files whose server had already given up are announced nowhere,
+            // so nothing would bring the new one to them: they are asked now.
+            // Those still announced come back through `LspServerLost`.
+            let idle: Vec<DocId> = self
+                .docs
+                .iter()
+                .filter(|(_, d)| d.language == language && !d.lsp_open && d.path.is_some())
+                .map(|(id, _)| id)
+                .collect();
+            for id in idle {
+                self.announce_if_shown(id, w);
+            }
+            self.set_status(format!("restarting the {} language server", language.name()));
+        }
+    }
+
+    /// A server's stderr, in a tab of its own.
+    fn show_lsp_log(&mut self, language: Language, log: Option<String>) {
+        let Some(log) = log else {
+            self.set_status(format!("no {} language server is running", language.name()));
+            return;
+        };
+        let text = match log.trim().is_empty() {
+            true => "It has written nothing to stderr.\n".to_string(),
+            false => log,
+        };
+        let id = self.docs.insert(Document::composed(
+            format!("{} language server log", language.name()),
+            Rope::from_str(&text),
+            Language::PlainText,
+            Vec::new(),
+        ));
+        self.open_doc_tab(id);
+    }
 
     /// A tab saying which servers were looked for, and the exact command that
     /// would install one, with the offer to run it on the shelf above.
