@@ -49,7 +49,7 @@ pub enum ClipboardJob {
     Text(String),
 }
 use crate::workers::highlight::{Dirty, HighlightRequest};
-use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus};
+use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus, Root};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
@@ -496,12 +496,14 @@ pub struct AppState {
     /// of them are open and what is selected is the shape of that window's
     /// sidebar, and lives in `Window.tree`.
     pub tree_cache: crate::state::filetree::TreeCache,
-    pub lsp: HashMap<Language, LspStatus>,
-    /// The characters each language's server wants to be asked for
-    /// completions at, from what it said when it started. Bounded by the
-    /// languages that have a server running, and read on exactly one thing:
-    /// whether the character just typed is worth a round trip.
-    pub lsp_triggers: HashMap<Language, Vec<char>>,
+    /// What the server for each language in each project is doing. By project
+    /// too, because two projects run two servers, and one failing says nothing
+    /// about the other.
+    pub lsp: HashMap<(Language, Root), LspStatus>,
+    /// The characters each server wants to be asked for completions at, from
+    /// what it said when it started, keyed like `lsp`. Read on exactly one
+    /// thing: whether the character just typed is worth a round trip.
+    pub lsp_triggers: HashMap<(Language, Root), Vec<char>>,
 
     /// Every root folder this editor has ever been pointed at, sorted, as it
     /// stands in `folders.json`. Shared by every window: it is a list of places
@@ -1816,9 +1818,10 @@ impl AppState {
         })
     }
 
-    pub fn lsp_status(&self, language: Language) -> LspStatus {
+    /// What the server for this language in this project is doing.
+    pub fn lsp_status(&self, language: Language, root: &Root) -> LspStatus {
         self.lsp
-            .get(&language)
+            .get(&(language, root.clone()))
             .cloned()
             .unwrap_or(LspStatus::NotConfigured)
     }
@@ -5167,11 +5170,11 @@ impl AppState {
                 self.save_language_tool(w);
                 self.set_status(format!("not checking {term}"));
             }
-            Action::LspStatusChanged { language, status } => {
-                self.lsp.insert(language, status);
+            Action::LspStatusChanged { language, root, status } => {
+                self.lsp.insert((language, root), status);
             }
-            Action::LspTriggers { language, chars } => {
-                self.lsp_triggers.insert(language, chars);
+            Action::LspTriggers { language, root, chars } => {
+                self.lsp_triggers.insert((language, root), chars);
             }
             Action::MoveCompletion { by } => {
                 if let Some(session) = self.win_mut().completion.as_mut() {
@@ -11100,7 +11103,8 @@ impl AppState {
         // answer to the question is the offer to install one — but only when
         // it was actually asked for: a pointer passing over a word must not
         // put an install offer on screen.
-        if matches!(self.lsp_status(language), LspStatus::NotInstalled(_)) {
+        let root = self.query_root(doc_id, &path);
+        if matches!(self.lsp_status(language, &root), LspStatus::NotInstalled(_)) {
             give_up(self, w);
             if quiet {
                 return nothing_here(self);
@@ -11146,10 +11150,9 @@ impl AppState {
 
         let request = self.next_ask;
         self.next_ask += 1;
-        // Worked out before the question is filed rather than after it goes
-        // out, because the answer keeps it: a popup remembers the question it
-        // answered, down to which server was asked (see [`popup::Asked`]).
-        let root = self.query_root(doc_id, &path);
+        // The root worked out above goes with the question, because the answer
+        // keeps it: a popup remembers the question it answered, down to which
+        // server was asked (see [`popup::Asked`]).
         let sent = popup::Asked {
             path: path.clone(),
             line,
@@ -12317,12 +12320,12 @@ impl AppState {
         // The rope, so the borrow of `self` ends here: what follows both reads
         // the text and takes the list down. A clone of a rope is an `Arc`
         // bump, not a copy of the file.
-        let language = doc.language;
+        let served = (doc.language, doc.lsp_root.clone());
         let (version, caret) = (doc.version, caret.min(doc.len_chars()));
         let text = doc.text.clone();
         let word = |c: char| is_word_char(c, &separators);
         let trigger = typed.is_some_and(|c| {
-            self.lsp_triggers.get(&language).is_some_and(|chars| chars.contains(&c))
+            self.lsp_triggers.get(&served).is_some_and(|chars| chars.contains(&c))
         });
         // The list that is up, if it is still about this view and this word.
         // Deleting back past where it started is leaving the word it is about.
@@ -13600,7 +13603,7 @@ impl AppState {
         }
         // Announce every open document of that language again: the previous
         // `didOpen` went to a server that could not be spawned.
-        self.lsp.remove(&language);
+        self.lsp.retain(|(served, _), _| *served != language);
         let docs: Vec<DocId> = self
             .docs
             .iter()
@@ -30812,9 +30815,11 @@ fn main(el: DOMElement)
     #[test]
     fn a_missing_server_is_offered_as_a_command_to_read_first() {
         let (mut state, w, tab) = with_a_file();
+        let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
         state.apply(
             Action::LspStatusChanged {
                 language: Language::Rust,
+                root: state.root_for(&path),
                 status: LspStatus::NotInstalled("rust-analyzer".into()),
             },
             &w,
@@ -31820,7 +31825,7 @@ fn main(el: DOMElement)
         // rather than starting a server for a tab nobody is reading.
         assert!(!state.docs[state.views[&tab].doc].lsp_open);
         assert!(state.docs[doc].text.to_string().contains("starting the server"));
-        assert!(!state.lsp.contains_key(&Language::Rust));
+        assert!(!state.lsp.keys().any(|(language, _)| *language == Language::Rust));
         let back = state.win().tabs.iter().position(|t| t.id == tab).unwrap();
         state.apply(Action::SelectTab(back), &w);
         state.sync_showing(&w);
@@ -32472,15 +32477,36 @@ fn main(el: DOMElement)
         assert!(!state.is_transient(popup));
     }
 
+    /// Two projects run two servers of one kind, and one of them failing says
+    /// nothing about the other: a file reads the status of its own.
+    #[test]
+    fn a_server_failing_in_one_project_leaves_the_other_running() {
+        let (mut state, w, _) = with_a_file();
+        let (one, two) = (Some(PathBuf::from("/one")), Some(PathBuf::from("/two")));
+        let running = LspStatus::Running("rust-analyzer".into());
+        let failed = LspStatus::Failed("out of memory".into());
+        for (root, status) in [(&one, &running), (&two, &failed)] {
+            state.apply(
+                Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status: status.clone() },
+                &w,
+            );
+        }
+        assert_eq!(state.lsp_status(Language::Rust, &one), running);
+        assert_eq!(state.lsp_status(Language::Rust, &two), failed);
+        assert_eq!(state.lsp_status(Language::Go, &one), LspStatus::NotConfigured);
+    }
+
     /// Resting the pointer on a word in a language with no server must not put
     /// an install offer on screen: that is a conversation, and nobody started
     /// it.
     #[test]
     fn hovering_never_opens_the_install_offer() {
         let (mut state, w, tab) = with_a_file();
+        let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
         state.apply(
             Action::LspStatusChanged {
                 language: Language::Rust,
+                root: state.root_for(&path),
                 status: LspStatus::NotInstalled("rust-analyzer".into()),
             },
             &w,

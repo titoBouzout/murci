@@ -377,13 +377,14 @@ impl Registry {
             .map(|(language, _)| *language)
     }
 
-    /// Say the same thing about every language this server answers for. A
-    /// status is about the server, and there is one of those per project, not
-    /// per language.
-    pub(super) fn announce(&self, actions: &Sender<Action>, id: &str, status: LspStatus) {
-        for language in self.languages(id) {
+    /// Say the same thing about every language this server answers for, in
+    /// the project it serves: a status is about one server, and there is one
+    /// of those per project.
+    pub(super) fn announce(&self, actions: &Sender<Action>, key: &Key, status: LspStatus) {
+        for language in self.languages(&key.0) {
             let _ = actions.send(Action::LspStatusChanged {
                 language,
+                root: key.1.clone(),
                 status: status.clone(),
             });
         }

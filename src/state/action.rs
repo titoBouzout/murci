@@ -11,7 +11,7 @@ use crate::state::filetree::{DirListing, SelectMode};
 use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
-use crate::workers::lsp::{Ask, LspReply, LspStatus};
+use crate::workers::lsp::{Ask, LspReply, LspStatus, Root};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1143,13 +1143,15 @@ pub enum Action {
         ok: bool,
         detail: String,
     },
-    LspStatusChanged { language: Language, status: LspStatus },
+    /// What a server is doing, filed against every language it answers for
+    /// in the project it was started for.
+    LspStatusChanged { language: Language, root: Root, status: LspStatus },
     /// The characters a server wants to be asked about completions at, from
-    /// what it said it can do. Per language, like the status beside it, and
+    /// what it said it can do. Per language and project, like the status, and
     /// read only to decide whether a keystroke is worth a round trip — a `.`
     /// is where completion earns its keep, and nothing else here would know
     /// that Rust also means it by `::`.
-    LspTriggers { language: Language, chars: Vec<char> },
+    LspTriggers { language: Language, root: Root, chars: Vec<char> },
     /// A server died with documents announced to it — tsserver runs out of
     /// heap on a big enough project and node aborts. Nothing on our side
     /// noticed before: the documents stayed marked as announced, so every

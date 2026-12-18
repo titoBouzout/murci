@@ -538,9 +538,8 @@ pub(super) fn run(
                         // ever opened on a letter would never open after the
                         // dot, which is where completion earns its keep.
                         //
-                        // Per language rather than per root, like the status
-                        // beside it: two projects in one language are two
-                        // copies of the same server and answer this the same.
+                        // Per language and project, like the status beside
+                        // it: two projects can run two versions of a server.
                         let triggers: Vec<char> = caps
                             .get("completionProvider")
                             .and_then(|c| c.get("triggerCharacters"))
@@ -556,6 +555,7 @@ pub(super) fn run(
                             for language in &languages {
                                 let _ = actions.send(Action::LspTriggers {
                                     language: *language,
+                                    root: key.1.clone(),
                                     chars: triggers.clone(),
                                 });
                             }
@@ -619,7 +619,7 @@ pub(super) fn run(
                                     });
                                 }
                             }
-                            registry.announce(&actions, &key.0, LspStatus::Running(server.command.clone()));
+                            registry.announce(&actions, &key, LspStatus::Running(server.command.clone()));
                         }
                     }
 
@@ -641,7 +641,7 @@ pub(super) fn run(
                             Some(what) => LspStatus::Working(what),
                             None => LspStatus::Running(server.command.clone()),
                         };
-                        registry.announce(&actions, &key.0, status);
+                        registry.announce(&actions, &key, status);
                     }
 
                     // What changed on disk, for the servers that care: a branch
@@ -735,7 +735,7 @@ pub(super) fn run(
                             _ => 1,
                         };
                         crashes.insert(key.clone(), (now, strikes));
-                        registry.announce(&actions, &key.0, LspStatus::Failed(why));
+                        registry.announce(&actions, &key, LspStatus::Failed(why));
                         for language in registry.languages(&key.0) {
                             let _ = actions.send(Action::LspServerLost {
                                 language,
@@ -1131,11 +1131,12 @@ pub(super) fn ensure<'a>(
     actions: &Sender<Action>,
     tuning: &Tuning,
 ) -> Option<&'a mut Server> {
-    let Some(key) = registry.key(language, root) else {
+    let Some(key) = registry.key(language, root.clone()) else {
         // No server known for the language at all, so nothing to say about it
-        // to anybody else: this one is per language, not per server.
+        // to anybody else: this one is about the language, not a server.
         let _ = actions.send(Action::LspStatusChanged {
             language,
+            root,
             status: LspStatus::NotConfigured,
         });
         return None;
@@ -1145,16 +1146,10 @@ pub(super) fn ensure<'a>(
     }
     let root = key.1.clone();
     let root = root.as_deref();
+    // Never empty: a language has a key only when it has candidates.
     let specs = registry.specs(language);
-    if specs.is_empty() {
-        let _ = actions.send(Action::LspStatusChanged {
-            language,
-            status: LspStatus::NotConfigured,
-        });
-        return None;
-    }
 
-    registry.announce(actions, &key.0, LspStatus::Starting(specs[0].command.clone()));
+    registry.announce(actions, &key, LspStatus::Starting(specs[0].command.clone()));
 
     // Down the list until one of them is installed. Only "not found" moves on:
     // a server that exists and failed for its own reasons is the answer, and
@@ -1232,7 +1227,7 @@ pub(super) fn ensure<'a>(
                     .join(", "),
             )
         });
-        registry.announce(actions, &key.0, status);
+        registry.announce(actions, &key, status);
         return None;
     };
 
