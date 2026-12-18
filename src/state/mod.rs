@@ -274,6 +274,60 @@ struct PendingAsk {
     asked: Option<popup::Asked>,
 }
 
+/// Why a question cannot be put to any server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// Composed text with no file behind it and no link to one.
+    NoFile,
+    NoServer(Language),
+    /// Machine-written, and never sent (`Lsp::is_generated`).
+    Generated,
+    /// Its server was looked for and is not on this machine.
+    NotInstalled,
+}
+
+/// What a refused question gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Response {
+    /// Nothing said; whatever the question had on screen is taken down.
+    Clear,
+    /// The offer to install the server.
+    Install,
+    /// Asked again somewhere that can answer it, else explained.
+    Redirect,
+    /// The squiggle here, else a sentence when somebody asked.
+    Explain,
+}
+
+impl Refusal {
+    fn response(self, kind: Ask, auto: bool, save: bool) -> Response {
+        // Some questions are not asked *by* anybody: the underlines under the
+        // name the caret is in, the list a typed letter opens, the call a
+        // bracket is inside, and a save that was to be formatted first. A
+        // file with no server must not answer any of those back.
+        let quiet = kind == Ask::Occurrences
+            || (auto && matches!(kind, Ask::Complete | Ask::Signature))
+            || save;
+        match self {
+            _ if quiet => Response::Clear,
+            Refusal::NoFile => Response::Redirect,
+            // Somebody who pressed the key wants the server; a pointer passing
+            // over a word must not put an install offer on screen.
+            Refusal::NotInstalled if !auto => Response::Install,
+            _ => Response::Explain,
+        }
+    }
+
+    fn sentence(self) -> String {
+        match self {
+            Refusal::NoFile => "no file: a language server has nothing to answer about".into(),
+            Refusal::NoServer(language) => format!("no language server for {}", language.name()),
+            Refusal::Generated => "a generated file: not sent to the language server".into(),
+            Refusal::NotInstalled => "the language server is not installed".into(),
+        }
+    }
+}
+
 /// One question, as the state puts it: which of them, where, and whatever else
 /// that kind needs.
 ///
@@ -10991,134 +11045,13 @@ impl AppState {
             }
             None => linked_place(doc, pos),
         };
-        // Some of these are not asked *by* anybody: the underlines under
-        // the name the caret is in are drawn or they are not, and every way
-        // this can come to nothing is a way it comes to nothing quietly. A
-        // complaint popped up over the code because the caret came to rest on
-        // a squiggle would be a popup nobody asked for, and "no language
-        // server for Markdown" on the status line every time the caret stops
-        // would be the status line saying it forever.
-        //
-        // The other is the list of what could be typed, when it was the typing
-        // itself that asked: a letter typed into a file whose language has no
-        // server must not put a complaint on the screen or a sentence on the
-        // status line — that would be the editor answering back on every
-        // keystroke. Asked for by name it is a question like any other, and
-        // answered like one.
-        // The same goes for the call you are typing inside, which a bracket
-        // asks about, and for a save that was to be formatted first: a file
-        // whose language has no server must not answer Ctrl+S with a sentence
-        // about language servers. It is written, and nothing is said.
-        let quiet = kind == Ask::Occurrences
-            || (auto && matches!(kind, Ask::Complete | Ask::Signature))
-            || save;
-        // And a quiet question that cannot be asked still answers, with
-        // nothing: the caret is in a word this file has no server to ask
-        // about, and saying so is what stops the clock coming round and asking
-        // again about the same word for as long as it rests there. Only those
-        // two have anything to answer with — a signature and a formatting
-        // question leave nothing on the screen to take back.
-        let nothing_here = |state: &mut AppState| match kind {
-            Ask::Complete => state.close_completions_of(view),
-            Ask::Occurrences => state.mark_occurrences(view, doc_id, pos, Vec::new()),
-            _ => {}
+        let (path, language, line, character, root) = match self.askable(doc_id, place) {
+            Ok(askable) => askable,
+            Err(why) => {
+                give_up(self, w);
+                return self.refuse(why, kind, view, doc_id, pos, auto, save, w);
+            }
         };
-        // Every way out of here from now on is a way a squiggle would be left
-        // unexplained, so each of them offers the complaint first: what the
-        // pointer is on says what it says whether or not a server exists to
-        // add to it, and it says it in the popup.
-        let Some((path, language, line, character)) = place else {
-            give_up(self, w);
-            if quiet {
-                return nothing_here(self);
-            }
-            // A word in an answer that links nowhere is not nothing to ask
-            // about. The answer was composed out of a declaration in a real
-            // file, and the word is written there: `chase_word` goes and finds
-            // out where, which is a question of its own and comes back as one.
-            if kind == Ask::Hover && self.chase_word(view, pos, auto, w) {
-                return;
-            }
-            // A question asked *of an answer* about the thing the answer is
-            // about: the row of asks under a hover. "Where is this defined"
-            // means the word the popup is about, which is a place in a real
-            // file the popup remembers — and it means it just as much when the
-            // popup hangs off another popup, which is the case the view it
-            // hangs off could not answer for.
-            //
-            // Only the questions that are *about a symbol*. What could be
-            // typed here, what to rename, how to lay this out: those are about
-            // a place in a buffer being edited, and an answer is not one —
-            // asking them here would put a completion list over a read-only
-            // popup, or offer to rename from it.
-            let about_a_symbol = matches!(
-                kind,
-                Ask::Definition
-                    | Ask::TypeDefinition
-                    | Ask::Implementation
-                    | Ask::Declaration
-                    | Ask::References
-            );
-            if about_a_symbol && let Some(at) = self.popup_asked(view) {
-                let about = Asking { view, anchor: pos, doc: doc_id, chase: None };
-                self.ask_at(kind, at, about, auto, w);
-                return;
-            }
-            if self.complain_at(view, pos, auto, w) {
-                return;
-            }
-            // A pointer crossing the prose of an answer is not a question, so
-            // it does not get an answer on the status line.
-            if !auto {
-                self.set_status("no file: a language server has nothing to answer about");
-            }
-            return;
-        };
-        if !crate::workers::lsp::serves(language) {
-            give_up(self, w);
-            if quiet {
-                return nothing_here(self);
-            }
-            if self.complain_at(view, pos, auto, w) {
-                return;
-            }
-            self.set_status(format!("no language server for {}", language.name()));
-            return;
-        }
-        let own_file = self.docs.get(doc_id).filter(|doc| doc.path.is_some());
-        if own_file.is_some_and(|doc| self.lsp_settings.is_generated(&doc.text)) {
-            give_up(self, w);
-            if quiet {
-                return nothing_here(self);
-            }
-            if self.complain_at(view, pos, auto, w) {
-                return;
-            }
-            if !auto {
-                self.set_status("a generated file: not sent to the language server");
-            }
-            return;
-        }
-        // Asking a server that was never installed can only ever fail, so the
-        // answer to the question is the offer to install one — but only when
-        // it was actually asked for: a pointer passing over a word must not
-        // put an install offer on screen.
-        let root = self.query_root(doc_id, &path);
-        if matches!(self.lsp_status(language, &root), LspStatus::NotInstalled(_)) {
-            give_up(self, w);
-            if quiet {
-                return nothing_here(self);
-            }
-            // Asked for by name: the offer is the answer, and it wins over the
-            // complaint — somebody who pressed the key wants the server. A
-            // pointer only gets the complaint.
-            if auto {
-                self.complain_at(view, pos, auto, w);
-                return;
-            }
-            self.offer_install(view, w);
-            return;
-        }
 
         // A question about a file the server was never told about is a
         // question about whatever is on disk, or an error. It normally is
@@ -11150,9 +11083,9 @@ impl AppState {
 
         let request = self.next_ask;
         self.next_ask += 1;
-        // The root worked out above goes with the question, because the answer
-        // keeps it: a popup remembers the question it answered, down to which
-        // server was asked (see [`popup::Asked`]).
+        // The root goes with the question, because the answer keeps it: a popup
+        // remembers the question it answered, down to which server was asked
+        // (see [`popup::Asked`]).
         let sent = popup::Asked {
             path: path.clone(),
             line,
@@ -11194,6 +11127,92 @@ impl AppState {
         w.lsp.query(request, kind, path, language, root, line, character, detail);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
+        }
+    }
+
+    /// Where a question goes — the file, the position, and the project whose
+    /// server is asked — or why it cannot go anywhere.
+    fn askable(
+        &self,
+        doc: DocId,
+        place: Option<(PathBuf, Language, usize, usize)>,
+    ) -> Result<(PathBuf, Language, usize, usize, Root), Refusal> {
+        let Some((path, language, line, character)) = place else {
+            return Err(Refusal::NoFile);
+        };
+        if !crate::workers::lsp::serves(language) {
+            return Err(Refusal::NoServer(language));
+        }
+        let own_file = self.docs.get(doc).filter(|d| d.path.is_some());
+        if own_file.is_some_and(|d| self.lsp_settings.is_generated(&d.text)) {
+            return Err(Refusal::Generated);
+        }
+        let root = self.query_root(doc, &path);
+        if matches!(self.lsp_status(language, &root), LspStatus::NotInstalled(_)) {
+            return Err(Refusal::NotInstalled);
+        }
+        Ok((path, language, line, character, root))
+    }
+
+    /// Answer a question no server can be asked, as [`Refusal::response`] says.
+    #[allow(clippy::too_many_arguments)]
+    fn refuse(
+        &mut self,
+        why: Refusal,
+        kind: Ask,
+        view: TabId,
+        doc: DocId,
+        pos: usize,
+        auto: bool,
+        save: bool,
+        w: &Workers,
+    ) {
+        match why.response(kind, auto, save) {
+            // The caret is in a word nobody can be asked about, and saying so
+            // with nothing is what stops the clock asking again about the same
+            // word for as long as it rests there. A signature and a formatting
+            // question leave nothing on the screen to take back.
+            Response::Clear => match kind {
+                Ask::Complete => self.close_completions_of(view),
+                Ask::Occurrences => self.mark_occurrences(view, doc, pos, Vec::new()),
+                _ => {}
+            },
+            Response::Install => self.offer_install(view, w),
+            Response::Redirect => {
+                // A word in an answer that links nowhere is not nothing to ask
+                // about: the answer was composed out of a declaration in a real
+                // file, and `chase_word` goes and finds out where.
+                if kind == Ask::Hover && self.chase_word(view, pos, auto, w) {
+                    return;
+                }
+                // A question asked *of an answer* about the thing the answer is
+                // about: the row of asks under a hover. Only the questions about
+                // a symbol — completing or renaming in a read-only popup is not one.
+                let about_a_symbol = matches!(
+                    kind,
+                    Ask::Definition
+                        | Ask::TypeDefinition
+                        | Ask::Implementation
+                        | Ask::Declaration
+                        | Ask::References
+                );
+                if about_a_symbol && let Some(at) = self.popup_asked(view) {
+                    let about = Asking { view, anchor: pos, doc, chase: None };
+                    self.ask_at(kind, at, about, auto, w);
+                    return;
+                }
+                self.explain_refusal(&why, view, pos, auto, w);
+            }
+            Response::Explain => self.explain_refusal(&why, view, pos, auto, w),
+        }
+    }
+
+    /// What the pointer is on says what it says whether or not a server exists
+    /// to add to it, so a squiggle is explained first; only a question asked
+    /// out loud gets a sentence on the status line.
+    fn explain_refusal(&mut self, why: &Refusal, view: TabId, pos: usize, auto: bool, w: &Workers) {
+        if !self.complain_at(view, pos, auto, w) && !auto {
+            self.set_status(why.sentence());
         }
     }
 
@@ -32475,6 +32494,29 @@ fn main(el: DOMElement)
         state.apply(Action::PinPopup { view: popup }, &w);
         assert_eq!(state.focus(), Some(popup));
         assert!(!state.is_transient(popup));
+    }
+
+    /// A question nobody asked out loud is never answered back; one that was
+    /// gets the install offer when that is what is missing, and an explanation
+    /// otherwise.
+    #[test]
+    fn a_refused_question_is_answered_by_who_asked_it() {
+        use Response::*;
+        let rust = Refusal::NoServer(Language::Rust);
+        // Nobody asked: the underlines, a typed letter, a bracket, a save.
+        for why in [Refusal::NoFile, rust, Refusal::Generated, Refusal::NotInstalled] {
+            assert_eq!(why.response(Ask::Occurrences, true, false), Clear);
+            assert_eq!(why.response(Ask::Complete, true, false), Clear);
+            assert_eq!(why.response(Ask::Signature, true, false), Clear);
+            assert_eq!(why.response(Ask::Format, false, true), Clear);
+        }
+        // Asked by name, the list is a question like any other.
+        assert_eq!(rust.response(Ask::Complete, false, false), Explain);
+        assert_eq!(Refusal::NotInstalled.response(Ask::Hover, false, false), Install);
+        // A pointer never opens the install offer.
+        assert_eq!(Refusal::NotInstalled.response(Ask::Hover, true, false), Explain);
+        assert_eq!(Refusal::NoFile.response(Ask::Definition, false, false), Redirect);
+        assert_eq!(Refusal::Generated.response(Ask::Hover, false, false), Explain);
     }
 
     /// Two projects run two servers of one kind, and one of them failing says
