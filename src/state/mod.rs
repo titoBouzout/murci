@@ -1887,6 +1887,25 @@ impl AppState {
             .filter(|d| self.docs.get(*d).is_some_and(|d| d.path.is_some()))
     }
 
+    /// Whether a language server could be asked about what this view shows: a
+    /// file in a language that has one, or composed text, whose words may
+    /// link to a file that does. What hides the server's commands from a
+    /// menu over a file no server reads.
+    pub fn could_ask_server(&self, view: TabId) -> bool {
+        self.views
+            .get(&view)
+            .and_then(|v| self.docs.get(v.doc))
+            .is_some_and(|d| d.path.is_none() || crate::workers::lsp::serves(d.language))
+    }
+
+    /// Whether the file a server command from this view means has a server
+    /// at all (see `served_doc`).
+    pub fn has_server(&self, view: TabId) -> bool {
+        self.served_doc(view)
+            .and_then(|d| self.docs.get(d))
+            .is_some_and(|d| crate::workers::lsp::serves(d.language))
+    }
+
     /// The project whose server a document talks to: the one it was announced
     /// to, else the one it would be announced to.
     fn served_root(&self, doc: &Document) -> Root {
@@ -3523,7 +3542,7 @@ impl AppState {
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
-            Action::LspLog { language, log } => self.show_lsp_log(language, log, w),
+            Action::LspLog { language, root, log } => self.show_lsp_log(language, root, log, w),
             Action::LspQuestion { asked, message, choices } => self.ask_for_server(asked, message, choices, w),
             Action::LspAnswer { asked, choice } => w.lsp.answer(asked, choice),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
@@ -13464,6 +13483,9 @@ impl AppState {
             // Those still announced come back through `LspServerLost`.
             self.set_status(format!("restarting the {} language server", language.name()));
         }
+        if op == ServerOp::Stop {
+            self.set_status(format!("stopped the {} language server, until it is restarted", language.name()));
+        }
     }
 
     /// A server's question, as a dialog whose buttons are its answers and a
@@ -13504,7 +13526,7 @@ impl AppState {
     /// A server's stderr, in a tab of its own.
     /// Asking again refreshes the tab already showing it rather than opening
     /// another.
-    fn show_lsp_log(&mut self, language: Language, log: Option<String>, w: &Workers) {
+    fn show_lsp_log(&mut self, language: Language, root: Root, log: Option<String>, w: &Workers) {
         let Some(log) = log else {
             self.set_status(format!("the {} language server has not run here", language.name()));
             return;
@@ -13513,7 +13535,12 @@ impl AppState {
             true => Rope::from_str("It has written nothing to stderr.\n"),
             false => Rope::from_str(&log),
         };
-        let title = format!("{} language server log", language.name());
+        // Named by its project too: two projects run two servers, and the
+        // log of one is not the log of the other.
+        let title = match root.as_deref().and_then(|r| r.file_name()) {
+            Some(project) => format!("{} language server log: {}", language.name(), project.to_string_lossy()),
+            None => format!("{} language server log", language.name()),
+        };
         let showing = self
             .docs
             .iter()
@@ -32693,13 +32720,38 @@ fn main(el: DOMElement)
         }
     }
 
+    /// Over a file no server reads, the server's commands resolve to nothing:
+    /// a menu has no rows for them, and the keys are left to whatever else.
+    #[test]
+    fn server_commands_resolve_only_where_a_server_could_answer() {
+        use crate::keymap::{command::Target, Command};
+        let (mut state, _w, _) = with_a_file();
+        let commands = [
+            Command::RestartLanguageServer,
+            Command::ShowLanguageServerLog,
+            Command::RenameSymbol,
+            Command::Goto { kind: Ask::Definition },
+        ];
+        for command in &commands {
+            assert!(command.to_action_for(&state, &Target::None).is_some(), "{command:?} in Rust");
+        }
+        let notes = state.docs.insert(Document::new(
+            Some(crate::testing::temp_path("notes.txt")),
+            Rope::from_str("words\n"),
+        ));
+        state.open_doc_tab(notes);
+        for command in &commands {
+            assert!(command.to_action_for(&state, &Target::None).is_none(), "{command:?} in plain text");
+        }
+    }
+
     /// Reading the log again refreshes the tab already showing it.
     #[test]
     fn a_servers_log_is_one_tab_however_often_it_is_read() {
         let (mut state, w, _) = with_a_file();
         let tabs = state.win().tabs.len();
         for log in ["first\n", "second\n"] {
-            state.apply(Action::LspLog { language: Language::Rust, log: Some(log.into()) }, &w);
+            state.apply(Action::LspLog { language: Language::Rust, root: None, log: Some(log.into()) }, &w);
         }
         assert_eq!(state.win().tabs.len(), tabs + 1);
         let view = state.active_tab_id().unwrap();

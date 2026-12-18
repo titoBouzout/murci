@@ -785,7 +785,7 @@ fn lsp(
         )),
         LspStatus::Failed(error) => actions.extend(link(
             format!("LSP: failed: {error}"),
-            "the language server stopped: click to start it again",
+            "the language server stopped: click to start it again (its log says why)",
             Command::RestartLanguageServer,
         )),
         LspStatus::Stopped => actions.extend(link(

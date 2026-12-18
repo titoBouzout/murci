@@ -2455,8 +2455,10 @@ impl Command {
                 at: at(),
                 auto: false,
             },
+            // Nothing to resolve to in a file no server reads, so a menu over
+            // one has no rows for them and the key is left to whoever else wants it.
             Command::Goto { kind } => Action::LspQuery {
-                view: view?,
+                view: view.filter(|v| state.could_ask_server(*v))?,
                 kind: *kind,
                 at: at(),
                 auto: false,
@@ -2478,13 +2480,13 @@ impl Command {
                 auto: false,
             },
             Command::RenameSymbol => Action::LspQuery {
-                view: view?,
+                view: view.filter(|v| state.could_ask_server(*v))?,
                 kind: Ask::Naming,
                 at: at(),
                 auto: false,
             },
             Command::CodeActions => Action::LspQuery {
-                view: view?,
+                view: view.filter(|v| state.could_ask_server(*v))?,
                 kind: Ask::Actions,
                 at: at(),
                 auto: false,
@@ -2514,9 +2516,16 @@ impl Command {
             }
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
             Command::PickServer(index) => Action::PickServer { view: shelved(state, tab)?, index: *index },
-            Command::RestartLanguageServer => Action::LspServer { view: view?, op: ServerOp::Restart },
-            Command::StopLanguageServer => Action::LspServer { view: view?, op: ServerOp::Stop },
-            Command::ShowLanguageServerLog => Action::LspServer { view: view?, op: ServerOp::Log },
+            Command::RestartLanguageServer
+            | Command::StopLanguageServer
+            | Command::ShowLanguageServerLog => Action::LspServer {
+                view: view.filter(|v| state.has_server(*v))?,
+                op: match self {
+                    Command::RestartLanguageServer => ServerOp::Restart,
+                    Command::StopLanguageServer => ServerOp::Stop,
+                    _ => ServerOp::Log,
+                },
+            },
             Command::UpdateSyntaxes => Action::UpdateSyntaxes,
             // The shelf is the tab's, so these mean the tab pointed at and
             // fall back to the active one — never the view the keyboard is in,
