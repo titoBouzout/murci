@@ -5318,6 +5318,12 @@ impl AppState {
                     }
                 }
                 if reopen {
+                    // Brought back, which is what a restart of a server stopped
+                    // by name is: per language, so every language it answers
+                    // for comes back, not only the one it was restarted from.
+                    if self.lsp_status(language, &root) == LspStatus::Stopped {
+                        self.lsp.remove(&(language, root.clone()));
+                    }
                     // And the files of this server that were announced nowhere
                     // — its last process gave up on them — come back with it.
                     let idle: Vec<DocId> = self
@@ -13474,10 +13480,6 @@ impl AppState {
         let root = self.served_root(document);
         w.lsp.server(op, language, root.clone());
         if op == ServerOp::Restart {
-            // Stopped by name is what a restart takes back.
-            if self.lsp_status(language, &root) == LspStatus::Stopped {
-                self.lsp.remove(&(language, root.clone()));
-            }
             // Files whose server had already given up are announced nowhere,
             // so nothing would bring the new one to them: they are asked now.
             // Those still announced come back through `LspServerLost`.
@@ -32776,10 +32778,10 @@ fn main(el: DOMElement)
         state.apply(Action::LspQuery { view: tab, kind: Ask::Hover, at: None, auto: false }, &w);
         assert!(!state.docs[doc].lsp_open, "a question restarted the server");
         state.apply(Action::LspServer { view: tab, op: ServerOp::Restart }, &w);
+        // What the worker answers a restart with, for every language the
+        // server answers for, whether or not it had any files.
+        state.apply(Action::LspServerLost { language: Language::Rust, root: root.clone(), reopen: true }, &w);
         assert_ne!(state.lsp_status(Language::Rust, &root), LspStatus::Stopped);
-        // What the worker answers a restart with, whether or not the server
-        // had any files: every file of it comes back, announced nowhere or not.
-        state.apply(Action::LspServerLost { language: Language::Rust, root, reopen: true }, &w);
         assert!(state.docs[doc].lsp_open, "the restart announced the file");
     }
 
