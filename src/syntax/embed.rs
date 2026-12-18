@@ -14,7 +14,8 @@
 //! - **A `language=sql` comment** before a string, the convention JetBrains
 //!   reads: on the line above it, or before it on the same line.
 //! - **A JSDoc type**, the `{…}` after a block tag, read as a TypeScript type
-//!   behind a `type _ = ` nobody sees; Sublime leaves it comment text.
+//!   behind a `type _ = ` nobody sees; Sublime leaves it comment text. One
+//!   that goes on over lines is read with the lines of it above in the prime.
 //!
 //! A region the host's definition already says something about is the
 //! definition's: a string it embeds a language in, a character of a doc
@@ -389,7 +390,21 @@ impl Injection {
 pub struct Carry {
     pub open: Option<Injection>,
     marker: Option<Box<str>>,
+    /// A JSDoc type whose braces have not closed yet.
+    jsdoc: Option<OpenType>,
 }
+
+/// A JSDoc type still open at the end of a line: its text so far, joined onto
+/// one line, and how deep in braces it is.
+#[derive(Clone, PartialEq, Eq)]
+struct OpenType {
+    text: String,
+    depth: usize,
+}
+
+/// How long an open JSDoc type may grow, in bytes, before it is let go: each
+/// line of it is read behind all of it above, and a `{` nobody closes is not a type.
+const TYPE_REACH: usize = 2048;
 
 impl Carry {
     pub fn is_speculative(&self) -> bool {
@@ -399,6 +414,7 @@ impl Carry {
     /// Whether two carries read every line from here on the same way.
     pub fn same(&self, other: &Carry) -> bool {
         self.marker == other.marker
+            && self.jsdoc == other.jsdoc
             && match (&self.open, &other.open) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.kind == b.kind && a.stack == b.stack && a.state.is_equivalent_to(&b.state),
@@ -628,11 +644,28 @@ impl<'s> Reader<'s> {
         let doc = (self.markdown.is_some() || self.types.is_some())
             .then(|| doc_text(&self.marks, before, line, ops))
             .flatten();
+        let above = carry.jsdoc.take();
         let types: Vec<Read> = match (&doc, self.types) {
-            (Some(text), Some(syntax)) => jsdoc_types(&line[text.start..text.end])
-                .into_iter()
-                .filter_map(|(from, to)| self.read_type(syntax, line, text.start + from, text.start + to))
-                .collect(),
+            (Some(text), Some(syntax)) => {
+                let body = &line[text.start..text.end];
+                let (found, open) = jsdoc_types(body, above.as_ref().map(|t| t.depth));
+                let above = above.as_ref().map_or("", |t| t.text.as_str());
+                if let (Some(depth), Some(last)) = (open, found.last()) {
+                    let tail = &body[last.from..];
+                    let text = match last.continued {
+                        true => format!("{above} {tail}"),
+                        false => tail.to_string(),
+                    };
+                    carry.jsdoc = (text.len() <= TYPE_REACH).then_some(OpenType { text, depth });
+                }
+                found
+                    .iter()
+                    .filter_map(|t| {
+                        let before = if t.continued { above } else { "" };
+                        self.read_type(syntax, line, before, text.start + t.from, text.start + t.to)
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         };
         let doc = doc.filter(|_| self.markdown.is_some());
@@ -720,13 +753,17 @@ impl<'s> Reader<'s> {
         out
     }
 
-    /// Read `line[start..end]` as a TypeScript type, on a parser of its own.
-    fn read_type(&self, syntax: &SyntaxReference, line: &str, start: usize, end: usize) -> Option<Read> {
-        const PRIME: &str = "type _ = ";
+    /// Read `line[start..end]` as a TypeScript type, on a parser of its own,
+    /// behind `above`: the lines of the same type before this one.
+    fn read_type(&self, syntax: &SyntaxReference, line: &str, above: &str, start: usize, end: usize) -> Option<Read> {
+        let prime = match above.is_empty() {
+            true => "type _ = ".to_string(),
+            false => format!("type _ = {above} "),
+        };
         let mut reading = Injection::new(syntax, Kind::Str { depth: 0, done: true });
         let body = &line[start..end];
-        let mut read = self.parse(&mut reading, line, start, body.chars().count(), format!("{PRIME}{body}"))?;
-        read.skip = PRIME.len();
+        let mut read = self.parse(&mut reading, line, start, body.chars().count(), format!("{prime}{body}"))?;
+        read.skip = prime.chars().count();
         read.role = Role::Closed;
         Some(read)
     }
@@ -815,13 +852,34 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// The types in one line of doc text, as byte ranges inside their braces: a
-/// `{` straight after a block tag (`@param {…}`), closed on the same line.
-/// Not `{@link …}`, which no tag stands in front of.
-fn jsdoc_types(text: &str) -> Vec<(usize, usize)> {
+/// A JSDoc type on one line of doc text, as a byte range inside its braces.
+struct Type {
+    from: usize,
+    to: usize,
+    /// Whether it goes on from the line above.
+    continued: bool,
+}
+
+/// The types in one line of doc text: a `{` straight after a block tag
+/// (`@param {…}`), and first the rest of one open from above at `depth`. Not
+/// `{@link …}`. The last runs to the end of the line when it does not close
+/// there, and the depth it is left at comes back with it.
+fn jsdoc_types(text: &str, depth: Option<usize>) -> (Vec<Type>, Option<usize>) {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     let mut at = 0;
+    if let Some(depth) = depth {
+        match close_of(text, 0, depth) {
+            Ok(close) => {
+                out.push(Type { from: 0, to: close, continued: true });
+                at = close + 1;
+            }
+            Err(depth) => {
+                out.push(Type { from: 0, to: text.len(), continued: true });
+                return (out, Some(depth));
+            }
+        }
+    }
     while let Some(found) = text[at..].find('@') {
         let tag = at + found;
         at = tag + 1;
@@ -835,26 +893,36 @@ fn jsdoc_types(text: &str) -> Vec<(usize, usize)> {
         if name == 0 || open == after || bytes.get(open) != Some(&b'{') || bytes.get(open + 1) == Some(&b'@') {
             continue;
         }
-        let mut depth = 0usize;
-        let close = text[open..].char_indices().find_map(|(i, c)| {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(open + i);
-                    }
-                }
-                _ => {}
+        match close_of(text, open + 1, 1) {
+            Ok(close) => {
+                out.push(Type { from: open + 1, to: close, continued: false });
+                at = close + 1;
             }
-            None
-        });
-        if let Some(close) = close {
-            out.push((open + 1, close));
-            at = close + 1;
+            Err(depth) => {
+                out.push(Type { from: open + 1, to: text.len(), continued: false });
+                return (out, Some(depth));
+            }
         }
     }
-    out
+    (out, None)
+}
+
+/// Where the brace closing one `depth` deep is, from `from`; or the depth the
+/// text ends at.
+fn close_of(text: &str, from: usize, mut depth: usize) -> Result<usize, usize> {
+    for (i, c) in text[from..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(from + i);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(depth)
 }
 
 /// Spans of the text a region's parser was given, moved to where that text is
@@ -962,13 +1030,18 @@ mod tests {
 
     #[test]
     fn a_jsdoc_type_is_the_braces_after_a_block_tag() {
-        let text = "@param {string|Map<K, {a: 1}>} name see {@link Foo}";
-        let found = jsdoc_types(text);
-        assert_eq!(found.iter().map(|&(a, b)| &text[a..b]).collect::<Vec<_>>(), ["string|Map<K, {a: 1}>"]);
-        assert_eq!(jsdoc_types("@returns {Promise<void"), Vec::new());
-        assert_eq!(jsdoc_types("a@b {c}"), Vec::new());
-        assert_eq!(jsdoc_types("@type{x}"), Vec::new(), "a tag and its type are two words");
-        assert_eq!(jsdoc_types("@see {@link Foo}"), Vec::new(), "an inline tag is not a type");
+        let texts = |text: &'static str, depth| {
+            let (found, open) = jsdoc_types(text, depth);
+            (found.iter().map(|t| &text[t.from..t.to]).collect::<Vec<_>>(), open)
+        };
+        assert_eq!(texts("@param {string|Map<K, {a: 1}>} name see {@link Foo}", None), (vec!["string|Map<K, {a: 1}>"], None));
+        assert_eq!(texts("a@b {c}", None), (vec![], None));
+        assert_eq!(texts("@type{x}", None), (vec![], None), "a tag and its type are two words");
+        assert_eq!(texts("@see {@link Foo}", None), (vec![], None), "an inline tag is not a type");
+        // Over lines: open, still open a level deeper, then closed.
+        assert_eq!(texts("@returns {((", None), (vec!["(("], Some(1)));
+        assert_eq!(texts("  ) => X) & {", Some(1)), (vec!["  ) => X) & {"], Some(2)));
+        assert_eq!(texts("  }} @url x", Some(2)), (vec!["  }"], None));
     }
 
     #[test]

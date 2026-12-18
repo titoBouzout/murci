@@ -47,7 +47,7 @@
   // Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour.
   "doc_examples": true,
 
-  // Colour the type in braces after a JSDoc block tag — `@param {string|Foo} name`, `@returns {Promise<T>}` — as a TypeScript type, in JavaScript and TypeScript files alike. A type that does not close on its own line stays the comment's colour.
+  // Colour the type in braces after a JSDoc block tag — `@param {string|Foo} name`, `@returns {Promise<T>}` — as a TypeScript type, in JavaScript and TypeScript files alike, over as many lines as its braces take.
   "jsdoc_types": true,
 
   // Colour a string as the language a `language=sql` comment names, when the comment is on the line above the string or before it on the same line — the convention JetBrains editors read.

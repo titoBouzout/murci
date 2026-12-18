@@ -3723,6 +3723,20 @@ mod tests {
         }
     }
 
+    /// A JSDoc type over several lines is one type: every line of it is TypeScript.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_jsdoc_type_over_lines_is_coloured_as_a_type() {
+        let source = "/**\n * Doc.\n *\n * @returns {((\n *     template: TemplateStringsArray,\n *     ...values: unknown[]\n * ) => JSX.Element) & {\n *     components: Record<string, JSX.ElementType>\n * }}\n * @url https://example.com\n */\nlet x = 1\n";
+        let map = map_of(source, Language::JavaScript, (0, 12));
+        for (line, word) in [(4, "TemplateStringsArray"), (5, "unknown"), (6, "Element"), (7, "Record")] {
+            let stack = stack_at(&map, line, column_of(source, line, word));
+            assert!(stack.contains("source.ts") && !stack.contains("comment"), "{line}: {stack}");
+        }
+        assert!(!has(&map, 9, "source.ts"), "past the type: {:?}", runs(&map, 9));
+        assert!(!has(&map, 11, "source.ts"), "past the comment: {:?}", runs(&map, 11));
+    }
+
     /// A fence that names no language is the file's: rustdoc reads it as Rust.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
