@@ -3736,6 +3736,16 @@ mod tests {
         assert!(!has(&map, 3, "markdown"), "{:?}", runs(&map, 3));
     }
 
+    /// A docstring's blank line does not end its Markdown: the fence after it
+    /// is still an example.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_fence_after_a_blank_line_in_a_docstring_is_an_example() {
+        let source = "def f():\n    \"\"\"Doc.\n\n    ```python\n    import os\n    ```\n    \"\"\"\n";
+        let map = map_of(source, Language::Python, (0, 7));
+        assert!(has(&map, 4, "keyword"), "{:?}", runs(&map, 4));
+    }
+
     /// Turned off, a doc comment is the comment its definition says it is.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
@@ -3837,6 +3847,42 @@ mod tests {
         let line = source.lines().nth(3).unwrap();
         let js = map_of(line, Language::JavaScript, (0, 1));
         assert!(stack_at(&js, 0, column_of(line, 0, "query")).contains("source.graphql"), "{:?}", runs(&js, 0));
+    }
+
+    /// What the definition embeds or scopes itself is its own, unless
+    /// `embed_over_definition` says to read it anyway.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_definitions_own_reading_stands_unless_overridden() {
+        let go = "package p\nfunc f() {\n\t//language=css\n\ts := `.a { color: red }`\n}\n";
+        let js = "const a = css`color: red;`;\n";
+        let doc = "/**\n * ```js\n * @dec class A {}\n * ```\n */\n";
+        let mut worker = Worker::new();
+        for over in [false, true] {
+            worker.embeds.over_definition = over;
+            worker.forget_documents();
+            let map = worker.ask(go, Language::Go, (0, 5), 0);
+            let color = stack_at(&map, 3, column_of(go, 3, "color"));
+            assert!(color.contains("source.css") && color.contains("meta.string") != over, "go, over {over}: {color}");
+            worker.forget_documents();
+            let map = worker.ask(js, Language::JavaScript, (0, 1), 0);
+            let color = stack_at(&map, 0, column_of(js, 0, "color"));
+            assert!(color.contains("source.css") && color.contains("meta.string") != over, "js, over {over}: {color}");
+            worker.forget_documents();
+            let map = worker.ask(doc, Language::JavaScript, (0, 5), 0);
+            assert!(stack_at(&map, 2, column_of(doc, 2, "class")).contains("keyword"), "{:?}", runs(&map, 2));
+            let tag = stack_at(&map, 2, column_of(doc, 2, "dec"));
+            assert!(tag.contains("comment.block.documentation") != over, "doc, over {over}: {tag}");
+        }
+    }
+
+    /// A `language=` comment trailing code belongs to that line, not the next string.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_language_comment_after_code_marks_no_string_below() {
+        let source = "let s = 'x' // language=graphql\nlet t = 'query A { a }'\n";
+        let map = map_of(source, Language::JavaScript, (0, 2));
+        assert!(!has(&map, 1, "source.graphql"), "{:?}", runs(&map, 1));
     }
 
     /// With no tags and no comments read, a template is a string.
@@ -4005,4 +4051,3 @@ pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
         }
     }
 }
-

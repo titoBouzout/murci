@@ -116,6 +116,9 @@ pub struct Settings {
     /// the word before a template's backtick, or the first word of a chain
     /// (`styled` in `styled.div`).
     pub template_tags: Vec<String>,
+    /// Whether doc examples, JSDoc types, tagged templates and `language=`
+    /// strings are read even where the syntax definition already colours them.
+    pub embed_over_definition: bool,
     /// The font to draw with: the name of a file in `fonts/`, or a path to one
     /// anywhere on disk. Empty — the default — is the font that ships with the
     /// editor, which is the answer that needs nothing installed.
@@ -531,6 +534,7 @@ impl Default for Settings {
             ]
             .map(String::from)
             .to_vec(),
+            embed_over_definition: false,
             font: String::new(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
@@ -782,6 +786,7 @@ impl Settings {
             jsdoc_types: self.jsdoc_types,
             language_comments: self.language_comments,
             template_tags: self.template_tags.as_slice().into(),
+            over_definition: self.embed_over_definition,
         }
     }
 
@@ -1092,7 +1097,8 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("doc_examples", "Colour the code in a fenced example inside a doc comment — JSDoc, rustdoc, a docstring — as code: in the language the fence names, or in the file's own language when it names none. Everything else in the comment stays the comment's colour."),
     ("jsdoc_types", "Colour the type in braces after a JSDoc block tag — `@param {string|Foo} name`, `@returns {Promise<T>}` — as a TypeScript type, in JavaScript and TypeScript files alike. A type that does not close on its own line stays the comment's colour."),
     ("language_comments", "Colour a string as the language a `language=sql` comment names, when the comment is on the line above the string or before it on the same line — the convention JetBrains editors read."),
-    ("template_tags", "Which tagged templates are coloured as which language, `tag=Syntax` each, by the name the status bar gives the syntax. The tag is the word before the backtick, or the first word of a chain such as `styled.div` or `styled(Button)`. A `/* graphql */` comment in front of the backtick is a tag too. Templates Sublime's JavaScript colours itself — css, html, js, json, sql — are left to it."),
+    ("template_tags", "Which tagged templates are coloured as which language, `tag=Syntax` each, by the name the status bar gives the syntax. The tag is the word before the backtick, or the first word of a chain such as `styled.div` or `styled(Button)`. A `/* graphql */` comment in front of the backtick is a tag too. Templates Sublime's JavaScript colours itself — css, html, js, json, sql — are left to it unless embed_over_definition says otherwise."),
+    ("embed_over_definition", "Colour doc examples, JSDoc types, tagged templates and `language=` strings as the settings above say even where the syntax definition already colours them itself — a template it embeds, a `//language=css` it reads, a doc comment it scopes. Off, the definition's answer stands there."),
     ("scroll_past_end", "Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),

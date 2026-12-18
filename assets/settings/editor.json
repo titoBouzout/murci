@@ -53,8 +53,11 @@
   // Colour a string as the language a `language=sql` comment names, when the comment is on the line above the string or before it on the same line — the convention JetBrains editors read.
   "language_comments": true,
 
-  // Which tagged templates are coloured as which language, `tag=Syntax` each, by the name the status bar gives the syntax. The tag is the word before the backtick, or the first word of a chain such as `styled.div` or `styled(Button)`. A `/* graphql */` comment in front of the backtick is a tag too. Templates Sublime's JavaScript colours itself — css, html, js, json, sql — are left to it.
+  // Which tagged templates are coloured as which language, `tag=Syntax` each, by the name the status bar gives the syntax. The tag is the word before the backtick, or the first word of a chain such as `styled.div` or `styled(Button)`. A `/* graphql */` comment in front of the backtick is a tag too. Templates Sublime's JavaScript colours itself — css, html, js, json, sql — are left to it unless embed_over_definition says otherwise.
   "template_tags": ["gql=GraphQL","graphql=GraphQL","md=Markdown","markdown=Markdown","yaml=YAML","xml=XML","css=CSS","html=HTML","styled=CSS","createGlobalStyle=CSS","keyframes=CSS","injectGlobal=CSS"],
+
+  // Colour doc examples, JSDoc types, tagged templates and `language=` strings as the settings above say even where the syntax definition already colours them itself — a template it embeds, a `//language=css` it reads, a doc comment it scopes. Off, the definition's answer stands there.
+  "embed_over_definition": false,
 
   // Let a view scroll past the last line, stopping with the end of the file in the middle of the window rather than at the top of it. Never in a popup, which is exactly as tall as its answer.
   "scroll_past_end": true,

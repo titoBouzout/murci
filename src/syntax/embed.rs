@@ -16,6 +16,10 @@
 //! - **A JSDoc type**, the `{…}` after a block tag, read as a TypeScript type
 //!   behind a `type _ = ` nobody sees; Sublime leaves it comment text.
 //!
+//! A region the host's definition already says something about is the
+//! definition's: a string it embeds a language in, a character of a doc
+//! comment it scopes beyond being comment. `embed_over_definition` reads it anyway.
+//!
 //! Each region is handed, line by line, to a parser of its own (an
 //! [`Injection`]) that the highlight worker carries in its checkpoints, so a
 //! walk resumed inside one reads it the way one from the top would. A string's
@@ -45,6 +49,9 @@ pub struct Embeds {
     pub language_comments: bool,
     /// `template_tags` in `editor.json`: `tag=Syntax`, one per entry.
     pub template_tags: Arc<[String]>,
+    /// `embed_over_definition` in `editor.json`: read a region even where the
+    /// host's definition already scopes it.
+    pub over_definition: bool,
 }
 
 /// The scopes the questions are asked with, made once per pass.
@@ -206,6 +213,11 @@ fn doc_text(marks: &Marks, before: &ScopeStack, line: &str, ops: &[(usize, Scope
         }
     })?;
     match phase {
+        // An empty line inside a comment has no run to be in it, and is still
+        // the comment's: a docstring's blank line, which must not end Markdown's reading.
+        Phase::Before if line.trim_end_matches(['\n', '\r']).is_empty() && before.as_slice().iter().any(|s| marks.is_doc(*s)) => {
+            Some(DocText { first: 0, start: 0, end: 0, marked: false })
+        }
         Phase::Before => None,
         // A comment with nothing but its marker on this line: an empty line of
         // Markdown, which ends a paragraph like any other.
@@ -271,8 +283,8 @@ struct Region {
 struct Scan<'l> {
     regions: Vec<Region>,
     markers: Vec<(usize, &'l str)>,
-    /// Whether the line holds anything but strings, comments and blanks.
-    code: bool,
+    /// Where the line's first code is: anything but strings, comments and blanks.
+    code: Option<usize>,
 }
 
 /// The language a `language=` comment names, and where it starts.
@@ -452,6 +464,8 @@ pub struct Reader<'s> {
     language_comments: bool,
     /// What a JSDoc type is read with, in a JavaScript or TypeScript host.
     types: Option<&'s SyntaxReference>,
+    /// [`Embeds::over_definition`].
+    over: bool,
 }
 
 impl<'s> Reader<'s> {
@@ -478,15 +492,20 @@ impl<'s> Reader<'s> {
             tags: &embeds.template_tags,
             language_comments: embeds.language_comments,
             types,
+            over: embeds.over_definition,
         })
     }
 
     /// The stack a character of a region is drawn with, when it is code: what
     /// the host has outside the comment or string, then the embedded
     /// language's own scopes. `None` for everything else, which stays the
-    /// host's — the prose of a doc comment, and a string's `${…}`.
+    /// host's — the prose of a doc comment, a string's `${…}`, and a character
+    /// of a doc comment the host already scopes as more than comment.
     pub fn code_stack(&self, host: &[Scope], inner: &[Scope]) -> Option<Vec<Scope>> {
         if let Some(outside) = host.iter().position(|s| self.marks.is_doc(*s)) {
+            if !self.over && host[outside + 1..].iter().any(|s| !self.marks.is_doc(*s)) {
+                return None;
+            }
             let code = inner.iter().position(|s| self.marks.source.is_prefix_of(*s))?;
             return Some(host[..outside].iter().chain(&inner[code..]).copied().collect());
         }
@@ -503,21 +522,31 @@ impl<'s> Reader<'s> {
         let mut current: Option<Region> = None;
         let (opens_inside, open_depth) = self.marks.part(before.as_slice());
         let continued = !matches!(opens_inside, Part::Outside | Part::Comment);
+        // A comment's text, whole: a definition may scope `language`, `=` and the name apart.
+        let mut comment: Option<(usize, usize)> = None;
+        let flush = |comment: &mut Option<(usize, usize)>, markers: &mut Vec<(usize, &'l str)>| {
+            if let Some((from, to)) = comment.take()
+                && let Some((at, word)) = marker(&line[from..to])
+            {
+                markers.push((from + at, word));
+            }
+        };
         runs(before, line, ops, |from, to, stack| {
-            let (part, depth) = self.marks.part(stack);
+            let (part, depth) = match self.marks.part(stack) {
+                (Part::Embedded, depth) if self.over => (Part::Content, depth),
+                found => found,
+            };
             let in_string = !matches!(part, Part::Outside | Part::Comment);
             if current.as_ref().is_some_and(|r| !in_string || r.depth != depth) {
                 scan.regions.extend(current.take());
             }
+            if part != Part::Comment && self.language_comments {
+                flush(&mut comment, &mut scan.markers);
+            }
             match part {
-                Part::Outside => scan.code |= !line[from..to].trim().is_empty(),
-                Part::Comment => {
-                    if self.language_comments
-                        && let Some((at, word)) = marker(&line[from..to])
-                    {
-                        scan.markers.push((from + at, word));
-                    }
-                }
+                Part::Outside if scan.code.is_none() && !line[from..to].trim().is_empty() => scan.code = Some(from),
+                Part::Outside => {}
+                Part::Comment => comment = Some((comment.map_or(from, |(start, _)| start), to)),
                 _ => {
                     let region = current.get_or_insert_with(|| {
                         let carried = from == 0 && continued && open_depth == depth;
@@ -550,6 +579,9 @@ impl<'s> Reader<'s> {
                 }
             }
         })?;
+        if self.language_comments {
+            flush(&mut comment, &mut scan.markers);
+        }
         scan.regions.extend(current);
         Some(scan)
     }
@@ -639,11 +671,11 @@ impl<'s> Reader<'s> {
                 }
             }
         }
-        // A comment no string took waits for the next line, and so does one
-        // from above while nothing but comments and blanks came between.
+        // A comment no string took waits for the next line, unless it trails
+        // code, and so does one from above while nothing but comments and blanks came between.
         carry.marker = match markers.last() {
-            Some((_, word)) => Some(Box::from(*word)),
-            None => pending.filter(|_| !scan.code),
+            Some((at, word)) => scan.code.is_none_or(|code| code > *at).then(|| Box::from(*word)),
+            None => pending.filter(|_| scan.code.is_none()),
         };
         found.sort_by_key(|(at, _)| *at);
 
@@ -799,7 +831,8 @@ fn jsdoc_types(text: &str) -> Vec<(usize, usize)> {
         let name = text[at..].bytes().take_while(|b| b.is_ascii_alphanumeric()).count();
         let after = at + name;
         let open = after + text[after..].bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
-        if name == 0 || open == after || bytes.get(open) != Some(&b'{') {
+        // `@see {@link Foo}` is an inline tag, not a type.
+        if name == 0 || open == after || bytes.get(open) != Some(&b'{') || bytes.get(open + 1) == Some(&b'@') {
             continue;
         }
         let mut depth = 0usize;
@@ -935,6 +968,7 @@ mod tests {
         assert_eq!(jsdoc_types("@returns {Promise<void"), Vec::new());
         assert_eq!(jsdoc_types("a@b {c}"), Vec::new());
         assert_eq!(jsdoc_types("@type{x}"), Vec::new(), "a tag and its type are two words");
+        assert_eq!(jsdoc_types("@see {@link Foo}"), Vec::new(), "an inline tag is not a type");
     }
 
     #[test]
@@ -983,6 +1017,13 @@ mod tests {
         let (before, ops) = jsdoc_line();
         let text = doc_text(&marks, &before, " * text\n", &ops).unwrap();
         assert_eq!(text, DocText { first: 0, start: 2, end: 7, marked: true });
+    }
+
+    #[test]
+    fn an_empty_line_inside_a_doc_comment_is_doc_text() {
+        let marks = Marks::new().unwrap();
+        let (before, _) = jsdoc_line();
+        assert_eq!(doc_text(&marks, &before, "\n", &[]), Some(DocText { first: 0, start: 0, end: 0, marked: false }));
     }
 
     #[test]
