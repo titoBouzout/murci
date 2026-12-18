@@ -1601,8 +1601,19 @@ while True:
         handle.server(ServerOp::Restart, Language::Go, None);
         let owed = wait(&|a| matches!(a, Action::LspReply { request: 7, .. }));
         assert!(matches!(owed, Action::LspReply { reply: LspReply::Failed(_), .. }));
+        let Action::LspProcessEnded(pid) = wait(&|a| matches!(a, Action::LspProcessEnded(_))) else { unreachable!() };
         let lost = wait(&|a| matches!(a, Action::LspServerLost { .. }));
         assert!(matches!(lost, Action::LspServerLost { language: Language::Go, reopen: true, .. }));
+        // The killed process is reaped, not left in the process table.
+        #[cfg(target_os = "linux")]
+        {
+            let stat = std::path::PathBuf::from(format!("/proc/{pid}/stat"));
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while stat.exists() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!stat.exists(), "process {pid} was never reaped");
+        }
         // The state answers a lost file by announcing it again.
         open();
         wait(&running);
