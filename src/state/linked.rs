@@ -400,6 +400,7 @@ impl Linked {
             return Err(Refused::Outside);
         }
         if !closed.is_empty() {
+            closed.sort();
             closed.dedup();
             return Err(Refused::Closed(closed));
         }
@@ -518,7 +519,6 @@ impl Linked {
             for pos in [from, to] {
                 if let Some(index) = self.locate(pos, pos)
                     && matches!(self.excerpts[index].src, Src::Unlinked { .. })
-                    && out.last() != Some(&self.excerpts[index].path)
                 {
                     out.push(self.excerpts[index].path.clone());
                 }
@@ -537,6 +537,8 @@ impl Linked {
             .filter(|x| matches!(x.src, Src::Unlinked { .. }))
             .map(|x| x.path.clone())
             .collect();
+        // A file listed twice is not next to itself.
+        out.sort();
         out.dedup();
         out
     }

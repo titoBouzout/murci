@@ -8560,10 +8560,12 @@ impl AppState {
                     return false;
                 };
                 // A tab of results carries the files changed through it.
-                if !self.links_unsaved(*tab).is_empty() {
-                    return true;
-                }
-                if !self.docs.get(doc).is_some_and(|doc| doc.is_dirty()) {
+                let at_risk = match self.docs.get(doc) {
+                    Some(d) if d.linked.is_some() => !self.results_unsaved(doc).is_empty(),
+                    Some(d) => d.is_dirty(),
+                    None => false,
+                };
+                if !at_risk {
                     return false;
                 }
                 // Every other view of it is in this window too — a clone, a
@@ -31150,6 +31152,31 @@ fn main(el: DOMElement)
         assert!(state.would_lose_work(other_view));
         state.apply(Action::CloseView(other_view), &w);
         assert!(state.doc_by_path(&closed).is_none());
+        let _ = crate::workers::delete::dir_all(closed.parent().unwrap());
+    }
+
+    /// A window holding every view of a tab of results takes the files changed
+    /// through it along when it closes, a clone of the tab beside it or not.
+    #[test]
+    fn closing_a_window_carries_the_results_and_their_unsaved_files() {
+        let (mut state, w, _rx, _tab, view, _open, closed) = results_over("needle\n", "a needle\n");
+        let first = state.win().id;
+        let results = state.views[&view].doc;
+        let pos = state.docs[results].text.to_string().find("a needle").unwrap();
+        let pos = state.docs[results].text.byte_to_char(pos);
+        state.apply(Action::PlaceCursor { tab: view, pos, extend: false }, &w);
+        state.apply(Action::FileLoaded { path: closed.clone(), text: Rope::from_str("a needle\n"), disk: None }, &w);
+        type_at(&mut state, &w, view, pos, "!");
+        let file = state.doc_by_path(&closed).unwrap();
+        assert!(state.docs[file].is_dirty());
+        let index = state.win().tabs.iter().position(|t| t.id == view).unwrap();
+        state.apply(Action::CloneTab(index), &w);
+        state.apply(Action::NewWindow, &w);
+        state.apply(Action::CloseWindow(first), &w);
+        assert!(state.win_by(first).is_none());
+        let file = state.doc_by_path(&closed).expect("the unsaved file is still open");
+        assert!(state.docs[file].is_dirty());
+        assert!(state.win().tabs.iter().any(|t| state.views.get(&t.id).is_some_and(|v| v.doc == results)));
         let _ = crate::workers::delete::dir_all(closed.parent().unwrap());
     }
 
