@@ -264,18 +264,21 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         }
                         run(&row.caption[split..], text);
                         // The key that runs it, at the far end, for the rows
-                        // on screen only.
+                        // on screen only; the caption is cut short before it.
+                        let mut end = rect.right() - metrics.row_padding.right;
                         if let Value::Command(command) = &row.value
                             && let Some(chord) = state.keymaps.chord_for(command, &Target::None)
                         {
-                            ui.painter().text(
-                                rect.right_center() - Vec2::new(metrics.row_padding.right, 0.0),
+                            let shown = ui.painter().text(
+                                egui::pos2(end, rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
                                 ui.ctx().format_shortcut(&chord),
                                 font.clone(),
                                 theme.text_dim,
                             );
+                            end = shown.left() - metrics.row_padding.right;
                         }
+                        job.wrap = egui::text::TextWrapping::truncate_at_width((end - left.x).max(0.0));
                         let galley = ui.painter().layout_job(job);
                         ui.painter().galley(
                             egui::pos2(left.x, left.y - galley.size().y * 0.5),

@@ -507,7 +507,9 @@ fn pointer(ctx: &egui::Context, state: &AppState) {
     let (typed, moved) = ctx.input(|i| {
         let mut typed = false;
         let mut moved = false;
-        for event in &i.events {
+        // What arrived, not what is left: the keymap consumes every key it
+        // binds, Backspace and the arrows included, before this runs.
+        for event in &i.raw.events {
             match event {
                 egui::Event::Text(_) => typed = true,
                 // A key going down, not coming up: a chord released after the

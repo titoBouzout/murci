@@ -326,8 +326,8 @@ existing files are never rewritten or migrated.
   `color_scheme` in `editor.json`; many compiled in from the set `bat` curates.
   `<scheme>.sublime-color-scheme` beside a scheme of that name customizes it,
   as in Sublime.
-- `shortcuts/`: `keymap.json`, `mousemap.json`, and the `-tree` variants used
-  only while the file tree has the keyboard.
+- `shortcuts/`: `keymap.json`, `mousemap.json`, and one map per surface that
+  takes the keyboard (`-tree`, `-palette`, `-field`), used only while it has it.
 - `menus/`: the context menus, one file per surface.
 - `session/`: `session.json` (what was open), `places.bin` (recent positions),
   `undo.bin` (undo stacks, read on first Ctrl+Z), `folders.json` (the folders

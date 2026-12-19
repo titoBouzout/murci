@@ -32,8 +32,8 @@
 //! now in. One with a [`Field`] — find files named is the first — takes it the
 //! frame it goes up (`Field::grab`) and holds it while it is focused, which
 //! costs nothing anywhere else: egui says which widget has the keyboard, and
-//! `Keymap::dispatch_for` already leaves bare keys to a focused text field
-//! while keeping the chorded ones.
+//! while it is one of these, `keymap-field.json` is dispatched first and the
+//! text's own keys are left to the field (`Keymap::dispatch_for`).
 //!
 //! Cost is the shelf: one row and the words on it. Nothing here walks tabs,
 //! documents or matches.
@@ -268,9 +268,9 @@ impl Match {
 /// Somewhere to type on the shelf.
 ///
 /// A shelf with one of these has the keyboard, which is the thing the row was
-/// built without: while it is focused, bare keys are the field's and chorded
-/// ones are still the editor's (`Keymap::dispatch_for` asks egui whether a
-/// text field is focused, and this is a text field).
+/// built without: while it is focused, the keys that type or move through text
+/// are the field's, `keymap-field.json` says what Up, Enter and Escape mean,
+/// and other chords are still the editor's.
 pub struct Field {
     pub text: String,
     pub hint: String,
