@@ -561,7 +561,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // document or about a window's tabs, and this window has neither.
     actions.extend(
         state
-            .keymap
+            .keymaps
+            .get(crate::keymap::Layer::Main)
             .dispatch(state, ui.ctx())
             .into_iter()
             .filter(|action| {

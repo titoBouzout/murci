@@ -103,6 +103,8 @@ enum Shown<'a> {
     Item {
         caption: std::borrow::Cow<'a, str>,
         action: Action,
+        /// The key that runs the same command, shown at the end of the row.
+        chord: Option<egui::KeyboardShortcut>,
         /// A switch, and which way it is set — a tick in front of the caption.
         checked: Option<bool>,
     },
@@ -140,6 +142,7 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
                         words => std::borrow::Cow::Borrowed(words),
                     },
                     action,
+                    chord: state.keymaps.chord_for(command, target),
                     checked: command.checked(state),
                 },
                 // Nothing to act on: not a greyed line, no line.
@@ -188,12 +191,13 @@ fn entries(
             Shown::Item {
                 caption,
                 action,
+                chord,
                 checked,
             } => {
                 // A switch says which way it is set where its name is, not by
                 // making you remember.
                 let mark = super::menu::Mark::check(checked);
-                if super::menu::item(state, ui, mark, &caption).clicked() {
+                if super::menu::item(state, ui, mark, &caption, chord).clicked() {
                     ui.close();
                     actions.push(action);
                 }

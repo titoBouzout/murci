@@ -218,8 +218,11 @@ first. Adding behaviour means:
   `src/keymap/command.rs` (bindable in `keymap.json` and `mousemap.json`);
 - a row in `Command::catalogue()` if someone would look for it by name (it is
   the menu bar — there is no other);
-- a default chord in `assets/shortcuts/keymap.json`, or in `keymap-tree.json`
-  for sidebar rows (resolving to `None` unless `AppState::tree_has_keyboard`);
+- a default chord in `assets/shortcuts/keymap.json`, or in the map of the
+  surface it is about (`keymap::Layer`: the tree, the palette, the find row's
+  fields), dispatched over it while that surface has the keyboard. A widget
+  reads a key itself only when what it moves is egui's state rather than ours:
+  the dialog's focus (the tenth rule), the settings page's search box;
 - a line in `assets/menus/*.json` if it deserves a menu entry.
 
 Menus carry captions only, never chords. A caption of exactly `{action}` asks

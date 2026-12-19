@@ -45,6 +45,9 @@ pub const DEFAULT_MOUSEMAP: &str = include_str!("../../assets/shortcuts/mousemap
 /// same commands, read only while the file tree has the keyboard.
 pub const DEFAULT_KEYMAP_TREE: &str = include_str!("../../assets/shortcuts/keymap-tree.json");
 pub const DEFAULT_MOUSEMAP_TREE: &str = include_str!("../../assets/shortcuts/mousemap-tree.json");
+/// The palette's and the find row's: what a key means in the field they type in.
+pub const DEFAULT_KEYMAP_PALETTE: &str = include_str!("../../assets/shortcuts/keymap-palette.json");
+pub const DEFAULT_KEYMAP_FIELD: &str = include_str!("../../assets/shortcuts/keymap-field.json");
 
 /// What the editor does, as opposed to what it looks like: `settings/` holds
 /// the preferences and the prose checker's configuration, both of them answers
@@ -76,6 +79,8 @@ pub const MOUSEMAP: &str = "shortcuts/mousemap.json";
 /// can read end to end is the only way to see which is which.
 pub const KEYMAP_TREE: &str = "shortcuts/keymap-tree.json";
 pub const MOUSEMAP_TREE: &str = "shortcuts/mousemap-tree.json";
+pub const KEYMAP_PALETTE: &str = "shortcuts/keymap-palette.json";
+pub const KEYMAP_FIELD: &str = "shortcuts/keymap-field.json";
 /// Where you were, rather than what you chose: `session/` holds what was open,
 /// where you were in files that no longer are, and the folders you work in.
 /// None of it is a default of ours — it is what the editor accumulated.
@@ -114,6 +119,8 @@ const TEMPLATES: &[(&str, &str)] = &[
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (KEYMAP_TREE, DEFAULT_KEYMAP_TREE),
     (MOUSEMAP_TREE, DEFAULT_MOUSEMAP_TREE),
+    (KEYMAP_PALETTE, DEFAULT_KEYMAP_PALETTE),
+    (KEYMAP_FIELD, DEFAULT_KEYMAP_FIELD),
     (
         menus::MenuId::Tab.file_name(),
         menus::MenuId::Tab.default_json(),
@@ -447,18 +454,6 @@ pub fn keymap_path() -> Option<PathBuf> {
     dir().map(|d| d.join(KEYMAP))
 }
 
-pub fn mousemap_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(MOUSEMAP))
-}
-
-pub fn keymap_tree_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(KEYMAP_TREE))
-}
-
-pub fn mousemap_tree_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(MOUSEMAP_TREE))
-}
-
 pub fn settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(SETTINGS))
 }
@@ -622,10 +617,7 @@ impl UserFile {
                 Read::Colors(colors, errors)
             }
             UserFile::ColorScheme => return None,
-            UserFile::Keymap => Read::Keymap {
-                keymap: crate::keymap::Keymap::load(),
-                tree: crate::keymap::Keymap::load_tree(),
-            },
+            UserFile::Keymap => Read::Keymap(crate::keymap::Keymaps::load()),
             UserFile::Menus => Read::Menus(menus::Menus::load()),
             UserFile::LanguageTool => Read::LanguageTool(language_tool::LanguageTool::load()),
             UserFile::Lsp => Read::Lsp(lsp::Lsp::load()),
@@ -642,7 +634,7 @@ pub enum Read {
     Settings(settings::Read),
     Theme(theme::Metrics, Vec<String>),
     Colors(colors::Colors, Vec<String>),
-    Keymap { keymap: crate::keymap::Keymap, tree: crate::keymap::Keymap },
+    Keymap(crate::keymap::Keymaps),
     Menus(menus::Menus),
     LanguageTool(language_tool::LanguageTool),
     Lsp(lsp::Lsp),
@@ -676,14 +668,13 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     {
         return Some(UserFile::ColorScheme);
     }
-    // All four are one reload: `Keymap::load` reads its pair, and the sidebar's
-    // pair is read the same way — which of them moved is not worth telling
-    // apart, because re-reading a map costs two small files and throws nothing
-    // derived away.
-    if is(keymap_path())
-        || is(mousemap_path())
-        || is(keymap_tree_path())
-        || is(mousemap_tree_path())
+    // Every layer's files are one reload (`Keymaps::load`): which of them
+    // moved is not worth telling apart, because re-reading a map costs a few
+    // small files and throws nothing derived away.
+    if crate::keymap::Layer::ALL
+        .iter()
+        .flat_map(|layer| layer.files())
+        .any(|(name, _)| is(path_for(name)))
     {
         return Some(UserFile::Keymap);
     }
@@ -834,7 +825,7 @@ pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn path_for(name: &str) -> Option<PathBuf> {
+pub fn path_for(name: &str) -> Option<PathBuf> {
     match name {
         SETTINGS => settings_path(),
         EDITOR => editor_path(),
@@ -842,9 +833,6 @@ fn path_for(name: &str) -> Option<PathBuf> {
         COLORS => colors_path(),
         folders::FOLDERS => folders::path(),
         KEYMAP => keymap_path(),
-        MOUSEMAP => mousemap_path(),
-        KEYMAP_TREE => keymap_tree_path(),
-        MOUSEMAP_TREE => mousemap_tree_path(),
         SESSION => session_path(),
         other => dir().map(|d| d.join(other)),
     }
@@ -872,6 +860,8 @@ mod tests {
             (MOUSEMAP, Some(UserFile::Keymap)),
             (KEYMAP_TREE, Some(UserFile::Keymap)),
             (MOUSEMAP_TREE, Some(UserFile::Keymap)),
+            (KEYMAP_PALETTE, Some(UserFile::Keymap)),
+            (KEYMAP_FIELD, Some(UserFile::Keymap)),
             (lsp::LSP, Some(UserFile::Lsp)),
             (git::GIT, Some(UserFile::Git)),
             (find::FIND, Some(UserFile::Find)),

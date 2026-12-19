@@ -162,10 +162,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
 /// Which of a shelf's two boxes is being drawn: the question, or what the
 /// answer becomes. They are the same widget and differ in exactly two things —
 /// where what is typed goes, and whether a pattern is coloured as one.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 enum Which {
     Query,
     Replacement,
+}
+
+/// The widget id of one of the shelf's fields: named, so the frame can tell
+/// which of them has the keyboard before anything is drawn.
+fn field_id(view: TabId, which: Which) -> egui::Id {
+    egui::Id::unique(("shelf-field", view, which))
+}
+
+/// Which of the shelf's fields has the keyboard, as the target its map is
+/// dispatched with: nothing in particular for the question, and
+/// `Target::Replacement` for the box beside it.
+pub fn field_with_keyboard(state: &AppState, ctx: &egui::Context) -> Option<Target> {
+    let view = state.active_shelf()?;
+    let focused = ctx.memory(|m| m.focused())?;
+    [(Which::Query, Target::None), (Which::Replacement, Target::Replacement)]
+        .into_iter()
+        .find(|(which, _)| field_id(view, *which) == focused)
+        .map(|(_, target)| target)
 }
 
 /// One of the shelf's fields, when it has that one.
@@ -236,6 +254,7 @@ fn field(
                 state,
                 ui,
                 egui::TextEdit::singleline(&mut text)
+                    .id(field_id(view, which))
                     .desired_width(width)
                     .font(egui::FontId::proportional(size))
                     .layouter(&mut painter)
@@ -267,42 +286,6 @@ fn field(
             field_state.store(ui.ctx(), edit.id);
         }
         actions.push(Action::ShelfFieldFocused { view });
-    }
-    // Up and Down walk the searches already made, and Escape puts the row
-    // away. All three are read here rather than from the keymap for one
-    // reason: a focused text field owns the bare keys (`Keymap::dispatch_for`
-    // leaves them to it), so a chord without a modifier never reaches the
-    // dispatcher while the caret is in this box. They are still *commands* —
-    // resolved through `press` like every button on the row — so what they
-    // mean is one place and one vocabulary, and the field is only what heard
-    // them.
-    if edit.has_focus() {
-        // Escape means the row, wherever the caret is in it; the two arrows are
-        // the *question's* history and mean nothing in the box beside it.
-        let query = which == Which::Query;
-        let (older, newer, away) = ui.input_mut(|input| {
-            (
-                query && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                query && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-            )
-        });
-        if older {
-            press(state, &Command::ShelfHistoryOlder, &mut actions);
-        }
-        if newer {
-            press(state, &Command::ShelfHistoryNewer, &mut actions);
-        }
-        if away {
-            press(state, &Command::DismissShelf, &mut actions);
-        }
-    }
-    // Enter is the search, and the caret stays where it is — egui takes the
-    // focus off a single-line field when Enter is pressed in it, and a field
-    // you have to click back into to try again is a field that answered once.
-    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        edit.request_focus();
-        press(state, &Command::RunShelf, &mut actions);
     }
     actions
 }

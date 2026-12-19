@@ -376,6 +376,18 @@ impl Palette {
         &self.query
     }
 
+    /// What Enter answers: the picked row, or what was typed when the field
+    /// is the answer. `None` while there is nothing to answer with yet.
+    pub fn answer(&self) -> Option<Action> {
+        match self.kind.takes_the_query() {
+            true => self.kind.submit(self.query()),
+            false => {
+                let picked = self.selected.min(self.matches.len().saturating_sub(1));
+                self.matches.get(picked).map(|(_, index)| self.rows()[*index].action())
+            }
+        }
+    }
+
     /// The rows the query matches, best first: `(score, index into rows)`.
     pub fn matches(&self) -> &[(i32, usize)] {
         &self.matches

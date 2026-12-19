@@ -187,7 +187,8 @@ pub fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // every frame it is open is filesystem work on the UI thread. What a row
     // shows is decided from state alone.
     let mut entry = |ui: &mut egui::Ui, caption: &str, command: Command, target: Target| {
-        if super::menu::item(state, ui, super::menu::Mark::None, caption).clicked() {
+        let chord = state.keymaps.chord_for(&command, &target);
+        if super::menu::item(state, ui, super::menu::Mark::None, caption, chord).clicked() {
             ui.close();
             actions.extend(command.to_action_for(state, &target));
         }

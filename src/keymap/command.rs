@@ -6,7 +6,7 @@
 //! command reads state (which tab is active, what the current zoom is) and
 //! produces at most one action.
 //!
-//! Adding a command is one variant, one arm in `parse`, one arm in `to_action`.
+//! Adding a command: see "everything is a command" in `AGENTS.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
 use crate::state::shelf;
 use crate::state::document::Severity;
-use crate::state::tab::{Case, EditOp, Occurrence, TabId, Transform, Transpose};
+use crate::state::tab::{Case, EditOp, Motion, Occurrence, TabId, Transform, Transpose};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
@@ -60,6 +60,27 @@ pub enum Target {
     /// What the widget menu resolves against — the text *is* the target, and
     /// there is nothing behind it to look anything up in.
     Text(String),
+    /// The find row's replacement box has the keyboard: a key about the
+    /// question in the box beside it means nothing there.
+    Replacement,
+}
+
+/// How far `move` walks a caret.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Step {
+    Characters,
+    Words,
+    Lines,
+    Pages,
+}
+
+/// Where `move_to` puts a caret.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Edge {
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -343,6 +364,16 @@ pub enum Command {
     ToggleBlockComment,
     Indent,
     Outdent,
+    /// Every caret a step along, selecting on the way when `extend`.
+    Move { by: Step, forward: bool, extend: bool },
+    /// Every caret to an edge of its line or of the document.
+    MoveTo { to: Edge, extend: bool },
+    /// Backspace and Delete: the character before or after every caret, or
+    /// what it has selected.
+    LeftDelete,
+    RightDelete,
+    /// A line break at every caret, indented as the line it leaves.
+    Newline,
     Cut,
     Copy,
     /// Ctrl+V: whichever of the two below `paste_indents` says, so the
@@ -613,6 +644,10 @@ pub enum Command {
     /// Take it down again. Nothing to do when it is not up, which leaves
     /// Escape for whoever else wants it.
     ClosePalette,
+    /// Move the pick in the palette, by rows or by pages of them.
+    PaletteMove { by: isize, pages: bool },
+    /// Run the picked row, or submit what was typed when the field is the answer.
+    PaletteAccept,
 
     // ---- the user folder ---------------------------------------------------
     /// The colour-scheme switcher: the palette, listing schemes instead of
@@ -1511,6 +1546,34 @@ impl Command {
             "toggle_comment" => Command::ToggleComment,
             "toggle_block_comment" => Command::ToggleBlockComment,
             "indent" => Command::Indent,
+            "move" => Command::Move {
+                by: match string("by")?.as_str() {
+                    "characters" => Step::Characters,
+                    "words" => Step::Words,
+                    "lines" => Step::Lines,
+                    "pages" => Step::Pages,
+                    other => {
+                        return Err(format!(
+                            "`by` is characters, words, lines or pages, not `{other}`"
+                        ))
+                    }
+                },
+                forward: flag("forward")?,
+                extend: flag("extend")?,
+            },
+            "move_to" => Command::MoveTo {
+                to: match string("to")?.as_str() {
+                    "bol" | "line_start" => Edge::LineStart,
+                    "eol" | "line_end" => Edge::LineEnd,
+                    "bof" | "doc_start" => Edge::DocStart,
+                    "eof" | "doc_end" => Edge::DocEnd,
+                    other => return Err(format!("`to` is bol, eol, bof or eof, not `{other}`")),
+                },
+                extend: flag("extend")?,
+            },
+            "left_delete" | "backspace" => Command::LeftDelete,
+            "right_delete" => Command::RightDelete,
+            "newline" | "insert_newline" => Command::Newline,
             "outdent" => Command::Outdent,
             "cut" => Command::Cut,
             "copy" => Command::Copy,
@@ -1692,6 +1755,11 @@ impl Command {
 
             "command_palette" | "show_command_palette" | "commands" => Command::CommandPalette,
             "close_palette" | "close_command_palette" => Command::ClosePalette,
+            "palette_move" => Command::PaletteMove {
+                by: integer("by", 1)?,
+                pages: flag("pages")?,
+            },
+            "palette_accept" => Command::PaletteAccept,
 
             "select_color_scheme" => Command::SelectColorScheme,
             "customize_color_scheme" | "customise_colour_scheme" => {
@@ -2170,11 +2238,11 @@ impl Command {
                 Action::TogglePreserveCase { view: replacing_shelf(state)? }
             }
             Command::ShelfHistoryOlder => Action::ShelfHistory {
-                view: query_shelf(state)?,
+                view: query_shelf(state).filter(|_| *target != Target::Replacement)?,
                 older: true,
             },
             Command::ShelfHistoryNewer => Action::ShelfHistory {
-                view: query_shelf(state)?,
+                view: query_shelf(state).filter(|_| *target != Target::Replacement)?,
                 older: false,
             },
             // The row on screen, and only when it is one that searches files:
@@ -2218,6 +2286,39 @@ impl Command {
             }
             Command::Indent => edit(EditOp::Indent)?,
             Command::Outdent => edit(EditOp::Outdent)?,
+            Command::Move { by, forward, extend } => {
+                let tab = view?;
+                let motion = match (by, forward) {
+                    (Step::Characters, false) => Motion::Left,
+                    (Step::Characters, true) => Motion::Right,
+                    (Step::Words, false) => Motion::WordLeft,
+                    (Step::Words, true) => Motion::WordRight,
+                    (Step::Lines, false) => Motion::Up,
+                    (Step::Lines, true) => Motion::Down,
+                    // The rows the view showed last frame: a page is what is on screen.
+                    (Step::Pages, forward) => {
+                        let rows = state.views.get(&tab)?.rows.max(1);
+                        match forward {
+                            true => Motion::PageDown(rows),
+                            false => Motion::PageUp(rows),
+                        }
+                    }
+                };
+                Action::MoveCursor { tab, motion, extend: *extend }
+            }
+            Command::MoveTo { to, extend } => Action::MoveCursor {
+                tab: view?,
+                motion: match to {
+                    Edge::LineStart => Motion::LineStart,
+                    Edge::LineEnd => Motion::LineEnd,
+                    Edge::DocStart => Motion::DocStart,
+                    Edge::DocEnd => Motion::DocEnd,
+                },
+                extend: *extend,
+            },
+            Command::LeftDelete => edit(EditOp::Backspace)?,
+            Command::RightDelete => edit(EditOp::Delete)?,
+            Command::Newline => edit(EditOp::Newline)?,
             Command::Cut => Action::Clipboard(ClipOp::Cut),
             // Words a widget offered are copied as they stand: there is no
             // view to ask about a selection, and the whole of it is what a
@@ -2668,6 +2769,18 @@ impl Command {
             Command::ClosePalette => {
                 state.win().palette.as_ref()?;
                 Action::ClosePalette
+            }
+            Command::PaletteMove { by, pages } => {
+                state.win().palette.as_ref()?;
+                let step = match pages {
+                    true => state.theme().metrics.palette_rows as isize,
+                    false => 1,
+                };
+                Action::MovePaletteSelection { by: by * step }
+            }
+            Command::PaletteAccept => {
+                state.win().palette.as_ref()?;
+                Action::AcceptPalette
             }
 
             Command::Acknowledgements => Action::Acknowledgements,

@@ -1,0 +1,11 @@
+// What a key means while the palette is up. Tried before `keymap.json`, so a
+// bare Down is a row here and a line in the editor; what this file does not
+// claim carries on to `keymap.json`, and Ctrl+S still saves.
+[
+  { "keys": "down", "command": "palette_move", "args": { "by": 1 } },
+  { "keys": "up", "command": "palette_move", "args": { "by": -1 } },
+  { "keys": "pagedown", "command": "palette_move", "args": { "by": 1, "pages": true } },
+  { "keys": "pageup", "command": "palette_move", "args": { "by": -1, "pages": true } },
+  { "keys": "enter", "command": "palette_accept" },
+  { "keys": "escape", "command": "close_palette" }
+]

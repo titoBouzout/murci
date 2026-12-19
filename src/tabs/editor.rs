@@ -10,7 +10,7 @@ use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
-use crate::state::tab::{Caret, EditOp, EditorView, Matches, Motion, TabId};
+use crate::state::tab::{Caret, EditOp, EditorView, Matches, TabId};
 use crate::ui::caret;
 use crate::ui::theme::Theme;
 use crate::user::color_scheme::{Font, Style, Underline};
@@ -2162,7 +2162,7 @@ fn draw(
             // chord resolves through the mousemap exactly like a keystroke,
             // carrying the character it landed on as its target.
             let mut resolve = |button: crate::keymap::Button, count: u8| {
-                if let Some(command) = state.keymap.click(modifiers, button, count) {
+                if let Some(command) = state.keymaps.get(crate::keymap::Layer::Main).click(modifiers, button, count) {
                     let clicked = crate::keymap::command::Target::Char {
                         view: tab,
                         pos: target,
@@ -2487,7 +2487,7 @@ fn draw(
                 },
             );
         });
-        actions.extend(handle_keys(cx, ui, id, tab, view, doc, &m));
+        actions.extend(typed(cx, ui, id, tab, view, doc));
     } else {
         // A view that is no longer the one being typed into gives the keyboard
         // back the moment it stops being it — a popup that opens over this one,
@@ -5690,14 +5690,15 @@ fn copied_lines(view: &EditorView, doc: &Document) -> String {
     out
 }
 
-fn handle_keys(
+/// What was typed, pasted, copied or cut into the view. Every other key is a
+/// chord in `keymap.json`.
+fn typed(
     cx: &Ctx<'_>,
     ui: &mut egui::Ui,
     id: egui::Id,
     tab: TabId,
     view: &EditorView,
     doc: &Document,
-    m: &Metrics,
 ) -> Vec<Action> {
     // Let real egui widgets (the search box, a menu) keep the keyboard: the
     // keys are ours only while the text area is what holds the focus.
@@ -5706,7 +5707,6 @@ fn handle_keys(
     }
 
     let mut actions = Vec::new();
-    let page = (m.rect.height() / m.row_h).floor().max(1.0) as usize;
     let events = ui.input(|i| i.events.clone());
 
     // Every caret's selection, in document order, one per line — the shape a
@@ -5748,76 +5748,6 @@ fn handle_keys(
                         tab,
                         op: EditOp::DeleteLines,
                     });
-                }
-            }
-            egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } => {
-                use egui::Key;
-                let shift = modifiers.shift;
-                let cmd = modifiers.command;
-                let motion = |motion: Motion| Action::MoveCursor {
-                    tab,
-                    motion,
-                    extend: shift,
-                };
-                match key {
-                    Key::ArrowLeft => actions.push(motion(if cmd {
-                        Motion::WordLeft
-                    } else {
-                        Motion::Left
-                    })),
-                    Key::ArrowRight => actions.push(motion(if cmd {
-                        Motion::WordRight
-                    } else {
-                        Motion::Right
-                    })),
-                    Key::ArrowUp => actions.push(motion(Motion::Up)),
-                    Key::ArrowDown => actions.push(motion(Motion::Down)),
-                    Key::Home => actions.push(motion(if cmd {
-                        Motion::DocStart
-                    } else {
-                        Motion::LineStart
-                    })),
-                    Key::End => actions.push(motion(if cmd {
-                        Motion::DocEnd
-                    } else {
-                        Motion::LineEnd
-                    })),
-                    Key::PageUp => actions.push(motion(Motion::PageUp(page))),
-                    Key::PageDown => actions.push(motion(Motion::PageDown(page))),
-                    Key::Backspace => actions.push(Action::Edit {
-                        tab,
-                        op: if cmd {
-                            EditOp::DeleteWord { forward: false }
-                        } else {
-                            EditOp::Backspace
-                        },
-                    }),
-                    Key::Delete => actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::Delete,
-                    }),
-                    Key::Enter => actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::Newline,
-                    }),
-                    Key::Tab => actions.push(Action::Edit {
-                        tab,
-                        op: if shift { EditOp::Outdent } else { EditOp::Indent },
-                    }),
-                    Key::A if cmd => actions.push(Action::SelectAll { tab }),
-                    Key::Z if cmd && !shift => actions.push(Action::Undo { tab }),
-                    Key::Z if cmd && shift => actions.push(Action::Redo { tab }),
-                    Key::Y if cmd => actions.push(Action::Redo { tab }),
-                    Key::Slash if cmd => actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::ToggleComment,
-                    }),
-                    _ => {}
                 }
             }
             _ => {}

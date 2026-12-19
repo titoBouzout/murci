@@ -10,19 +10,18 @@
 //! `Action`. Nothing here mutates state — dispatch reads input and returns
 //! intents like every other part of the render pass.
 //!
-//! Later bindings win, so a user file only needs the chords it disagrees with;
-//! binding a chord to `"none"` unbinds it.
+//! Later bindings win, so a user file only needs the chords it disagrees with.
+//! A command with nothing to do right now leaves the key to the binding before
+//! it, so one key can mean several things in turn; binding a chord to `"none"`
+//! unbinds it.
 //!
-//! The sidebar has a second pair of its own — `keymap-tree.json` and
-//! `mousemap-tree.json`, [`Keymap::tree`] — dispatched over this one and only
-//! while the file tree has the keyboard, so the same chord can be a row there
-//! and a line in the editor. Layering is the keyboard's alone: a matched key is
-//! consumed and the map underneath never sees it, while the wheel and the side
-//! buttons are read from state that consuming cannot express, so those are
-//! refused in that map rather than fired twice. And it is dispatched with
-//! `Target::Selection`, which is how `delete` there means the rows that are
-//! picked while the same name in `keymap.json` still means the file in front of
-//! you.
+//! Each surface that takes the keyboard has a map of its own (`Layer`): the
+//! file tree (`keymap-tree.json`, `mousemap-tree.json`), the palette and the
+//! find row's fields. One is dispatched over the main map while its surface
+//! has the keyboard, so the same chord can be a row there and a line in the
+//! editor; what it does not claim falls through. Only keys can be layered — a
+//! matched key is consumed, while the wheel and the side buttons are read from
+//! state that consuming cannot express — so the other layers refuse those.
 //!
 //! Chord grammar: `mod+mod+trigger`, case-insensitive.
 //!   modifiers  `ctrl` (= `cmd` on macOS), `alt`, `shift`
@@ -30,6 +29,8 @@
 //!              a wheel direction (`wheelup`, `wheeldown`, `wheelleft`,
 //!              `wheelright`), or a click (`click`, `doubleclick`,
 //!              `tripleclick`, `middleclick`, `rightclick`)
+//! A shifted chord may name the key rather than what it types: `ctrl+shift+/`
+//! is matched by where the key sits whenever its `?` is bound to nothing.
 //!
 //! Clicks are the one trigger dispatch cannot resolve on its own: where a click
 //! landed is a character index, and only the widget that laid the text out
@@ -86,23 +87,124 @@ pub struct Binding {
     pub command: Command,
 }
 
+/// Which surface a map is about. Every layer but `Main` is dispatched over it
+/// while its surface has the keyboard, so the same chord can mean a row there, a
+/// pick in the palette or a search in the find row, and a line in the editor.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Layer {
+    Main,
+    /// The file tree, while it has the keyboard.
+    Tree,
+    /// The palette, while it is up.
+    Palette,
+    /// One of the find row's fields, while it has the keyboard.
+    Field,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 4] = [Layer::Main, Layer::Tree, Layer::Palette, Layer::Field];
+
+    /// The files the layer is read from, in layering order: each one's path in
+    /// the user folder, and the built-in text it starts from.
+    pub fn files(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Layer::Main => &[
+                (user::KEYMAP, user::DEFAULT_KEYMAP),
+                (user::MOUSEMAP, user::DEFAULT_MOUSEMAP),
+            ],
+            Layer::Tree => &[
+                (user::KEYMAP_TREE, user::DEFAULT_KEYMAP_TREE),
+                (user::MOUSEMAP_TREE, user::DEFAULT_MOUSEMAP_TREE),
+            ],
+            Layer::Palette => &[(user::KEYMAP_PALETTE, user::DEFAULT_KEYMAP_PALETTE)],
+            Layer::Field => &[(user::KEYMAP_FIELD, user::DEFAULT_KEYMAP_FIELD)],
+        }
+    }
+
+    /// Why this layer cannot bind a trigger, if it cannot. Only a key is
+    /// consumed when it matches, so the map underneath never sees it; a wheel
+    /// notch and a side button are read from state that consuming cannot
+    /// express, and bound in two maps they would fire in both.
+    fn refuses(self, trigger: Trigger) -> Option<&'static str> {
+        let side = matches!(trigger, Trigger::Click { button: Button::Back | Button::Forward, .. });
+        let click = matches!(trigger, Trigger::Click { .. });
+        match self {
+            Layer::Main => None,
+            Layer::Tree if side => {
+                Some("the sidebar's map is about rows — bind the side buttons in mousemap.json")
+            }
+            Layer::Tree if !click && !matches!(trigger, Trigger::Key(_)) => {
+                Some("the sidebar's map is about rows — bind the wheel in mousemap.json")
+            }
+            Layer::Tree => None,
+            Layer::Palette | Layer::Field if !matches!(trigger, Trigger::Key(_)) => {
+                Some("this map is about keys — bind the mouse in mousemap.json")
+            }
+            Layer::Palette | Layer::Field => None,
+        }
+    }
+
+    /// The palette's and the find row's maps are their field's own keys, so a
+    /// bare Down there is theirs; the other two leave bare keys to a field.
+    fn yields_to_fields(self) -> bool {
+        matches!(self, Layer::Main | Layer::Tree)
+    }
+}
+
 #[derive(Clone)]
 pub struct Keymap {
+    layer: Layer,
     bindings: Vec<Binding>,
     /// Skips the event scan entirely when nothing binds the wheel.
     has_wheel: bool,
-    /// A map about *rows*: the sidebar's. It is dispatched over the top of the
-    /// other one, and only the keyboard can be layered that way — a key that
-    /// matches is consumed, so the map underneath never sees it, while a wheel
-    /// notch and a side button are read from state that consuming cannot
-    /// express. Bound in both maps they would fire twice. So they are not
-    /// bindable here at all: the chord is rejected when the map is read, with
-    /// the error saying where it belongs, and dispatch skips both scans.
-    rows_only: bool,
     /// User files that were actually read, in the order they were layered.
     pub sources: Vec<PathBuf>,
     /// Bindings that failed to parse, reported rather than silently dropped.
     pub errors: Vec<String>,
+}
+
+/// Every layer's map, read together: one reload, because re-reading a map costs
+/// a few small files and throws nothing derived away.
+#[derive(Clone)]
+pub struct Keymaps {
+    maps: [Keymap; 4],
+}
+
+impl Default for Keymaps {
+    /// Built-ins only.
+    fn default() -> Self {
+        Keymaps {
+            maps: Layer::ALL.map(Keymap::built_in),
+        }
+    }
+}
+
+impl Keymaps {
+    /// Built-ins, then the user folder's files layered on top.
+    pub fn load() -> Keymaps {
+        Keymaps {
+            maps: Layer::ALL.map(Keymap::load),
+        }
+    }
+
+    pub fn get(&self, layer: Layer) -> &Keymap {
+        &self.maps[layer as usize]
+    }
+
+    pub fn errors(&self) -> impl Iterator<Item = &String> {
+        self.maps.iter().flat_map(|map| &map.errors)
+    }
+
+    /// The chord to show beside a command aimed at this target: the sidebar's
+    /// for a row, the main map's for anything else.
+    pub fn chord_for(&self, command: &Command, target: &command::Target) -> Option<egui::KeyboardShortcut> {
+        use command::Target;
+        let layer = match target {
+            Target::Paths(_) | Target::Row(_) | Target::Selection => Layer::Tree,
+            _ => Layer::Main,
+        };
+        self.get(layer).chord_for(command)
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,77 +216,40 @@ struct RawBinding {
 }
 
 impl Default for Keymap {
-    /// Built-ins only. A failure here is a bug in our own JSON, so it is
-    /// carried as an error rather than a panic — an editor that starts with no
-    /// shortcuts still beats one that does not start.
-    /// Parsed once and copied: every load layers over it, and the JSON is the
-    /// binary's, so it cannot have changed since.
     fn default() -> Self {
-        static BUILT: std::sync::OnceLock<Keymap> = std::sync::OnceLock::new();
-        BUILT
-            .get_or_init(|| {
-                Keymap::built(&[
-                    (user::DEFAULT_KEYMAP, "built-in keymap"),
-                    (user::DEFAULT_MOUSEMAP, "built-in mousemap"),
-                ])
-            })
-            .clone()
+        Keymap::built_in(Layer::Main)
     }
 }
 
 impl Keymap {
-    fn extend_all(&mut self, defaults: &[(&str, &str)]) {
-        for (text, origin) in defaults {
-            self.extend_from_json(text, origin);
-        }
-    }
-
-    fn built(defaults: &[(&str, &str)]) -> Keymap {
-        let mut keymap = Keymap {
-            bindings: Vec::new(),
-            has_wheel: false,
-            rows_only: false,
-            sources: Vec::new(),
-            errors: Vec::new(),
-        };
-        keymap.extend_all(defaults);
-        keymap
-    }
-
-    /// The sidebar's map: what a chord means while the file tree has the
-    /// keyboard. Its own map rather than a corner of the other one, because
-    /// the same chord means something else in each — it is dispatched first
-    /// and only when the tree has the keyboard, so what it does not claim
-    /// falls through to `keymap.json` and to the editor.
-    pub fn tree() -> Keymap {
-        static BUILT: std::sync::OnceLock<Keymap> = std::sync::OnceLock::new();
-        BUILT
+    /// A layer's built-ins. A failure here is a bug in our own JSON, so it is
+    /// carried as an error rather than a panic — an editor that starts with no
+    /// shortcuts still beats one that does not start. Parsed once and copied:
+    /// the JSON is the binary's, so it cannot have changed since.
+    pub fn built_in(layer: Layer) -> Keymap {
+        static BUILT: [std::sync::OnceLock<Keymap>; 4] = [const { std::sync::OnceLock::new() }; 4];
+        BUILT[layer as usize]
             .get_or_init(|| {
-                let mut keymap = Keymap::built(&[]);
-                keymap.rows_only = true;
-                keymap.extend_all(&[
-                    (user::DEFAULT_KEYMAP_TREE, "built-in tree keymap"),
-                    (user::DEFAULT_MOUSEMAP_TREE, "built-in tree mousemap"),
-                ]);
+                let mut keymap = Keymap {
+                    layer,
+                    bindings: Vec::new(),
+                    has_wheel: false,
+                    sources: Vec::new(),
+                    errors: Vec::new(),
+                };
+                for (name, text) in layer.files() {
+                    keymap.extend_from_json(text, &format!("built-in {name}"));
+                }
                 keymap
             })
             .clone()
     }
 
-    /// Built-ins, then the user folder's files layered on top. Two small reads
-    /// of files the user wrote by hand; neither is proportional to anything.
-    pub fn load() -> Keymap {
-        Keymap::default().layer([user::keymap_path(), user::mousemap_path()])
-    }
-
-    /// The same for the sidebar's pair.
-    pub fn load_tree() -> Keymap {
-        Keymap::tree().layer([user::keymap_tree_path(), user::mousemap_tree_path()])
-    }
-
-    fn layer(mut self, paths: [Option<PathBuf>; 2]) -> Keymap {
-        let keymap = &mut self;
-        for path in paths.into_iter().flatten() {
+    /// Built-ins, then the user folder's files layered on top. A few small
+    /// reads of files the user wrote by hand; none is proportional to anything.
+    pub fn load(layer: Layer) -> Keymap {
+        let mut keymap = Keymap::built_in(layer);
+        for path in layer.files().iter().filter_map(|(name, _)| user::path_for(name)) {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     keymap.extend_from_json(&text, &path.display().to_string());
@@ -195,7 +260,7 @@ impl Keymap {
                 Err(err) => keymap.errors.push(format!("{}: {err}", path.display())),
             }
         }
-        self
+        keymap
     }
 
     fn extend_from_json(&mut self, text: &str, origin: &str) {
@@ -208,42 +273,21 @@ impl Keymap {
         };
         for entry in raw {
             match parse_binding(&entry) {
-                // A map about rows cannot claim the two triggers that are not
-                // read from consumable events, or a chord bound in both maps
-                // would fire in both. Rejected where it was written, so the
-                // status line says so rather than the wheel quietly doing two
-                // things at once.
-                Ok(binding)
-                    if self.rows_only
-                        && !matches!(binding.trigger, Trigger::Key(_) | Trigger::Click { .. }) =>
-                {
-                    self.errors.push(format!(
-                        "{origin}: `{}`: the sidebar's map is about rows — bind the wheel in mousemap.json",
-                        entry.keys
-                    ));
-                }
-                Ok(binding)
-                    if self.rows_only
-                        && matches!(
+                // Rejected where it was written, so the status line says so
+                // rather than the wheel quietly doing two things at once.
+                Ok(binding) => match self.layer.refuses(binding.trigger) {
+                    Some(why) => self.errors.push(format!("{origin}: `{}`: {why}", entry.keys)),
+                    None => {
+                        self.has_wheel |= matches!(
                             binding.trigger,
-                            Trigger::Click { button: Button::Back | Button::Forward, .. }
-                        ) =>
-                {
-                    self.errors.push(format!(
-                        "{origin}: `{}`: the sidebar's map is about rows — bind the side buttons in mousemap.json",
-                        entry.keys
-                    ));
-                }
-                Ok(binding) => {
-                    self.has_wheel |= matches!(
-                        binding.trigger,
-                        Trigger::WheelUp
-                            | Trigger::WheelDown
-                            | Trigger::WheelLeft
-                            | Trigger::WheelRight
-                    );
-                    self.bindings.push(binding);
-                }
+                            Trigger::WheelUp
+                                | Trigger::WheelDown
+                                | Trigger::WheelLeft
+                                | Trigger::WheelRight
+                        );
+                        self.bindings.push(binding);
+                    }
+                },
                 Err(err) => self
                     .errors
                     .push(format!("{origin}: `{}`: {err}", entry.keys)),
@@ -264,6 +308,22 @@ impl Keymap {
             .rev()
             .find(|b| b.trigger == trigger && modifiers.matches_exact(b.modifiers))
             .map(|b| &b.command)
+    }
+
+    /// The key chord that runs this command, to show beside its name: the
+    /// latest binding of it whose chord no later binding takes for something
+    /// else. Bounded by the map, which is a file written by hand.
+    pub fn chord_for(&self, command: &Command) -> Option<egui::KeyboardShortcut> {
+        self.bindings.iter().enumerate().rev().find_map(|(at, binding)| {
+            let Trigger::Key(key) = binding.trigger else {
+                return None;
+            };
+            let taken = self.bindings[at + 1..]
+                .iter()
+                .any(|later| later.trigger == binding.trigger && later.modifiers == binding.modifiers);
+            (binding.command == *command && !taken)
+                .then(|| egui::KeyboardShortcut::new(binding.modifiers, key))
+        })
     }
 
     /// Match this frame's input against the map. Matched input is consumed, so
@@ -292,44 +352,53 @@ impl Keymap {
         let mut resolved: Vec<Command> = Vec::new();
         // Set when a fired chord is one the platform also spells as a character.
         let mut also_text = false;
-        // A focused text field owns bare keys; chorded ones still belong to us.
-        // A *text field* — not merely something focused: the editor itself
-        // holds egui's focus while it is the view being typed into, and a bare
-        // F5 or Escape has to keep working there.
-        let typing = ctx.text_edit_focused();
+        // A focused text field owns the bare keys it reads; chorded ones still
+        // belong to us. A *text field* — not merely something focused: the
+        // editor itself holds egui's focus while it is the view being typed
+        // into, and a bare F5 or Escape has to keep working there.
+        let field = ctx.text_edit_focused();
+        let typing = field && self.layer.yields_to_fields();
+        // And the text is not what the keys are moving while a field or the
+        // tree has them: a chord that edits it, or walks a caret through it, is
+        // left for whatever does have them.
+        let text_elsewhere = field || state.tree_has_keyboard();
 
         ctx.input_mut(|input| {
-            for binding in self.bindings.iter().rev() {
-                let Trigger::Key(key) = binding.trigger else {
-                    continue;
-                };
-                if typing && binding.modifiers.is_none() {
-                    continue;
-                }
-                // A chord with nothing to do right now does not eat the key:
-                // Escape bound to "collapse the extra carets" must still close
-                // a menu on the frames where there are no extra carets.
-                // Gated on the chord having actually been pressed, so resolving —
-                // which builds an `Action` — happens for the one or two chords
-                // in play, not for every binding on every frame.
-                let pressed = input
-                    .events
-                    .iter()
-                    .any(|e| key_chord_pressed(e, binding.modifiers, key));
-                if !pressed {
-                    continue;
-                }
-                // And an edit is the field's while one has the keyboard: the
-                // view it would land in is the text behind the field.
-                match binding.command.to_action_for(state, target) {
-                    None => continue,
-                    Some(Action::Edit { .. }) if typing => continue,
-                    Some(_) => {}
-                }
-                // Key repeat can deliver the same chord more than once.
-                for _ in 0..consume_key_exact(input, binding.modifiers, key) {
-                    also_text |= binding.modifiers.alt;
-                    fired.push(&binding.command);
+            // What a key typed first, then where it sits: Shift+/ arrives as
+            // `?`, and only the key's place still says `ctrl+shift+/`.
+            for physical in [false, true] {
+                for binding in self.bindings.iter().rev() {
+                    let Trigger::Key(key) = binding.trigger else {
+                        continue;
+                    };
+                    if typing && binding.modifiers.is_none() && a_field_reads(key) {
+                        continue;
+                    }
+                    // Gated on the chord having actually been pressed, so
+                    // resolving — which builds an `Action` — happens for the one
+                    // or two chords in play, not for every binding every frame.
+                    let pressed = |e: &egui::Event| self.pressed(e, binding.modifiers, key, physical);
+                    if !input.events.iter().any(pressed) {
+                        continue;
+                    }
+                    // `none` is an unbinding: the chord is taken and nothing
+                    // runs. Any other command with nothing to do right now
+                    // leaves the key alone, so Escape bound to "collapse the
+                    // extra carets" still closes a menu when there are none.
+                    if binding.command != Command::None {
+                        match binding.command.to_action_for(state, target) {
+                            None => continue,
+                            Some(action) if text_elsewhere && moves_the_text(&action) => continue,
+                            Some(_) => {}
+                        }
+                    }
+                    // Key repeat can deliver the same chord more than once.
+                    let before = input.events.len();
+                    input.events.retain(|e| !pressed(e));
+                    for _ in input.events.len()..before {
+                        also_text |= binding.modifiers.alt;
+                        fired.push(&binding.command);
+                    }
                 }
             }
 
@@ -356,7 +425,7 @@ impl Keymap {
             // no event at all: a clipboard holding files and no text, which is
             // what `vendor/egui-winit` exists for.
             let mut claimed = Vec::new();
-            if self.rows_only {
+            if self.layer == Layer::Tree {
                 input.events.retain(|event| {
                     let key = match event {
                         egui::Event::Cut => Key::X,
@@ -367,7 +436,8 @@ impl Keymap {
                     let binding = self.bindings.iter().rev().find(|b| {
                         b.trigger == Trigger::Key(key)
                             && Modifiers::COMMAND.matches_exact(b.modifiers)
-                            && b.command.to_action_for(state, target).is_some()
+                            && (b.command == Command::None
+                                || b.command.to_action_for(state, target).is_some())
                     });
                     match binding {
                         Some(binding) => {
@@ -380,11 +450,9 @@ impl Keymap {
             }
             resolved.extend(claimed);
 
-            // The side buttons and the wheel are not this map's when it is the
-            // sidebar's: see `rows_only`. Neither is read from an event a
-            // match can consume, so layering cannot keep them from firing
-            // twice — they are rejected at the file instead, and skipped here.
-            if self.rows_only {
+            // The side buttons and the wheel are the main map's alone: see
+            // `Layer::refuses`.
+            if self.layer != Layer::Main {
                 return;
             }
 
@@ -448,38 +516,67 @@ impl Keymap {
             .filter_map(|c| c.to_action_for(state, target))
             .collect()
     }
-}
 
-/// Is this event a press of exactly this chord?
-///
-/// Exactly, because egui's own `key_pressed` ignores modifiers entirely and
-/// its `consume_key` matches them *logically* — extra shift and alt are
-/// ignored, so a binding for `ctrl+d` swallows `ctrl+shift+d` and the chord
-/// that adds a modifier never gets to run. A map where a chord means what it
-/// says cannot be built on that: `matches_exact`, the same test clicks
-/// already use.
-fn key_chord_pressed(event: &egui::Event, modifiers: Modifiers, key: Key) -> bool {
-    matches!(
-        event,
-        egui::Event::Key {
-            key: ev_key,
-            modifiers: ev_mods,
+    /// Is this event a press of exactly this chord?
+    ///
+    /// Exactly, because egui's own `key_pressed` ignores modifiers entirely and
+    /// its `consume_key` matches them *logically* — extra shift and alt are
+    /// ignored, so a binding for `ctrl+d` swallows `ctrl+shift+d` and the chord
+    /// that adds a modifier never gets to run.
+    ///
+    /// `physical` asks about where the key sits rather than what it typed, and
+    /// only for a press whose typed key this map binds to nothing: a layout
+    /// that types something else there keeps its own meaning for it.
+    fn pressed(&self, event: &egui::Event, modifiers: Modifiers, key: Key, physical: bool) -> bool {
+        let egui::Event::Key {
+            key: typed,
+            physical_key,
+            modifiers: held,
             pressed: true,
             ..
-        } if *ev_key == key && ev_mods.matches_exact(modifiers)
-    )
+        } = event
+        else {
+            return false;
+        };
+        if !held.matches_exact(modifiers) {
+            return false;
+        }
+        match physical {
+            false => *typed == key,
+            true => {
+                *physical_key == Some(key)
+                    && *typed != key
+                    && !self
+                        .bindings
+                        .iter()
+                        .any(|b| b.trigger == Trigger::Key(*typed) && held.matches_exact(b.modifiers))
+            }
+        }
+    }
 }
 
-/// Take every press of this chord out of the frame's events, and say how many
-/// there were — key repeat can deliver the same chord more than once.
-fn consume_key_exact(input: &mut egui::InputState, modifiers: Modifiers, key: Key) -> usize {
-    let mut count = 0;
-    input.events.retain(|event| {
-        let hit = key_chord_pressed(event, modifiers, key);
-        count += hit as usize;
-        !hit
-    });
-    count
+/// Whether a focused text field reads this key unmodified. Escape and the
+/// function keys type nothing and move nothing, so a field leaves them to us.
+fn a_field_reads(key: Key) -> bool {
+    let function = key.name().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+    !function
+        && !matches!(
+            key,
+            Key::Escape | Key::BrowserBack | Key::BrowserForward | Key::BrowserRefresh
+        )
+}
+
+/// Whether an action edits the text or walks a caret through it — what is left
+/// alone while the keyboard is in a field or the tree.
+fn moves_the_text(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Edit { .. }
+            | Action::MoveCursor { .. }
+            | Action::SelectAll { .. }
+            | Action::Undo { .. }
+            | Action::Redo { .. }
+    )
 }
 
 /// How much of a "notch" one wheel event is worth.
@@ -638,7 +735,7 @@ mod tests {
     /// map with no `click` in it is a tree that cannot be selected in.
     #[test]
     fn the_trees_defaults_parse_cleanly() {
-        let keymap = Keymap::tree();
+        let keymap = Keymap::built_in(crate::keymap::Layer::Tree);
         assert!(keymap.errors.is_empty(), "{:?}", keymap.errors);
         assert!(keymap.click(Modifiers::NONE, Button::Left, 1).is_some());
         assert!(keymap.click(Modifiers::NONE, Button::Left, 2).is_some());
@@ -654,7 +751,7 @@ mod tests {
     /// thing.
     #[test]
     fn the_trees_map_refuses_the_wheel_and_the_side_buttons() {
-        let mut keymap = Keymap::tree();
+        let mut keymap = Keymap::built_in(crate::keymap::Layer::Tree);
         keymap.extend_from_json(
             r#"[{ "keys": "ctrl+wheelup", "command": "adjust_zoom" },
                 { "keys": "back", "command": "navigate_back" },
@@ -739,7 +836,7 @@ mod tests {
             assert_eq!(bound(&keymap, modifiers, key), None, "{modifiers:?} {key:?}");
         }
 
-        let tree = Keymap::tree();
+        let tree = Keymap::built_in(crate::keymap::Layer::Tree);
         use crate::state::action::ClipOp;
         for (key, op) in [
             (Key::X, ClipOp::Cut),
@@ -1023,5 +1120,236 @@ mod tests {
         // Nothing is bound to the middle button by default, and an unbound
         // chord is silence rather than a fallback to some other binding.
         assert_eq!(keymap.click(Modifiers::NONE, Button::Middle, 1), None);
+    }
+
+    fn key(key: Key, physical: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// One frame with these events, dispatched through `keymap` over `target`;
+    /// a text field holds the keyboard when `field` says so. What it fired, and
+    /// the key events left for the widgets.
+    fn fire(
+        keymap: &Keymap,
+        state: &AppState,
+        events: Vec<egui::Event>,
+        target: &command::Target,
+        field: bool,
+    ) -> (Vec<Action>, Vec<egui::Event>) {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("field");
+        if field {
+            let _ = crate::testing::frame(&ctx, egui::RawInput::default(), |ui| {
+                let mut text = String::new();
+                ui.add(egui::TextEdit::singleline(&mut text).id(id)).request_focus();
+            });
+        }
+        let input = egui::RawInput { events, ..Default::default() };
+        let mut fired = Vec::new();
+        let mut left = Vec::new();
+        let _ = crate::testing::frame(&ctx, input, |ui| {
+            fired = keymap.dispatch_for(state, ui.ctx(), target);
+            left = ui.ctx().input(|i| {
+                i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. })).cloned().collect()
+            });
+            if field {
+                let mut text = String::new();
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+            }
+        });
+        (fired, left)
+    }
+
+    fn editing() -> AppState {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state
+    }
+
+    /// `none` takes the chord and runs nothing, rather than letting the
+    /// built-in binding underneath it run as if nothing had been said.
+    #[test]
+    fn none_unbinds_a_key() {
+        let mut keymap = Keymap::default();
+        keymap.extend_from_json(r#"[{ "keys": "ctrl+b", "command": "none" }]"#, "test");
+        let (fired, left) = fire(
+            &keymap,
+            &AppState::default(),
+            vec![key(Key::B, Key::B, Modifiers::COMMAND)],
+            &command::Target::None,
+            false,
+        );
+        assert!(fired.is_empty(), "{}", fired.len());
+        assert!(left.is_empty(), "the chord was not taken: {left:?}");
+    }
+
+    /// Shift+/ types `?`, so `ctrl+shift+/` is matched by where the key sits —
+    /// unless `?` itself is bound, which then is what the user meant.
+    #[test]
+    fn a_shifted_chord_is_matched_by_where_the_key_sits() {
+        let ctrl_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+        let press = vec![key(Key::Questionmark, Key::Slash, ctrl_shift)];
+        let mut keymap = Keymap::default();
+        keymap.extend_from_json(r#"[{ "keys": "ctrl+shift+/", "command": "toggle_sidebar" }]"#, "test");
+        let (fired, _) = fire(&keymap, &AppState::default(), press.clone(), &command::Target::None, false);
+        assert!(matches!(fired.as_slice(), [Action::ToggleSidebar]), "{}", fired.len());
+
+        keymap.extend_from_json(r#"[{ "keys": "ctrl+shift+?", "command": "toggle_fullscreen" }]"#, "test");
+        let (fired, _) = fire(&keymap, &AppState::default(), press, &command::Target::None, false);
+        assert!(matches!(fired.as_slice(), [Action::ToggleFullscreen(_)]), "{}", fired.len());
+    }
+
+    /// Every default chord with Shift and a key whose shifted character egui
+    /// names differently is still reachable on a US layout.
+    #[test]
+    fn every_shifted_default_is_reachable_on_a_us_layout() {
+        let shifted = [
+            (Key::Slash, Key::Questionmark),
+            (Key::OpenBracket, Key::OpenCurlyBracket),
+            (Key::CloseBracket, Key::CloseCurlyBracket),
+            (Key::Backslash, Key::Pipe),
+            (Key::Semicolon, Key::Colon),
+            (Key::Equals, Key::Plus),
+            (Key::Num1, Key::Exclamationmark),
+        ];
+        for layer in Layer::ALL {
+            let keymap = Keymap::built_in(layer);
+            for binding in &keymap.bindings {
+                let Trigger::Key(bound) = binding.trigger else { continue };
+                let Some((_, typed)) = shifted.iter().find(|(k, _)| *k == bound) else { continue };
+                if !binding.modifiers.shift {
+                    continue;
+                }
+                let event = key(*typed, bound, binding.modifiers);
+                assert!(
+                    keymap.pressed(&event, binding.modifiers, bound, false)
+                        || keymap.pressed(&event, binding.modifiers, bound, true)
+                        || keymap.bindings.iter().any(|b| b.trigger == Trigger::Key(*typed)),
+                    "{layer:?}: {:?}+{bound:?} cannot be typed",
+                    binding.modifiers
+                );
+            }
+        }
+    }
+
+    /// A field owns the bare keys it reads, and not Escape or the function
+    /// keys, which type nothing in it.
+    #[test]
+    fn a_field_leaves_escape_and_the_function_keys_to_the_map() {
+        let mut keymap = Keymap::default();
+        keymap.extend_from_json(
+            r#"[{ "keys": "f3", "command": "toggle_sidebar" },
+                { "keys": "home", "command": "toggle_fullscreen" }]"#,
+            "test",
+        );
+        let state = AppState::default();
+        let (fired, _) = fire(&keymap, &state, vec![key(Key::F3, Key::F3, Modifiers::NONE)], &command::Target::None, true);
+        assert!(matches!(fired.as_slice(), [Action::ToggleSidebar]), "{}", fired.len());
+        let (fired, left) =
+            fire(&keymap, &state, vec![key(Key::Home, Key::Home, Modifiers::NONE)], &command::Target::None, true);
+        assert!(fired.is_empty(), "{}", fired.len());
+        assert_eq!(left.len(), 1, "Home is the field's");
+    }
+
+    /// The editor's own keys are bindings, matched with their modifiers
+    /// exactly, and left to a field that has the keyboard.
+    #[test]
+    fn the_editors_keys_are_bindings() {
+        use crate::state::tab::{EditOp, Motion};
+        let keymap = Keymap::default();
+        let state = editing();
+        let none = command::Target::None;
+        let one = |k: Key, m: Modifiers| fire(&keymap, &state, vec![key(k, k, m)], &none, false).0;
+
+        assert!(matches!(
+            one(Key::ArrowLeft, Modifiers::NONE).as_slice(),
+            [Action::MoveCursor { motion: Motion::Left, extend: false, .. }]
+        ));
+        assert!(matches!(
+            one(Key::ArrowRight, Modifiers::COMMAND.plus(Modifiers::SHIFT)).as_slice(),
+            [Action::MoveCursor { motion: Motion::WordRight, extend: true, .. }]
+        ));
+        assert!(matches!(
+            one(Key::End, Modifiers::COMMAND).as_slice(),
+            [Action::MoveCursor { motion: Motion::DocEnd, extend: false, .. }]
+        ));
+        assert!(matches!(
+            one(Key::Backspace, Modifiers::NONE).as_slice(),
+            [Action::Edit { op: EditOp::Backspace, .. }]
+        ));
+        assert!(matches!(one(Key::Z, Modifiers::COMMAND).as_slice(), [Action::Undo { .. }]));
+        // A modifier nothing binds is not the key without it.
+        assert!(one(Key::Backspace, Modifiers::ALT.plus(Modifiers::SHIFT)).is_empty());
+
+        // In a field, Shift+Left selects in the field and not in the text.
+        let (fired, left) = fire(
+            &keymap,
+            &state,
+            vec![key(Key::ArrowLeft, Key::ArrowLeft, Modifiers::SHIFT)],
+            &none,
+            true,
+        );
+        assert!(fired.is_empty(), "{}", fired.len());
+        assert_eq!(left.len(), 1);
+    }
+
+    /// The chord shown beside a command is the one that runs it: the latest,
+    /// and none at all once a later binding takes it for something else.
+    #[test]
+    fn the_chord_shown_is_the_one_that_runs_it() {
+        let mut keymap = Keymap::default();
+        assert_eq!(
+            keymap.chord_for(&Command::CommandPalette),
+            Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::P))
+        );
+        assert!(keymap.chord_for(&Command::ToggleSidebar).is_some());
+        keymap.extend_from_json(r#"[{ "keys": "ctrl+b", "command": "quit" }]"#, "test");
+        assert_eq!(keymap.chord_for(&Command::ToggleSidebar), None);
+        assert_eq!(
+            keymap.chord_for(&Command::Quit),
+            Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::B))
+        );
+    }
+
+    /// The palette's keys are its map's, and mean nothing while it is down.
+    #[test]
+    fn the_palette_walks_and_answers_through_its_map() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        let keymap = Keymap::built_in(Layer::Palette);
+        let none = command::Target::None;
+        let down = || vec![key(Key::ArrowDown, Key::ArrowDown, Modifiers::NONE)];
+        assert!(fire(&keymap, &state, down(), &none, false).0.is_empty());
+
+        state.apply(Action::OpenPalette(crate::state::palette::Kind::Command), &w);
+        let (fired, _) = fire(&keymap, &state, down(), &none, true);
+        assert!(matches!(fired.as_slice(), [Action::MovePaletteSelection { by: 1 }]), "{}", fired.len());
+        let (fired, _) =
+            fire(&keymap, &state, vec![key(Key::Enter, Key::Enter, Modifiers::NONE)], &none, true);
+        assert!(matches!(fired.as_slice(), [Action::AcceptPalette]), "{}", fired.len());
+    }
+
+    /// The find row's history is about the question: Up walks it from the
+    /// query field and is left to the replacement box.
+    #[test]
+    fn the_find_rows_history_belongs_to_the_query_field() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = editing();
+        let find = Command::FindInFile.to_action(&state).expect("a file to search");
+        state.apply(find, &w);
+        let keymap = Keymap::built_in(Layer::Field);
+        let up = || vec![key(Key::ArrowUp, Key::ArrowUp, Modifiers::NONE)];
+        let (fired, _) = fire(&keymap, &state, up(), &command::Target::None, true);
+        assert!(matches!(fired.as_slice(), [Action::ShelfHistory { older: true, .. }]), "{}", fired.len());
+        let (fired, left) = fire(&keymap, &state, up(), &command::Target::Replacement, true);
+        assert!(fired.is_empty(), "{}", fired.len());
+        assert_eq!(left.len(), 1);
     }
 }

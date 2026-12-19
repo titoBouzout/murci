@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use ropey::Rope;
 use slotmap::SlotMap;
 
-use crate::keymap::Keymap;
+use crate::keymap::{Keymaps, Layer};
 use crate::keymap::command::Command;
 use crate::syntax::{Language, Segment};
 use crate::state::popup::PickTarget;
@@ -630,13 +630,9 @@ pub struct AppState {
     /// The window waiting for the list of schemes, and only while it still
     /// is: anything else done with a palette there meanwhile answers instead.
     schemes_asked: Option<WindowId>,
-    pub keymap: Keymap,
-    /// The sidebar's map: the same grammar over the same commands, read only
-    /// while the file tree has the keyboard. Kept apart rather than merged
-    /// because a chord in it is not the chord it is in the other one — Down is
-    /// a row here and a line in the editor — and dispatched first, so what it
-    /// does not claim carries on to `keymap`.
-    pub tree_keymap: Keymap,
+    /// One map per surface (`Layer`): the same grammar over the same commands,
+    /// each dispatched over the main one while its surface has the keyboard.
+    pub keymaps: Keymaps,
     pub menus: Menus,
     /// What the prose checker asks and where — `language-tool.json`, whole. Shared
     /// with the worker as it stands rather than copied field by field: it is
@@ -1129,8 +1125,7 @@ impl Default for AppState {
             scheme_loading: false,
             scheme_flushing: None,
             schemes_asked: None,
-            keymap: Keymap::default(),
-            tree_keymap: Keymap::tree(),
+            keymaps: Keymaps::default(),
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
@@ -2330,8 +2325,20 @@ impl AppState {
                     palette.set_query(query);
                 }
             }
-            Action::MovePaletteSelection { by, count } => {
+            Action::AcceptPalette => {
+                // Taken down *before* the answer runs: an answer that puts
+                // another palette up (an operation asking for a message, a
+                // rename field) would otherwise be taken down by the close.
+                // Nothing typed yet leaves it up rather than closing on a
+                // half-typed line number.
+                if let Some(answer) = self.win().palette.as_ref().and_then(|p| p.answer()) {
+                    self.apply(Action::ClosePalette, w);
+                    self.apply(answer, w);
+                }
+            }
+            Action::MovePaletteSelection { by } => {
                 if let Some(palette) = self.win_mut().palette.as_mut() {
+                    let count = palette.matches().len();
                     if count == 0 {
                         palette.selected = 0;
                     } else {
@@ -5444,7 +5451,7 @@ impl AppState {
         let message = match (say, self.first_settings_error()) {
             (Some(say), _) => say,
             (None, Some(first)) => format!("settings: {first}"),
-            (None, None) => format!("settings: {} bindings", self.keymap.bindings().len()),
+            (None, None) => format!("settings: {} bindings", self.keymaps.get(Layer::Main).bindings().len()),
         };
         self.set_status(message);
     }
@@ -5567,10 +5574,7 @@ impl AppState {
             }
             Read::Theme(metrics, errors) => self.put_metrics(metrics, errors),
             Read::Colors(colors, errors) => self.put_colors(colors, errors),
-            Read::Keymap { keymap, tree } => {
-                self.keymap = keymap;
-                self.tree_keymap = tree;
-            }
+            Read::Keymap(keymaps) => self.keymaps = keymaps,
             Read::Menus(menus) => self.menus = menus,
             Read::LanguageTool(config) => self.set_language_tool(config, w),
             Read::Lsp(config) => self.set_lsp_settings(config, w),
@@ -5592,10 +5596,9 @@ impl AppState {
     }
 
     fn first_settings_error(&self) -> Option<String> {
-        self.keymap
-            .errors
-            .first()
-            .or_else(|| self.tree_keymap.errors.first())
+        self.keymaps
+            .errors()
+            .next()
             .or_else(|| self.menus.errors.first())
             .or_else(|| self.settings_errors.first())
             .or_else(|| self.metrics_errors.first())
@@ -34119,7 +34122,7 @@ fn main(el: DOMElement)
             (egui::Event::Copy, ClipOp::Copy),
             (egui::Event::Paste("hello".into()), ClipOp::Paste),
         ] {
-            let (actions, left) = fire(&state, &Keymap::tree(), event, &Target::Selection);
+            let (actions, left) = fire(&state, &Keymap::built_in(crate::keymap::Layer::Tree), event, &Target::Selection);
             assert!(left.is_empty(), "the sidebar claimed it and left it behind");
             assert!(matches!(
                 actions.as_slice(),
@@ -34130,7 +34133,7 @@ fn main(el: DOMElement)
         // And with nothing picked the sidebar has nothing to act on, so it does
         // not claim them either — the chord goes on to whatever wants it.
         state.win_mut().tree.set_selection(Vec::new());
-        let (actions, left) = fire(&state, &Keymap::tree(), egui::Event::Cut, &Target::Selection);
+        let (actions, left) = fire(&state, &Keymap::built_in(crate::keymap::Layer::Tree), egui::Event::Cut, &Target::Selection);
         assert!(actions.is_empty());
         assert_eq!(left.len(), 1);
 
@@ -34268,7 +34271,8 @@ fn main(el: DOMElement)
         // The three gestures, as the shipped map has them.
         let chord = |modifiers: Modifiers, count: u8| {
             state
-                .tree_keymap
+                .keymaps
+                .get(Layer::Tree)
                 .click(modifiers, Button::Left, count)
                 .cloned()
                 .expect("nothing bound")

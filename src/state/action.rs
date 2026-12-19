@@ -175,9 +175,10 @@ pub enum Action {
     OpenPalette(crate::state::palette::Kind),
     ClosePalette,
     SetPaletteQuery(String),
-    /// Move the pick by `by` rows. `count` is how many rows currently match,
-    /// which only the thing drawing them knows, so it comes with the request.
-    MovePaletteSelection { by: isize, count: usize },
+    /// Move the pick by `by` rows, wrapping round the rows that match.
+    MovePaletteSelection { by: isize },
+    /// Enter in the palette: take it down, then run what it answered.
+    AcceptPalette,
     /// Run a command by name, from the palette. It closes first: a command
     /// resolves against what is focused, and while the palette is up the thing
     /// focused is the palette.

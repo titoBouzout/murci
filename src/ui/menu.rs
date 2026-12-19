@@ -70,8 +70,20 @@ impl Mark {
 /// a row are a row with its own spacing. The job also carries its own wrapping —
 /// none — so a caption is safe here even where the surrounding style was never
 /// told.
-pub fn item(state: &AppState, ui: &mut egui::Ui, mark: Mark, caption: &str) -> egui::Response {
-    ui.add(egui::Button::new(label(state, ui, mark, caption)))
+/// `chord` is what runs the same thing from the keyboard, shown at the far end.
+pub fn item(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    mark: Mark,
+    caption: &str,
+    chord: Option<egui::KeyboardShortcut>,
+) -> egui::Response {
+    let mut button = egui::Button::new(label(state, ui, mark, caption));
+    if let Some(chord) = chord {
+        let text = ui.ctx().format_shortcut(&chord);
+        button = button.shortcut_text(egui::RichText::new(text).color(state.theme().text_dim));
+    }
+    ui.add(button)
 }
 
 /// The same row, greyed: something the menu has to say rather than something to

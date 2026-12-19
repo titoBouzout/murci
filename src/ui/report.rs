@@ -508,7 +508,7 @@ fn scopes_menu(
                         crate::ui::menu::note(state, ui, &format!("{term} — already skipped"));
                         continue;
                     }
-                    if crate::ui::menu::item(state, ui, crate::ui::menu::Mark::None, &term).clicked()
+                    if crate::ui::menu::item(state, ui, crate::ui::menu::Mark::None, &term, None).clicked()
                     {
                         ui.close();
                         picked = Some(term);

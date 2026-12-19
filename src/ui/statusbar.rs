@@ -452,7 +452,8 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                                mark: super::menu::Mark,
                                label: &str,
                                command: Command| {
-                    if super::menu::item(state, ui, mark, label).clicked() {
+                    let chord = state.keymaps.chord_for(&command, &Target::None);
+                    if super::menu::item(state, ui, mark, label, chord).clicked() {
                         ui.close();
                         actions.extend(command.to_action_for(state, &Target::None));
                     }

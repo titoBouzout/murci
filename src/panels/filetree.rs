@@ -1232,7 +1232,7 @@ fn row_input(
     };
     let clicked = Target::Row(place);
     let mut resolve = |button: crate::keymap::Button, count: u8| {
-        if let Some(command) = state.tree_keymap.click(modifiers, button, count) {
+        if let Some(command) = state.keymaps.get(crate::keymap::Layer::Tree).click(modifiers, button, count) {
             actions.extend(command.to_action_for(state, &clicked));
         }
     };

@@ -218,24 +218,30 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = if blocked {
         Vec::new()
     } else {
-        // The sidebar's map first, and only while the file tree has the
-        // keyboard: what it claims is consumed there, and everything it does
-        // not — every chord in `keymap.json` that is not about a row — carries
-        // on to the map below it. So Ctrl+S saves from the sidebar and Down
-        // moves a row, without either file knowing what is in the other.
-        let mut actions = match state.tree_has_keyboard() {
+        // The map of whatever surface has the keyboard first: what it claims
+        // is consumed there, and everything it does not carries on to the main
+        // map below it. So Ctrl+S saves from the sidebar and Down moves a row,
+        // without either file knowing what is in the other.
+        use crate::keymap::command::Target;
+        use crate::keymap::Layer;
+        let over = if state.win().palette.is_some() {
+            Some((Layer::Palette, Target::None))
+        } else if let Some(target) = shelf::field_with_keyboard(state, ui.ctx()) {
+            Some((Layer::Field, target))
+        } else if state.tree_has_keyboard() {
             // Dispatched *with* the tree's selection: a key points at nothing,
             // and in the sidebar the thing nothing in particular means is the
             // rows that are picked. So `delete` here is those rows, without
             // every command having to ask which half of the window it is in.
-            true => state.tree_keymap.dispatch_for(
-                state,
-                ui.ctx(),
-                &crate::keymap::command::Target::Selection,
-            ),
-            false => Vec::new(),
+            Some((Layer::Tree, Target::Selection))
+        } else {
+            None
         };
-        actions.extend(state.keymap.dispatch(state, ui.ctx()));
+        let mut actions = match over {
+            Some((layer, target)) => state.keymaps.get(layer).dispatch_for(state, ui.ctx(), &target),
+            None => Vec::new(),
+        };
+        actions.extend(state.keymaps.get(Layer::Main).dispatch(state, ui.ctx()));
         actions.extend(dropped(state, ui.ctx()));
         // A list of completions that is no longer about anything: the caret
         // walked out of the word, the text was undone under it, the keyboard

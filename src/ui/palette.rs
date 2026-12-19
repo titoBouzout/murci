@@ -12,10 +12,11 @@
 //! drawn. Nothing here grows with the project, the document, or how long the
 //! editor has been open.
 
-use egui::{Id, Key, Order, Pos2, Stroke, Vec2};
+use egui::{Id, Order, Pos2, Stroke, Vec2};
 
 use crate::state::AppState;
 use crate::state::action::Action;
+use crate::keymap::command::Target;
 use crate::state::palette::Value;
 
 /// Draw the palette over this window, if it has one up.
@@ -37,54 +38,6 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     // the list, it does not decide it (`Palette::matches`).
     let matches = palette.matches();
     let selected = palette.selected.min(matches.len().saturating_sub(1));
-
-    // Keys first, so Enter runs the row rather than reaching the text field.
-    let (up, down, enter, escape, page_up, page_down) = ui.ctx().input_mut(|i| {
-        (
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, Key::Enter),
-            i.consume_key(egui::Modifiers::NONE, Key::Escape),
-            i.consume_key(egui::Modifiers::NONE, Key::PageUp),
-            i.consume_key(egui::Modifiers::NONE, Key::PageDown),
-        )
-    });
-    let by = (down as isize - up as isize) + (page_down as isize - page_up as isize) * rows_shown as isize;
-    if by != 0 {
-        actions.push(Action::MovePaletteSelection {
-            by,
-            count: matches.len(),
-        });
-    }
-    if escape {
-        actions.push(Action::ClosePalette);
-    }
-    if enter {
-        // Answered, so it goes away — and *before* the answer runs, which is
-        // the one order that works: an answer that puts another palette up
-        // (an operation asking for a message, a rename field) would otherwise
-        // be taken down again by the close that followed it. Some answers
-        // close it themselves, because they are also reachable from a chord
-        // or a menu while it is up; closing an already-closed palette is
-        // nothing.
-        //
-        // Here rather than on each `Action`, because what closes it is a row
-        // being *picked* — every kind of row, including the four that used to
-        // leave the list standing over the file they had just jumped to.
-        let answer = match palette.kind.takes_the_query() {
-            // The field *is* the answer — a line number — so there is no row
-            // to run. Nothing typed yet means Enter does nothing, rather than
-            // closing on a half-typed number.
-            true => palette.kind.submit(palette.query()),
-            false => matches
-                .get(selected)
-                .map(|(_, index)| palette.rows()[*index].action()),
-        };
-        if let Some(answer) = answer {
-            actions.push(Action::ClosePalette);
-            actions.push(answer);
-        }
-    }
 
     // A palette that shows you the answer applies the row under the pick as
     // soon as it is landed on: a colour scheme is judged on the file being
@@ -310,6 +263,19 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                             run(&row.caption[..split], theme.text_dim);
                         }
                         run(&row.caption[split..], text);
+                        // The key that runs it, at the far end, for the rows
+                        // on screen only.
+                        if let Value::Command(command) = &row.value
+                            && let Some(chord) = state.keymaps.chord_for(command, &Target::None)
+                        {
+                            ui.painter().text(
+                                rect.right_center() - Vec2::new(metrics.row_padding.right, 0.0),
+                                egui::Align2::RIGHT_CENTER,
+                                ui.ctx().format_shortcut(&chord),
+                                font.clone(),
+                                theme.text_dim,
+                            );
+                        }
                         let galley = ui.painter().layout_job(job);
                         ui.painter().galley(
                             egui::pos2(left.x, left.y - galley.size().y * 0.5),
@@ -463,17 +429,16 @@ mod tests {
         // Well past a screenful, and back again the other way: the list is
         // walked, not jumped to, so every step has to bring the viewport with
         // it rather than the last one happening to land somewhere visible.
-        let count = crate::keymap::Command::catalogue().len();
         for _ in 0..(state.metrics().palette_rows + 5) {
-            state.apply(Action::MovePaletteSelection { by: 1, count }, &w);
+            state.apply(Action::MovePaletteSelection { by: 1 }, &w);
             assert!(picked(&ctx, &state), "the pick walked off the bottom");
         }
         for _ in 0..(state.metrics().palette_rows + 5) {
-            state.apply(Action::MovePaletteSelection { by: -1, count }, &w);
+            state.apply(Action::MovePaletteSelection { by: -1 }, &w);
             assert!(picked(&ctx, &state), "the pick walked off the top");
         }
         // And wrapping round the end lands on a row that is on screen too.
-        state.apply(Action::MovePaletteSelection { by: -1, count }, &w);
+        state.apply(Action::MovePaletteSelection { by: -1 }, &w);
         assert!(picked(&ctx, &state), "the pick wrapped off the list");
     }
 
