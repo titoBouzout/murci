@@ -243,6 +243,8 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // second grammar for a file whose whole point is that a person reads
         // it end to end. Edited in the file, which the heading names.
         "formatters" => Kind::Skip,
+        // A list of names and argvs, edited in the file like the formatters.
+        "tools" => Kind::Skip,
         "font" => Kind::TextOnBlur,
         // A list of words a half-typed one fails to parse as, and the row
         // shows what the scheme made of it: committed when the field is left.
@@ -1721,6 +1723,7 @@ mod tests {
         assert_eq!(
             skipped,
             vec![
+                "tools",
                 "auto_edits_off",
                 "indent_by_syntax",
                 "syntax_by_extension",

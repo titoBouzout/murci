@@ -43,6 +43,8 @@
   { "keys": "ctrl+p", "command": "command_palette" },
   { "keys": "ctrl+g", "command": "goto_line_prompt" },
   { "keys": "ctrl+r", "command": "goto_symbol" },
+  { "keys": "ctrl+shift+r", "command": "goto_symbol_in_project" },
+  { "keys": "alt+o", "command": "switch_file" },
 
   { "keys": "ctrl+n", "command": "new_file" },
   { "keys": "ctrl+t", "command": "new_file" },
@@ -149,6 +151,8 @@
   { "keys": "ctrl+shift+f12", "command": "goto_implementation" },
   { "keys": "f8", "command": "next_diagnostic" },
   { "keys": "shift+f8", "command": "prev_diagnostic" },
+  { "keys": "ctrl+f6", "command": "next_misspelling" },
+  { "keys": "ctrl+shift+f6", "command": "prev_misspelling" },
   { "keys": "escape", "command": "close_popup" },
 
   { "keys": "f5", "command": "reload" },

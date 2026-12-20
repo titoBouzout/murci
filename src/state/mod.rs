@@ -1,8 +1,11 @@
 pub mod action;
 pub mod codec;
 pub mod completion;
+pub mod conflict;
 pub mod derived;
+pub mod diff;
 pub mod dialog;
+pub mod encoding;
 pub mod document;
 pub mod filetree;
 pub mod found;
@@ -829,6 +832,8 @@ pub struct AppState {
     /// a file another window turned out to hold is a file we do not put text
     /// into. Bounded by the tabs one session had open.
     restoring: HashMap<PathBuf, String>,
+    /// The encoding a session's file is to be read in, by path, until it is.
+    encodings_wanted: HashMap<PathBuf, encoding::Enc>,
     /// The scroll and carets a tab is coming back to, by the path it belongs
     /// to, waiting for that path to become a view. Filled by the session and
     /// by "reopen closed tab", and emptied by the view being made either way —
@@ -1166,6 +1171,7 @@ impl Default for AppState {
             referred: None,
             saving: HashMap::new(),
             restoring: HashMap::new(),
+            encodings_wanted: HashMap::new(),
             reopening: HashMap::new(),
             pending_drop: None,
             carrying: None,
@@ -1634,6 +1640,11 @@ impl AppState {
         path.display().to_string()
     }
 
+    /// What the open file at `path` is read in; `None` is UTF-8.
+    fn encoding_of(&self, path: &Path) -> Option<encoding::Enc> {
+        self.doc_by_path(path).and_then(|id| self.docs.get(id)).and_then(|d| d.encoding)
+    }
+
     pub fn doc_of(&self, tab: TabId) -> Option<&Document> {
         self.views.get(&tab).and_then(|v| self.docs.get(v.doc))
     }
@@ -1853,6 +1864,7 @@ impl AppState {
         self.opening.remove(path);
         self.linking.remove(path);
         self.restoring.remove(path);
+        self.encodings_wanted.remove(path);
         self.reopening.remove(path);
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
             self.pending_goto = None;
@@ -2269,8 +2281,22 @@ impl AppState {
                     palette::Kind::Rename { view, at } => {
                         palette::Palette::rename(view, at, String::new())
                     }
+                    palette::Kind::Tools { .. } if self.settings().tools.is_empty() => {
+                        self.set_status("no tools yet: they are listed under tools in settings.json");
+                        return;
+                    }
+                    palette::Kind::Tools { paths } => palette::Palette::tools(&self.settings().tools, paths),
+                    palette::Kind::Encoding { view, reopen } => {
+                        let current = self.doc_of(view).and_then(|d| d.encoding).unwrap_or(encoding_rs::UTF_8);
+                        palette::Palette::encodings(view, reopen, current)
+                    }
+                    // Opened before any answer: the query is typed into it.
+                    palette::Kind::ProjectSymbol { view, .. } => {
+                        palette::Palette::project_symbols(view)
+                    }
                 };
                 self.win_mut().palette = Some(palette);
+                self.ask_project_symbols(false, w);
             }
             Action::SetColorScheme(name) => {
                 self.schemes_asked = None;
@@ -2324,6 +2350,7 @@ impl AppState {
                 if let Some(palette) = self.win_mut().palette.as_mut() {
                     palette.set_query(query);
                 }
+                self.ask_project_symbols(true, w);
             }
             Action::AcceptPalette => {
                 // Taken down *before* the answer runs: an answer that puts
@@ -2815,6 +2842,21 @@ impl AppState {
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
             }
+            // Keeps the buffer, as the question's safe answer does, and shows
+            // what the disk has against it; Revert File is the way to take it.
+            Action::DiffWithDisk(path) => {
+                self.conflicts.remove(&path);
+                match self.doc_by_path(&path).and_then(|id| self.docs.get(id)) {
+                    Some(doc) => w.fs.diff_disk(path, doc.text.clone(), doc.encoding),
+                    None => self.set_status("not open: nothing to compare it with"),
+                }
+            }
+            Action::DiskDiffed { path, patch } => self.show_disk_diff(path, patch, w),
+            Action::RevertHunk(view) => self.ask_base_hunks(view, w),
+            Action::SetEncoding { view, encoding, reopen, confirmed } => {
+                self.set_encoding(view, encoding, reopen, confirmed, w)
+            }
+            Action::BaseHunks { view, version, hunks } => self.revert_hunks(view, version, hunks, w),
             Action::ReloadPath(path) => {
                 self.conflicts.remove(&path);
                 if self.doc_by_path(&path).is_some() {
@@ -2822,7 +2864,8 @@ impl AppState {
                     // is what was asked about — so the answer is wanted
                     // whatever the file holds, and worth complaining about if
                     // it cannot be read.
-                    w.fs.revert_file(path, self.reads_binaries());
+                    let encoding = self.encoding_of(&path);
+                    w.fs.revert_file(path, self.reads_binaries(), encoding);
                 }
             }
             Action::MoveTab { from, to } => {
@@ -2998,6 +3041,30 @@ impl AppState {
             Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
             Action::OsOpenWith(paths) => crate::workers::os::open_with(&w.actions, paths),
+            Action::OpenInBrowser(paths) => {
+                let browser = self.settings().browser.trim().to_string();
+                for path in paths {
+                    let url = paths::file_url(&path);
+                    match browser.is_empty() {
+                        true => crate::workers::os::open_url(&w.actions, url),
+                        false => crate::workers::os::run_tool(&w.actions, vec![browser.clone(), url], browser.clone()),
+                    }
+                }
+            }
+            Action::RunTool { name, paths } => {
+                let Some(tool) = self.settings().tools.iter().find(|t| t.name == name).cloned() else {
+                    self.set_status(format!("no tool named {name} in settings.json"));
+                    return;
+                };
+                for path in paths {
+                    let argv = tool.argv_for(&path);
+                    if argv.is_empty() {
+                        self.set_status(format!("{name}: its argv is empty"));
+                        return;
+                    }
+                    crate::workers::os::run_tool(&w.actions, argv, name.clone());
+                }
+            }
             Action::RevealInFileManager(paths) => crate::workers::os::reveal(&w.actions, paths),
             // A symbol out of the list: go there, then mark the name that was
             // landed on. The jump is `RevealLocation` — the one way a place in
@@ -3514,6 +3581,25 @@ impl AppState {
             Action::NextDiagnostic { tab, severity, back } => {
                 self.go_to_diagnostic(tab, severity, back)
             }
+            Action::NextMisspelling { tab, back } => self.go_to_misspelling(tab, back),
+            Action::SwitchCompanion(view) => {
+                let Some(path) = self.doc_of(view).and_then(|d| d.path.clone()) else {
+                    self.set_status("no file: nothing goes with it");
+                    return;
+                };
+                let candidates = paths::companions(&path);
+                match candidates.is_empty() {
+                    true => self.set_status("no companion file for this kind of file"),
+                    false => w.fs.companion(path, candidates),
+                }
+            }
+            Action::CompanionFound { from, found } => match found {
+                Some(path) => self.open_path(path, w),
+                None => {
+                    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.set_status(format!("no companion file for {name}"));
+                }
+            },
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
             Action::LspQuery { view, kind, at, auto } => {
@@ -4288,7 +4374,10 @@ impl AppState {
                                 doc.history.never_saved();
                             }
                         }
-                        None => w.fs.read_file(path, self.reads_binaries()),
+                        None => {
+                            let encoding = self.encodings_wanted.get(&path).copied();
+                            w.fs.read_file(path, self.reads_binaries(), encoding)
+                        }
                     }
                     return;
                 }
@@ -4356,11 +4445,14 @@ impl AppState {
                 // One file, one rope. A read that raced another way of opening
                 // the same path is dropped onto the document that already
                 // exists rather than becoming a second one.
+                let encoding = self.encodings_wanted.remove(&path);
                 let doc = match self.doc_by_path(&path) {
                     Some(doc) => doc,
-                    None => self
-                        .docs
-                        .insert(Document::new(Some(path.clone()), text)),
+                    None => {
+                        let mut document = Document::new(Some(path.clone()), text);
+                        document.encoding = encoding;
+                        self.docs.insert(document)
+                    }
                 };
                 // What this buffer and the file now agree on, worked out by
                 // whoever had the bytes. A re-read carries it back out, and one
@@ -4726,18 +4818,18 @@ impl AppState {
                 for dir in dirs {
                     self.list_dir(dir, w);
                 }
-                let open: Vec<(PathBuf, bool, Option<u64>)> = self
+                let open: Vec<(PathBuf, bool, Option<u64>, Option<encoding::Enc>)> = self
                     .docs
                     .values()
-                    .filter_map(|d| Some((d.path.clone()?, d.edited(), d.known())))
+                    .filter_map(|d| Some((d.path.clone()?, d.edited(), d.known(), d.encoding)))
                     // A write of ours in flight will say what that file holds.
-                    .filter(|(path, _, _)| !self.saving.contains_key(path))
+                    .filter(|(path, _, _, _)| !self.saving.contains_key(path))
                     .collect();
                 let binaries = self.reads_binaries();
-                for (path, dirty, known) in open {
+                for (path, dirty, known, encoding) in open {
                     match dirty {
-                        false => w.fs.reload_file(path, binaries, known),
-                        true => w.fs.check_file(path, binaries, known),
+                        false => w.fs.reload_file(path, binaries, encoding, known),
+                        true => w.fs.check_file(path, binaries, encoding, known),
                     }
                 }
                 // And the editor's own files, which are in force whether or not
@@ -4746,7 +4838,7 @@ impl AppState {
                 // again. A handful of files, each answered only if it changed.
                 for path in crate::user::our_files() {
                     let known = self.user_marks.get(&path).copied();
-                    w.fs.check_file(path, binaries, known);
+                    w.fs.check_file(path, binaries, None, known);
                 }
             }
             // What the file held when we looked, for a buffer that never read
@@ -4814,7 +4906,8 @@ impl AppState {
                 // any more, so it follows the disk like any untouched buffer.
                 if !self.docs.get(id).is_some_and(|d| d.edited()) {
                     let known = self.docs.get(id).and_then(|d| d.disk);
-                    w.fs.reload_file(path, self.reads_binaries(), known);
+                    let encoding = self.encoding_of(&path);
+                    w.fs.reload_file(path, self.reads_binaries(), encoding, known);
                     return;
                 }
                 // Asked once. A save by another program arrives as a burst of
@@ -4845,12 +4938,13 @@ impl AppState {
                     ),
                     buttons: vec![
                         dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
+                        dialog::Button::new("Show Differences", Action::DiffWithDisk(path.clone())),
                         dialog::Button::new("Keep Mine", Action::KeepBuffer(path.clone())),
                     ],
                     // Keeping the unsaved work is the answer that cannot lose
                     // anything, so it is what Enter and Escape both do.
-                    default: 1,
-                    cancel: 1,
+                    default: 2,
+                    cancel: 2,
                 });
                 self.window = was;
             }
@@ -4983,15 +5077,16 @@ impl AppState {
                     // Edited, not dirty: a buffer whose file went away with
                     // nothing typed into it follows the file when it comes back.
                     let dirty = doc.is_some_and(|(_, d)| d.edited());
+                    let encoding = doc.and_then(|(_, d)| d.encoding);
                     match doc.is_some() && !dirty {
                         // A buffer with nothing to lose follows what is on
                         // disk, so the text itself is what is wanted.
-                        true => w.fs.reload_file(path.clone(), self.reads_binaries(), known),
+                        true => w.fs.reload_file(path.clone(), self.reads_binaries(), encoding, known),
                         // A buffer that has been edited here, or a file of ours
                         // with no tab on it: what is wanted is only whether it
                         // changed. One is a question for the user, the other is
                         // a re-read of a setting.
-                        false => w.fs.check_file(path.clone(), self.reads_binaries(), known),
+                        false => w.fs.check_file(path.clone(), self.reads_binaries(), encoding, known),
                     }
                 }
                 // Relist only what is actually on screen. A change in a folder
@@ -6379,7 +6474,10 @@ impl AppState {
         match path {
             // Reverting: the disk is wanted whatever it holds, because what
             // is being thrown away is the buffer.
-            Some(path) => w.fs.revert_file(path, self.reads_binaries()),
+            Some(path) => {
+                let encoding = self.encoding_of(&path);
+                w.fs.revert_file(path, self.reads_binaries(), encoding)
+            }
             None => self.set_status("nothing to reload: this buffer has no file"),
         }
     }
@@ -6667,6 +6765,7 @@ impl AppState {
                     index,
                     session::TabSession {
                         path: doc.path.clone(),
+                        encoding: doc.encoding.map(|e| e.name().to_string()),
                         text,
                         // Where it was looking and how it was reading —
                         // a tab that comes back at the top of the file is a
@@ -6704,6 +6803,7 @@ impl AppState {
                     usize::MAX,
                     session::TabSession {
                         path: document.path.clone(),
+                        encoding: document.encoding.map(|e| e.name().to_string()),
                         text: Some(text),
                         view: self.views.get(&hidden).map(|v| v.session()).unwrap_or_default(),
                         git: None,
@@ -7065,6 +7165,9 @@ impl AppState {
                 // path is placed straight after, since there is no path to
                 // wait on.
                 if let Some(path) = tab.path.clone() {
+                    if let Some(encoding) = tab.encoding.as_deref().and_then(encoding::named) {
+                        self.encodings_wanted.insert(path.clone(), encoding);
+                    }
                     self.reopening.insert(path, tab.view.clone());
                 }
                 let pending = tab.path.is_none().then(|| tab.view.clone());
@@ -9205,6 +9308,147 @@ impl AppState {
             v.center_cursor = true;
         }
         self.set_status(message);
+    }
+
+    /// Go to the next misspelling in this view's document, as
+    /// [`AppState::go_to_diagnostic`] goes to a problem: one caret, centred.
+    fn go_to_misspelling(&mut self, view: TabId, back: bool) {
+        let Some(doc) = self.doc_of(view) else { return };
+        // From the far side of the word that is selected, so it is not found again.
+        let (from, to) = self.views.get(&view).map(|v| v.primary().range()).unwrap_or((0, 0));
+        let at = if back { from } else { to };
+        let Some(item) = doc.next_misspelling(at.min(doc.len_chars()), back) else {
+            self.set_status("no misspelling marked here");
+            return;
+        };
+        let (start, end) = doc.correction_range(item);
+        let message = match item.replacements.first() {
+            Some(best) => format!("{} → {best}", item.text),
+            None => item.message.clone(),
+        };
+        if let Some(v) = self.views.get_mut(&view) {
+            // The word selected, so typing replaces it.
+            v.set_carets(vec![Caret { anchor: start, cursor: end, goal_col: None, primary: true }]);
+            v.center_cursor = true;
+        }
+        self.set_status(message);
+    }
+
+    /// Read this view's file again in `enc`, or write it in `enc` from now on.
+    /// Reading again throws away what is not saved, so that is asked first.
+    fn set_encoding(&mut self, view: TabId, enc: encoding::Enc, reopen: bool, confirmed: bool, w: &Workers) {
+        let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else { return };
+        let Some(doc) = self.docs.get(doc_id).filter(|d| !d.read_only) else { return };
+        let Some(path) = doc.path.clone() else {
+            self.set_status("no file yet: an encoding is how a file is written");
+            return;
+        };
+        if reopen && doc.edited() && !confirmed {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.ask(dialog::Dialog {
+                title: "Reopen with encoding".into(),
+                paths: Vec::new(),
+                message: format!("Reading {name} again as {} loses what is not saved.", enc.name()),
+                buttons: vec![
+                    dialog::Button::new("Reopen", Action::SetEncoding { view, encoding: enc, reopen, confirmed: true }),
+                    dialog::Button::cancel("Cancel"),
+                ],
+                default: 1,
+                cancel: 1,
+            });
+            return;
+        }
+        let stored = encoding::stored(enc);
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.encoding = stored;
+        }
+        match reopen {
+            true => w.fs.revert_file(path, self.reads_binaries(), stored),
+            false => self.save_view(view, w, false, false),
+        }
+        self.set_status(format!("{} as {}", if reopen { "reopened" } else { "saved" }, enc.name()));
+    }
+
+    /// Ask git for what differs from its copy of this view's file.
+    fn ask_base_hunks(&mut self, view: TabId, w: &Workers) {
+        let Some(doc) = self.doc_of(view).filter(|d| !d.read_only) else { return };
+        let Some(path) = doc.path.clone() else {
+            self.set_status("no file: git has nothing to compare it with");
+            return;
+        };
+        crate::workers::git::base_hunks(&w.actions, view, doc.version, path, doc.text.clone());
+    }
+
+    /// Put back git's text for every hunk a caret of this view touches. An
+    /// answer about text since edited is asked again rather than applied.
+    fn revert_hunks(
+        &mut self,
+        view: TabId,
+        version: u64,
+        hunks: Result<Vec<diff::Hunk>, String>,
+        w: &Workers,
+    ) {
+        let Some(doc) = self.views.get(&view).map(|v| v.doc) else { return };
+        if self.docs.get(doc).map(|d| d.version) != Some(version) {
+            return self.ask_base_hunks(view, w);
+        }
+        let hunks = match hunks {
+            Ok(hunks) => hunks,
+            Err(error) => return self.set_status(error),
+        };
+        let mut runs: Vec<(usize, usize, String)> = Vec::new();
+        for caret in self.views[&view].carets() {
+            let (from, to) = caret.range();
+            for hunk in diff::touching(&hunks, from, to) {
+                if !runs.iter().any(|(start, _, _)| *start == hunk.chars.start) {
+                    runs.push((hunk.chars.start, hunk.chars.end, hunk.base.clone()));
+                }
+            }
+        }
+        match runs.is_empty() {
+            true => self.set_status("no change here from what git has"),
+            false => {
+                let count = runs.len();
+                self.replace_runs(doc, runs, w);
+                self.set_status(format!("reverted {count} change(s) to what git has"));
+            }
+        }
+    }
+
+    /// What the disk holds against a buffer, as a patch in a tab of its own:
+    /// the same tab again for the same file, refilled.
+    fn show_disk_diff(&mut self, path: PathBuf, patch: Result<String, String>, w: &Workers) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let patch = match patch {
+            Ok(patch) if patch.is_empty() => {
+                self.set_status(format!("{name} is as it is on disk"));
+                return;
+            }
+            Ok(patch) => patch,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        let title = format!("{name}: disk ↔ buffer");
+        let showing = self.docs.iter().find(|(_, d)| d.path.is_none() && d.label.as_deref() == Some(title.as_str()));
+        let id = match showing.map(|(id, _)| id) {
+            Some(id) => {
+                if let Some(doc) = self.docs.get_mut(id) {
+                    doc.refill(Rope::from_str(&patch));
+                }
+                self.focus_doc(id);
+                id
+            }
+            None => {
+                let mut doc = Document::composed(title, Rope::from_str(&patch), Language::PlainText, Vec::new());
+                doc.syntax_choice = Some(std::sync::Arc::from("Diff"));
+                let id = self.docs.insert(doc);
+                self.open_doc_tab(id);
+                id
+            }
+        };
+        self.request_highlight(id, w);
     }
 
     /// Apply a jump once the target file actually has a tab.
@@ -11407,8 +11651,8 @@ impl AppState {
                 // A query matches loosely: `Element` answers for `DOMElement`
                 // too. The one that *is* the word is the answer, and where
                 // there is none the chase is simply over.
-                let found = named.into_iter().find(|(name, _)| *name == chase.word);
-                if let Some((_, loc)) = found {
+                let found = named.into_iter().find(|declared| declared.name == chase.word);
+                if let Some(crate::workers::lsp::Declared { loc, .. }) = found {
                     self.chase_hover(chase, loc.path, loc.line, loc.character, w);
                 }
             }
@@ -11416,6 +11660,64 @@ impl AppState {
             // is said about it — not on the status line, not in a box.
             _ => {}
         }
+    }
+
+    /// Ask what the project declares under what is typed in this window's
+    /// project-symbol palette, if that is what is up. One question in flight:
+    /// what is typed meanwhile is asked when its answer lands.
+    fn ask_project_symbols(&mut self, auto: bool, w: &Workers) {
+        let Some(palette) = self.win().palette.as_ref() else { return };
+        let palette::Kind::ProjectSymbol { view, sent } = &palette.kind else { return };
+        let (view, query) = (*view, palette.query().to_string());
+        let in_flight = self
+            .asks
+            .values()
+            .any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none());
+        if in_flight || sent.as_deref() == Some(query.as_str()) {
+            return;
+        }
+        if let Some(palette::Kind::ProjectSymbol { sent, .. }) =
+            self.win_mut().palette.as_mut().map(|p| &mut p.kind)
+        {
+            *sent = Some(query.clone());
+        }
+        let question = Question { auto, detail: Detail::Name(query), ..Question::about(Ask::Named) };
+        self.lsp_query(view, question, w);
+    }
+
+    /// The project's answer for the palette that asked, in whichever window
+    /// it is up; then the query typed since, if any.
+    fn project_symbols_answered(&mut self, ask: &PendingAsk, reply: LspReply, w: &Workers) {
+        let declared = match reply {
+            LspReply::Named(declared) => declared,
+            LspReply::Failed(err) => {
+                self.set_status(format!("{}: {err}", Ask::Named.label()));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        let showing = |win: &Window| {
+            matches!(
+                win.palette.as_ref().map(|p| &p.kind),
+                Some(palette::Kind::ProjectSymbol { view, .. }) if *view == ask.view
+            )
+        };
+        let Some(window) = self.windows.iter().find(|win| showing(win)).map(|win| win.id) else {
+            return;
+        };
+        let folders = self.folders();
+        let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
+        let rows = palette::Palette::declared_rows(&declared, &folders, from.as_deref());
+        if let Some(palette) = self.win_by_mut(window).and_then(|win| win.palette.as_mut()) {
+            palette.set_rows(rows);
+        }
+        if !ask.auto {
+            self.set_status(String::new());
+        }
+        let was = self.window;
+        self.window = window;
+        self.ask_project_symbols(true, w);
+        self.window = was;
     }
 
     /// Find the word in the declaration the answer came from, and hover there.
@@ -11601,6 +11903,10 @@ impl AppState {
         // next question, and only the hover at the end of it becomes a popup.
         if ask.chase.is_some() {
             return self.chased(ask, reply, w);
+        }
+        // Outside a chase, only the project-symbol palette asks for names.
+        if ask.kind == Ask::Named {
+            return self.project_symbols_answered(&ask, reply, w);
         }
         match reply {
             LspReply::Hover(markdown) => self.answer(request, ask, markdown, w),
@@ -11891,7 +12197,7 @@ impl AppState {
         // this path is about a file we are in the middle of writing.
         let state = doc.history.state();
         self.saving.insert(path.clone(), state);
-        w.fs.write_file(path, doc.text.clone());
+        w.fs.write_file(path, doc.text.clone(), doc.encoding);
         // And the run of typing ends here, whatever the clock says. A save
         // names a state — this one — and the next character would otherwise
         // join the transaction that state is the end of, mint it a new name,
@@ -12106,6 +12412,15 @@ impl AppState {
             }
             ranges.push((start, end, text.clone()));
         }
+        self.replace_runs(doc_id, ranges, w)
+    }
+
+    /// Replace runs of a document's characters, as one undo step, carets of
+    /// every view following. Runs must not overlap.
+    fn replace_runs(&mut self, doc_id: DocId, mut ranges: Vec<(usize, usize, String)>, w: &Workers) -> bool {
+        let Some(document) = self.docs.get(doc_id) else {
+            return false;
+        };
         ranges.sort_by_key(|(start, _, _)| *start);
         let mut edits: Vec<Edit> = ranges
             .iter()
@@ -20055,11 +20370,30 @@ fn apply_at_carets(
         _ => None,
     };
 
+    // Carets in one conflict take its side once; the rest land where it did.
+    let repeats: Vec<bool> = match op {
+        EditOp::Conflict(_) => {
+            let len = doc.len_chars();
+            let blocks: Vec<Option<usize>> = targets
+                .iter()
+                .map(|c| conflict::block_at(&doc.text, doc.text.char_to_line(c.cursor.min(len))).map(|b| b.start))
+                .collect();
+            (0..blocks.len()).map(|i| i > 0 && blocks[i].is_some() && blocks[i] == blocks[i - 1]).collect()
+        }
+        _ => Vec::new(),
+    };
+
     let mut edits: Vec<Edit> = Vec::new();
     let mut after: Vec<Caret> = Vec::new();
     let mut delta: isize = 0;
     let asked = op;
     for (index, caret) in targets.iter().enumerate() {
+        if repeats.get(index) == Some(&true)
+            && let Some(landed) = after.last().copied()
+        {
+            after.push(Caret { primary: caret.primary, ..landed });
+            continue;
+        }
         let caret = caret.shifted(delta);
         let own;
         // A `Paste`, not an `Insert`: a part is text arriving, never a key
@@ -21405,6 +21739,12 @@ fn build_edits(
             (vec![close, open], start)
         }
 
+        EditOp::Conflict(keep) => {
+            let block = conflict::block_at(text, text.char_to_line(cursor_before))?;
+            let (start, removed, inserted) = conflict::resolve(text, &block, *keep);
+            (vec![Edit { start, removed, inserted }], start)
+        }
+
         // Never reached: `Fill` says "one string per caret", and the loop that
         // walks the carets has already handed this one its own `Paste` by the
         // time an op arrives here. The arm is what states that, rather than a
@@ -22733,6 +23073,22 @@ mod tests {
         // Every caret joins its own line; two on one line join it once.
         assert_eq!(at_carets("a\nb\nc\nd\n", &[(0, 0), (4, 4)], EditOp::JoinLines).0, "a b\nc d\n");
         assert_eq!(at_carets("ab\nc\nd\n", &[(0, 0), (1, 1)], EditOp::JoinLines).0, "ab c\nd\n");
+    }
+
+    /// Each conflict a caret is in takes the side asked for once, however many
+    /// carets are in it; a caret in no conflict stays where it was.
+    #[test]
+    fn a_conflict_takes_one_side_once_per_conflict() {
+        use conflict::Keep;
+        let text = "<<<<<<< H\nm1\n=======\nt1\n>>>>>>> x\nkeep\n<<<<<<< H\nm2\n=======\nt2\n>>>>>>> x\n";
+        let second = text.find("m2").unwrap();
+        let outside = text.find("keep").unwrap();
+        let (out, carets) = at_carets(text, &[(10, 10), (17, 17), (outside, outside), (second, second)], EditOp::Conflict(Keep::Theirs));
+        assert_eq!(out, "t1\nkeep\nt2\n");
+        assert_eq!(carets.len(), 4, "no caret is dropped");
+        assert_eq!(carets[2], (3, 3), "the caret outside moved with its text");
+        assert_eq!(at_carets(text, &[(0, 0)], EditOp::Conflict(Keep::Both)).0, "m1\nt1\nkeep\n<<<<<<< H\nm2\n=======\nt2\n>>>>>>> x\n");
+        assert!(apply("plain\n", 0..0, EditOp::Conflict(Keep::Mine)).is_none());
     }
 
     #[test]
@@ -24141,15 +24497,16 @@ mod tests {
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()));
         let dialog = state.win().dialog.as_ref().expect("it asks");
-        assert_eq!(dialog.buttons.len(), 2);
+        assert_eq!(dialog.buttons.len(), 3);
         assert_eq!(dialog.default, dialog.cancel, "Enter and Escape both keep the work");
+        assert_eq!(dialog.buttons[dialog.default].caption, "Keep Mine");
 
         // A second event about the same change does not ask again.
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()));
 
         // "Keep Mine" leaves the buffer alone and lets the *next* change ask.
-        state.apply(Action::AnswerDialog(1), &w);
+        state.apply(Action::AnswerDialog(2), &w);
         assert!(state.win().dialog.is_none());
         assert!(state.conflicts.is_empty());
         assert_eq!(state.docs[doc].text.to_string(), "minetheirs\n");
@@ -26027,7 +26384,7 @@ mod tests {
         );
         let dialog = state.win().dialog.as_ref().expect("a question about unsaved work");
         assert_eq!(dialog.buttons[0].caption, "Reload");
-        assert_eq!(dialog.default, 1, "and Enter keeps the work, not this");
+        assert_eq!(dialog.buttons[dialog.default].caption, "Keep Mine", "and Enter keeps the work, not this");
 
         // Answered "Reload": the file is read on the worker and lands here.
         state.apply(Action::AnswerDialog(0), &w);
@@ -27644,6 +28001,65 @@ mod tests {
 
     fn at_line(state: &AppState, doc: DocId, line: usize) -> usize {
         state.docs[doc].line_range(line).0
+    }
+
+    /// Misspellings are cycled like problems, and the word lands selected so
+    /// typing replaces it; grammar complaints are not misspellings.
+    #[test]
+    fn the_misspellings_are_cycled_and_selected() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let mark = |line: usize, start: usize, end: usize, misspelling: bool| crate::state::document::Correction {
+            line,
+            start_u16: start,
+            end_line: line,
+            end_u16: end,
+            message: "about it".into(),
+            short: String::new(),
+            replacements: vec!["fixed".into()],
+            rule: String::new(),
+            category: String::new(),
+            misspelling,
+            text: "word".into(),
+            language: "en-US".into(),
+        };
+        let version = state.docs[doc].version;
+        state.docs[doc].corrections.accept(
+            version,
+            vec![mark(1, 4, 7, true), mark(2, 4, 7, false), mark(6, 4, 9, true)],
+        );
+        let next = |back| Action::NextMisspelling { tab, back };
+        let picked = |state: &AppState| state.views[&tab].carets()[0].range();
+        state.apply(next(false), &workers);
+        assert_eq!(picked(&state), (at_line(&state, doc, 1) + 4, at_line(&state, doc, 1) + 7));
+        state.apply(next(false), &workers);
+        assert_eq!(picked(&state).0, at_line(&state, doc, 6) + 4, "the grammar one is passed over");
+        state.apply(next(false), &workers);
+        assert_eq!(picked(&state).0, at_line(&state, doc, 1) + 4, "the cycle wraps");
+        state.apply(next(true), &workers);
+        assert_eq!(picked(&state).0, at_line(&state, doc, 6) + 4);
+    }
+
+    /// Reverting puts back git's text for the change a caret is in, and only
+    /// that one, as one step that undo takes back.
+    #[test]
+    fn a_change_under_a_caret_goes_back_to_what_git_has() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let base = "fn a() {\n    ONE();\n    two();\n}\n\nfn b() {\n    THREE();\n}\n";
+        let ours = state.docs[doc].text.to_string();
+        let caret = at_line(&state, doc, 1) + 2;
+        state.views.get_mut(&tab).unwrap().set_cursor(caret, false);
+        let version = state.docs[doc].version;
+        state.apply(
+            Action::BaseHunks { view: tab, version, hunks: Ok(diff::hunks(base, &ours)) },
+            &workers,
+        );
+        let now = state.docs[doc].text.to_string();
+        assert!(now.contains("    ONE();\n"), "{now}");
+        assert!(now.contains("    three();\n"), "the other change is left alone");
+        state.apply(Action::Undo { tab }, &workers);
+        assert_eq!(state.docs[doc].text.to_string(), ours);
     }
 
     /// The status line's counts are each a way through the problems they count:
@@ -30833,12 +31249,18 @@ fn main(el: DOMElement)
             line: 0,
             character: 0,
         };
+        let declared = |name: &str, loc| crate::workers::lsp::Declared {
+            name: name.into(),
+            kind: 12,
+            container: String::new(),
+            loc,
+        };
         state.apply(
             Action::LspReply {
                 request,
                 reply: LspReply::Named(vec![
-                    ("DOMElementList".into(), loc("list")),
-                    ("DOMElement".into(), loc("element")),
+                    declared("DOMElementList", loc("list")),
+                    declared("DOMElement", loc("element")),
                 ]),
             },
             &w,
@@ -33535,6 +33957,41 @@ fn main(el: DOMElement)
             &w,
         );
         assert_eq!(state.shelves.len(), 1);
+    }
+
+    /// The project's symbols are asked as the name is typed, one question at
+    /// a time: what is typed while one is out is asked once it lands.
+    #[test]
+    fn project_symbols_are_asked_one_question_at_a_time() {
+        let (mut state, w, tab) = with_a_file();
+        let here = state.docs[state.views[&tab].doc].path.clone().unwrap();
+        let out = |state: &AppState| -> Vec<u64> {
+            state.asks.iter().filter(|(_, a)| a.kind == Ask::Named).map(|(id, _)| *id).collect()
+        };
+        state.apply(Action::OpenPalette(palette::Kind::ProjectSymbol { view: tab, sent: None }), &w);
+        let first = out(&state);
+        assert_eq!(first.len(), 1, "opening it asks");
+        state.apply(Action::SetPaletteQuery("ma".into()), &w);
+        state.apply(Action::SetPaletteQuery("main".into()), &w);
+        assert_eq!(out(&state), first, "nothing more goes out while one is answered");
+
+        let found = crate::workers::lsp::Declared {
+            name: "main".into(),
+            kind: 12,
+            container: "crate".into(),
+            loc: crate::workers::lsp::Loc { path: here, line: 0, character: 3 },
+        };
+        state.apply(Action::LspReply { request: first[0], reply: LspReply::Named(vec![found]) }, &w);
+        let palette = state.win().palette.as_ref().expect("the palette stays up");
+        assert_eq!(palette.rows().len(), 1);
+        assert_eq!(palette.rows()[0].symbol, Some(12));
+        let again = out(&state);
+        assert_eq!(again.len(), 1, "what was typed meanwhile is asked");
+        assert_ne!(again, first);
+
+        state.apply(Action::LspReply { request: again[0], reply: LspReply::Empty }, &w);
+        assert!(out(&state).is_empty(), "the answer is for what is typed now");
+        assert!(state.win().palette.as_ref().unwrap().rows().is_empty());
     }
 
     /// Several places is a list to choose from; one place is a jump.

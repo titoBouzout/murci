@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
 use crate::state::shelf;
+use crate::state::conflict::Keep;
 use crate::state::document::Severity;
 use crate::state::tab::{Case, EditOp, Motion, Occurrence, TabId, Transform, Transpose};
 use crate::state::AppState;
@@ -167,6 +168,11 @@ pub enum Command {
     /// The same, through the desktop's "open with" chooser, so the application
     /// is picked rather than assumed.
     OpenWith,
+    /// Open the file's address in the browser.
+    OpenInBrowser,
+    /// Run one of the tools in `settings.json` on the target; with no name,
+    /// pick one from the palette.
+    RunTool { name: Option<String> },
     /// A unified diff of the two selected paths, in a tab. Two files, or two
     /// folders — `--no-index` walks a pair of directories and answers with one
     /// patch over everything under them, which is the same question asked of
@@ -444,6 +450,8 @@ pub enum Command {
     /// picks the errors alone or the warnings alone, which is what the two
     /// counts on the status line are each about; `None` takes them all.
     NextDiagnostic { severity: Option<Severity>, back: bool },
+    /// Go to the next misspelling the prose checker marked, or the one before.
+    NextMisspelling { back: bool },
     /// Whether this window folds at all — the arrows, the commands and the
     /// mark in the text. Off shows everything.
     ToggleFolding,
@@ -492,6 +500,21 @@ pub enum Command {
     /// server's answer, in the palette, in the file's own order. Picking one
     /// goes there and marks the name it landed on.
     GotoSymbol,
+    /// What the whole project declares, asked of the language server as the
+    /// name is typed into the palette.
+    GotoSymbolInProject,
+    /// Put back what git has staged for the changes the carets are in.
+    RevertHunk,
+    /// Read the file again in an encoding, by name; with none, pick one.
+    ReopenWithEncoding(Option<String>),
+    /// Write the file in an encoding from now on, by name; with none, pick one.
+    SaveWithEncoding(Option<String>),
+    /// What the file on disk holds against the buffer, as a patch.
+    CompareWithDisk,
+    /// The file that goes with this one: header and source, test and tested.
+    SwitchCompanion,
+    /// Take a side of the merge conflict each caret is in.
+    ResolveConflict(Keep),
     /// Open whatever every caret is standing on: the file name, folder or URL
     /// written in the text there. Multi-caret, so a list of names selected
     /// down a column opens all of them.
@@ -745,7 +768,13 @@ impl Command {
             ("Revert File".into(), Command::Reload),
             ("Reveal in File Manager".into(), Command::Reveal),
             ("Open With…".into(), Command::OpenWith),
+            ("Open in Browser".into(), Command::OpenInBrowser),
+            ("Run Tool…".into(), Command::RunTool { name: None }),
             ("Compare".into(), Command::Compare),
+            ("Compare With Saved".into(), Command::CompareWithDisk),
+            ("Reopen with Encoding…".into(), Command::ReopenWithEncoding(None)),
+            ("Save with Encoding…".into(), Command::SaveWithEncoding(None)),
+            ("Git: Revert Change Under Cursor".into(), Command::RevertHunk),
             // What the file tree's menu does, by name. A command that acts on
             // paths falls back to the file that is open when nothing was
             // pointed at (`paths()` above), so each of these means "this file"
@@ -768,6 +797,7 @@ impl Command {
             ("Copy Path".into(), Command::CopyPath),
             ("Copy Relative Path".into(), Command::CopyRelativePath),
             ("Open File Under Cursor".into(), Command::OpenUnderCursor),
+            ("Switch to Companion File".into(), Command::SwitchCompanion),
             ("Locate in Sidebar".into(), Command::Locate),
             // The two halves, by name: the motions inside the tree are not
             // here — nobody looks up "move down a row" — but "put the keyboard
@@ -832,6 +862,8 @@ impl Command {
                 "Previous Warning".into(),
                 Command::NextDiagnostic { severity: Some(Severity::Warning), back: true },
             ),
+            ("Next Misspelling".into(), Command::NextMisspelling { back: false }),
+            ("Previous Misspelling".into(), Command::NextMisspelling { back: true }),
             ("Toggle Folding".into(), Command::ToggleFolding),
             ("Select All".into(), Command::SelectAll),
             ("Select Line".into(), Command::SelectLine { add: false }),
@@ -885,6 +917,9 @@ impl Command {
             ("Transpose Words".into(), Command::Transpose(Transpose::Words)),
             ("Transpose Lines".into(), Command::Transpose(Transpose::Lines)),
             ("Join Lines".into(), Command::JoinLines),
+            ("Conflict: Take Mine".into(), Command::ResolveConflict(Keep::Mine)),
+            ("Conflict: Take Theirs".into(), Command::ResolveConflict(Keep::Theirs)),
+            ("Conflict: Take Both".into(), Command::ResolveConflict(Keep::Both)),
             ("Delete Word Forward".into(), Command::DeleteWord { forward: true }),
             ("Delete to Start of Line".into(), Command::DeleteToLine { end: false }),
             ("Delete to End of Line".into(), Command::DeleteToLine { end: true }),
@@ -1031,6 +1066,7 @@ impl Command {
             ("Stop Checking This Scope".into(), Command::SkipScope),
             ("Go To Line…".into(), Command::GotoLinePrompt),
             ("Go To Symbol…".into(), Command::GotoSymbol),
+            ("Go To Symbol in Project…".into(), Command::GotoSymbolInProject),
             ("Show Type".into(), Command::Hover),
             ("Autocomplete".into(), Command::Complete),
             ("Signature Help".into(), Command::SignatureHelp),
@@ -1434,6 +1470,14 @@ impl Command {
             "open" => Command::Open,
             "os_open" | "open_with_os" | "run" => Command::OsOpen,
             "open_with" | "open_with_app" => Command::OpenWith,
+            "open_in_browser" => Command::OpenInBrowser,
+            "run_tool" => Command::RunTool {
+                name: match args.get("name") {
+                    None => None,
+                    Some(Value::String(name)) => Some(name.clone()),
+                    Some(other) => return Err(format!("`name` must be a tool's name, got {other}")),
+                },
+            },
             "compare_files" | "compare" | "diff_files" => Command::Compare,
             "reveal" => Command::Reveal,
             "add_folder_here" => Command::AddFolderHere,
@@ -1591,6 +1635,9 @@ impl Command {
             "transpose_words" => Command::Transpose(Transpose::Words),
             "transpose_lines" => Command::Transpose(Transpose::Lines),
             "join_lines" => Command::JoinLines,
+            "take_mine" | "take_ours" => Command::ResolveConflict(Keep::Mine),
+            "take_theirs" => Command::ResolveConflict(Keep::Theirs),
+            "take_both" => Command::ResolveConflict(Keep::Both),
             "delete_word" => Command::DeleteWord { forward: flag("forward")? },
             "delete_to_line_start" | "delete_to_hard_bol" => Command::DeleteToLine { end: false },
             "delete_to_line_end" | "delete_to_hard_eol" => Command::DeleteToLine { end: true },
@@ -1624,6 +1671,8 @@ impl Command {
             "prev_warning" => {
                 Command::NextDiagnostic { severity: Some(Severity::Warning), back: true }
             }
+            "next_misspelling" => Command::NextMisspelling { back: false },
+            "prev_misspelling" => Command::NextMisspelling { back: true },
             "toggle_folding" | "folding" => Command::ToggleFolding,
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
             "select_word" => Command::SelectWord { add: flag("add")? },
@@ -1662,6 +1711,24 @@ impl Command {
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "goto_line_prompt" | "go_to_line_prompt" | "ask_line" => Command::GotoLinePrompt,
             "goto_symbol" | "go_to_symbol" | "symbols" => Command::GotoSymbol,
+            "goto_symbol_in_project" | "workspace_symbols" => Command::GotoSymbolInProject,
+            "switch_file" | "switch_companion" => Command::SwitchCompanion,
+            "compare_with_disk" | "compare_with_saved" => Command::CompareWithDisk,
+            "reopen_with_encoding" | "save_with_encoding" => {
+                let named = match args.get("encoding") {
+                    None => None,
+                    Some(Value::String(label)) => match crate::state::encoding::named(label) {
+                        Some(enc) => Some(enc.name().to_string()),
+                        None => return Err(format!("no encoding called {label}")),
+                    },
+                    Some(other) => return Err(format!("`encoding` must be an encoding's name, got {other}")),
+                };
+                match name {
+                    "reopen_with_encoding" => Command::ReopenWithEncoding(named),
+                    _ => Command::SaveWithEncoding(named),
+                }
+            }
+            "revert_hunk" | "revert_modification" => Command::RevertHunk,
             "open_link" | "open_url" => Command::OpenLink,
             "open_under_cursor" | "open_path_under_cursor" | "open_file_under_cursor" => {
                 Command::OpenUnderCursor
@@ -2026,6 +2093,11 @@ impl Command {
             Command::Open => Action::OpenPaths(some_paths()?),
             Command::OsOpen => Action::OsOpen(some_paths()?),
             Command::OpenWith => Action::OsOpenWith(some_paths()?),
+            Command::OpenInBrowser => Action::OpenInBrowser(some_paths()?),
+            Command::RunTool { name } => match name {
+                Some(name) => Action::RunTool { name: name.clone(), paths: some_paths()? },
+                None => Action::OpenPalette(crate::state::palette::Kind::Tools { paths: some_paths()? }),
+            },
             // Two, exactly: a diff has two sides, so the entry is there to
             // press when two rows are picked and greyed out when they are not.
             Command::Compare => {
@@ -2362,6 +2434,7 @@ impl Command {
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
             Command::Transpose(what) => edit(EditOp::Transpose(*what))?,
             Command::JoinLines => edit(EditOp::JoinLines)?,
+            Command::ResolveConflict(keep) => edit(EditOp::Conflict(*keep))?,
             Command::DeleteWord { forward } => edit(EditOp::DeleteWord { forward: *forward })?,
             Command::DeleteToLine { end } => edit(EditOp::DeleteToLine { end: *end })?,
             // One number per caret, in caret order, which is what `Fill` takes.
@@ -2395,6 +2468,7 @@ impl Command {
                 severity: *severity,
                 back: *back,
             },
+            Command::NextMisspelling { back } => Action::NextMisspelling { tab: view?, back: *back },
             Command::ToggleFolding => Action::ToggleFolding,
             Command::SelectLine { add } => Action::SelectLine {
                 tab: view?,
@@ -2494,9 +2568,35 @@ impl Command {
                 },
             },
 
+            // Opened before there is an answer, unlike the file's symbols: what
+            // is typed in it is the question.
+            Command::GotoSymbolInProject => match state.win().palette.is_some() {
+                true => Action::ClosePalette,
+                false => Action::OpenPalette(crate::state::palette::Kind::ProjectSymbol {
+                    view: view?,
+                    sent: None,
+                }),
+            },
+
             // Every caret, not the primary one: the names are pulled out of
             // the text in `apply`, which is the only place that holds the rope.
             Command::OpenUnderCursor => Action::OpenUnderCursors(view?),
+            Command::SwitchCompanion => Action::SwitchCompanion(view?),
+            Command::CompareWithDisk => Action::DiffWithDisk(path()?),
+            Command::ReopenWithEncoding(named) | Command::SaveWithEncoding(named) => {
+                let reopen = matches!(self, Command::ReopenWithEncoding(_));
+                let view = view?;
+                match named {
+                    None => Action::OpenPalette(crate::state::palette::Kind::Encoding { view, reopen }),
+                    Some(name) => Action::SetEncoding {
+                        view,
+                        encoding: crate::state::encoding::named(name)?,
+                        reopen,
+                        confirmed: false,
+                    },
+                }
+            }
+            Command::RevertHunk => Action::RevertHunk(view?),
 
             // A link is a property of the text, not of the view: pointed at
             // one it opens, pointed at anything else it does nothing. Where it

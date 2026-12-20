@@ -82,6 +82,17 @@ pub enum Kind {
     /// What can be done about the text here, as the server offered it: a list
     /// to pick from, and therefore this widget.
     Actions,
+    /// What the project declares under what is typed, asked of the server of
+    /// `view`'s file as it is typed. `sent` is the query the answer in flight
+    /// is for, so a query typed meanwhile is asked once that answer lands.
+    ProjectSymbol {
+        view: crate::state::tab::TabId,
+        sent: Option<String>,
+    },
+    /// The user's tools, to run on these files.
+    Tools { paths: Vec<std::path::PathBuf> },
+    /// An encoding to read this view's file again in, or to save it in.
+    Encoding { view: crate::state::tab::TabId, reopen: bool },
 }
 
 impl Kind {
@@ -109,6 +120,10 @@ impl Kind {
             Kind::GitBranch => "pick a branch".to_string(),
             Kind::Rename { .. } => "rename it to…".to_string(),
             Kind::Actions => "what to do here".to_string(),
+            Kind::ProjectSymbol { .. } => "go to a symbol in the project".to_string(),
+            Kind::Tools { .. } => "run a tool on this".to_string(),
+            Kind::Encoding { reopen: true, .. } => "read the file again as…".to_string(),
+            Kind::Encoding { reopen: false, .. } => "save the file as…".to_string(),
         }
     }
 
@@ -223,6 +238,8 @@ pub enum Value {
         answer: u64,
         index: usize,
     },
+    /// One of the user's tools, and the files it runs on.
+    Tool { name: String, paths: Vec<std::path::PathBuf> },
     /// A place in a file, as a language server named it. Picking one goes
     /// there and marks the name it landed on.
     Place {
@@ -249,6 +266,7 @@ impl Row {
                 paths: paths.clone(),
                 confirmed: true,
             },
+            Value::Tool { name, paths } => Action::RunTool { name: name.clone(), paths: paths.clone() },
             Value::Offer { view, answer, index } => Action::LspInvoke {
                 view: *view,
                 answer: *answer,
@@ -310,6 +328,16 @@ pub struct Palette {
     /// `None` on every other kind: a palette that changes nothing until it is
     /// answered.
     pub preview: Option<String>,
+}
+
+/// A path as it reads under the deepest of `folders` that holds it.
+fn shown<'a>(path: &'a std::path::Path, folders: &[std::path::PathBuf]) -> &'a std::path::Path {
+    folders
+        .iter()
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path)
 }
 
 /// How well `query` matches `text`, or `None` when it does not.
@@ -403,6 +431,14 @@ impl Palette {
         self.query = query;
         self.selected = 0;
         self.rescore();
+    }
+
+    /// New rows under the same query: an answer arriving for what was typed.
+    /// The pick stays where it was, as far as the new list reaches.
+    pub fn set_rows(&mut self, rows: Vec<Row>) {
+        self.rows = rows;
+        self.rescore();
+        self.selected = self.selected.min(self.matches.len().saturating_sub(1));
     }
 
     /// Score every row, keep the ones that match, best first — then by the
@@ -614,14 +650,8 @@ impl Palette {
         let rows: Vec<Row> = locations
             .iter()
             .map(|loc| {
-                let shown = folders
-                    .iter()
-                    .filter(|root| loc.path.starts_with(root))
-                    .max_by_key(|root| root.components().count())
-                    .and_then(|root| loc.path.strip_prefix(root).ok())
-                    .unwrap_or(loc.path.as_path());
                 Row::plain(
-                    format!("{}:{}", shown.display(), loc.line + 1),
+                    format!("{}:{}", shown(&loc.path, folders).display(), loc.line + 1),
                     Value::Place {
                         path: loc.path.clone(),
                         line: loc.line,
@@ -634,6 +664,74 @@ impl Palette {
             })
             .collect();
         Palette::new(Kind::Locations, rows, String::new(), 0, None)
+    }
+
+    /// The encodings there are, opened on the one in force.
+    pub fn encodings(view: crate::state::tab::TabId, reopen: bool, current: crate::state::encoding::Enc) -> Palette {
+        let rows = crate::state::encoding::OFFERED
+            .iter()
+            .map(|enc| {
+                let name = enc.name().to_string();
+                let command = match reopen {
+                    true => Command::ReopenWithEncoding(Some(name.clone())),
+                    false => Command::SaveWithEncoding(Some(name.clone())),
+                };
+                Row::plain(name, Value::Command(command))
+            })
+            .collect();
+        let selected = crate::state::encoding::OFFERED.iter().position(|enc| *enc == current).unwrap_or(0);
+        Palette::new(Kind::Encoding { view, reopen }, rows, String::new(), selected, None)
+    }
+
+    /// The user's tools by name, each to run on `paths`.
+    pub fn tools(tools: &[crate::user::settings::Tool], paths: Vec<std::path::PathBuf>) -> Palette {
+        let rows = tools
+            .iter()
+            .map(|tool| Row::plain(tool.name.clone(), Value::Tool { name: tool.name.clone(), paths: paths.clone() }))
+            .collect();
+        Palette::new(Kind::Tools { paths }, rows, String::new(), 0, None)
+    }
+
+    /// The field the project's symbols are asked for in, empty until the
+    /// first answer.
+    pub fn project_symbols(view: crate::state::tab::TabId) -> Palette {
+        Palette::new(Kind::ProjectSymbol { view, sent: None }, Vec::new(), String::new(), 0, None)
+    }
+
+    /// What the project declares, one row each: the name, what it is inside,
+    /// and where, shortened against the folder it is in.
+    pub fn declared_rows(
+        declared: &[crate::workers::lsp::Declared],
+        folders: &[std::path::PathBuf],
+        from: Option<&std::path::Path>,
+    ) -> Vec<Row> {
+        declared
+            .iter()
+            .map(|item| {
+                let mut caption = item.name.clone();
+                if !item.container.is_empty() {
+                    caption.push_str("  ");
+                    caption.push_str(&item.container);
+                }
+                let place = format!("{}:{}", shown(&item.loc.path, folders).display(), item.loc.line + 1);
+                caption.push_str("  ");
+                caption.push_str(&place);
+                Row {
+                    caption,
+                    value: Value::Place {
+                        path: item.loc.path.clone(),
+                        line: item.loc.line,
+                        character: item.loc.character,
+                        end_line: item.loc.line,
+                        end_character: item.loc.character,
+                        from: from.map(|root| root.to_path_buf()),
+                    },
+                    symbol: Some(item.kind),
+                    depth: 0,
+                    prefix: 0,
+                }
+            })
+            .collect()
     }
 
     /// What can be done about the text here, in the order the server offered

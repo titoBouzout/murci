@@ -139,6 +139,11 @@ syntect = { version = "5.3.0", default-features = false, features = [
 # Acknowledgements.
 flate2 = "1.1.11"
 csscolorparser = "0.9.2"
+# Line diffs: what the disk holds against a buffer, and the hunks a revert
+# puts back to git's copy.
+similar = "3.3.0"
+# Reading and writing a file in an encoding other than UTF-8.
+encoding_rs = "0.8.44"
 
 
 # The window layer eframe already runs on, named here for one thing only: the

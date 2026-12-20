@@ -52,7 +52,7 @@ Ubuntu Light, Hack and egui's icons — are declared
 
 ## Crates
 
-428 crates, grouped by the SPDX expression each declares in its own manifest.
+432 crates, grouped by the SPDX expression each declares in its own manifest.
 
 ### `MIT OR Apache-2.0` — 208
 
@@ -66,11 +66,11 @@ Licence text: [MIT](https://spdx.org/licenses/MIT.html)
 
 `android-properties 0.2.2`, `block2 0.5.1`, `block2 0.6.2`, `bytes 1.12.2`, `calloop 0.13.0`, `calloop 0.14.5`, `calloop-wayland-source 0.3.0`, `calloop-wayland-source 0.4.2`, `cfg_aliases 0.2.2`, `combine 4.6.9`, `crunchy 0.2.4`, `dispatch 0.2.0`, `dlib 0.5.3`, `endi 1.1.1`, `fax 0.2.7`, `glutin-winit 0.5.0`, `harfrust 0.15.0`, `kqueue 1.2.1`, `kqueue-sys 1.1.2`, `libm 0.2.16`, `libredox 0.1.25`, `memoffset 0.9.1`, `mio 1.2.5`, `nom 8.0.0`, `objc-sys 0.3.5`, `objc2 0.5.3`, `objc2 0.6.5`, `objc2-app-kit 0.2.2`, `objc2-encode 4.1.0`, `objc2-foundation 0.2.2`, `objc2-foundation 0.3.2`, `objc2-ui-kit 0.2.2`, `orbclient 0.3.55`, `os_pipe 1.2.4`, `phf 0.14.0`, `phf_generator 0.14.0`, `phf_macros 0.14.0`, `phf_shared 0.14.0`, `plist 1.10.5`, `quick-xml 0.41.0`, `quick-xml 0.42.0`, `redox_syscall 0.4.1`, `redox_syscall 0.5.18`, `redox_syscall 0.9.5`, `rfd 0.18.0`, `ropey 1.6.1`, `simd-adler32 0.3.10`, `slab 0.4.12`, `smithay-client-toolkit 0.19.2`, `smithay-client-toolkit 0.20.0`, `smithay-clipboard 0.7.3`, `synstructure 0.14.0`, `syntect 5.3.0`, `tiff 0.11.3`, `tokio 1.54.1`, `tracing 0.1.44`, `tracing-attributes 0.1.31`, `tracing-core 0.1.36`, `trash 5.4.0`, `tree_magic_mini 3.2.2`, `uds_windows 1.2.1`, `urlencoding 2.1.3`, `wayland-backend 0.3.17`, `wayland-client 0.31.15`, `wayland-csd-frame 0.3.0`, `wayland-cursor 0.31.14`, `wayland-protocols 0.32.13`, `wayland-protocols-experimental 20250721.0.1`, `wayland-protocols-misc 0.3.12`, `wayland-protocols-plasma 0.3.12`, `wayland-protocols-wlr 0.3.12`, `wayland-scanner 0.31.11`, `wayland-sys 0.31.11`, `winnow 1.0.5`, `x11-dl 2.21.0`, `xcursor 0.3.12`, `xkbcommon-dl 0.4.2`, `xml-rs 0.8.29`, `yeslogic-fontconfig-sys 6.0.2`, `zbus 5.19.0`, `zbus-lockstep 0.5.2`, `zbus-lockstep-macros 0.5.2`, `zbus_macros 5.19.0`, `zbus_names 4.3.5`, `zbus_xml 5.2.1`, `zcheapstr 1.4.0`, `zmij 1.0.23`, `zvariant 5.15.1`, `zvariant_derive 5.15.1`, `zvariant_utils 4.2.0`
 
-### `Apache-2.0 OR MIT` — 43
+### `Apache-2.0 OR MIT` — 44
 
 Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [MIT](https://spdx.org/licenses/MIT.html)
 
-`async-channel 2.5.0`, `async-executor 1.14.1`, `async-io 2.6.0`, `async-lock 3.5.0`, `async-process 2.6.0`, `async-signal 0.2.15`, `async-task 4.8.0`, `atomic-waker 1.1.2`, `atspi 0.29.0`, `atspi-common 0.13.0`, `atspi-proxies 0.13.0`, `autocfg 1.5.1`, `blocking 1.7.0`, `color 0.3.3`, `concurrent-queue 2.5.0`, `equivalent 1.0.3`, `event-listener 5.4.2`, `event-listener-strategy 0.5.4`, `fastrand 2.5.0`, `fearless_simd 1.3.0`, `fearless_simd_macros 0.1.0`, `fontique 0.13.0`, `futures-lite 2.7.0`, `glifo 0.5.0`, `idna_adapter 1.2.2`, `indexmap 2.14.2`, `kurbo 0.13.1`, `linebender_resource_handle 0.1.1`, `nohash-hasher 0.2.0`, `parking 2.2.1`, `parlance 0.1.2`, `peniko 0.6.1`, `pin-project 1.2.0`, `pin-project-internal 1.2.0`, `pin-project-lite 0.2.19`, `polling 3.12.0`, `rustc-hash 2.1.4`, `simd_cesu8 1.2.1`, `utf8_iter 1.1.0`, `utf_types 1.0.0`, `uuid 1.29.3`, `vello_common 0.4.0`, `vello_cpu 0.4.0`
+`async-channel 2.5.0`, `async-executor 1.14.1`, `async-io 2.6.0`, `async-lock 3.5.0`, `async-process 2.6.0`, `async-signal 0.2.15`, `async-task 4.8.0`, `atomic-waker 1.1.2`, `atspi 0.29.0`, `atspi-common 0.13.0`, `atspi-proxies 0.13.0`, `autocfg 1.5.1`, `blocking 1.7.0`, `color 0.3.3`, `concurrent-queue 2.5.0`, `equivalent 1.0.3`, `event-listener 5.4.2`, `event-listener-strategy 0.5.4`, `fastrand 2.5.0`, `fearless_simd 1.3.0`, `fearless_simd_macros 0.1.0`, `fontique 0.13.0`, `futures-lite 2.7.0`, `glifo 0.5.0`, `idna_adapter 1.2.2`, `indexmap 2.14.2`, `kurbo 0.13.1`, `linebender_resource_handle 0.1.1`, `multiversion_no_op 1.0.0`, `nohash-hasher 0.2.0`, `parking 2.2.1`, `parlance 0.1.2`, `peniko 0.6.1`, `pin-project 1.2.0`, `pin-project-internal 1.2.0`, `pin-project-lite 0.2.19`, `polling 3.12.0`, `rustc-hash 2.1.4`, `simd_cesu8 1.2.1`, `utf8_iter 1.1.0`, `utf_types 1.0.0`, `uuid 1.29.3`, `vello_common 0.4.0`, `vello_cpu 0.4.0`
 
 ### `Unicode-3.0` — 18
 
@@ -78,11 +78,11 @@ Licence text: [Unicode-3.0](https://spdx.org/licenses/Unicode-3.0.html)
 
 `icu_collections 2.4.0`, `icu_locale_core 2.4.0`, `icu_normalizer 2.4.0`, `icu_normalizer_data 2.4.0`, `icu_properties 2.4.0`, `icu_properties_data 2.4.0`, `icu_provider 2.4.0`, `litemap 0.8.3`, `potential_utf 0.1.6`, `tinystr 0.8.5`, `writeable 0.6.4`, `yoke 0.8.4`, `yoke-derive 0.8.4`, `zerofrom 0.1.8`, `zerofrom-derive 0.1.8`, `zerotrie 0.2.5`, `zerovec 0.11.9`, `zerovec-derive 0.11.7`
 
-### `Apache-2.0` — 12
+### `Apache-2.0` — 13
 
 Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html)
 
-`accesskit_winit 0.34.3`, `gethostname 1.1.0`, `gl_generator 0.14.0`, `glutin 0.32.3`, `glutin_egl_sys 0.7.1`, `glutin_glx_sys 0.6.1`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `serde-wincode 0.1.2`, `unicode-general-category 1.1.0`, `wincode 0.6.3`, `winit 0.30.13`
+`accesskit_winit 0.34.3`, `gethostname 1.1.0`, `gl_generator 0.14.0`, `glutin 0.32.3`, `glutin_egl_sys 0.7.1`, `glutin_glx_sys 0.6.1`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `serde-wincode 0.1.2`, `similar 3.3.0`, `unicode-general-category 1.1.0`, `wincode 0.6.3`, `winit 0.30.13`
 
 ### `Zlib OR Apache-2.0 OR MIT` — 10
 
@@ -203,3 +203,16 @@ Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [MIT](http
 Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [LGPL-2.1-or-later](https://spdx.org/licenses/LGPL-2.1-or-later.html) [MIT](https://spdx.org/licenses/MIT.html)
 
 `r-efi 7.2.0`
+
+### `(Apache-2.0 OR MIT) AND BSD-3-Clause` — 1
+
+Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [BSD-3-Clause](https://spdx.org/licenses/BSD-3-Clause.html) [MIT](https://spdx.org/licenses/MIT.html)
+
+`encoding_rs 0.8.44`
+
+### `MIT/Apache-2.0` — 1
+
+Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [MIT](https://spdx.org/licenses/MIT.html)
+
+`core_detect 1.0.0`
+

@@ -26,6 +26,12 @@
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",
 
+  // The program Open in Browser hands a file's file:// address to: "firefox", "chromium". Empty is whatever the desktop opens that file with, which for a page is the browser.
+  "browser": "",
+
+  // Programs to run on a file, offered by name under Run Tool…: [{"name": "Lint", "argv": ["eslint", "{path}"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. Bound by name with run_tool and {"name": "Lint"}.
+  "tools": [],
+
   // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. A compositor that draws no title bars (GNOME on Wayland) gets none either way. Changing it restarts the editor: what a window is made of is decided when it is made.
   "window_decorations": false,
 

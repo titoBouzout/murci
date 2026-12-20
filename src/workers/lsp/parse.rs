@@ -496,7 +496,7 @@ pub(super) fn markup_text(value: &Value) -> String {
 /// no range, which is the server saying "ask me to resolve it". A bare one is
 /// kept, pointing at the top of the file: the caller is chasing a *name* and
 /// the file it is declared in is most of the answer.
-pub(super) fn parse_named(result: &Value) -> Vec<(String, Loc)> {
+pub(super) fn parse_named(result: &Value) -> Vec<super::Declared> {
     let Some(items) = result.as_array() else {
         return Vec::new();
     };
@@ -516,9 +516,15 @@ pub(super) fn parse_named(result: &Value) -> Vec<(String, Loc)> {
             continue;
         };
         let start = location.get("range").and_then(|r| r.get("start"));
-        out.push((
-            name.to_string(),
-            Loc {
+        out.push(super::Declared {
+            name: name.to_string(),
+            kind: item.get("kind").and_then(|k| k.as_u64()).unwrap_or(0) as u32,
+            container: item
+                .get("containerName")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            loc: Loc {
                 path,
                 line: start
                     .and_then(|s| s.get("line"))
@@ -529,7 +535,7 @@ pub(super) fn parse_named(result: &Value) -> Vec<(String, Loc)> {
                     .and_then(|c| c.as_u64())
                     .unwrap_or(0) as usize,
             },
-        ));
+        });
     }
     out
 }

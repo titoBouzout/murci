@@ -416,6 +416,10 @@ pub enum Action {
     /// "open this with something I pick", not "open this with whatever usually
     /// opens it".
     OsOpenWith(Vec<PathBuf>),
+    /// Open each file's address in the browser `settings.browser` names.
+    OpenInBrowser(Vec<PathBuf>),
+    /// Run the tool of this name from `settings.tools` on each file.
+    RunTool { name: String, paths: Vec<PathBuf> },
     /// Show paths in the desktop's file manager — the containing folder for a
     /// file, the folder itself for a folder.
     RevealInFileManager(Vec<PathBuf>),
@@ -592,6 +596,24 @@ pub enum Action {
     /// `severity` narrows it to the one those counts are each about; `None`
     /// takes whatever comes next.
     NextDiagnostic { tab: TabId, severity: Option<Severity>, back: bool },
+    /// The same walk over the prose checker's misspellings.
+    NextMisspelling { tab: TabId, back: bool },
+    /// Open the file that goes with this view's: header and source, a test
+    /// and what it tests.
+    SwitchCompanion(TabId),
+    /// Read this view's file again in an encoding, or save it in one.
+    /// `confirmed` once the loss of unsaved work has been agreed to.
+    SetEncoding { view: TabId, encoding: crate::state::encoding::Enc, reopen: bool, confirmed: bool },
+    /// Put back what git has staged, where this view's carets are.
+    RevertHunk(TabId),
+    /// What differs from git's copy, for the buffer at `version`.
+    BaseHunks { view: TabId, version: u64, hunks: Result<Vec<crate::state::diff::Hunk>, String> },
+    /// Show what the disk holds against this open file's buffer.
+    DiffWithDisk(PathBuf),
+    /// That patch, disk first, or why there is none.
+    DiskDiffed { path: PathBuf, patch: Result<String, String> },
+    /// Which companion is on disk, if any.
+    CompanionFound { from: PathBuf, found: Option<PathBuf> },
     Undo { tab: TabId },
     Redo { tab: TabId },
     /// Ask the language server about a position: hover text, or where a

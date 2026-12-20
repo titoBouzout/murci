@@ -82,6 +82,41 @@ pub fn run(actions: &Sender<Action>, req: u64, plan: Run, cancel: Arc<AtomicBool
         .expect("spawn git thread");
 }
 
+/// What git has staged for `path` — the index, which is what `git diff`
+/// measures from — diffed against `ours`, a buffer of that file at `version`.
+pub fn base_hunks(actions: &Sender<Action>, view: crate::state::tab::TabId, version: u64, path: PathBuf, ours: ropey::Rope) {
+    let actions = actions.clone();
+    std::thread::Builder::new()
+        .name("git-base".into())
+        .spawn(move || {
+            let hunks = staged(&path).map(|base| crate::state::diff::hunks(&base, &ours.to_string()));
+            let _ = actions.send(Action::BaseHunks { view, version, hunks });
+        })
+        .expect("spawn git-base thread");
+}
+
+/// The index's copy of a file, or why there is none.
+fn staged(path: &std::path::Path) -> Result<String, String> {
+    let root = crate::git::root_of(path).ok_or("not in a git repository")?;
+    let rel = path.strip_prefix(&root).map_err(|_| "not in its repository")?;
+    let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let out = Command::new("git")
+        .args(["show", &format!(":{}", rel.join("/"))])
+        .current_dir(&root)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => "git is not installed, or not on the PATH".to_string(),
+            _ => format!("git: {err}"),
+        })?;
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
+}
+
 /// Ask a repository what branches it has, for the list the user picks from.
 ///
 /// Its own request rather than a step of a plan: the answer is not output to

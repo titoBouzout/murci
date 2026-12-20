@@ -429,10 +429,15 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     let tabs = state.indent_tabs(doc);
     let width = state.tab_width(doc);
     let ending = doc.line_ending;
-    let caption = match tabs {
+    let mut caption = match tabs {
         true => format!("Tab Width: {width} · {}", ending.label()),
         false => format!("Spaces: {width} · {}", ending.label()),
     };
+    // UTF-8 goes unsaid: it is every file unless one was read as something else.
+    if let Some(encoding) = doc.encoding {
+        caption.push_str(" · ");
+        caption.push_str(encoding.name());
+    }
     let response = ui.selectable_label(
         false,
         egui::RichText::new(caption)
@@ -442,7 +447,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     super::tooltip::on(
         state,
         &response,
-        "what this file indents with, and how it ends its lines",
+        "what this file indents with, how it ends its lines, and what it is written in",
     );
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP_END)
@@ -493,6 +498,9 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         Command::SetLineEnding(choice),
                     );
                 }
+                ui.separator();
+                run(ui, Mark::None, "Reopen with Encoding…", Command::ReopenWithEncoding(None));
+                run(ui, Mark::None, "Save with Encoding…", Command::SaveWithEncoding(None));
                 // Everything that is filed under the *language* rather than
                 // under this file: what a keystroke does by itself here, and
                 // whether prose in files of this syntax is read at all.

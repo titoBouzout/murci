@@ -240,6 +240,11 @@ pub struct Settings {
     /// than by the extension, because the extension is a name and this is the
     /// file.
     pub binary_files: BinaryFiles,
+    /// The program Open in Browser hands a file's address to; empty is the
+    /// desktop's own handler for it.
+    pub browser: String,
+    /// Programs to run on a file, by name.
+    pub tools: Vec<Tool>,
     /// Whether typing the `>` that finishes an opening tag writes the closing
     /// one after it and leaves the caret between the two.
     ///
@@ -559,6 +564,8 @@ impl Default for Settings {
             popup_current_line: false,
             completion_icons: true,
             binary_files: BinaryFiles::Desktop,
+            browser: String::new(),
+            tools: Vec::new(),
             auto_close_tags: true,
             paste_indents: false,
             auto_indent: true,
@@ -1060,6 +1067,42 @@ fn salvage(user: serde_json::Map<String, serde_json::Value>) -> Settings {
 
 
 
+/// A program run on a file: what to call it, and its command line.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tool {
+    pub name: String,
+    pub argv: Vec<String>,
+}
+
+impl Tool {
+    /// The command line for one file, each placeholder replaced as a whole
+    /// argument's text; with none, the path goes last.
+    pub fn argv_for(&self, path: &std::path::Path) -> Vec<String> {
+        let fill: [(&str, String); 4] = [
+            ("{path}", path.display().to_string()),
+            ("{dir}", path.parent().map(|d| d.display().to_string()).unwrap_or_default()),
+            ("{name}", path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+            ("{url}", crate::state::paths::file_url(path)),
+        ];
+        let mut placed = false;
+        let mut argv: Vec<String> = self
+            .argv
+            .iter()
+            .map(|arg| {
+                fill.iter().fold(arg.clone(), |arg, (key, value)| {
+                    placed |= arg.contains(key);
+                    arg.replace(key, value)
+                })
+            })
+            .collect();
+        if !placed && !argv.is_empty() {
+            argv.push(path.display().to_string());
+        }
+        argv
+    }
+}
+
 /// Every setting, in the order the file lists them, and the one line each gets
 /// above it. The list is checked against the struct by a test, so a new
 /// preference that nobody described does not compile past `cargo test` — a
@@ -1087,6 +1130,8 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("pointer_hide_ms", "How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always."),
     ("web_search", "Where Search the Web goes. `{query}` is where the selected words are put, escaped as a URL component; anything else in the line is the address of whatever search you use. It is only ever handed to the desktop's own browser."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
+    ("browser", "The program Open in Browser hands a file's file:// address to: \"firefox\", \"chromium\". Empty is whatever the desktop opens that file with, which for a page is the browser."),
+    ("tools", "Programs to run on a file, offered by name under Run Tool…: [{\"name\": \"Lint\", \"argv\": [\"eslint\", \"{path}\"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. Bound by name with run_tool and {\"name\": \"Lint\"}."),
     ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. A compositor that draws no title bars (GNOME on Wayland) gets none either way. Changing it restarts the editor: what a window is made of is decided when it is made."),
     ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Both carry drag and drop now, so this is only for a compositor that misbehaves — \"x11\" on a Wayland session means XWayland, and XWayland's scaling. Changing it restarts the editor."),
 ];
@@ -1217,6 +1262,17 @@ mod doc_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tool's placeholders are the file's; a tool with none gets the path last.
+    #[test]
+    fn a_tool_is_given_the_file_it_runs_on() {
+        let path = std::path::Path::new("/p/a b.html");
+        let tool = |argv: &[&str]| Tool { name: "t".into(), argv: argv.iter().map(|a| a.to_string()).collect() };
+        assert_eq!(tool(&["lint", "--in={dir}", "{name}"]).argv_for(path), ["lint", "--in=/p", "a b.html"]);
+        assert_eq!(tool(&["browse", "{url}"]).argv_for(path), ["browse", "file:///p/a%20b.html"]);
+        assert_eq!(tool(&["wc", "-l"]).argv_for(path), ["wc", "-l", "/p/a b.html"]);
+        assert!(tool(&[]).argv_for(path).is_empty());
+    }
 
     /// Everything is on, and a language is named only to lose something. The
     /// switch is the wider answer: off there is off everywhere, whatever the

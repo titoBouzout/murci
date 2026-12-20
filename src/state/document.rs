@@ -445,6 +445,25 @@ pub struct Correction {
     pub language: String,
 }
 
+/// The item starting strictly past `at`, or the last before it when `back`,
+/// wrapping round so a cycle keeps cycling. Strictly, so pressing again moves on.
+fn next_along<'a, T, I>(at: usize, back: bool, items: impl Fn() -> I) -> Option<&'a T>
+where
+    I: Iterator<Item = (usize, &'a T)>,
+{
+    match back {
+        false => items()
+            .filter(|(start, _)| *start > at)
+            .min_by_key(|(start, _)| *start)
+            .or_else(|| items().min_by_key(|(start, _)| *start)),
+        true => items()
+            .filter(|(start, _)| *start < at)
+            .max_by_key(|(start, _)| *start)
+            .or_else(|| items().max_by_key(|(start, _)| *start)),
+    }
+    .map(|(_, item)| item)
+}
+
 /// Characters looked at either side of the pointer when hunting for a link.
 /// A URL longer than this is not one anybody meant to click.
 const MAX_LINK: usize = 512;
@@ -480,6 +499,8 @@ pub struct Document {
     /// The file was looked for and is not there: deleted or moved away under
     /// the buffer. Unsaved, since closing would lose the only copy left.
     pub gone: bool,
+    /// What the file is read and written in; `None` is UTF-8.
+    pub encoding: Option<super::encoding::Enc>,
     pub language: Language,
 
     pub highlights: Derived<HighlightMap>,
@@ -687,6 +708,7 @@ impl Document {
             // read knows, and a buffer made out of thin air has nothing to say.
             disk: None,
             gone: false,
+            encoding: None,
             language,
             highlights: Derived::default(),
             diagnostics: Derived::default(),
@@ -911,26 +933,25 @@ impl Document {
         back: bool,
     ) -> Option<&Diagnostic> {
         let items = self.diagnostics.get()?;
-        let mine = || {
+        next_along(at, back, || {
             items
                 .iter()
                 .filter(|d| want.is_none_or(|s| d.severity == s))
                 .map(|d| (self.char_of_lsp(d.line, d.start_u16), d))
-        };
-        // Strictly past where the caret is, so pressing again moves on rather
-        // than landing on the same complaint for ever. Nothing past it means
-        // the end of the file was reached, and the answer starts over.
-        match back {
-            false => mine()
-                .filter(|(start, _)| *start > at)
-                .min_by_key(|(start, _)| *start)
-                .or_else(|| mine().min_by_key(|(start, _)| *start)),
-            true => mine()
-                .filter(|(start, _)| *start < at)
-                .max_by_key(|(start, _)| *start)
-                .or_else(|| mine().max_by_key(|(start, _)| *start)),
-        }
-        .map(|(_, d)| d)
+        })
+    }
+
+    /// The prose checker's next misspelling from `at`, the way
+    /// [`Document::next_diagnostic`] cycles problems. The checker reads the
+    /// window that was coloured, so these are the marks it has, not the file's.
+    pub fn next_misspelling(&self, at: usize, back: bool) -> Option<&Correction> {
+        let items = self.corrections.get()?;
+        next_along(at, back, || {
+            items
+                .iter()
+                .filter(|c| c.misspelling)
+                .map(|c| (self.correction_range(c).0, c))
+        })
     }
 
     /// What the prose checker says about the character at `at`, or nothing.

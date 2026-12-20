@@ -17,6 +17,10 @@
   { "caption": "-" },
   { "caption": "Reveal", "command": "reveal" },
   { "caption": "Locate", "command": "locate" },
+  { "caption": "Open in Browser", "command": "open_in_browser" },
+  { "caption": "Switch to Companion File", "command": "switch_file" },
+  { "caption": "-" },
+  { "caption": "Compare With Saved", "command": "compare_with_disk" },
   { "caption": "-" },
   { "caption": "Revert", "command": "revert" }
 ]

@@ -27,6 +27,13 @@
   { "caption": "Language Tool", "command": "toggle_language_tool" },
   { "caption": "Check This Syntax", "command": "toggle_syntax_checked" },
   { "caption": "-" },
+  { "caption": "Merge Conflict", "children": [
+    { "caption": "Take Mine", "command": "take_mine" },
+    { "caption": "Take Theirs", "command": "take_theirs" },
+    { "caption": "Take Both", "command": "take_both" }
+  ] },
+  { "caption": "Revert Change to Git's", "command": "revert_hunk" },
+  { "caption": "-" },
   { "caption": "Language Server", "file": "menus/lsp.json" },
   { "caption": "Git", "file": "menus/git.json" }
 ]

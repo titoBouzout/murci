@@ -203,6 +203,9 @@ pub struct WindowSession {
 #[serde(default)]
 pub struct TabSession {
     pub path: Option<PathBuf>,
+    /// What the file is read and written in, when it is not UTF-8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
     pub text: Option<String>,
     /// A tab that was git output: the command that filled it, not what it
     /// said. Text a command can print again is not text worth keeping — and

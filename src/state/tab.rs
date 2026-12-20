@@ -593,6 +593,8 @@ pub enum EditOp {
     /// Wrap each selection in an opening and closing tag of this name, or the
     /// caret's line when there is none, with a caret on each name to rename it.
     WrapInTag(String),
+    /// Take one side of the merge conflict each caret is in, markers and all.
+    Conflict(super::conflict::Keep),
     /// Write the closing tag of the innermost tag still open at each caret.
     /// The `>` writes one as a tag is finished; this is the same answer asked
     /// for later, from wherever the caret has got to.

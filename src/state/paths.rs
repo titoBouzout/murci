@@ -312,6 +312,76 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+/// A path as a `file://` URI, percent-encoded: file managers and browsers
+/// decode what they are given, so a space or an accent arrives encoded.
+pub fn file_url(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path.display().to_string().as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                uri.push(byte as char)
+            }
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
+}
+
+/// Extensions that are parts of one thing, each group a ring of parts: a
+/// source's companion is its header, a header's its source, and the web's
+/// markup, style and script go round in that order.
+const COMPANIONS: &[&[&[&str]]] = &[
+    &[&["c", "cc", "cpp", "cxx", "m", "mm"], &["h", "hh", "hpp", "hxx"]],
+    &[&["html", "htm"], &["css", "scss", "sass", "less"], &["js", "ts", "jsx", "tsx"]],
+];
+
+/// What marks a test file beside its source, in the middle of the name.
+const TEST_MARKS: &[&str] = &["test", "spec"];
+
+/// The files that go with this one, most likely first: the source of a test,
+/// then the next part of its ring, then its tests. Names only; which exist is
+/// the filesystem's question.
+pub fn companions(path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = path.parent() else { return Vec::new() };
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return Vec::new() };
+    let Some((base, ext)) = name.rsplit_once('.').filter(|(base, _)| !base.is_empty()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push = |file: String| {
+        let candidate = dir.join(file);
+        if candidate != path && !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    };
+    let source = TEST_MARKS.iter().find_map(|mark| {
+        base.strip_suffix(&format!(".{mark}"))
+            .or_else(|| base.strip_suffix(&format!("_{mark}")))
+            .or_else(|| base.strip_prefix(&format!("{mark}_")))
+    });
+    if let Some(source) = source {
+        push(format!("{source}.{ext}"));
+        return out;
+    }
+    let lower = ext.to_ascii_lowercase();
+    for group in COMPANIONS {
+        let Some(at) = group.iter().position(|part| part.contains(&lower.as_str())) else {
+            continue;
+        };
+        for step in 1..group.len() {
+            for other in group[(at + step) % group.len()] {
+                push(format!("{base}.{other}"));
+            }
+        }
+    }
+    for mark in TEST_MARKS {
+        push(format!("{base}.{mark}.{ext}"));
+        push(format!("{base}_{mark}.{ext}"));
+        push(format!("{mark}_{base}.{ext}"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +555,27 @@ mod tests {
             at("import x from \"./util.js\";", 20).map(|s| s.text).as_deref(),
             Some("./util.js")
         );
+    }
+
+    #[test]
+    fn a_file_has_companions_in_the_order_they_are_likely() {
+        let names = |path: &str| -> Vec<String> {
+            companions(Path::new(path))
+                .into_iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names("/p/a.c")[..4], ["a.h", "a.hh", "a.hpp", "a.hxx"]);
+        assert_eq!(names("/p/a.hpp")[0], "a.c");
+        assert_eq!(names("/p/a.html")[..2], ["a.css", "a.scss"]);
+        assert!(names("/p/a.css").starts_with(&["a.js".to_string()]));
+        // A test goes back to its source and nowhere else.
+        assert_eq!(names("/p/a.test.ts"), ["a.ts"]);
+        assert_eq!(names("/p/a_test.go"), ["a.go"]);
+        assert_eq!(names("/p/test_a.py"), ["a.py"]);
+        // A source with no ring still has its tests.
+        assert_eq!(names("/p/a.rs")[..2], ["a.test.rs", "a_test.rs"]);
+        assert!(names("/p/.bashrc").is_empty());
+        assert!(companions(Path::new("/p/a.c")).iter().all(|p| p.parent() == Some(Path::new("/p"))));
     }
 }

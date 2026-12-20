@@ -87,6 +87,23 @@ fn opener(path: &Path) -> Command {
     command
 }
 
+/// Run one of the user's tools, detached, and reap it when it ends. A tool
+/// that fails says so; what it printed is its own.
+pub fn run_tool(actions: &Sender<Action>, argv: Vec<String>, what: String) {
+    let actions = actions.clone();
+    std::thread::spawn(move || {
+        let Some((program, args)) = argv.split_first() else { return };
+        let mut command = Command::new(program);
+        command.args(args);
+        let error = match detached(&mut command).spawn().and_then(|mut child| child.wait()) {
+            Ok(status) if status.success() => return,
+            Ok(status) => format!("{what}: {status}"),
+            Err(err) => format!("{what}: {err}"),
+        };
+        let _ = actions.send(Action::Error(error));
+    });
+}
+
 /// Show paths in the desktop's file manager: the containing folder for a file,
 /// the folder itself for a folder. Where the platform can select the items as
 /// well, it does — and where it can only select one, the first wins.
@@ -527,7 +544,7 @@ fn paste_into_action(
 
 fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
     let verb = if cut { "cut" } else { "copy" };
-    let uris: Vec<String> = paths.iter().map(|p| path_to_uri(p)).collect();
+    let uris: Vec<String> = paths.iter().map(|p| crate::state::paths::file_url(p)).collect();
     let gnome = format!("{verb}\n{}", uris.join("\n"));
     // The uri-list spec is CRLF-separated, and Dolphin is written to it.
     let uri_list = uris.join("\r\n");
@@ -829,21 +846,6 @@ fn parse_uri_list(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A path as a `file://` URI, percent-encoded: file managers decode what they
-/// are given, so a name with a space or an accent has to arrive encoded.
-fn path_to_uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for &byte in path.display().to_string().as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                uri.push(byte as char)
-            }
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri
-}
-
 /// `"copy\nfile:///a\nfile:///b"` -> the operation and the paths.
 fn parse_copied_files(text: &str) -> Option<(bool, Vec<PathBuf>)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -1060,11 +1062,11 @@ mod tests {
 
     #[test]
     fn writes_uris_a_file_manager_can_decode() {
-        assert_eq!(path_to_uri(Path::new("/tmp/a b.txt")), "file:///tmp/a%20b.txt");
-        assert_eq!(path_to_uri(Path::new("/tmp/é")), "file:///tmp/%C3%A9");
+        assert_eq!(crate::state::paths::file_url(Path::new("/tmp/a b.txt")), "file:///tmp/a%20b.txt");
+        assert_eq!(crate::state::paths::file_url(Path::new("/tmp/é")), "file:///tmp/%C3%A9");
         // What we write is what we read.
         let path = PathBuf::from("/tmp/a b/#odd&name.txt");
-        assert_eq!(uri_to_path(&path_to_uri(&path)), Some(path));
+        assert_eq!(uri_to_path(&crate::state::paths::file_url(&path)), Some(path));
     }
 
     /// Text is a file selection only when all of it is: one bad line and the
@@ -1084,7 +1086,7 @@ mod tests {
         assert_eq!(paths_from_text(&text), Some(vec![a.clone(), sub.clone()]));
         // A URI among them is decoded; a plain path never is.
         assert_eq!(
-            paths_from_text(&format!("{}\n{}", path_to_uri(&a), sub.display())),
+            paths_from_text(&format!("{}\n{}", crate::state::paths::file_url(&a), sub.display())),
             Some(vec![a.clone(), sub.clone()])
         );
 

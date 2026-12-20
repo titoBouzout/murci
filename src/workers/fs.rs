@@ -70,7 +70,7 @@ pub enum FsRequest {
     /// is wanted anyway — the answer is a preference, and it is passed with the
     /// request rather than checked here so that a 4GB disk image nobody asked
     /// to see is never turned into a `String` at all.
-    ReadFile { path: PathBuf, binary: bool },
+    ReadFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc> },
     /// Re-read a file that is already open, for a revert or an outside change.
     ///
     /// `known` is what the buffer last agreed with the disk on — the mark of
@@ -86,14 +86,14 @@ pub enum FsRequest {
     /// is the tree's news, not an error to put in front of the person who
     /// deleted it — while a revert reports what went wrong, because it was
     /// asked for and an answer is expected.
-    ReloadFile { path: PathBuf, binary: bool, known: Option<u64>, asked: bool },
+    ReloadFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, known: Option<u64>, asked: bool },
     /// The same read, for a buffer that has been edited here: the file is not
     /// followed, it is *asked about*, and only when it really differs from what
     /// the buffer and it last agreed on. The text is not sent — the question is
     /// "was there a change", and the answer that loses nothing is the default,
     /// so the reload it might lead to is a second read of a file the user has
     /// by then had time to change again.
-    CheckFile { path: PathBuf, binary: bool, known: Option<u64> },
+    CheckFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, known: Option<u64> },
     /// Read a file for its mark alone, and say nothing else about it.
     ///
     /// For a buffer that was put back from the session with work in it that was
@@ -103,7 +103,7 @@ pub enum FsRequest {
     /// the first thing to ask is answered with a modal question about a file
     /// nobody touched.
     MarkFile { path: PathBuf },
-    WriteFile(PathBuf, Rope),
+    WriteFile(PathBuf, Rope, Option<crate::state::encoding::Enc>),
     /// The whole set of directories a scope wants watched, replacing whatever
     /// it asked for last. Declarative rather than incremental: the worker
     /// diffs it against what is installed, so no call site can leak a watch by
@@ -190,6 +190,11 @@ pub enum FsRequest {
         path: PathBuf,
         edits: Vec<(crate::workers::lsp::Span, String)>,
     },
+    /// Read the file and diff it against `ours`, a buffer of it.
+    DiffDisk { path: PathBuf, ours: Rope, encoding: Option<crate::state::encoding::Enc> },
+    /// The first of `candidates` that is a file: what `from` switches to. A few
+    /// `metadata` calls, on the tree thread, since a keystroke waits on it.
+    Companion { from: PathBuf, candidates: Vec<PathBuf> },
     /// Which branch the repository containing `dir` is on. A walk *up* one
     /// path and one small read — never a `git` subprocess, and never anything
     /// proportional to the repository.
@@ -237,8 +242,8 @@ impl FsHandle {
     pub fn list_dir(&self, path: PathBuf) {
         let _ = self.tree.send(FsRequest::ListDir(path));
     }
-    pub fn read_file(&self, path: PathBuf, binary: bool) {
-        let _ = self.io.send(FsRequest::ReadFile { path, binary });
+    pub fn read_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>) {
+        let _ = self.io.send(FsRequest::ReadFile { path, binary, encoding });
     }
     /// Read the font named by `settings.font`. See `FsRequest::ReadFont`.
     pub fn read_font(&self, name: String) {
@@ -246,8 +251,8 @@ impl FsHandle {
     }
     /// `known` is the mark of the text the buffer and the disk last agreed on;
     /// `None` says answer whatever the file holds. See `FsRequest::ReloadFile`.
-    pub fn reload_file(&self, path: PathBuf, binary: bool, known: Option<u64>) {
-        let _ = self.io.send(FsRequest::ReloadFile { path, binary, known, asked: false });
+    pub fn reload_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, known: Option<u64>) {
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary, encoding, known, asked: false });
     }
     /// Learn what a file holds without reading it into anything. See
     /// `FsRequest::MarkFile`.
@@ -257,16 +262,16 @@ impl FsHandle {
     /// The same read, asked for by a person: a revert, or the answer to "it
     /// changed on disk, reload it?". Whatever the file holds is what is wanted,
     /// and if it cannot be read that is worth saying.
-    pub fn revert_file(&self, path: PathBuf, binary: bool) {
-        let _ = self.io.send(FsRequest::ReloadFile { path, binary, known: None, asked: true });
+    pub fn revert_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>) {
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary, encoding, known: None, asked: true });
     }
     /// Is this file still what the buffer and it last agreed on? Answered only
     /// when it is not, with `FileDiffers` and no text. See `FsRequest::CheckFile`.
-    pub fn check_file(&self, path: PathBuf, binary: bool, known: Option<u64>) {
-        let _ = self.io.send(FsRequest::CheckFile { path, binary, known });
+    pub fn check_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, known: Option<u64>) {
+        let _ = self.io.send(FsRequest::CheckFile { path, binary, encoding, known });
     }
-    pub fn write_file(&self, path: PathBuf, text: Rope) {
-        let _ = self.io.send(FsRequest::WriteFile(path, text));
+    pub fn write_file(&self, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {
+        let _ = self.io.send(FsRequest::WriteFile(path, text, encoding));
     }
     /// Declare the directories `scope` wants watched — all of them, and only
     /// them. Each one is watched non-recursively: a recursive watch on a deep
@@ -374,6 +379,12 @@ impl FsHandle {
     }
     pub fn undo_history(&self) {
         let _ = self.io.send(FsRequest::UndoHistory);
+    }
+    pub fn diff_disk(&self, path: PathBuf, ours: Rope, encoding: Option<crate::state::encoding::Enc>) {
+        let _ = self.io.send(FsRequest::DiffDisk { path, ours, encoding });
+    }
+    pub fn companion(&self, from: PathBuf, candidates: Vec<PathBuf>) {
+        let _ = self.tree.send(FsRequest::Companion { from, candidates });
     }
     pub fn git_head(&self, dir: PathBuf) {
         let _ = self.tree.send(FsRequest::GitHead(dir));
@@ -652,6 +663,10 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // Coalesced down to one, which the pointer's own is: the
                 // questions behind it are about words it has already left.
                 req @ FsRequest::Probe { .. } => probe = Some(req),
+                FsRequest::Companion { from, candidates } => {
+                    let found = candidates.into_iter().find(|path| path.is_file());
+                    let _ = actions.send(Action::CompanionFound { from, found });
+                }
                 // Coalesced by folder: opening twenty files out of one
                 // directory asks about that directory once.
                 FsRequest::GitHead(dir)
@@ -725,7 +740,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 FsRequest::ReadFont(name) => {
                     let _ = actions.send(Action::FontRead { data: read_font(&name), name });
                 }
-                FsRequest::ReadFile { path, binary } => match read_file(&path, binary) {
+                FsRequest::ReadFile { path, binary, encoding } => match read_file(&path, binary, encoding) {
                     Ok(Some(text)) => {
                         let disk = mark_rope(&text);
                         let _ = actions.send(Action::FileLoaded { path, text, disk: Some(disk) });
@@ -741,8 +756,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         let _ = actions.send(Action::FileFailed { path, error });
                     }
                 },
-                FsRequest::ReloadFile { path, binary, known, asked } => {
-                    let read = read_file(&path, binary);
+                FsRequest::ReloadFile { path, binary, encoding, known, asked } => {
+                    let read = read_file(&path, binary, encoding);
                     // The read took as long as it took, and the file may have
                     // been written again while it ran. Whatever arrived
                     // meanwhile is taken in here: if any of it names this file,
@@ -796,8 +811,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // Read, marked, and thrown away: what is wanted is the one bit of
                 // information the bytes carry, and a modal question is not asked
                 // about a file that came back exactly as the buffer has it.
-                FsRequest::CheckFile { path, binary, known } => {
-                    let read = read_file(&path, binary);
+                FsRequest::CheckFile { path, binary, encoding, known } => {
+                    let read = read_file(&path, binary, encoding);
                     // And the same again: a question about a version of the
                     // file that has already been overwritten is not asked.
                     queue.extend(rx.try_iter());
@@ -822,12 +837,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
                 FsRequest::MarkFile { path } => {
-                    if let Ok(Some(text)) = read_file(&path, true) {
+                    if let Ok(Some(text)) = read_file(&path, true, None) {
                         let mark = mark_rope(&text);
                         let _ = actions.send(Action::FileMark { path, mark });
                     }
                 }
-                FsRequest::WriteFile(path, text) => {
+                FsRequest::WriteFile(path, text, encoding) => {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
@@ -837,7 +852,16 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     // whole file for as long as the write takes, which for the
                     // files worth worrying about is the whole point of a rope.
                     let disk = mark_rope(&text);
-                    match write_rope(&path, &text) {
+                    // Another encoding is a string anyway; it is encoded before
+                    // the file is touched, so a character it lacks costs nothing.
+                    let written = match encoding {
+                        None => write_rope(&path, &text).map_err(|e| e.to_string()),
+                        Some(encoding) => match crate::state::encoding::encode(&text.to_string(), encoding) {
+                            Ok(bytes) => std::fs::write(&path, bytes).map_err(|e| e.to_string()),
+                            Err(missing) => Err(format!("{} has no way to write {missing:?}", encoding.name())),
+                        },
+                    };
+                    match written {
                         Ok(()) => {
                             // What is on disk now, so the notification this write is
                             // about to cause is recognised as this write.
@@ -1092,8 +1116,21 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 }
                 // Never sent down this channel: it rides the tree thread, which
                 // is the one that answers while the user is waiting.
-                FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
+                FsRequest::Resolve { .. } | FsRequest::Probe { .. } | FsRequest::Companion { .. } => {}
                 FsRequest::Splice { path, edits } => splice(&path, &edits, &actions),
+                FsRequest::DiffDisk { path, ours, encoding } => {
+                    let patch = match read_file(&path, false, encoding) {
+                        Ok(Some(disk)) => Ok(crate::state::diff::patch(
+                            &disk.to_string(),
+                            &ours.to_string(),
+                            "on disk",
+                            "this buffer",
+                        )),
+                        Ok(None) => Err(format!("{}: no longer text", path.display())),
+                        Err(e) => Err(format!("{}: {e}", path.display())),
+                    };
+                    let _ = actions.send(Action::DiskDiffed { path, patch });
+                }
             }
         }
     }
@@ -1300,7 +1337,7 @@ pub fn word_place(window: &str, word: &str) -> Option<(usize, usize)> {
 /// `binary` is the caller saying it wants the bytes even so — what
 /// `binary_files: "open"` means. Then there is no such thing as a file this
 /// cannot show, only one that is not worth looking at.
-fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<Rope>> {
+fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding::Enc>) -> std::io::Result<Option<Rope>> {
     use std::io::Read;
 
     // Read whole and substitute what is not UTF-8. The slow way and the only
@@ -1310,6 +1347,12 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<Rope>> {
         let buf = std::fs::read(path)?;
         Ok(Some(Rope::from_str(&String::from_utf8_lossy(&buf))))
     };
+
+    // Asked for by name: no sniffing, since UTF-16 is full of NULs.
+    if let Some(encoding) = encoding {
+        let bytes = std::fs::read(path)?;
+        return Ok(Some(Rope::from_str(&crate::state::encoding::decode(&bytes, encoding))));
+    }
 
     let file = std::fs::File::open(path)?;
     // The header, and only the header: enough to answer the binary question,
@@ -2111,7 +2154,7 @@ mod tests {
 
         let (workers, rx) = crate::workers::Workers::new();
         for _ in 0..20 {
-            workers.fs.reload_file(path.clone(), false, None);
+            workers.fs.reload_file(path.clone(), false, None, None);
         }
 
         let mut answers: Vec<String> = Vec::new();
@@ -2147,17 +2190,17 @@ mod tests {
         let path = root.join("deleted.txt");
 
         let (workers, rx) = crate::workers::Workers::new();
-        workers.fs.reload_file(path.clone(), false, Some(1));
+        workers.fs.reload_file(path.clone(), false, None, Some(1));
         assert!(
             about_a_file(&rx, Duration::from_millis(250)).is_none(),
             "a file the user deleted was reported as an error"
         );
         // And with nothing known about it either: what makes it quiet is that
         // nobody was waiting, not what we happened to know.
-        workers.fs.reload_file(path.clone(), false, None);
+        workers.fs.reload_file(path.clone(), false, None, None);
         assert!(about_a_file(&rx, Duration::from_millis(250)).is_none());
 
-        workers.fs.revert_file(path, false);
+        workers.fs.revert_file(path, false, None);
         assert!(
             matches!(about_a_file(&rx, Duration::from_secs(5)), Some(Action::Error(_))),
             "a revert of a file that is not there said nothing"
@@ -2205,17 +2248,19 @@ mod tests {
         assert!(follows(FsRequest::ReloadFile {
             path: path.clone(),
             binary: false,
+            encoding: None,
             known: None,
             asked: false,
         }));
         assert!(follows(FsRequest::CheckFile {
             path: path.clone(),
             binary: false,
+            encoding: None,
             known: None,
         }));
         // Opening a file is not a re-read of it: its answer *is* the tab.
-        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false }));
-        assert!(!follows(FsRequest::WriteFile(path.clone(), Rope::from_str("x"))));
+        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, encoding: None }));
+        assert!(!follows(FsRequest::WriteFile(path.clone(), Rope::from_str("x"), None)));
         assert!(!follows(FsRequest::Create { path: path.clone(), dir: false }));
         assert!(!follows(FsRequest::Remove {
             paths: vec![path.clone()],
@@ -2247,7 +2292,7 @@ mod tests {
         };
 
         // Nothing known about it yet: whatever it holds is news.
-        workers.fs.reload_file(path.clone(), false, None);
+        workers.fs.reload_file(path.clone(), false, None, None);
         let Some(Action::FileReloaded { text, disk, .. }) = next(&rx) else {
             panic!("the first read was not answered");
         };
@@ -2258,7 +2303,7 @@ mod tests {
         // do, a program that saves twice, another process holding what we
         // hold. The file is read, and that is where it stops.
         std::fs::write(&path, "hello\n").unwrap();
-        workers.fs.reload_file(path.clone(), false, Some(known));
+        workers.fs.reload_file(path.clone(), false, None, Some(known));
         assert!(
             about_a_file(&rx, Duration::from_millis(250)).is_none(),
             "a file that did not change woke the editor up"
@@ -2266,7 +2311,7 @@ mod tests {
 
         // A real change still arrives, and brings the new mark with it.
         std::fs::write(&path, "goodbye\n").unwrap();
-        workers.fs.reload_file(path.clone(), false, Some(known));
+        workers.fs.reload_file(path.clone(), false, None, Some(known));
         let Some(Action::FileReloaded { text, disk, .. }) = next(&rx) else {
             panic!("a changed file was not delivered");
         };
@@ -2274,11 +2319,39 @@ mod tests {
         assert_ne!(disk, Some(known));
 
         // And a revert asks without knowing anything, so it is always answered.
-        workers.fs.reload_file(path, false, None);
+        workers.fs.reload_file(path, false, None, None);
         assert!(
             matches!(next(&rx), Some(Action::FileReloaded { .. })),
             "a revert has to be answered whatever the file holds"
         );
+
+        let _ = delete::dir_all(&root);
+    }
+
+    /// A file asked for in an encoding is read in it, NULs and all, and written
+    /// back in it; a character the encoding lacks fails the save untouched.
+    #[test]
+    fn a_file_is_read_and_written_in_its_encoding() {
+        let root = crate::testing::temp_root().join(format!("te-enc-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let latin = root.join("latin.txt");
+        std::fs::write(&latin, b"caf\xe9\n").unwrap();
+        let read = read_file(&latin, false, Some(encoding_rs::WINDOWS_1252)).unwrap().unwrap();
+        assert_eq!(read.to_string(), "café\n");
+        let wide = root.join("wide.txt");
+        std::fs::write(&wide, crate::state::encoding::encode("é\n", encoding_rs::UTF_16LE).unwrap()).unwrap();
+        assert_eq!(read_file(&wide, false, Some(encoding_rs::UTF_16LE)).unwrap().unwrap().to_string(), "é\n");
+
+        let (workers, rx) = crate::workers::Workers::new();
+        workers.fs.write_file(latin.clone(), Rope::from_str("crème\n"), Some(encoding_rs::WINDOWS_1252));
+        let saved = about_a_file(&rx, Duration::from_secs(5)).unwrap();
+        assert!(matches!(saved, Action::FileSaved { .. }), "the save did not land");
+        assert_eq!(std::fs::read(&latin).unwrap(), b"cr\xe8me\n");
+        workers.fs.write_file(latin.clone(), Rope::from_str("→\n"), Some(encoding_rs::WINDOWS_1252));
+        let failed = about_a_file(&rx, Duration::from_secs(5)).unwrap();
+        assert!(matches!(failed, Action::SaveFailed { .. }), "a character it lacks was written");
+        assert_eq!(std::fs::read(&latin).unwrap(), b"cr\xe8me\n", "the file is untouched");
 
         let _ = delete::dir_all(&root);
     }
@@ -2295,17 +2368,17 @@ mod tests {
         std::fs::write(root.join("notes.txt"), "hello\n").unwrap();
         // Latin-1: bytes no UTF-8 decoder likes, and not one of them a NUL.
         std::fs::write(root.join("latin.txt"), b"caf\xe9 cr\xe8me\n").unwrap();
-        assert_eq!(read_file(&root.join("image.png"), false).unwrap(), None);
+        assert_eq!(read_file(&root.join("image.png"), false, None).unwrap(), None);
         assert_eq!(
-            read_file(&root.join("notes.txt"), false).unwrap().map(|t| t.to_string()),
+            read_file(&root.join("notes.txt"), false, None).unwrap().map(|t| t.to_string()),
             Some("hello\n".to_string())
         );
-        assert!(read_file(&root.join("latin.txt"), false)
+        assert!(read_file(&root.join("latin.txt"), false, None)
             .unwrap()
             .is_some_and(|t| t.to_string().contains("caf")));
         // Asked for anyway — `binary_files: "open"` — there is no such thing
         // as a file this cannot hand back, only one not worth looking at.
-        assert!(read_file(&root.join("image.png"), true)
+        assert!(read_file(&root.join("image.png"), true, None)
             .unwrap()
             .is_some_and(|t| t.to_string().contains("PNG")));
         let _ = delete::dir_all(&root);
@@ -2335,7 +2408,7 @@ mod tests {
         assert!(text.len() > BINARY_SNIFF * 4, "the fixture is not long enough");
         std::fs::write(&path, &text).unwrap();
 
-        let rope = read_file(&path, false).unwrap().expect("it is text");
+        let rope = read_file(&path, false, None).unwrap().expect("it is text");
         assert_eq!(rope.len_bytes(), text.len(), "a different number of bytes came back");
         // Compared against the rope rather than a string made out of it: this
         // fixture is a megabyte, and `to_string` would build a second copy of

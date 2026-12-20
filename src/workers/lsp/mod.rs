@@ -298,6 +298,17 @@ pub struct Symbol {
     pub depth: usize,
 }
 
+/// One thing a project declares, as `workspace/symbol` names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declared {
+    pub name: String,
+    /// `SymbolKind`, as in [`Symbol`].
+    pub kind: u32,
+    /// What it is declared inside, as the server says it: a module, a class.
+    pub container: String,
+    pub loc: Loc,
+}
+
 /// One thing that could be typed here, as `textDocument/completion` reports it.
 ///
 /// LSP-native coordinates, like [`Loc`] and [`Symbol`], and for the same
@@ -437,7 +448,7 @@ pub enum LspReply {
     /// rather than a [`Loc`], because a `workspace/symbol` query matches
     /// loosely — `Element` answers for `DOMElement` too — and the caller is
     /// looking for the word it asked about, not the server's best guess.
-    Named(Vec<(String, Loc)>),
+    Named(Vec<Declared>),
     /// What a file declares, in the order the server listed it — which is the
     /// order they appear in the file for every server worth using.
     Symbols(Vec<Symbol>),
