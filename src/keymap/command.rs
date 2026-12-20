@@ -719,13 +719,16 @@ pub enum Command {
     OpenMousemap,
     /// Open one of the context menu files.
     OpenMenu(MenuId),
+    /// Show the built-in answers of one of the user folder's files, read-only:
+    /// what the user's file is read over (or, for a menu, replaces).
+    OpenDefault(&'static str),
     /// Show the user folder in the file tree.
     OpenUserFolder,
     /// Whose the syntax definitions and the colour schemes are: the licences
     /// that ask to be carried with what is compiled in, in a tab.
     Acknowledgements,
     ReloadSettings,
-    /// Write every template back over the user folder's copy. The way out of a
+    /// Remove the user folder's copies of the built-in files. The way out of a
     /// keymap that will not parse, and the one command here that discards what
     /// the user wrote — so it asks first.
     RestoreDefaultConfig,
@@ -1274,12 +1277,19 @@ impl Command {
             ("Edit Editor Menu…".into(), Command::OpenMenu(MenuId::Editor)),
             ("Edit File Tree Menu…".into(), Command::OpenMenu(MenuId::Tree)),
             ("Edit Widget Menu…".into(), Command::OpenMenu(MenuId::Widget)),
+        ];
+        out.extend(
+            crate::user::BUILT_IN
+                .iter()
+                .map(|file| (format!("Default {}", file.caption), Command::OpenDefault(file.name))),
+        );
+        out.extend([
             ("Reload Settings".into(), Command::ReloadSettings),
             (
                 "Restore Default Config…".into(),
                 Command::RestoreDefaultConfig,
             ),
-        ];
+        ]);
         // The Git menu, which is a table in `git::Op` for the same reason the
         // languages are one below: the operations, their captions and the argv
         // they become belong together, and this list reads that one.
@@ -1931,6 +1941,14 @@ impl Command {
                 "widget" | "popup" | "tooltip" => MenuId::Widget,
                 other => return Err(format!("unknown menu `{other}`")),
             }),
+            "open_default" => {
+                let file = string("file")?;
+                Command::OpenDefault(
+                    crate::user::built_in(&file)
+                        .ok_or_else(|| format!("nothing built in is called `{file}`"))?
+                        .name,
+                )
+            }
             "settings" | "preferences" | "settings_window" => Command::Settings,
             "open_user_folder" => Command::OpenUserFolder,
             "reload_keymap" | "reload_settings" => Command::ReloadSettings,
@@ -2955,6 +2973,14 @@ impl Command {
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
             Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
             Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),
+            Command::OpenDefault(name) => {
+                let file = crate::user::built_in(name)?;
+                Action::ShowText {
+                    label: format!("Default {}", file.caption),
+                    text: file.text.to_string(),
+                    syntax: Some(std::sync::Arc::from("JSON")),
+                }
+            }
             Command::OpenUserFolder => Action::OpenUserFolder,
             Command::ReloadSettings => Action::ReloadSettings,
             Command::RestoreDefaultConfig => Action::RestoreDefaultConfig,

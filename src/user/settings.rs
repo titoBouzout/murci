@@ -2,7 +2,7 @@
 //! to be open last time.
 //!
 //! `settings.json` is the user's file — hand-editable, layered over the
-//! compiled-in template, reloaded when it is saved or changed outside. The
+//! compiled-in defaults, reloaded when it is saved or changed outside. The
 //! split from `session.json` is deliberate: zoom, font size and word wrap are
 //! *choices* and belong in a file you would put under version control, while
 //! the open tabs and the expanded folders are the shape of one work session and
@@ -886,9 +886,8 @@ impl Settings {
             let path = path?;
             let text = match std::fs::read_to_string(&path) {
                 Ok(text) => Ok(text),
-                // No file is not a failure: the templates are written on
-                // demand, and a folder without one has never been asked for
-                // anything. A file that is there and will not open is — a
+                // No file is not a failure: it is a user who has changed
+                // nothing, and the defaults stand. A file that is there and will not open is — a
                 // permission the editor has not got is not a file it may
                 // rewrite either.
                 Err(_) if !path.exists() => return None,
@@ -974,7 +973,8 @@ impl Settings {
         Read { settings, errors, unreadable }
     }
 
-    /// Write both files back. Hands back what it wrote, path by path, so the
+    /// Write both files back, each holding only what differs from the
+    /// defaults. Hands back what it wrote, path by path, so the
     /// caller can record what each file now holds: the watcher is about to
     /// report these writes, and recognising them by their contents is what
     /// keeps the editor from reading its own answer back.
@@ -989,19 +989,25 @@ impl Settings {
     /// preference moves is the noise the status line is not for.
     pub fn save(&self, keep: &[std::path::PathBuf]) -> Result<Vec<(std::path::PathBuf, String)>, String> {
         let mut wrote = Vec::new();
-        for (path, docs) in [
-            (super::settings_path(), APP_DOCS),
-            (super::editor_path(), EDITOR_DOCS),
+        let defaults = Settings::default();
+        for (name, path, docs) in [
+            (super::SETTINGS, super::settings_path(), APP_DOCS),
+            (super::EDITOR, super::editor_path(), EDITOR_DOCS),
         ] {
             let path = path.ok_or("no config directory")?;
             if keep.contains(&path) {
+                continue;
+            }
+            let text = super::overrides(name, self, &defaults, docs)?;
+            // Nothing to say and no file to say it in: the exit path writes
+            // whatever happened, and a file of nothing is not worth making.
+            if text == super::overrides(name, &defaults, &defaults, docs)? && !path.exists() {
                 continue;
             }
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("{}: {e}", parent.display()))?;
             }
-            let text = super::documented(self, docs)?;
             std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
             wrote.push((path, text));
         }
@@ -1398,6 +1404,29 @@ mod tests {
         }
         let read: Settings = serde_json::from_value(serde_json::Value::Object(merged)).unwrap();
         assert_eq!(read, mine);
+    }
+
+    /// What the editor writes holds only what differs from the defaults, and
+    /// read back over them it is the same settings: so a default a later build
+    /// changes reaches a user who never touched it.
+    #[test]
+    fn a_saved_file_holds_only_what_differs() {
+        let defaults = Settings::default();
+        let mine = Settings { zoom: 1.25, font_size: 17.0, ..Default::default() };
+        let app = super::super::overrides(super::super::SETTINGS, &mine, &defaults, APP_DOCS).unwrap();
+        let editor = super::super::overrides(super::super::EDITOR, &mine, &defaults, EDITOR_DOCS).unwrap();
+        for (text, only) in [(&app, "zoom"), (&editor, "font_size")] {
+            let serde_json::Value::Object(map) = crate::user::jsonc::from_str(text).unwrap() else {
+                panic!("not an object");
+            };
+            assert_eq!(map.keys().collect::<Vec<_>>(), [only], "{text}");
+        }
+        let read = Settings::from_files([
+            (std::path::PathBuf::from("settings.json"), Ok(app)),
+            (std::path::PathBuf::from("editor.json"), Ok(editor)),
+        ]);
+        assert!(read.errors.is_empty(), "{:?}", read.errors);
+        assert_eq!(read.settings, mine);
     }
 
     /// A hand-edited file is the one file with a right to be out of step, so

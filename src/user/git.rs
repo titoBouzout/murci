@@ -130,10 +130,10 @@ impl Default for Git {
 }
 
 impl Git {
-    /// The template, then the user's file on top of it. A file that will not
+    /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
     pub fn load() -> Git {
-        let mut config: Git = super::jsonc::from_str(DEFAULT_GIT).unwrap_or_default();
+        let mut config = Git::default();
         if let Some(path) = super::git_settings_path()
             && let Ok(text) = std::fs::read_to_string(path)
                 && let Ok(user) = super::jsonc::from_str(&text) {
@@ -212,11 +212,10 @@ impl Git {
         ]
     }
 
-    /// The file as the user reads it — the same text the template ships,
-    /// written from the same table, so a list edited in the settings window
-    /// comes back with the line above it saying what it runs.
+    /// The file as the user keeps it: only what differs from the defaults,
+    /// each under the line that says what it does.
     pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, DOCS)
+        super::overrides(GIT, self, &Git::default(), DOCS)
     }
 
     /// Write it back, from a worker. See `lsp::Lsp::save`.
@@ -285,7 +284,7 @@ mod tests {
         super::super::expect_asset(
             "assets/settings/git.json",
             DEFAULT_GIT,
-            &Git::default().to_jsonc().unwrap(),
+            &crate::user::documented(&Git::default(), DOCS).unwrap(),
         );
     }
 

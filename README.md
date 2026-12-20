@@ -94,8 +94,10 @@ do run them, along with the corpus, the benchmark and the clipboard tests.
 
 Everything the editor keeps lives in `user/` beside the binary — settings,
 theme, keymap, menus, session — as JSON with comments, one folder per
-question. It is created from the templates in `assets/` on first run, and an
-existing file is never rewritten. `$MURCI_USER_DIR` moves the whole folder;
+question. The defaults are built in and never copied there: a file holds only
+what you changed, read over the built-in answers, and "Default …" in the
+palette shows each built-in file. "Edit …" makes your file when you first ask
+for it. `$MURCI_USER_DIR` moves the whole folder;
 the platform's config directory is used only when the install folder cannot be
 written to.
 

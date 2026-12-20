@@ -347,10 +347,10 @@ fn prettier_config() -> Vec<String> {
 }
 
 impl Format {
-    /// The template, then the user's file on top of it. A file that will not
+    /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
     pub fn load() -> Format {
-        let mut config: Format = super::jsonc::from_str(DEFAULT_FORMAT).unwrap_or_default();
+        let mut config = Format::default();
         if let Some(path) = super::format_settings_path()
             && let Ok(text) = std::fs::read_to_string(path)
             && let Ok(user) = super::jsonc::from_str(&text)
@@ -419,9 +419,10 @@ impl Format {
             .collect()
     }
 
-    /// The file as the user reads it — the same text the template ships.
+    /// The file as the user keeps it: only what differs from the defaults,
+    /// each under the line that says what it does.
     pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, DOCS)
+        super::overrides(FORMAT, self, &Format::default(), DOCS)
     }
 
     /// Write it back, from a worker. See `lsp::Lsp::save`.
@@ -470,7 +471,7 @@ mod tests {
         super::super::expect_asset(
             "assets/settings/format.json",
             DEFAULT_FORMAT,
-            &Format::default().to_jsonc().unwrap(),
+            &crate::user::documented(&Format::default(), DOCS).unwrap(),
         );
     }
 

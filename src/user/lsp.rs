@@ -15,10 +15,8 @@
 //! meant neither could be tuned without moving the other.
 //!
 //! Like every other file in the user folder it is JSON with comments, and the
-//! template is produced by [`crate::user::documented`] so that the line above
-//! each entry saying what it does cannot drift from the code. The editor never
-//! writes this one — nothing in it is changed by a chord or a menu — so what
-//! is on disk is only ever what the user typed there.
+//! built-in file is produced by `crate::user::documented` so that the line
+//! above each entry saying what it does cannot drift from the code.
 
 use std::collections::BTreeMap;
 
@@ -224,10 +222,10 @@ fn default_servers() -> BTreeMap<String, Server> {
 }
 
 impl Lsp {
-    /// The template, then the user's file on top of it. A file that will not
+    /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
     pub fn load() -> Lsp {
-        let mut config: Lsp = super::jsonc::from_str(DEFAULT_LSP).unwrap_or_default();
+        let mut config = Lsp::default();
         if let Some(path) = super::lsp_path()
             && let Ok(text) = std::fs::read_to_string(path)
                 && let Ok(user) = super::jsonc::from_str(&text) {
@@ -236,11 +234,10 @@ impl Lsp {
         config.clamped()
     }
 
-    /// The file as the user reads it — the same text the template ships,
-    /// written from the same table, so the documentation in it survives the
-    /// editor rewriting the file.
+    /// The file as the user keeps it: only what differs from the defaults,
+    /// each under the line that says what it does.
     pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, DOCS)
+        super::overrides(LSP, self, &Lsp::default(), DOCS)
     }
 
     /// Write it back. Called from a worker: this touches the filesystem, and
@@ -397,7 +394,7 @@ mod tests {
         super::super::expect_asset(
             "assets/settings/lsp.json",
             DEFAULT_LSP,
-            &Lsp::default().to_jsonc().unwrap(),
+            &crate::user::documented(&Lsp::default(), DOCS).unwrap(),
         );
     }
 

@@ -9,8 +9,8 @@
 //! code, and it has no opinion whatsoever about the window around it. Picking
 //! a different one does not move a single colour in this file.
 //!
-//! The defaults are here, in the table below, and the file the user is handed
-//! names every one of them. A colour missing from a hand-edited file falls
+//! The defaults are here, in the table below, and the built-in file names
+//! every one of them. A colour missing from a hand-edited file falls
 //! back to the table, so a file with three lines in it is a file with three
 //! opinions in it.
 //!
@@ -18,9 +18,8 @@
 //! joins `settings.json` and `theme.json` as a file written back once a frame
 //! and coalesced (`AppState::sync_settings`), and what is written is marked in
 //! `self_writes` so the watcher's report of our own write is dropped rather
-//! than read back over the colour that caused it. Every colour is written,
-//! which is what the template hands the user in the first place — there is no
-//! sparse form of this file to preserve.
+//! than read back over the colour that caused it. Only the colours that differ
+//! from the table are written.
 
 use egui::Color32;
 use serde::Serialize;
@@ -132,11 +131,10 @@ impl Colors {
         }
     }
 
-    /// The file as the user reads it: every colour under the line that says
-    /// what it paints, the same function that produces the template — so the
-    /// documentation cannot be lost and cannot drift.
+    /// The file as the user keeps it: only what differs from the defaults,
+    /// each under the line that says what it does.
     pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, Colors::DOCS)
+        super::overrides(super::COLORS, self, &Colors::default(), Colors::DOCS)
     }
 
     /// Write it back, and hand back what was written so the caller can record
@@ -278,7 +276,7 @@ mod tests {
         super::super::expect_asset(
             "assets/theme/colors.json",
             DEFAULT_COLORS,
-            &Colors::default().to_jsonc().unwrap(),
+            &crate::user::documented(&Colors::default(), Colors::DOCS).unwrap(),
         );
         let (named, errors) = rules(DEFAULT_COLORS);
         assert!(errors.is_empty(), "{errors:?}");

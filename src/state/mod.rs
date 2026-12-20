@@ -2143,15 +2143,8 @@ impl AppState {
         let dirs: Vec<PathBuf> = crate::user::dir()
             .into_iter()
             .flat_map(|dir| {
-                [
-                    dir.clone(),
-                    dir.join("settings"),
-                    dir.join("theme"),
-                    dir.join("session"),
-                    dir.join("shortcuts"),
-                    dir.join("menus"),
-                    dir.join(crate::user::color_scheme::DIR),
-                ]
+                std::iter::once(dir.clone())
+                    .chain(crate::user::WATCHED.iter().map(move |folder| dir.join(folder)))
             })
             .collect();
         self.sync_watches(WatchScope::User, dirs, Vec::new(), w);
@@ -2501,20 +2494,7 @@ impl AppState {
             // what came of it once the last one is in.
             Action::ReloadSettings => self.reload_settings(None, w),
             Action::UserFileRead { kind, read } => self.user_file_read(kind, read, w),
-            Action::UserFilesCreated(paths) => {
-                // On a first start the folders were not there when the user
-                // watches were declared, so those watches failed: install them.
-                if !paths.is_empty() {
-                    w.fs.rewatch();
-                }
-                let mut kinds: Vec<crate::user::UserFile> =
-                    paths.iter().filter_map(|path| crate::user::user_file(path)).collect();
-                kinds.sort();
-                kinds.dedup();
-                for kind in kinds {
-                    self.reload_user_file(kind, w);
-                }
-            }
+            Action::UserFoldersMade => w.fs.rewatch(),
             Action::OpenSettings => self.open_settings(),
             Action::SetSetting { group, name, value } => self.set_setting(group, name, value, w),
             Action::ResetSettings { group } => self.reset_settings(group, w),
@@ -2790,8 +2770,8 @@ impl AppState {
                 // is about to be rewritten.
                 let what = match crate::user::dir() {
                     Some(dir) => format!(
-                        "Overwrite the settings, the shortcuts and the menus in {} \
-                         with the built-in defaults?\n\nYour edits to them are lost. \
+                        "Remove your settings, shortcuts and menus from {}, so the \
+                         built-in defaults apply?\n\nYour edits to them are lost. \
                          Everything else there — your schemes, your syntaxes, your \
                          session — is left alone.",
                         dir.display()
@@ -2806,18 +2786,18 @@ impl AppState {
             }
             Action::RestoreDefaultConfigNow => {
                 // Nothing is marked as ours here, and nothing needs to be: a
-                // restore is the user asking for every one of these files to be
-                // read again, which is what the reload below does and what the
+                // restore is the user asking for every one of these answers to
+                // be read again, which is what the reload below does and what the
                 // watcher would do anyway. The mark is for the writes the user
                 // did *not* ask to have read back — a zoom step, a word
                 // ignored — and this is the opposite of one.
                 //
-                // The writes touch disk, so they happen off this thread.
+                // The removals touch disk, so they happen off this thread.
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
                     match crate::user::restore_defaults() {
                         // Reloading is what makes it visible without a restart:
-                        // the maps in memory came from the files just replaced.
+                        // the maps in memory came from the files just removed.
                         Ok(dir) => {
                             let _ = tx.send(Action::DefaultsRestored(dir));
                         }
@@ -3277,6 +3257,7 @@ impl AppState {
                 let mut document = Document::new(None, Rope::from_str(&text));
                 document.label = Some(label);
                 document.syntax_choice = syntax;
+                document.read_only = true;
                 let id = self.docs.insert(document);
                 self.open_doc_tab(id);
                 self.request_highlight(id, w);

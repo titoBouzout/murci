@@ -2,8 +2,8 @@
 //! cost you the whole file.
 //!
 //! Every file in the user folder is documentation as much as it is
-//! configuration — the templates ship with a line above each entry saying what
-//! it does — and plain JSON has nowhere to put that line. So each file is read
+//! configuration — the built-in files carry a line above each entry saying
+//! what it does — and plain JSON has nowhere to put that line. So each file is read
 //! through here: `//` to end of line, `/* … */` across lines, and a comma
 //! before a `]` or a `}` are all removed, and what is left is handed to
 //! `serde_json` unchanged.

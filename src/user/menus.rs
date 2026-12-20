@@ -33,21 +33,11 @@ use serde_json::Value;
 use crate::keymap::Command;
 
 /// The included menus that ship with the editor, named here because they are
-/// in [`super::TEMPLATES`] and in the menus below.
+/// in [`super::BUILT_IN`] and in the menus below.
 pub const GIT: &str = "menus/git.json";
 pub const DEFAULT_GIT: &str = include_str!("../../assets/menus/git.json");
 pub const LSP: &str = "menus/lsp.json";
 pub const DEFAULT_LSP: &str = include_str!("../../assets/menus/lsp.json");
-
-/// The built-in text of an included file, for the copies the editor ships:
-/// the user folder gets each written into it, but a folder from before one
-/// existed has not got it yet, and the entry that names it must not vanish
-/// for the one run that notices.
-fn built_in(name: &str) -> Option<&'static str> {
-    [(GIT, DEFAULT_GIT), (LSP, DEFAULT_LSP)]
-        .into_iter()
-        .find_map(|(file, text)| (file == name).then_some(text))
-}
 
 /// Which menu a right-click opens.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -221,8 +211,8 @@ fn include(name: &str, errors: &mut Vec<String>, open: &mut Vec<String>) -> Vec<
     };
     let (text, origin) = match text {
         Some(text) => (text, path.map_or_else(|| name.to_string(), |p| p.display().to_string())),
-        None => match built_in(name) {
-            Some(text) => (text.to_string(), format!("built-in {name}")),
+        None => match super::built_in(name) {
+            Some(file) => (file.text.to_string(), format!("built-in {name}")),
             None => return Vec::new(),
         },
     };

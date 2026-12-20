@@ -541,7 +541,7 @@ impl Metrics {
         points.round().clamp(0.0, 255.0) as u8
     }
 
-    /// The template, then the user's file on top of it. A file that will not
+    /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself — the built-in geometry still stands, because
     /// an editor that will not lay itself out is an editor you cannot use to
     /// fix the file.
@@ -550,7 +550,7 @@ impl Metrics {
     /// in silence, which is the worst possible answer to a typo — you change
     /// `raw_height` and nothing moves and nothing is said.
     pub fn load() -> (Metrics, Vec<String>) {
-        let mut metrics: Metrics = super::jsonc::from_str(DEFAULT_THEME).unwrap_or_default();
+        let mut metrics = Metrics::default();
         let mut errors = Vec::new();
         let Some(path) = super::theme_path() else {
             return (metrics.clamped(), errors);
@@ -573,9 +573,8 @@ impl Metrics {
         (metrics.clamped(), errors)
     }
 
-    /// Write the file back, with the line above each number saying what it
-    /// moves — the same function that produces the template, so the
-    /// documentation cannot be lost and cannot drift.
+    /// Write the file back: the numbers that differ from the defaults, each
+    /// under the line saying what it moves.
     ///
     /// Three of these are dragged rather than typed (the sidebar's width, the
     /// minimap's, the ceiling on a popup), which is the only reason the editor
@@ -591,8 +590,10 @@ impl Metrics {
         Ok(text)
     }
 
+    /// The file as the user keeps it: only what differs from the defaults,
+    /// each under the line that says what it does.
     pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, DOCS)
+        super::overrides(super::THEME, self, &Metrics::default(), DOCS)
     }
 
     /// Numbers that came out of a hand-edited file, kept inside what can be

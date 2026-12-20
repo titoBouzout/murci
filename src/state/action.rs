@@ -137,9 +137,9 @@ pub enum Action {
     ToggleWordWrap,
     /// Re-read settings, keymap, mousemap and menus from the user folder.
     ReloadSettings,
-    /// Templates the startup wrote into the user folder because they were
-    /// missing: each is re-read on its own, and an empty list reads nothing.
-    UserFilesCreated(Vec<std::path::PathBuf>),
+    /// The startup made folders of the user folder that were missing, so the
+    /// watches declared on them have to be armed again.
+    UserFoldersMade,
     /// Show the settings window — one of it, raised if it is already up. A
     /// window with no tabs, no sidebar and no status line: the four files the
     /// editor keeps about itself, laid out as a page.
@@ -201,19 +201,19 @@ pub enum Action {
     /// that button carries is applied. An index past the end simply dismisses.
     AnswerDialog(usize),
 
-    /// Open a file from the user folder as a tab, creating the folder from the
-    /// templates first if it is not there yet. Carries the file name.
+    /// Open a file from the user folder as a tab, making it first if the user
+    /// has none yet (`BuiltIn::first_text`). Carries the file name.
     OpenUserFile(&'static str),
     /// Show the user folder in the file tree, creating it if needed.
     OpenUserFolder,
-    /// Overwrite every file in the user folder with the template it was made
-    /// from. Asks first — it is the one thing here that throws away what the
+    /// Remove the user's copy of every file with a built-in answer, so the
+    /// built-in ones stand. Asks first — it is the one thing here that throws away what the
     /// user wrote — and reloads afterwards, so the defaults are in force
     /// without a restart.
     RestoreDefaultConfig,
     /// The answer to that question: do it, without asking again.
     RestoreDefaultConfigNow,
-    /// The templates are back on disk. Read them, into *every* window: a
+    /// The user's copies are gone. Read again, into *every* window: a
     /// restore is the user saying the editor should be as it ships, which a
     /// window that had disagreed with the file would otherwise sit out.
     DefaultsRestored(PathBuf),
@@ -390,8 +390,8 @@ pub enum Action {
     ///
     /// A document like any other, so it scrolls, searches, folds and copies
     /// like any other — the alternative is a panel that can do a tenth of
-    /// that. It belongs to no file, and it is clean from the first frame:
-    /// nothing was lost when it is closed, because nothing was ever typed.
+    /// that. It belongs to no file, and it is read-only: editing it would
+    /// only lose the edit, since there is nowhere to write it.
     ShowText {
         label: String,
         text: String,

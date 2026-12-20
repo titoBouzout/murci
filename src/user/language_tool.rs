@@ -14,7 +14,7 @@
 //! in the middle of the file you hand-edit.
 //!
 //! Like every other file in the user folder it is JSON with comments, written
-//! through [`crate::user::documented`], so the line above each entry saying
+//! through [`crate::user::overrides`], so the line above each entry saying
 //! what it does survives the editor rewriting it.
 
 use serde::{Deserialize, Serialize};
@@ -382,12 +382,11 @@ impl LanguageTool {
         out
     }
 
-    /// The template, then the user's file on top of it, then the two lists
+    /// The defaults, then the user's file on top of them, then the two lists
     /// that are files of their own. A file that will not parse loses only
     /// itself.
     pub fn load() -> LanguageTool {
-        let mut config: LanguageTool =
-            super::jsonc::from_str(DEFAULT_LANGUAGE_TOOL).unwrap_or_default();
+        let mut config = LanguageTool::default();
         if let Some(path) = super::dir().map(|d| d.join(LANGUAGE_TOOL))
             && let Ok(text) = std::fs::read_to_string(path)
                 && let Ok(user) = super::jsonc::from_str(&text) {
@@ -424,8 +423,10 @@ impl LanguageTool {
         save_list(SKIPPED_FILES, SKIPPED_FILES_DOC, &self.skipped_files)
     }
 
+    /// The file as the user keeps it: only what differs from the defaults,
+    /// each under the line that says what it does.
     pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, DOCS)
+        super::overrides(LANGUAGE_TOOL, self, &LanguageTool::default(), DOCS)
     }
 
     pub fn clamped(mut self) -> LanguageTool {
@@ -693,7 +694,7 @@ mod tests {
         crate::user::expect_asset(
             "assets/settings/language-tool.json",
             DEFAULT_LANGUAGE_TOOL,
-            &LanguageTool::default().to_jsonc().unwrap(),
+            &crate::user::documented(&LanguageTool::default(), DOCS).unwrap(),
         );
     }
 

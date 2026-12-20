@@ -3,9 +3,10 @@
 //! the editor behaves, `theme/` how it looks and the colours it is drawn in,
 //! `shortcuts/` and `menus/` what an input means, `session/` where you were.
 //!
-//! It is created on demand, and created *from the built-in templates*, so the
-//! defaults are the documentation: the first time you open it you are looking
-//! at a working copy of what the editor already does, not an empty folder.
+//! The defaults are built into the binary and never copied out: a file of the
+//! user's holds only what they changed, read over the built-in answers, so a
+//! default that changes in a later build reaches them. Each built-in file is
+//! the documentation, shown read-only by "Default …" in the palette.
 //!
 //! **The editor is portable.** Everything it keeps lives beside the binary —
 //! `<the folder the executable is in>/user`, `…/servers`, `…/run` — so an
@@ -96,120 +97,164 @@ pub const FONTS_DIR: &str = "fonts";
 /// The note that makes the folder exist and says what to put in it.
 pub const FONTS_README: &str = "fonts/README.md";
 
-/// The files laid down when the folder is created, and their contents. The
-/// context menus are here too, so every one of them is visible and editable
-/// from the moment the folder exists.
-///
-/// `assets/` is laid out the same way, so each template sits at the path it
-/// will have in the user folder — `assets/theme/colors.json`
-/// becomes `<user>/theme/colors.json`. Sorting the folder by the
-/// question a file answers is only half the job if the copy it is made from is
-/// somewhere else entirely; a file that moves here moves there in the same
-/// change.
-const TEMPLATES: &[(&str, &str)] = &[
-    (SETTINGS, settings::DEFAULT_SETTINGS),
-    (EDITOR, settings::DEFAULT_EDITOR),
-    (THEME, theme::DEFAULT_THEME),
-    (language_tool::LANGUAGE_TOOL, language_tool::DEFAULT_LANGUAGE_TOOL),
-    (lsp::LSP, lsp::DEFAULT_LSP),
-    (git::GIT, git::DEFAULT_GIT),
-    (find::FIND, find::DEFAULT_FIND),
-    (format::FORMAT, format::DEFAULT_FORMAT),
-    (KEYMAP, DEFAULT_KEYMAP),
-    (MOUSEMAP, DEFAULT_MOUSEMAP),
-    (KEYMAP_TREE, DEFAULT_KEYMAP_TREE),
-    (MOUSEMAP_TREE, DEFAULT_MOUSEMAP_TREE),
-    (KEYMAP_PALETTE, DEFAULT_KEYMAP_PALETTE),
-    (KEYMAP_FIELD, DEFAULT_KEYMAP_FIELD),
-    (
-        menus::MenuId::Tab.file_name(),
-        menus::MenuId::Tab.default_json(),
-    ),
-    (
-        menus::MenuId::Editor.file_name(),
-        menus::MenuId::Editor.default_json(),
-    ),
-    (
-        menus::MenuId::Tree.file_name(),
-        menus::MenuId::Tree.default_json(),
-    ),
-    (
-        menus::MenuId::Widget.file_name(),
-        menus::MenuId::Widget.default_json(),
-    ),
-    // Not a menu a right-click opens: the list two of them include, which is
-    // why it is named here rather than by a `MenuId`.
-    (menus::GIT, menus::DEFAULT_GIT),
-    (menus::LSP, menus::DEFAULT_LSP),
-    (
-        SYNTAXES_README,
-        include_str!("../../assets/syntaxes/README.md"),
-    ),
-    (
-        color_scheme::README,
-        include_str!("../../assets/color-schemes/README.md"),
-    ),
-    (COLORS, colors::DEFAULT_COLORS),
+/// How a file of ours begins in the user folder, which is only ever when the
+/// user asks to edit it: the defaults live in the binary, never copied out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Start {
+    /// Read over the built-in answers, so it starts holding none of them: a
+    /// default that changes in a later build then reaches everyone who did
+    /// not change that answer. The text is the empty value, `{}` or `[]`.
+    Over(&'static str),
+    /// Replaces the built-in file when present (a menu), so editing has to
+    /// start from a copy of it.
+    Copy,
+}
+
+/// One file the editor answers for: where it goes in the user folder, the
+/// built-in text it is read over, and what the palette calls it.
+pub struct BuiltIn {
+    pub name: &'static str,
+    pub text: &'static str,
+    pub caption: &'static str,
+    pub start: Start,
+}
+
+impl BuiltIn {
+    /// What the user's own copy holds when it is first made. An empty one
+    /// says, in its one comment, where the built-in answers can be read.
+    pub fn first_text(&self) -> String {
+        match self.start {
+            Start::Copy => self.text.to_string(),
+            Start::Over(empty) => format!("{}{empty}\n", self.header()),
+        }
+    }
+
+    /// The line atop a file read over the built-in answers, saying so.
+    pub fn header(&self) -> String {
+        // The lists are the maps, where taking a built-in chord away is a binding too.
+        let unbind = match self.start == LIST {
+            true => " A chord bound to \"none\" is unbound.",
+            false => "",
+        };
+        format!(
+            "// Only what differs from the built-in answers, which this is read over.{unbind} \
+             Every answer and what it does: \"Default {}\" in the palette.\n",
+            self.caption
+        )
+    }
+}
+
+const OBJECT: Start = Start::Over("{\n}");
+const LIST: Start = Start::Over("[\n]");
+
+/// Every file of ours with a built-in answer. `assets/` is laid out as the user
+/// folder is, so each sits at the path its user copy would have.
+pub const BUILT_IN: &[BuiltIn] = &[
+    BuiltIn { name: SETTINGS, text: settings::DEFAULT_SETTINGS, caption: "Settings", start: OBJECT },
+    BuiltIn { name: EDITOR, text: settings::DEFAULT_EDITOR, caption: "Editor Settings", start: OBJECT },
+    BuiltIn { name: THEME, text: theme::DEFAULT_THEME, caption: "Theme", start: OBJECT },
+    BuiltIn { name: COLORS, text: colors::DEFAULT_COLORS, caption: "Window Colors", start: OBJECT },
+    BuiltIn { name: language_tool::LANGUAGE_TOOL, text: language_tool::DEFAULT_LANGUAGE_TOOL, caption: "Prose Checker Settings", start: OBJECT },
+    BuiltIn { name: lsp::LSP, text: lsp::DEFAULT_LSP, caption: "Language Server Settings", start: OBJECT },
+    BuiltIn { name: git::GIT, text: git::DEFAULT_GIT, caption: "Git Settings", start: OBJECT },
+    BuiltIn { name: find::FIND, text: find::DEFAULT_FIND, caption: "Find Settings", start: OBJECT },
+    BuiltIn { name: format::FORMAT, text: format::DEFAULT_FORMAT, caption: "Format Settings", start: OBJECT },
+    BuiltIn { name: KEYMAP, text: DEFAULT_KEYMAP, caption: "Keymap", start: LIST },
+    BuiltIn { name: MOUSEMAP, text: DEFAULT_MOUSEMAP, caption: "Mousemap", start: LIST },
+    BuiltIn { name: KEYMAP_TREE, text: DEFAULT_KEYMAP_TREE, caption: "File Tree Keymap", start: LIST },
+    BuiltIn { name: MOUSEMAP_TREE, text: DEFAULT_MOUSEMAP_TREE, caption: "File Tree Mousemap", start: LIST },
+    BuiltIn { name: KEYMAP_PALETTE, text: DEFAULT_KEYMAP_PALETTE, caption: "Palette Keymap", start: LIST },
+    BuiltIn { name: KEYMAP_FIELD, text: DEFAULT_KEYMAP_FIELD, caption: "Find Field Keymap", start: LIST },
+    BuiltIn { name: menus::MenuId::Tab.file_name(), text: menus::MenuId::Tab.default_json(), caption: "Tab Menu", start: Start::Copy },
+    BuiltIn { name: menus::MenuId::Editor.file_name(), text: menus::MenuId::Editor.default_json(), caption: "Editor Menu", start: Start::Copy },
+    BuiltIn { name: menus::MenuId::Tree.file_name(), text: menus::MenuId::Tree.default_json(), caption: "File Tree Menu", start: Start::Copy },
+    BuiltIn { name: menus::MenuId::Widget.file_name(), text: menus::MenuId::Widget.default_json(), caption: "Widget Menu", start: Start::Copy },
+    BuiltIn { name: menus::GIT, text: menus::DEFAULT_GIT, caption: "Git Menu", start: Start::Copy },
+    BuiltIn { name: menus::LSP, text: menus::DEFAULT_LSP, caption: "Language Server Menu", start: Start::Copy },
+];
+
+/// The built-in answer for one of our files, by its name in the user folder.
+pub fn built_in(name: &str) -> Option<&'static BuiltIn> {
+    BUILT_IN.iter().find(|file| file.name == name)
+}
+
+/// The folders made when the user folder is, each with the note that says
+/// what to put in it. Written only into a folder made just now, so a note the
+/// user deleted stays deleted.
+const DROP_INS: &[(&str, &str)] = &[
+    (SYNTAXES_README, include_str!("../../assets/syntaxes/README.md")),
+    (color_scheme::README, include_str!("../../assets/color-schemes/README.md")),
     (FONTS_README, include_str!("../../assets/fonts/README.md")),
 ];
 
-
-/// Files the folder is created *with* but that are not defaults of ours to put
-/// back: they hold what the user has accumulated, not what the editor does.
-/// `restore_default_config` leaves these alone — an empty `folders.json` is a
-/// correct default and a terrible thing to restore over a list of projects.
+/// Files the editor writes what the user accumulated into, and the empty
+/// file each begins as: `restore_default_config` leaves these alone, since a
+/// restore that emptied the list of projects would be a loss, not a default.
 const DATA_FILES: &[(&str, &str)] = &[
-    (
-        folders::FOLDERS,
-        include_str!("../../assets/session/folders.json"),
-    ),
-    // The prose checker's two lists, for the same reason: they are what the
-    // user accepted and what they switched off, one click at a time. Created
-    // empty so the folder says they exist and can be hand-edited, never put
-    // back over what has accumulated in them.
-    (
-        language_tool::IGNORED_WORDS,
-        language_tool::DEFAULT_IGNORED_WORDS,
-    ),
-    (
-        language_tool::SKIPPED_FILES,
-        language_tool::DEFAULT_SKIPPED_FILES,
-    ),
+    (folders::FOLDERS, include_str!("../../assets/session/folders.json")),
+    (language_tool::IGNORED_WORDS, language_tool::DEFAULT_IGNORED_WORDS),
+    (language_tool::SKIPPED_FILES, language_tool::DEFAULT_SKIPPED_FILES),
 ];
 
 /// Write a settings-shaped struct as the user reads it: every entry under the
-/// one line that says what it does.
+/// one line that says what it does. What the built-in file is (the tests write
+/// it to `assets/`), and so what the palette's "Default …" shows.
 ///
-/// By hand rather than through `to_string_pretty` because these files are
-/// rewritten by the editor — a preference changed with a chord goes back to
-/// the file it came from — and a plain serialisation would delete the
-/// documentation the template shipped with the first time that happened. The
-/// same function writes the template and writes the user's copy, so the two
+/// By hand rather than through `to_string_pretty`, so the documentation is in
+/// the file; the same writer makes the shipped file and the user's, so the two
 /// cannot drift.
+#[cfg(test)]
 pub fn documented<T: serde::Serialize>(
     value: &T,
     docs: &[(&str, &str)],
 ) -> Result<String, String> {
-    let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
-    let map = value.as_object().ok_or("not an object")?;
-    let mut out = String::from("{\n");
-    for (index, (field, doc)) in docs.iter().enumerate() {
+    entries(value, None, docs)
+}
+
+/// The same, holding only the entries that differ from `defaults`: what the
+/// editor writes into the user's file. An answer left at the default is left
+/// to the binary, so a later build that changes it reaches this user too.
+pub fn overrides<T: serde::Serialize>(
+    name: &str,
+    value: &T,
+    defaults: &T,
+    docs: &[(&str, &str)],
+) -> Result<String, String> {
+    let header = built_in(name).map(BuiltIn::header).unwrap_or_default();
+    Ok(header + &entries(value, Some(defaults), docs)?)
+}
+
+fn entries<T: serde::Serialize>(
+    value: &T,
+    defaults: Option<&T>,
+    docs: &[(&str, &str)],
+) -> Result<String, String> {
+    let object = |value: &T| -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        match serde_json::to_value(value).map_err(|e| e.to_string())? {
+            serde_json::Value::Object(map) => Ok(map),
+            _ => Err("not an object".to_string()),
+        }
+    };
+    let map = object(value)?;
+    let defaults = defaults.map(object).transpose()?;
+    let mut written = Vec::new();
+    for (field, doc) in docs {
         let value = map.get(*field).ok_or_else(|| format!("no entry `{field}`"))?;
-        // On the line with its name, unless it holds a shape of its own —
-        // then it is laid out over several lines and indented to sit under
-        // the name. A list of four numbers reads as a list of four numbers;
-        // a map of maps, which is what to say to each language server, is a
-        // line four hundred characters long in a file whose whole point is
-        // that a person edits it.
+        if defaults.as_ref().is_some_and(|d| d.get(*field) == Some(value)) {
+            continue;
+        }
+        // On the line with its name, unless it holds a shape of its own: then
+        // it is laid out over several lines, indented under the name.
         let value = match nested(value) {
             true => indented(&serde_json::to_string_pretty(value).map_err(|e| e.to_string())?),
             false => serde_json::to_string(value).map_err(|e| e.to_string())?,
         };
-        out.push_str(&format!("  // {doc}\n  {field:?}: {value}"));
-        out.push_str(if index + 1 == docs.len() { "\n" } else { ",\n\n" });
+        written.push(format!("  // {doc}\n  {field:?}: {value}"));
     }
-    out.push_str("}\n");
-    Ok(out)
+    Ok(match written.is_empty() {
+        true => "{\n}\n".to_string(),
+        false => format!("{{\n{}\n}}\n", written.join(",\n\n")),
+    })
 }
 
 /// Whether a value has anything with a shape of its own inside it, which is
@@ -246,8 +291,8 @@ pub fn write_user(path: Option<PathBuf>, text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-/// A template in `assets/` has to *be* what the code would write, or the file
-/// the user is handed documents a version of the editor that no longer exists.
+/// A built-in file in `assets/` has to *be* what the code would write, or
+/// "Default …" documents a version of the editor that no longer exists.
 /// The test asserts it; `MURCI_REGEN=1 cargo test` writes it instead, so
 /// adding a setting is adding a line to `DOCS` and rerunning the tests.
 #[cfg(test)]
@@ -711,116 +756,107 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     None
 }
 
-/// Create the folder and any missing template file, then hand back the folder.
-/// Existing files are never rewritten — this is the user's copy.
+/// The folders of the user folder that hold files of ours, each watched
+/// (never recursively) while the editor runs.
+pub const WATCHED: &[&str] = &["settings", "theme", "session", "shortcuts", "menus", color_scheme::DIR];
+
+/// Make the folder and the folders inside it, and hand back the folder. No
+/// file of answers is written: those exist only once the user has one.
 pub fn ensure() -> Result<PathBuf, String> {
     let dir = dir().ok_or("no config directory")?;
-    ensure_in(&dir)?;
+    make_folders(&dir)?;
     Ok(dir)
 }
 
-/// The same, answering with the files it wrote: on every start but the first
-/// that is none, and nothing has to be read again.
-pub fn create_missing() -> Result<Vec<PathBuf>, String> {
-    ensure_in(&dir().ok_or("no config directory")?)
+/// The same, answering whether anything had to be made: a watch declared on a
+/// folder that was not there has to be armed again.
+pub fn create_missing() -> Result<bool, String> {
+    make_folders(&dir().ok_or("no config directory")?)
 }
 
-fn ensure_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut created = Vec::new();
-    for (name, template) in TEMPLATES.iter().chain(DATA_FILES) {
-        let path = dir.join(name);
-        if !path.exists() {
-            // A template may live in a folder of its own — the folder is part
-            // of what the user is being handed.
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-            }
-            std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
-            created.push(path);
+/// One `create_dir_all` per folder, and a drop-in folder's note only when the
+/// folder was made just now.
+fn make_folders(dir: &Path) -> Result<bool, String> {
+    let make = |path: &Path| -> Result<bool, String> {
+        if path.is_dir() {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(true)
+    };
+    let mut made = make(dir)?;
+    for folder in WATCHED {
+        made |= make(&dir.join(folder))?;
+    }
+    for (note, text) in DROP_INS {
+        let path = dir.join(note);
+        let Some(folder) = path.parent() else { continue };
+        if make(folder)? {
+            made = true;
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
-    Ok(created)
+    Ok(made)
 }
 
-/// Put every template back the way it ships, overwriting what is there.
+/// Take the user's copies of our files away, so the built-in answers stand.
 ///
 /// The one function in this file that destroys the user's work, which is the
-/// whole point of it: `restore_default_config` is for a folder that has been
-/// edited into a corner — a keymap that will not parse, a menu with nothing in
-/// it — and half a restore would leave exactly the file that was wrong. It
-/// touches only the templates: `session.json` and `syntaxes/` are not defaults
-/// of ours to reinstate.
+/// point of it: it is for a folder edited into a corner, a keymap that will
+/// not parse or a menu with nothing in it. It touches only files with a
+/// built-in answer: the session, the lists that grew ([`DATA_FILES`]), the
+/// schemes and syntaxes dropped in are not defaults of ours.
 pub fn restore_defaults() -> Result<PathBuf, String> {
     let dir = dir().ok_or("no config directory")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let files = templates_at().ok_or("no config directory")?;
-    restore_files(&files)?;
+    let files: Option<Vec<PathBuf>> = BUILT_IN.iter().map(|file| path_for(file.name)).collect();
+    remove_files(&files.ok_or("no config directory")?)?;
     Ok(dir)
 }
 
-/// Write each of them, overwriting. Split out so the test can hand it a folder
-/// of its own: what a restore *does* is this, and what it must not do — touch
-/// anything not in the list — is a property of the list, which is
-/// [`TEMPLATES`].
-fn restore_files(files: &[(PathBuf, &'static str)]) -> Result<(), String> {
-    for (path, template) in files {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+/// Split out so the test can hand it a folder of its own. A file already gone
+/// is what was asked for.
+fn remove_files(files: &[PathBuf]) -> Result<(), String> {
+    for path in files {
+        match crate::workers::delete::file(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", path.display())),
         }
-        std::fs::write(path, template).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
 }
 
-/// The files [`restore_defaults`] will write, at the paths it will write them
-/// to — through `path_for`, so an overridden `$MURCI_KEYMAP` is the file
-/// that gets restored, the one the editor actually reads.
-///
-/// Exactly that list and nothing else: what the folder holds besides them — the
-/// schemes and syntaxes dropped in, the session, the folders and the words the
-/// checker was told to accept ([`DATA_FILES`]) — is the user's, and a restore
-/// leaves it exactly as it found it.
-fn templates_at() -> Option<Vec<(PathBuf, &'static str)>> {
-    TEMPLATES
-        .iter()
-        .map(|(name, template)| path_for(name).map(|path| (path, *template)))
-        .collect()
-}
-
-/// Every file the editor keeps: the ones it ships a template for and the ones
-/// it creates empty and then writes to. What "one of ours" means when the
-/// question is asked about a set rather than about one path — a watcher that
-/// lost events has to ask about all of them, since it cannot know which one it
-/// missed.
-///
-/// The paths honour the per-file overrides, so it names the files the editor
-/// actually reads.
+/// Every file the editor keeps answers in, whether or not the user has one
+/// yet: what a watcher that lost events has to ask about, since it cannot know
+/// which one it missed. Through `path_for`, so the per-file overrides count.
 pub fn our_files() -> Vec<PathBuf> {
-    TEMPLATES
+    BUILT_IN
         .iter()
-        .chain(DATA_FILES)
-        .filter_map(|(name, _)| path_for(name))
+        .map(|file| file.name)
+        .chain(DATA_FILES.iter().map(|(name, _)| *name))
+        .filter_map(path_for)
         .collect()
 }
 
-/// Same, but hand back one file inside it — what a menu entry that opens the
-/// keymap needs. Honours the per-file overrides, so `$MURCI_KEYMAP` opens
-/// the file the editor actually reads.
+/// One of our files, made if the user has none yet, for a command that opens
+/// it. Honours the per-file overrides, so `$MURCI_KEYMAP` opens the file the
+/// editor actually reads.
 pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
     ensure()?;
     let path = path_for(name).ok_or("no config directory")?;
     if !path.exists() {
-        let template = TEMPLATES
-            .iter()
-            .chain(DATA_FILES)
-            .find(|(n, _)| *n == name)
-            .map(|(_, t)| *t)
-            .unwrap_or("[]\n");
+        let text = match built_in(name) {
+            Some(file) => file.first_text(),
+            None => DATA_FILES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or("[]\n", |(_, text)| *text)
+                .to_string(),
+        };
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(path)
 }
@@ -885,79 +921,84 @@ mod tests {
         assert_eq!(user_file(&dir.join(SESSION)), None);
     }
 
-    /// A fresh folder comes up with working copies of the built-in maps, and a
-    /// second call never touches what the user has edited.
+    /// A fresh folder is folders and notes, never a copy of an answer: the
+    /// built-in ones are read from the binary, so a later build's reach the
+    /// user. A note the user deleted is not put back.
     #[test]
-    fn templates_are_written_once() {
+    fn a_fresh_folder_holds_no_answers() {
         let dir = crate::testing::temp_root().join(format!("murci-test-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
 
-        ensure_in(&dir).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join(KEYMAP)).unwrap(),
-            DEFAULT_KEYMAP
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(MOUSEMAP)).unwrap(),
-            DEFAULT_MOUSEMAP
-        );
+        assert!(make_folders(&dir).unwrap());
+        for file in BUILT_IN {
+            assert!(!dir.join(file.name).exists(), "{} was copied out", file.name);
+        }
+        for folder in WATCHED {
+            assert!(dir.join(folder).is_dir(), "{folder} was not made");
+        }
+        assert!(dir.join(SYNTAXES_README).exists());
 
-        std::fs::write(dir.join(KEYMAP), "[]").unwrap();
-        ensure_in(&dir).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join(KEYMAP)).unwrap(), "[]");
+        crate::workers::delete::file(&dir.join(SYNTAXES_README)).unwrap();
+        assert!(!make_folders(&dir).unwrap());
+        assert!(!dir.join(SYNTAXES_README).exists());
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
-    /// A restore puts our files back however they had been edited, and leaves
+    /// A file read over the built-ins starts empty and still parses; one that
+    /// replaces them starts as a copy.
+    #[test]
+    fn a_first_copy_is_empty_unless_it_replaces() {
+        for file in BUILT_IN {
+            let text = file.first_text();
+            match file.start {
+                Start::Copy => assert_eq!(text, file.text),
+                Start::Over(_) => {
+                    let value: serde_json::Value = jsonc::from_str(&text).unwrap();
+                    let empty = value.as_object().map(|o| o.is_empty()).or(value.as_array().map(|a| a.is_empty()));
+                    assert_eq!(empty, Some(true), "{} does not start empty", file.name);
+                }
+            }
+        }
+    }
+
+    /// A restore takes our files away however they had been edited, and leaves
     /// everything else in the folder exactly where it was: the schemes and
     /// syntaxes dropped in, the session, and the lists that grew.
     #[test]
-    fn a_restore_rewrites_ours_and_only_ours() {
+    fn a_restore_removes_ours_and_only_ours() {
         let dir = crate::testing::temp_root().join(format!("murci-restore-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
-        ensure_in(&dir).unwrap();
+        make_folders(&dir).unwrap();
 
         // Ours, edited into a corner — the reason a restore exists.
         std::fs::write(dir.join(KEYMAP), "not json at all").unwrap();
         std::fs::write(dir.join(SETTINGS), "{ \"font_size\": 30 }").unwrap();
         // Theirs: a scheme, a syntax, the session, and two lists that grew.
-        for (name, text) in [
+        let theirs = [
             (SESSION, "{ \"tabs\": [] }"),
             (folders::FOLDERS, "[\"/tmp\"]"),
             (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
             ("color-schemes/mine.tmTheme", "<plist/>"),
             ("syntaxes/mine.sublime-syntax", "name: mine"),
-        ] {
+        ];
+        for (name, text) in theirs {
             std::fs::write(dir.join(name), text).unwrap();
         }
 
-        let files: Vec<(PathBuf, &'static str)> = TEMPLATES
-            .iter()
-            .map(|(name, template)| (dir.join(name), *template))
-            .collect();
-        restore_files(&files).unwrap();
+        let files: Vec<PathBuf> = BUILT_IN.iter().map(|file| dir.join(file.name)).collect();
+        remove_files(&files).unwrap();
 
-        assert_eq!(std::fs::read_to_string(dir.join(KEYMAP)).unwrap(), DEFAULT_KEYMAP);
-        assert_eq!(
-            std::fs::read_to_string(dir.join(SETTINGS)).unwrap(),
-            settings::DEFAULT_SETTINGS
-        );
-        for (name, text) in [
-            (SESSION, "{ \"tabs\": [] }"),
-            (folders::FOLDERS, "[\"/tmp\"]"),
-            (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
-            ("color-schemes/mine.tmTheme", "<plist/>"),
-            ("syntaxes/mine.sublime-syntax", "name: mine"),
-        ] {
+        assert!(!dir.join(KEYMAP).exists());
+        assert!(!dir.join(SETTINGS).exists());
+        for (name, text) in theirs {
             assert_eq!(
                 std::fs::read_to_string(dir.join(name)).unwrap(),
                 text,
-                "{name} is the user's and was rewritten"
+                "{name} is the user's and was touched"
             );
         }
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
-
 }

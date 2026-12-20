@@ -35,7 +35,7 @@ pub const MAX_CONTEXT: usize = 20;
 
 impl Find {
     pub fn load() -> Find {
-        let mut config: Find = super::jsonc::from_str(DEFAULT_FIND).unwrap_or_default();
+        let mut config = Find::default();
         if let Some(path) = super::find_settings_path()
             && let Ok(text) = std::fs::read_to_string(path)
             && let Ok(user) = super::jsonc::from_str(&text)
@@ -96,9 +96,10 @@ pub(super) fn matches(pattern: &str, name: &str) -> bool {
 }
 
 impl Find {
-    /// The file as the user reads it — the same text the template ships.
+    /// The file as the user keeps it: only what differs from the defaults,
+    /// each under the line that says what it does.
     pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, DOCS)
+        super::overrides(FIND, self, &Find::default(), DOCS)
     }
 
     /// Write it back, from a worker. See `lsp::Lsp::save`.
@@ -145,7 +146,7 @@ mod tests {
         super::super::expect_asset(
             "assets/settings/find.json",
             DEFAULT_FIND,
-            &Find::default().to_jsonc().unwrap(),
+            &crate::user::documented(&Find::default(), DOCS).unwrap(),
         );
     }
 

@@ -170,7 +170,8 @@ comment. Report what you could not check ("built, installed, not looked at").
 ## The eleventh hard rule: the user folder is the user's
 
 Never write, create or delete anything in `<install>/user/`. Change `assets/`
-(the template), then say in one line what changed so the user can merge it.
+(the built-in file), then say in one line what changed, for a user file that
+overrides it.
 Reading is fine.
 
 ## The twelfth hard rule: there is one version, and it is this one
@@ -312,8 +313,10 @@ vendor/         egui-winit, winit, plist, syntect (see workflow 4); PATCH.md
 
 Portable: everything lives in `<install>/user/` (`$MURCI_USER_DIR` overrides;
 the platform config dir only if the install folder is read-only), laid out as
-`assets/` is. Templates are compiled in, missing ones are created on demand,
-existing files are never rewritten or migrated.
+`assets/` is. The built-in files are compiled in and never copied out
+(`user::BUILT_IN`): a user file holds only what differs and is read over them
+(`user::overrides` writes it), except a menu, which replaces its built-in one.
+"Default …" in the palette shows the built-in file; nothing is migrated.
 
 - `settings/`: `settings.json` (the application: zoom, sidebar side, pointer,
   window) and `editor.json` (the code: font, font size, wrap, minimap, caret,

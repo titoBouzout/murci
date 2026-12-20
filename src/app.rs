@@ -145,16 +145,17 @@ impl App {
             let _ = tx.send(Action::RestoreHighlights(Box::new(store)));
         });
 
-        // Then the folder itself, on a thread of its own: it creates any
-        // template that is missing, and nothing else — a file that is there is
-        // the user's. Only what it wrote is read again: a template written just
-        // now is a file nothing has read, and every other file was read above.
+        // Then the folders of the user folder, on a thread of its own, so the
+        // watches on them hold. No file is written: the answers are built in.
         let tx = app.workers.actions.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(match crate::user::create_missing() {
-                Ok(created) => Action::UserFilesCreated(created),
-                Err(err) => Action::Error(err),
-            });
+        std::thread::spawn(move || match crate::user::create_missing() {
+            Ok(true) => {
+                let _ = tx.send(Action::UserFoldersMade);
+            }
+            Ok(false) => {}
+            Err(err) => {
+                let _ = tx.send(Action::Error(err));
+            }
         });
 
         let files: Vec<_> = args.iter().filter(|p| p.is_file()).cloned().collect();
