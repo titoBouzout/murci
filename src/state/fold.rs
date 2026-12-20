@@ -202,6 +202,20 @@ pub fn enclosing(text: &Rope, tab_width: usize, line: usize) -> Option<usize> {
     None
 }
 
+/// The lines heading the blocks `line` is inside, outermost first, the
+/// innermost `most` of them: what a view pins above the text at its top.
+pub fn heads(text: &Rope, tab_width: usize, line: usize, most: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = line;
+    while out.len() < most {
+        let Some(head) = enclosing(text, tab_width, at) else { break };
+        out.push(head);
+        at = head;
+    }
+    out.reverse();
+    out
+}
+
 /// Where a line's text ends, its terminator not counted.
 pub fn line_end(text: &Rope, line: usize) -> usize {
     if line >= text.len_lines() {
@@ -711,6 +725,14 @@ mod tests {
     use super::*;
 
     const CODE: &str = "fn a() {\n    one();\n    two();\n}\n\nfn b() {\n    three();\n}\n";
+
+    #[test]
+    fn the_heads_of_a_line_are_its_blocks_outermost_first() {
+        let text = Rope::from_str("mod m {\n    fn f() {\n        if x {\n            y();\n        }\n    }\n}\n");
+        assert_eq!(heads(&text, 4, 3, 3), [0, 1, 2]);
+        assert_eq!(heads(&text, 4, 3, 2), [1, 2], "the innermost when there are more");
+        assert!(heads(&text, 4, 0, 3).is_empty());
+    }
 
     fn rope() -> Rope {
         Rope::from_str(CODE)

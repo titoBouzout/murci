@@ -330,6 +330,8 @@ pub struct ViewPrefs {
     pub show_line_numbers: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sticky_headers: Option<bool>,
 }
 
 impl ViewPrefs {
@@ -341,15 +343,18 @@ impl ViewPrefs {
     }
 }
 
-/// Every one of them reads the same way: what this view said, else what the
-/// settings say. Written out rather than generated because a preference is a
-/// field, and a field is what the rest of the editor asks for by name.
+/// Every one of them reads the same way: what this view said, else what its
+/// file's syntax says (`view_by_syntax`), else what the settings say. Written
+/// out rather than generated because a preference is a field, and a field is
+/// what the rest of the editor asks for by name.
 macro_rules! view_prefs {
     ($($name:ident),* $(,)?) => {
         impl ViewPrefs {
             $(
-                pub fn $name(&self, settings: &crate::user::settings::Settings) -> bool {
-                    self.$name.unwrap_or(settings.$name)
+                pub fn $name(&self, settings: &crate::user::settings::Settings, syntax: Option<&str>) -> bool {
+                    self.$name
+                        .or_else(|| settings.view_by_syntax.get(syntax?)?.$name)
+                        .unwrap_or(settings.$name)
                 }
             )*
         }
@@ -365,6 +370,7 @@ view_prefs!(
     show_gutter,
     show_line_numbers,
     folding,
+    sticky_headers,
 );
 
 /// What a view has to say about an answer it was just given, which is nothing
@@ -462,6 +468,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A view's own answer, then its language's, then the settings'.
+    #[test]
+    fn a_view_follows_its_language_before_the_settings() {
+        let mut settings = crate::user::settings::Settings::default();
+        settings.view_by_syntax.insert("Markdown".into(), ViewPrefs { word_wrap: Some(true), ..Default::default() });
+        let unsaid = ViewPrefs::default();
+        assert!(unsaid.word_wrap(&settings, Some("Markdown")));
+        assert!(!unsaid.word_wrap(&settings, Some("Rust")));
+        assert!(!unsaid.word_wrap(&settings, None));
+        let said = ViewPrefs { word_wrap: Some(false), ..Default::default() };
+        assert!(!said.word_wrap(&settings, Some("Markdown")), "the view wins");
+    }
 
     /// A hand-edited file that mentions one field must not blank the rest, and
     /// a field this build does not have — one a file written by another one

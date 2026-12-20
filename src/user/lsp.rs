@@ -66,6 +66,12 @@ pub struct Lsp {
     /// comment; much above three it opens once the word is nearly typed, which
     /// is after it would have been any use.
     pub complete_after_chars: usize,
+    /// Where typing a word opens the list on its own, as a scope selector:
+    /// `source - comment - string`. Empty is everywhere.
+    pub complete_selector: String,
+    /// More characters that open the list at once, each where its selector
+    /// matches: what a server does not call a trigger but a language wants.
+    pub complete_triggers: Vec<CompleteTrigger>,
     /// Whether the code in an answer is run through the formatter that
     /// language already has (rustfmt, black, prettier, gofmt…), so a signature
     /// written as one enormous line arrives broken into lines that fit.
@@ -154,6 +160,31 @@ pub struct Server {
     pub settings: Value,
 }
 
+/// Characters that open the completion list where a selector matches.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompleteTrigger {
+    pub selector: String,
+    pub characters: String,
+}
+
+/// Whether a scope stack, outermost first, is one `selector` names. An empty
+/// selector names everything, and so does one that does not parse: a typo
+/// must not switch completion off.
+pub fn scope_matches(selector: &str, scopes: &[String]) -> bool {
+    use std::str::FromStr;
+    if selector.trim().is_empty() {
+        return true;
+    }
+    let Ok(selectors) = syntect::highlighting::ScopeSelectors::from_str(selector) else {
+        return true;
+    };
+    let Ok(stack) = syntect::parsing::ScopeStack::from_str(&scopes.join(" ")) else {
+        return true;
+    };
+    selectors.does_match(stack.as_slice()).is_some()
+}
+
 impl Default for Lsp {
     fn default() -> Lsp {
         Lsp {
@@ -161,6 +192,8 @@ impl Default for Lsp {
             occurrence_delay_ms: 250,
             complete_while_typing: true,
             complete_after_chars: 2,
+            complete_selector: String::new(),
+            complete_triggers: Vec::new(),
             format_code: true,
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
@@ -265,6 +298,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("occurrence_delay_ms", "How long the caret sits in a name before the server is asked where else in the file that name is used, and those places are underlined. 0 turns the underlines off."),
     ("complete_while_typing", "Open the list of what could be typed here as you type, rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
     ("complete_after_chars", "How many characters of a word are typed before that list opens on its own. The characters the server names as triggers — a dot, Rust's ::, a quote in a path — open it at once whatever this says."),
+    ("complete_selector", "Where typing a word opens that list on its own, as a scope selector: \"source - comment - string\". Empty is everywhere. The server's trigger characters are not held to it."),
+    ("complete_triggers", "More characters that open the list at once, each where its scope selector matches: [{\"selector\": \"text.html\", \"characters\": \"<\"}]. For what a language wants that its server does not ask for."),
     ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
@@ -316,6 +351,15 @@ pub fn section_of(settings: &Value, section: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selector_is_asked_of_the_stack() {
+        let stack = vec!["source.rust".to_string(), "comment.line.double-slash.rust".to_string()];
+        assert!(scope_matches("", &stack));
+        assert!(scope_matches("source", &stack));
+        assert!(!scope_matches("source - comment", &stack));
+        assert!(!scope_matches("text.html", &stack));
+    }
 
     /// The shapes measured: a Vite bundle averages thousands of bytes a line,
     /// notes written a paragraph to a line a few hundred, code under a hundred.

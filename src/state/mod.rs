@@ -1,4 +1,5 @@
 pub mod action;
+pub mod anything;
 pub mod codec;
 pub mod completion;
 pub mod conflict;
@@ -6,6 +7,7 @@ pub mod derived;
 pub mod diff;
 pub mod dialog;
 pub mod encoding;
+pub mod expand;
 pub mod document;
 pub mod filetree;
 pub mod found;
@@ -14,6 +16,7 @@ pub mod history;
 pub mod jumps;
 pub mod linked;
 pub mod list;
+pub mod log;
 pub mod needle;
 pub mod palette;
 pub mod paths;
@@ -276,6 +279,10 @@ struct PendingAsk {
     /// questions that are not about a place in a file.
     asked: Option<popup::Asked>,
 }
+
+/// How many files Go To Anything lists. A name typed is a name narrowed
+/// further; past this the walk stops rather than the list growing.
+const ANYTHING_ROWS: usize = 1000;
 
 /// How many servers' questions may wait for the dialog at once.
 const SERVER_QUESTIONS: usize = 8;
@@ -642,6 +649,14 @@ pub struct AppState {
     /// one question ("what does the checker do here?") and it travels with
     /// every check.
     pub language_tool: std::sync::Arc<crate::user::language_tool::LanguageTool>,
+    /// The walk Go To Anything is waiting on; any other number stops it.
+    anything_asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Where to go in a file Go To Anything opened, once it is in front.
+    goto_after: Option<(Option<PathBuf>, anything::Rest)>,
+    /// What a Go To Anything `@` typed, for the symbol list to open on.
+    symbol_query: Option<String>,
+    /// Everything the status line has said, for the Log tab.
+    log: log::Log,
     /// What the language server is asked, and how its answers are shown:
     /// `lsp.json`. Program-wide like the checker's file and not a window's —
     /// it is about the process being talked to, not about a place you are
@@ -1133,6 +1148,10 @@ impl Default for AppState {
             keymaps: Keymaps::default(),
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
+            log: log::Log::default(),
+            anything_asked: std::sync::Arc::default(),
+            goto_after: None,
+            symbol_query: None,
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
             git_settings: std::sync::Arc::new(crate::user::git::Git::default()),
             find_settings: std::sync::Arc::new(crate::user::find::Find::default()),
@@ -1464,7 +1483,330 @@ impl AppState {
     /// The status line is a window's, so a message about what just happened
     /// appears in the window it happened in.
     pub fn set_status(&mut self, status: impl Into<String>) {
-        self.win_mut().status = status.into();
+        let status = status.into();
+        if let Some(line) = self.log.push(&status, std::time::Instant::now()) {
+            self.append_to_log_tab(&line);
+        }
+        self.win_mut().status = status;
+    }
+
+    /// A line onto the Log tab, if one is open, and the oldest off it once it
+    /// holds as many as the log keeps. Not an edit: nobody's undo.
+    fn append_to_log_tab(&mut self, line: &str) {
+        let Some(document) = self.log.doc.and_then(|id| self.docs.get_mut(id)) else { return };
+        let at = document.len_chars();
+        let from = document.text.char_to_line(at);
+        document.text.insert(at, &format!("{line}\n"));
+        document.dirty.edited(from, 0, 1);
+        if document.text.len_lines() > log::KEPT + 1 {
+            let first = document.text.line_to_char(1);
+            document.text.remove(0..first);
+            document.dirty.everything_from(0);
+        }
+        document.version += 1;
+    }
+
+    /// Grow every caret's selection to the next unit that holds it.
+    fn expand_selection(&mut self, view: TabId) {
+        let separators = self.settings().word_separators.clone();
+        let Some(v) = self.views.get(&view) else { return };
+        let Some(doc) = self.docs.get(v.doc) else { return };
+        let tab_width = self.tab_width(doc);
+        let before = v.carets().to_vec();
+        let after: Vec<Caret> = before
+            .iter()
+            .map(|caret| {
+                let (from, to) = caret.range();
+                match expand::grow(&doc.text, from, to, &separators, tab_width) {
+                    Some((start, end)) => Caret { anchor: start, cursor: end, goal_col: None, primary: caret.primary },
+                    None => *caret,
+                }
+            })
+            .collect();
+        if after == before {
+            return;
+        }
+        let Some(v) = self.views.get_mut(&view) else { return };
+        // Carets moved some other way since the last expand: a new walk.
+        if v.grown.last().is_some_and(|(_, left)| *left != before) {
+            v.grown.clear();
+        }
+        v.set_carets(after);
+        let now = v.carets().to_vec();
+        v.grown.push((before, now));
+    }
+
+    /// Back one expand, while the carets are still where it left them.
+    fn shrink_selection(&mut self, view: TabId) {
+        let Some(v) = self.views.get_mut(&view) else { return };
+        match v.grown.pop() {
+            Some((before, after)) if after == v.carets() => v.set_carets(before),
+            _ => {
+                v.grown.clear();
+                self.set_status("nothing to shrink back to");
+            }
+        }
+    }
+
+    /// The files open in this program that have one, for Go To Anything to
+    /// list before a name is typed.
+    fn open_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for tab in &self.win().tabs {
+            if let Some(path) = self.doc_of(tab.id).and_then(|d| d.path.clone())
+                && !paths.contains(&path)
+            {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    /// Walk for the name typed into Go To Anything, if it changed. No name
+    /// lists the open files again and stops any walk.
+    fn walk_anything(&mut self, w: &Workers) {
+        let Some(palette) = self.win().palette.as_ref() else { return };
+        let palette::Kind::Anything { walked, .. } = &palette.kind else { return };
+        let name = anything::split(palette.query()).0.to_string();
+        if *walked == name {
+            return;
+        }
+        let generation = match name.is_empty() {
+            true => 0,
+            false => {
+                self.find_generation += 1;
+                self.find_generation
+            }
+        };
+        self.anything_asked.store(generation, std::sync::atomic::Ordering::Relaxed);
+        let open = palette::Palette::file_rows(&self.open_paths(), &self.folders());
+        let Some(palette) = self.win_mut().palette.as_mut() else { return };
+        palette.kind = palette::Kind::Anything { generation, walked: name.clone(), filled: name.is_empty() };
+        if name.is_empty() {
+            palette.set_rows(open);
+            return;
+        }
+        w.fs.find_files(
+            self.folders(),
+            name,
+            shelf::Match::Fuzzy,
+            false,
+            self.find_settings.ignore.clone(),
+            generation,
+            std::sync::Arc::clone(&self.anything_asked),
+        );
+    }
+
+    /// Paths a walk found, if Go To Anything asked for them; `false` when it
+    /// did not. Rows stop at [`ANYTHING_ROWS`] and the walk with them.
+    fn anything_named(&mut self, generation: u64, paths: &[String], done: bool) -> bool {
+        let folders = self.folders();
+        let Some(palette) = self.windows.iter_mut().find_map(|win| {
+            win.palette
+                .as_mut()
+                .filter(|p| matches!(p.kind, palette::Kind::Anything { generation: g, .. } if g == generation && g != 0))
+        }) else {
+            return false;
+        };
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let rows = palette::Palette::file_rows(&paths, &folders);
+        let fresh = matches!(&palette.kind, palette::Kind::Anything { filled: false, .. });
+        if fresh && (!rows.is_empty() || done) {
+            palette.set_rows(Vec::new());
+            if let palette::Kind::Anything { filled, .. } = &mut palette.kind {
+                *filled = true;
+            }
+        }
+        let room = ANYTHING_ROWS.saturating_sub(palette.rows().len());
+        palette.extend_rows(rows.into_iter().take(room).collect());
+        if palette.rows().len() >= ANYTHING_ROWS {
+            self.anything_asked.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Go Anywhere: the file, then where in it once it is in front.
+    fn go_anywhere(&mut self, path: Option<PathBuf>, rest: anything::Rest, w: &Workers) {
+        match (path, rest) {
+            (Some(path), anything::Rest::Line(line, col)) => self.apply(
+                Action::RevealLocation {
+                    path,
+                    line: line.saturating_sub(1),
+                    col: col.unwrap_or(1).saturating_sub(1),
+                    utf16: false,
+                    from: None,
+                },
+                w,
+            ),
+            (None, anything::Rest::Line(line, _)) => {
+                self.apply(Action::RunCommand(Command::GotoLine(line as isize)), w)
+            }
+            (path, rest) => {
+                if let Some(path) = path.clone() {
+                    self.open_path(path, w);
+                }
+                if rest != anything::Rest::None {
+                    self.goto_after = Some((path, rest));
+                    self.sync_goto(w);
+                }
+            }
+        }
+    }
+
+    /// Where Go To Anything said to go, once that file is in front.
+    pub fn sync_goto(&mut self, w: &Workers) {
+        let Some((path, _)) = &self.goto_after else { return };
+        let Some(view) = self.active_tab_id() else { return };
+        let here = self.doc_of(view).and_then(|d| d.path.clone());
+        if path.is_some() && *path != here {
+            return;
+        }
+        let Some((_, rest)) = self.goto_after.take() else { return };
+        match rest {
+            anything::Rest::Symbol(query) => {
+                self.symbol_query = Some(query);
+                self.apply(Action::LspQuery { view, kind: Ask::Symbols, at: None, auto: false }, w);
+            }
+            anything::Rest::Text(text) => self.find_in_view(view, &text),
+            anything::Rest::Line(..) | anything::Rest::None => {}
+        }
+    }
+
+    /// Select the next place `text` is written after the caret, wrapping,
+    /// whatever its case.
+    fn find_in_view(&mut self, view: TabId, text: &str) {
+        let separators = self.settings().word_separators.clone();
+        let Some(doc) = self.doc_of(view) else { return };
+        let needle = needle::Needle::new(text, false, false, &separators);
+        let from = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
+        let Some(start) = needle.next(&doc.text, from) else {
+            self.set_status(format!("not in this file: {text}"));
+            return;
+        };
+        let end = start + needle.width();
+        if let Some(v) = self.views.get_mut(&view) {
+            v.set_carets(vec![Caret { anchor: start, cursor: end, goal_col: None, primary: true }]);
+            v.center_cursor = true;
+        }
+    }
+
+    /// The outline of this view's file in a tab: the one there is, or a new one
+    /// that fills when the server answers.
+    fn show_outline(&mut self, view: TabId, w: &Workers) {
+        let Some(source) = self.views.get(&view).map(|v| v.doc) else { return };
+        let Some(name) = self.docs.get(source).and_then(|d| d.path.as_ref()).and_then(|p| p.file_name()) else {
+            self.set_status("no file: there is nothing to outline");
+            return;
+        };
+        let title = format!("Outline: {}", name.to_string_lossy());
+        let showing = self.docs.iter().find(|(_, d)| d.outline.as_ref().is_some_and(|o| o.source == source));
+        if let Some(id) = showing.map(|(id, _)| id) {
+            if self.tab_of_doc(id).is_none() {
+                self.open_doc_tab(id);
+            }
+            self.focus_doc(id);
+            return;
+        }
+        let mut doc = Document::composed(title, Rope::from_str("asking…\n"), Language::PlainText, Vec::new());
+        doc.outline = Some(Box::new(document::Outline {
+            source,
+            symbols: Vec::new(),
+            version: None,
+            asked: None,
+            followed: None,
+        }));
+        let id = self.docs.insert(doc);
+        self.open_doc_tab(id);
+        self.sync_outlines(w);
+    }
+
+    /// An outline's answer, for the source at `version`.
+    fn fill_outline(&mut self, id: DocId, version: u64, symbols: Vec<crate::workers::lsp::Symbol>) {
+        let Some(doc) = self.docs.get_mut(id) else { return };
+        let Some(outline) = doc.outline.as_mut() else { return };
+        outline.symbols = symbols;
+        outline.version = Some(version);
+        outline.asked = None;
+        outline.followed = None;
+        let text = outline.text();
+        doc.refill(Rope::from_str(&text));
+        for view in self.views.values_mut().filter(|v| v.doc == id) {
+            view.clamp(0);
+        }
+    }
+
+    /// Keep every outline about its source as it stands, and on the row the
+    /// source's caret is in. One question per outline in flight; a source
+    /// with no server is answered once, with nothing.
+    pub fn sync_outlines(&mut self, w: &Workers) {
+        let outlines: Vec<(DocId, DocId, Option<u64>, Option<u64>)> = self
+            .docs
+            .iter()
+            .filter_map(|(id, d)| d.outline.as_ref().map(|o| (id, o.source, o.version, o.asked)))
+            .collect();
+        for (id, source, version, asked) in outlines {
+            let Some(now) = self.docs.get(source).map(|d| d.version) else { continue };
+            let view = self.views.iter().find(|(_, v)| v.doc == source).map(|(view, _)| *view);
+            // Not over a question somebody asked of the same view: asking
+            // again would call theirs off.
+            let busy = |state: &AppState| {
+                asked.is_some_and(|r| state.asks.contains_key(&r))
+                    || state.asks.values().any(|a| a.kind == Ask::Symbols && Some(a.view) == view)
+            };
+            if version != Some(now) && !busy(self) {
+                let Some(view) = view else { continue };
+                let before = self.next_ask;
+                self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Symbols) }, w);
+                let filed = self.asks.keys().copied().filter(|r| *r >= before).max();
+                match filed {
+                    Some(request) => {
+                        if let Some(o) = self.docs.get_mut(id).and_then(|d| d.outline.as_mut()) {
+                            o.asked = Some(request);
+                        }
+                    }
+                    None => self.fill_outline(id, now, Vec::new()),
+                }
+            }
+            self.follow_outline(id, source);
+        }
+    }
+
+    /// Put the outline's views on the row of the symbol the focused caret in
+    /// its source is inside — not a view the keyboard is in.
+    fn follow_outline(&mut self, id: DocId, source: DocId) {
+        let focus = self.focus();
+        let Some(caret) = focus.and_then(|f| self.views.get(&f)).filter(|v| v.doc == source).map(|v| v.cursor()) else {
+            return;
+        };
+        let Some(src) = self.docs.get(source) else { return };
+        let (position, key) = (src.lsp_position(caret.min(src.len_chars())), (caret, src.version));
+        let Some(doc) = self.docs.get_mut(id) else { return };
+        let Some(outline) = doc.outline.as_mut() else { return };
+        if outline.followed == Some(key) {
+            return;
+        }
+        outline.followed = Some(key);
+        let Some(row) = outline.row_at(position) else { return };
+        let at = doc.line_range(row).0;
+        for view in self.views.values_mut().filter(|v| v.doc == id) {
+            view.set_cursor(at, false);
+            view.follow_cursor = true;
+        }
+    }
+
+    /// The Log tab: the one there is, or a new one holding what is kept.
+    fn show_log(&mut self) {
+        if let Some(id) = self.log.doc.filter(|id| self.docs.contains_key(*id)) {
+            if self.tab_of_doc(id).is_none() {
+                self.open_doc_tab(id);
+            }
+            self.focus_doc(id);
+            return;
+        }
+        let doc = Document::composed("Log".into(), Rope::from_str(&self.log.text()), Language::PlainText, Vec::new());
+        let id = self.docs.insert(doc);
+        self.log.doc = Some(id);
+        self.open_doc_tab(id);
     }
 
     pub fn active_tab_id(&self) -> Option<TabId> {
@@ -1643,6 +1985,11 @@ impl AppState {
     /// What the open file at `path` is read in; `None` is UTF-8.
     fn encoding_of(&self, path: &Path) -> Option<encoding::Enc> {
         self.doc_by_path(path).and_then(|id| self.docs.get(id)).and_then(|d| d.encoding)
+    }
+
+    /// The syntax a document is coloured with, once the colourer has said.
+    pub fn syntax_of(&self, doc: DocId) -> Option<&str> {
+        self.docs.get(doc).and_then(|d| d.syntax.as_deref())
     }
 
     pub fn doc_of(&self, tab: TabId) -> Option<&Document> {
@@ -2039,7 +2386,7 @@ impl AppState {
             // user saying anything about the next one. Changing the default is
             // editing the file, which reaches every view that never disagreed.
             Action::ToggleMinimap => {
-                self.toggle_pref(|p| &mut p.minimap, |s| s.minimap, "minimap");
+                self.toggle_pref(|p| &mut p.minimap, crate::user::session::ViewPrefs::minimap, "minimap");
             }
             // Not per view: the minimap is a view's, but whether a bar is drawn
             // beside it is what the right-hand strip is made of wherever there
@@ -2047,26 +2394,33 @@ impl AppState {
             Action::ToggleMinimapScrollbar => {
                 self.settings_mut().minimap_scrollbar = !self.settings().minimap_scrollbar;
             }
+            Action::ToggleStickyHeaders => {
+                self.toggle_pref(
+                    |p| &mut p.sticky_headers,
+                    crate::user::session::ViewPrefs::sticky_headers,
+                    "sticky headers",
+                );
+            }
             Action::ToggleCurrentLine => {
-                self.toggle_pref(|p| &mut p.current_line, |s| s.current_line, "current line");
+                self.toggle_pref(|p| &mut p.current_line, crate::user::session::ViewPrefs::current_line, "current line");
             }
             Action::ToggleWhitespace => {
-                self.toggle_pref(|p| &mut p.show_whitespace, |s| s.show_whitespace, "whitespace");
+                self.toggle_pref(|p| &mut p.show_whitespace, crate::user::session::ViewPrefs::show_whitespace, "whitespace");
             }
             Action::ToggleIndentGuides => {
                 self.toggle_pref(
                     |p| &mut p.indent_guides,
-                    |s| s.indent_guides,
+                    crate::user::session::ViewPrefs::indent_guides,
                     "indentation guides",
                 );
             }
             Action::ToggleGutter => {
-                self.toggle_pref(|p| &mut p.show_gutter, |s| s.show_gutter, "gutter");
+                self.toggle_pref(|p| &mut p.show_gutter, crate::user::session::ViewPrefs::show_gutter, "gutter");
             }
             Action::ToggleLineNumbers => {
                 self.toggle_pref(
                     |p| &mut p.show_line_numbers,
-                    |s| s.show_line_numbers,
+                    crate::user::session::ViewPrefs::show_line_numbers,
                     "line numbers",
                 );
             }
@@ -2074,7 +2428,7 @@ impl AppState {
             // This view's folds, since the answer is this view's.
             Action::ToggleFolding => {
                 if let Some((id, false)) =
-                    self.toggle_pref(|p| &mut p.folding, |s| s.folding, "folding")
+                    self.toggle_pref(|p| &mut p.folding, crate::user::session::ViewPrefs::folding, "folding")
                 {
                     self.refold(id, |folds, _, _, _| folds.clear());
                 }
@@ -2135,7 +2489,7 @@ impl AppState {
             }
             Action::ToggleWordWrap => {
                 if let Some((id, true)) =
-                    self.toggle_pref(|p| &mut p.word_wrap, |s| s.word_wrap, "word wrap")
+                    self.toggle_pref(|p| &mut p.word_wrap, crate::user::session::ViewPrefs::word_wrap, "word wrap")
                 {
                     // Nothing is left scrolled sideways under a wrapped layout.
                     if let Some(view) = self.views.get_mut(&id) {
@@ -2290,6 +2644,10 @@ impl AppState {
                         let current = self.doc_of(view).and_then(|d| d.encoding).unwrap_or(encoding_rs::UTF_8);
                         palette::Palette::encodings(view, reopen, current)
                     }
+                    // Through `OpenAnything`, which knows what is typed.
+                    palette::Kind::Anything { .. } => {
+                        return self.apply(Action::OpenAnything(String::new()), w);
+                    }
                     // Opened before any answer: the query is typed into it.
                     palette::Kind::ProjectSymbol { view, .. } => {
                         palette::Palette::project_symbols(view)
@@ -2351,6 +2709,7 @@ impl AppState {
                     palette.set_query(query);
                 }
                 self.ask_project_symbols(true, w);
+                self.walk_anything(w);
             }
             Action::AcceptPalette => {
                 // Taken down *before* the answer runs: an answer that puts
@@ -2880,6 +3239,16 @@ impl AppState {
                 self.win_mut().tab_scroll = (at + dx).max(0.0);
             }
             Action::NewFile => self.open_blank(),
+            Action::ShowLog => self.show_log(),
+            Action::ShowOutline(view) => self.show_outline(view, w),
+            Action::OpenAnything(prefix) => {
+                let rows = palette::Palette::file_rows(&self.open_paths(), &self.folders());
+                self.win_mut().palette = Some(palette::Palette::anything(prefix, rows));
+                self.walk_anything(w);
+            }
+            Action::GoAnywhere { path, rest } => self.go_anywhere(path, rest, w),
+            Action::ExpandSelection(view) => self.expand_selection(view),
+            Action::ShrinkSelection(view) => self.shrink_selection(view),
             Action::Acknowledgements => {
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
@@ -3237,6 +3606,19 @@ impl AppState {
                 // another tab. Bounded by the documents open, and only when
                 // somebody sets a pin.
                 self.recolour_all(w);
+            }
+            Action::ToggleSyntaxWrap(syntax) => {
+                // The resolved answer flipped, and written only where it
+                // differs from the settings; an entry left saying nothing goes.
+                let settings = self.settings();
+                let on = !crate::user::session::ViewPrefs::default().word_wrap(settings, Some(&syntax));
+                let said = crate::user::session::opinion(on, settings.word_wrap);
+                let entries = &mut self.settings_mut().view_by_syntax;
+                entries.entry(syntax.clone()).or_default().word_wrap = said;
+                if entries.get(&syntax).is_some_and(|prefs| prefs.is_empty()) {
+                    entries.remove(&syntax);
+                }
+                self.set_status(format!("{syntax} files {} wrap", if on { "now" } else { "no longer" }));
             }
             Action::ToggleAutoEdit { syntax, setting } => {
                 // A flip of the *resolved* answer, like every other toggle: the
@@ -5239,6 +5621,9 @@ impl AppState {
                 }
                 crate::state::action::ScopeAsk::ProseScopes => {
                     self.hold_scopes(doc, version, view, at, scopes)
+                }
+                crate::state::action::ScopeAsk::Complete { typed, letters } => {
+                    self.complete_in_scope(doc, version, view, at, &scopes, typed, letters, w)
                 }
             },
             Action::Diagnostics { path, version, items } => {
@@ -8144,11 +8529,13 @@ impl AppState {
     fn toggle_pref(
         &mut self,
         pick: fn(&mut crate::user::session::ViewPrefs) -> &mut Option<bool>,
-        default: fn(&Settings) -> bool,
+        resolve: fn(&crate::user::session::ViewPrefs, &Settings, Option<&str>) -> bool,
         name: &str,
     ) -> Option<(TabId, bool)> {
         let id = self.focus()?;
-        let default = default(self.settings());
+        // What this view would draw with nothing said: its syntax's answer, else the settings'.
+        let syntax = self.views.get(&id).and_then(|v| self.syntax_of(v.doc));
+        let default = resolve(&Default::default(), self.settings(), syntax);
         let said = pick(&mut self.views.get_mut(&id)?.prefs);
         let on = !said.unwrap_or(default);
         *said = crate::user::session::opinion(on, default);
@@ -9504,6 +9891,11 @@ impl AppState {
             self.open_found(view, w);
             return;
         }
+        if self.doc_of(view).is_some_and(|d| d.outline.is_some()) {
+            let at = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
+            self.open_link_at(view, at, w);
+            return;
+        }
 
         let Some(doc) = self.doc_of(view) else { return };
         let Some(v) = self.views.get(&view) else { return };
@@ -9669,6 +10061,22 @@ impl AppState {
                 self.git_plain_spec(view, &mut spec);
                 let bases = self.link_bases(view);
                 w.fs.resolve(vec![vec![spec]], bases, self.import_extensions(view));
+            }
+            Some((_, _, crate::state::document::LinkTarget::Symbol(row))) => {
+                let outline = doc.outline.as_deref();
+                let symbol = outline.and_then(|o| o.symbols.get(row).cloned());
+                let path = outline.and_then(|o| self.docs.get(o.source)).and_then(|d| d.path.clone());
+                if let (Some(s), Some(path)) = (symbol, path) {
+                    let place = Action::GotoSymbol {
+                        path,
+                        line: s.line,
+                        character: s.character,
+                        end_line: s.end_line,
+                        end_character: s.end_character,
+                        from: None,
+                    };
+                    self.apply(place, w);
+                }
             }
             None => self.set_status("nothing under the pointer to open"),
         }
@@ -10254,8 +10662,11 @@ impl AppState {
         // The whole file, never the selection: laying out only the lines that
         // happen to be selected is a thing to ask for by name, and it would be
         // a surprising thing for Ctrl+S to do.
+        let syntax = self.syntax_of(doc_id);
+        let not_here = syntax.is_some_and(|s| self.format_settings.not_on_save.iter().any(|n| n == s));
         if format
             && self.format_settings.on_save
+            && !not_here
             && !self.formatting_to_save(tab)
             && !self.laying_out(doc_id)
         {
@@ -11904,6 +12315,15 @@ impl AppState {
         if ask.chase.is_some() {
             return self.chased(ask, reply, w);
         }
+        // An outline's own question: its rows, not a palette.
+        let outline = self.docs.iter().find(|(_, d)| d.outline.as_ref().is_some_and(|o| o.asked == Some(request)));
+        if let Some(outline) = outline.map(|(id, _)| id) {
+            let symbols = match reply {
+                LspReply::Symbols(symbols) => symbols,
+                _ => Vec::new(),
+            };
+            return self.fill_outline(outline, ask.version, symbols);
+        }
         // Outside a chase, only the project-symbol palette asks for names.
         if ask.kind == Ask::Named {
             return self.project_symbols_answered(&ask, reply, w);
@@ -11954,7 +12374,10 @@ impl AppState {
                     .get(ask.doc)
                     .map(|d| d.lsp_position(ask.anchor.min(d.len_chars())));
                 if let (Some(path), Some(caret)) = (path, caret) {
-                    let palette = palette::Palette::symbols(path, &symbols, caret);
+                    let mut palette = palette::Palette::symbols(path, &symbols, caret);
+                    if let Some(query) = self.symbol_query.take() {
+                        palette.set_query(query);
+                    }
                     self.win_mut().palette = Some(palette);
                 }
             }
@@ -12788,12 +13211,47 @@ impl AppState {
             true => caret - word_at(&text, caret, &separators).0,
             false => 0,
         };
-        if trigger || letters >= self.lsp_settings.complete_after_chars.max(1) {
-            self.lsp_query(
-                view,
-                Question { auto: true, ..Question::about(Ask::Complete) },
-                w,
-            );
+        let letters = letters >= self.lsp_settings.complete_after_chars.max(1);
+        let ours = typed.is_some_and(|c| self.lsp_settings.complete_triggers.iter().any(|t| t.characters.contains(c)));
+        let selective = letters && !self.lsp_settings.complete_selector.trim().is_empty();
+        if trigger || (letters && !selective) {
+            return self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
+        }
+        // What the text is here decides, and only the colourer knows that.
+        if ours || selective {
+            let ask = crate::state::action::ScopeAsk::Complete { typed: typed.filter(|_| ours), letters };
+            self.ask_scope(view, Some(caret), ask, w);
+        }
+    }
+
+    /// The scope a keystroke was typed into is known: ask for the list if the
+    /// selector it is held to names it, and the caret has not moved on.
+    #[allow(clippy::too_many_arguments)]
+    fn complete_in_scope(
+        &mut self,
+        doc: DocId,
+        version: u64,
+        view: TabId,
+        at: usize,
+        scopes: &[String],
+        typed: Option<char>,
+        letters: bool,
+        w: &Workers,
+    ) {
+        let current = self.docs.get(doc).map(|d| d.version) == Some(version);
+        if !current || self.views.get(&view).map(|v| v.cursor()) != Some(at) {
+            return;
+        }
+        let settings = &self.lsp_settings;
+        let by_letters = letters && crate::user::lsp::scope_matches(&settings.complete_selector, scopes);
+        let by_trigger = typed.is_some_and(|c| {
+            settings
+                .complete_triggers
+                .iter()
+                .any(|t| t.characters.contains(c) && crate::user::lsp::scope_matches(&t.selector, scopes))
+        });
+        if by_letters || by_trigger {
+            self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
         }
     }
 
@@ -14674,6 +15132,9 @@ impl AppState {
     /// rewriting the whole document per batch would cost the list once per
     /// two hundred files instead of once.
     fn files_named(&mut self, generation: u64, paths: Vec<String>, done: bool) {
+        if self.anything_named(generation, &paths, done) {
+            return;
+        }
         // The tab asking this question — not "the find-files tab", of which
         // there may be several, each waiting on a walk of its own.
         let Some(view) = self.files_view(generation) else {
@@ -16828,7 +17289,7 @@ impl AppState {
     /// The width the widget last wrapped this view at, while it wraps: with
     /// wrap off a line is a row, and nothing about rows needs a width.
     fn wrap_width(&self, view: &EditorView) -> Option<usize> {
-        (view.prefs.word_wrap(self.settings()) && view.cols > 0).then_some(view.cols)
+        (view.prefs.word_wrap(self.settings(), self.syntax_of(view.doc)) && view.cols > 0).then_some(view.cols)
     }
 
     /// The furthest first-line a view may scroll to.
@@ -16954,7 +17415,7 @@ impl AppState {
             .filter(|id| {
                 self.views
                     .get(id)
-                    .is_some_and(|view| !view.prefs.folding(self.settings()))
+                    .is_some_and(|view| !view.prefs.folding(self.settings(), self.syntax_of(view.doc)))
             })
             .collect();
         for id in off {
@@ -17082,7 +17543,7 @@ impl AppState {
         let folds = self
             .views
             .get(&tab)
-            .is_some_and(|view| view.prefs.folding(self.settings()));
+            .is_some_and(|view| view.prefs.folding(self.settings(), self.syntax_of(view.doc)));
         if !folds {
             return;
         }
@@ -18090,7 +18551,7 @@ impl AppState {
         // to speak of yet.
         let wrap = view
             .prefs
-            .word_wrap(self.settings())
+            .word_wrap(self.settings(), doc.syntax.as_deref())
             .then_some(view.cols)
             .filter(|cols| *cols > 0);
         let tab_width = self.tab_width(doc);
@@ -18218,7 +18679,7 @@ impl AppState {
         // measured inside a visual row instead (`resolve_motion`), which is a
         // different number, so it is not the one to carry across here.
         let column = edge.cursor - doc.text.line_to_char(line);
-        let goal = match view.prefs.word_wrap(self.settings()) {
+        let goal = match view.prefs.word_wrap(self.settings(), self.syntax_of(view.doc)) {
             true => column,
             false => edge.goal_col.unwrap_or(column),
         };
@@ -27513,7 +27974,7 @@ mod tests {
         let (first, second) = (state.win().tabs[0].id, state.win().tabs[1].id);
         assert_eq!(state.views[&first].doc, state.views[&second].doc);
         let wraps = |state: &AppState, id: TabId| {
-            state.views[&id].prefs.word_wrap(state.settings())
+            state.views[&id].prefs.word_wrap(state.settings(), None)
         };
         assert!(!wraps(&state, first));
 
@@ -27556,12 +28017,12 @@ mod tests {
         state.apply_settings(settings);
 
         // The one that never said anything follows the file, in both.
-        assert!(state.views[&first].prefs.word_wrap(state.settings()));
-        assert!(!state.views[&first].prefs.minimap(state.settings()));
+        assert!(state.views[&first].prefs.word_wrap(state.settings(), None));
+        assert!(!state.views[&first].prefs.minimap(state.settings(), None));
         // The one that did keeps what it said — which now agrees with the file
         // about wrapping, and still follows it about the minimap.
-        assert!(state.views[&second].prefs.word_wrap(state.settings()));
-        assert!(!state.views[&second].prefs.minimap(state.settings()));
+        assert!(state.views[&second].prefs.word_wrap(state.settings(), None));
+        assert!(!state.views[&second].prefs.minimap(state.settings(), None));
     }
 
     // ---- the settings window ---------------------------------------------
@@ -28822,7 +29283,7 @@ mod tests {
         assert!(!state.views[&tab].folds.is_empty());
 
         state.apply(Action::ToggleFolding, &workers);
-        assert!(!state.views[&tab].prefs.folding(state.settings()));
+        assert!(!state.views[&tab].prefs.folding(state.settings(), None));
         assert!(state.views[&tab].folds.is_empty(), "nothing is hidden any more");
 
         // And a chord makes no new ones while it is off.
@@ -28830,7 +29291,7 @@ mod tests {
         assert!(state.views[&tab].folds.is_empty());
 
         state.apply(Action::ToggleFolding, &workers);
-        assert!(state.views[&tab].prefs.folding(state.settings()));
+        assert!(state.views[&tab].prefs.folding(state.settings(), None));
         state.apply(Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold }, &workers);
         assert_eq!(state.views[&tab].folds.heads(), vec![0], "and works again after");
     }
@@ -28942,7 +29403,7 @@ mod tests {
                 state.views.get_mut(&tab).unwrap().scroll_y = 0.0;
                 state.views.get_mut(&tab).unwrap().follow_cursor = true;
                 let (carets, bars) = settle(&mut state, height);
-                let wrap = state.views[&tab].prefs.word_wrap(state.settings());
+                let wrap = state.views[&tab].prefs.word_wrap(state.settings(), None);
                 let caret = *carets
                     .first()
                     .unwrap_or_else(|| panic!("no caret drawn at {height} (wrap {wrap})"));
@@ -33957,6 +34418,109 @@ fn main(el: DOMElement)
             &w,
         );
         assert_eq!(state.shelves.len(), 1);
+    }
+
+    /// An outline lists the file's symbols, a row each, opens the one picked,
+    /// and keeps its row on the symbol the caret is in.
+    #[test]
+    fn an_outline_lists_follows_and_opens() {
+        let (mut state, w, tab) = with_a_file();
+        let source = state.views[&tab].doc;
+        state.apply(Action::ShowOutline(tab), &w);
+        let outline = state.docs.iter().find(|(_, d)| d.outline.is_some()).map(|(id, _)| id).unwrap();
+        let request = state.docs[outline].outline.as_ref().unwrap().asked.expect("it asks");
+        let symbol = |name: &str, line, end_line, depth| crate::workers::lsp::Symbol {
+            name: name.into(),
+            detail: String::new(),
+            kind: 12,
+            line,
+            character: 0,
+            end_line,
+            end_character: 12,
+            depth,
+        };
+        state.apply(
+            Action::LspReply { request, reply: LspReply::Symbols(vec![symbol("main", 0, 0, 0), symbol("inner", 0, 0, 1)]) },
+            &w,
+        );
+        assert_eq!(state.docs[outline].text.to_string(), "fn main\n  fn inner\n");
+        let found = state.docs[outline].link_at(12).map(|(_, _, target)| target);
+        assert!(matches!(found, Some(crate::state::document::LinkTarget::Symbol(1))));
+
+        // The source's caret is inside both; the innermost is the row.
+        let view = state.views.keys().copied().find(|v| state.views[v].doc == outline).unwrap();
+        state.win_mut().active_tab = state.tab_of_doc(source);
+        state.views.get_mut(&tab).unwrap().set_cursor(4, false);
+        state.sync_outlines(&w);
+        assert_eq!(state.docs[outline].text.char_to_line(state.views[&view].cursor()), 1);
+
+        // Typed into, the source is asked about again.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        state.sync_outlines(&w);
+        assert_ne!(state.docs[outline].outline.as_ref().unwrap().asked, Some(request));
+    }
+
+    /// Go To Anything lists what a walk found for the name, and Enter goes to
+    /// the picked file with what followed the name.
+    #[test]
+    fn go_to_anything_walks_for_the_name_and_keeps_the_rest() {
+        let (mut state, w, _tab) = with_a_file();
+        state.apply(Action::OpenAnything("ma".into()), &w);
+        state.apply(Action::SetPaletteQuery("main:3".into()), &w);
+        let generation = match &state.win().palette.as_ref().unwrap().kind {
+            palette::Kind::Anything { generation, walked, .. } => {
+                assert_eq!(walked, "main");
+                *generation
+            }
+            _ => panic!("not Go To Anything"),
+        };
+        state.apply(Action::FilesNamed { generation, paths: vec!["/p/src/main.rs".into()], done: true }, &w);
+        let palette = state.win().palette.as_ref().unwrap();
+        assert_eq!(palette.rows().len(), 1);
+        match palette.answer() {
+            Some(Action::GoAnywhere { path, rest }) => {
+                assert_eq!(path, Some(PathBuf::from("/p/src/main.rs")));
+                assert_eq!(rest, anything::Rest::Line(3, None));
+            }
+            _ => panic!("Enter goes nowhere"),
+        }
+        // A walk for a name no longer typed is not this palette's.
+        state.apply(Action::SetPaletteQuery("other".into()), &w);
+        state.apply(Action::FilesNamed { generation, paths: vec!["/p/x".into()], done: true }, &w);
+        assert!(state.win().palette.as_ref().unwrap().rows().iter().all(|r| r.caption != "/p/x"));
+    }
+
+    /// Everything the status line says is kept, and the Log tab grows with it.
+    #[test]
+    fn the_log_tab_holds_what_the_status_line_said() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.set_status("first");
+        state.apply(Action::ShowLog, &w);
+        let doc = state.log.doc.unwrap();
+        assert!(state.docs[doc].text.to_string().ends_with("first\n"));
+        state.set_status("second");
+        assert!(state.docs[doc].text.to_string().ends_with("second\n"));
+        assert_eq!(state.docs[doc].text.len_lines(), 3);
+    }
+
+    /// Shrinking walks back the expands, and only while nothing else moved the carets.
+    #[test]
+    fn a_selection_shrinks_back_the_way_it_grew() {
+        let (w, _rx) = Workers::new();
+        let (mut state, tab, _doc) = folded_state();
+        state.views.get_mut(&tab).unwrap().set_cursor(14, false);
+        state.apply(Action::ExpandSelection(tab), &w);
+        let word = state.views[&tab].carets()[0].range();
+        state.apply(Action::ExpandSelection(tab), &w);
+        assert_ne!(state.views[&tab].carets()[0].range(), word);
+        state.apply(Action::ShrinkSelection(tab), &w);
+        assert_eq!(state.views[&tab].carets()[0].range(), word);
+        state.apply(Action::ShrinkSelection(tab), &w);
+        assert_eq!(state.views[&tab].carets()[0].range(), (14, 14));
+        state.views.get_mut(&tab).unwrap().set_cursor(2, false);
+        state.apply(Action::ShrinkSelection(tab), &w);
+        assert_eq!(state.views[&tab].carets()[0].range(), (2, 2), "nothing to go back to");
     }
 
     /// The project's symbols are asked as the name is typed, one question at

@@ -80,6 +80,9 @@ pub struct Settings {
     /// place that asks the folds would have to ask this too. So off means
     /// nothing is folded, and on again starts from a clean file.
     pub folding: bool,
+    /// Whether the lines heading the blocks the top of a view is inside stay
+    /// pinned above the text.
+    pub sticky_headers: bool,
     /// Whether the gutter carries a mark, left of the line number, for each
     /// line the language server has complained about — an error or a warning
     /// icon in that severity's colour.
@@ -477,6 +480,10 @@ pub struct Settings {
     /// Set from the status bar's whitespace menu, under the language's own
     /// name. An entry that says neither is dropped rather than written.
     pub indent_by_syntax: std::collections::BTreeMap<String, SyntaxIndent>,
+    /// How a view of a language's files draws, where it differs from the
+    /// settings: `{"Markdown": {"word_wrap": true}}`. A view's own toggle
+    /// still wins.
+    pub view_by_syntax: std::collections::BTreeMap<String, crate::user::session::ViewPrefs>,
     /// Which syntax to colour a file extension with, whatever the definitions
     /// would otherwise have picked. `{"json": "JSON (with comments)"}` says
     /// every `.json` is JSONC; the key is a bare extension, or a whole file
@@ -524,6 +531,7 @@ impl Default for Settings {
             show_gutter: true,
             show_line_numbers: true,
             folding: true,
+            sticky_headers: true,
             gutter_diagnostics: true,
             color_scheme: super::color_scheme::DEFAULT.to_string(),
             warm_syntaxes: ["JavaScript", "CSS"].map(String::from).to_vec(),
@@ -593,6 +601,7 @@ impl Default for Settings {
             trim_trailing_whitespace_on_save: true,
             ensure_newline_at_eof_on_save: true,
             indent_by_syntax: std::collections::BTreeMap::new(),
+            view_by_syntax: std::collections::BTreeMap::new(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             window_decorations: false,
@@ -1152,6 +1161,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("indent_guides", "Rule a hairline down each level of indentation. Per view once a view says otherwise."),
     ("show_gutter", "Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code. Per view once a view says otherwise."),
     ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise."),
+    ("sticky_headers", "Whether the lines heading the blocks the top of the view is inside — the function, the class around it — stay pinned above the text as it scrolls, up to three of them. Clicking one goes there. Per view once a view says otherwise."),
     ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise."),
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
     ("color_scheme", "The color scheme, as Sublime Text means one: what the code and the page it is on are drawn in — caret, selection, gutter, guides. The name of a .tmTheme or .sublime-color-scheme in color-schemes/, or of one built in. Followed by \" (original)\", the scheme as shipped, without the user's customization or replacement of it. The window around the page is theme/colors.json, which no scheme reaches."),
@@ -1189,6 +1199,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("place_dwell_ms", "How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly."),
     ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference."),
     ("ensure_newline_at_eof_on_save", "Give a file that does not end in a line terminator one when saving, in the file's own line ending. An empty file stays empty. Off in one language through auto_edits_off."),
+    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers and folding. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),

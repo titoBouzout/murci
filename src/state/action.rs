@@ -64,6 +64,10 @@ pub enum ScopeAsk {
     /// an edit under the box takes the box down (`close_report_of_doc`), so a
     /// held stack cannot outlive the text it describes.
     ProseScopes,
+    /// Whether typing here opens the completion list: `letters` for a word
+    /// reaching `complete_after_chars`, `typed` for a character that may be a
+    /// trigger of `complete_triggers`.
+    Complete { typed: Option<char>, letters: bool },
 }
 
 /// A clipboard operation to ask the backend for.
@@ -106,6 +110,7 @@ pub enum Action {
     /// Whether this view folds at all. Turning it off unfolds it: a fold that
     /// is remembered but not in force is a second answer to what is on screen.
     ToggleFolding,
+    ToggleStickyHeaders,
     /// Slide into place on a notch of the wheel, or land there — in the
     /// editor and in every list, menu and panel alike.
     ToggleSmoothScrolling,
@@ -519,6 +524,8 @@ pub enum Action {
     /// the setting has and the name the status bar spells the syntax with.
     /// It flips: what is on here goes off, what is off comes back on.
     ToggleAutoEdit { syntax: String, setting: String },
+    /// Flip whether this language's files wrap, in `view_by_syntax`.
+    ToggleSyntaxWrap(String),
     /// What files of one language indent with when the file has said nothing:
     /// tabs, spaces, or `None` for no answer at all, which puts those files
     /// back on their own.
@@ -608,6 +615,18 @@ pub enum Action {
     RevertHunk(TabId),
     /// What differs from git's copy, for the buffer at `version`.
     BaseHunks { view: TabId, version: u64, hunks: Result<Vec<crate::state::diff::Hunk>, String> },
+    /// Grow each selection in this view to the next unit that holds it.
+    ExpandSelection(TabId),
+    /// Undo the last of those, if nothing else has moved the carets since.
+    ShrinkSelection(TabId),
+    /// Open Go To Anything with this typed into it.
+    OpenAnything(String),
+    /// Go to a file — the one in front of you when `None` — and where in it.
+    GoAnywhere { path: Option<PathBuf>, rest: crate::state::anything::Rest },
+    /// A tab listing this view's file's symbols, following its caret.
+    ShowOutline(TabId),
+    /// The tab of everything the status line has said.
+    ShowLog,
     /// Show what the disk holds against this open file's buffer.
     DiffWithDisk(PathBuf),
     /// That patch, disk first, or why there is none.

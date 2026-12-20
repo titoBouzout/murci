@@ -91,6 +91,10 @@ pub enum Kind {
     },
     /// The user's tools, to run on these files.
     Tools { paths: Vec<std::path::PathBuf> },
+    /// A file by name, and where in it (`anything::split`). `generation` is the
+    /// walk the rows come from, `walked` the name it walks for, and `filled`
+    /// whether that walk has answered yet: until it has, the rows before it stay.
+    Anything { generation: u64, walked: String, filled: bool },
     /// An encoding to read this view's file again in, or to save it in.
     Encoding { view: crate::state::tab::TabId, reopen: bool },
 }
@@ -122,6 +126,7 @@ impl Kind {
             Kind::Actions => "what to do here".to_string(),
             Kind::ProjectSymbol { .. } => "go to a symbol in the project".to_string(),
             Kind::Tools { .. } => "run a tool on this".to_string(),
+            Kind::Anything { .. } => "a file, then :line, @symbol or #text".to_string(),
             Kind::Encoding { reopen: true, .. } => "read the file again as…".to_string(),
             Kind::Encoding { reopen: false, .. } => "save the file as…".to_string(),
         }
@@ -238,6 +243,8 @@ pub enum Value {
         answer: u64,
         index: usize,
     },
+    /// A file, to go to with what follows its name in the query.
+    File(std::path::PathBuf),
     /// One of the user's tools, and the files it runs on.
     Tool { name: String, paths: Vec<std::path::PathBuf> },
     /// A place in a file, as a language server named it. Picking one goes
@@ -266,6 +273,7 @@ impl Row {
                 paths: paths.clone(),
                 confirmed: true,
             },
+            Value::File(path) => Action::OpenPath(path.clone()),
             Value::Tool { name, paths } => Action::RunTool { name: name.clone(), paths: paths.clone() },
             Value::Offer { view, answer, index } => Action::LspInvoke {
                 view: *view,
@@ -407,6 +415,20 @@ impl Palette {
     /// What Enter answers: the picked row, or what was typed when the field
     /// is the answer. `None` while there is nothing to answer with yet.
     pub fn answer(&self) -> Option<Action> {
+        // The row is the file; the query says where in it, and no name at all
+        // is the file in front of you.
+        if let Kind::Anything { .. } = self.kind {
+            let (name, rest) = crate::state::anything::split(&self.query);
+            let picked = self.selected.min(self.matches.len().saturating_sub(1));
+            let path = match name.is_empty() {
+                true => None,
+                false => match self.matches.get(picked).map(|(_, i)| &self.rows[*i].value) {
+                    Some(Value::File(path)) => Some(path.clone()),
+                    _ => return None,
+                },
+            };
+            return Some(Action::GoAnywhere { path, rest });
+        }
         match self.kind.takes_the_query() {
             true => self.kind.submit(self.query()),
             false => {
@@ -448,11 +470,15 @@ impl Palette {
     /// Bounded by the rows this palette was opened with, and run when they or
     /// the query change: not per frame.
     fn rescore(&mut self) {
+        let query = match self.kind {
+            Kind::Anything { .. } => crate::state::anything::split(&self.query).0,
+            _ => self.query.as_str(),
+        };
         self.matches = self
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| score(&self.query, &row.caption).map(|score| (score, index)))
+            .filter_map(|(index, row)| score(query, &row.caption).map(|score| (score, index)))
             .collect();
         self.matches.sort_by_key(|(score, index)| (-score, *index));
     }
@@ -681,6 +707,26 @@ impl Palette {
             .collect();
         let selected = crate::state::encoding::OFFERED.iter().position(|enc| *enc == current).unwrap_or(0);
         Palette::new(Kind::Encoding { view, reopen }, rows, String::new(), selected, None)
+    }
+
+    /// Go To Anything, opened on `query` and listing `rows` until a walk answers.
+    pub fn anything(query: String, rows: Vec<Row>) -> Palette {
+        Palette::new(Kind::Anything { generation: 0, walked: String::new(), filled: true }, rows, query, 0, None)
+    }
+
+    /// A row per file, shortened against the folder it is in.
+    pub fn file_rows(paths: &[std::path::PathBuf], folders: &[std::path::PathBuf]) -> Vec<Row> {
+        paths
+            .iter()
+            .map(|path| Row::plain(shown(path, folders).display().to_string(), Value::File(path.clone())))
+            .collect()
+    }
+
+    /// More rows on the end of the ones there are.
+    pub fn extend_rows(&mut self, rows: Vec<Row>) {
+        let mut all = std::mem::take(&mut self.rows);
+        all.extend(rows);
+        self.set_rows(all);
     }
 
     /// The user's tools by name, each to run on `paths`.

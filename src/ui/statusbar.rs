@@ -581,6 +581,9 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         let checked = Command::ToggleSyntaxChecked;
                         let mark = Mark::Check(checked.checked(state).unwrap_or(false));
                         run(ui, mark, "Check Prose", checked);
+                        let wrap = Command::ToggleSyntaxWrap { syntax: Some(syntax.to_string()) };
+                        let mark = Mark::Check(wrap.checked(state).unwrap_or(false));
+                        run(ui, mark, "Wrap Lines", wrap);
                     });
                 }
             });

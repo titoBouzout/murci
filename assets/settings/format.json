@@ -11,6 +11,9 @@
   // Names never laid out, whatever would otherwise match them. `*` stands for any run of characters, and it is matched against the file's name rather than its path.
   "ignore": ["*.min.js","*.min.css"],
 
+  // Languages a save does not lay out, by the syntax name the status bar shows: ["Markdown"]. Format still does, when asked.
+  "not_on_save": [],
+
   // The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: the markdown entry wraps prose at seventy columns, and declines where there is a prettier config saying what the project wants instead. `unless_run` asks the tool itself the same question — an argv that means stand aside when it succeeds, which is how `prettier --find-config-path` finds the config a name cannot see, at the price of a subprocess before the one that formats. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say.
   "formatters": [
     {

@@ -209,6 +209,9 @@ struct Cluster {
     text: String,
 }
 
+/// How many lines heading blocks a view pins above its text at most.
+const STICKY_MOST: usize = 3;
+
 /// Stands in `chars` for the columns a [`Cluster`] covers: not a blank, so
 /// the line still starts where it starts, and drawn as one by the text pass.
 const CLUSTERED: char = '\u{fffc}';
@@ -435,7 +438,7 @@ fn draw(
     // settings everywhere it has not. Read once: it is asked for all over the
     // layout, and a view that never toggled anything must follow a default
     // that moves while it is on screen.
-    let wraps = view.prefs.word_wrap(state.settings());
+    let wraps = view.prefs.word_wrap(state.settings(), state.syntax_of(view.doc));
 
     let metrics = &theme.metrics;
     let font = FontId::monospace(state.settings().font_size);
@@ -468,8 +471,8 @@ fn draw(
     // that never had a chrome to begin with — a hover popup. Numbers can go
     // while the strip stays: what is left is the band that says which lines
     // the carets are on, which is the smallest thing the gutter is for.
-    let has_gutter = chrome.gutter && view.prefs.show_gutter(state.settings());
-    let numbers = has_gutter && view.prefs.show_line_numbers(state.settings());
+    let has_gutter = chrome.gutter && view.prefs.show_gutter(state.settings(), state.syntax_of(view.doc));
+    let numbers = has_gutter && view.prefs.show_line_numbers(state.settings(), state.syntax_of(view.doc));
     // The column the fold arrows live in, between the numbers and the text —
     // the side of the gutter the blocks they open are on. It is part of the
     // gutter, so a click in it is a click on a line and not on a character.
@@ -481,7 +484,7 @@ fn draw(
     // Sized off the code, not off a number of points: the gutter is read
     // beside the line numbers, so a mark the size of a digit at one font size
     // has to be the size of a digit at every other one.
-    let fold_w = if has_gutter && view.prefs.folding(state.settings()) {
+    let fold_w = if has_gutter && view.prefs.folding(state.settings(), state.syntax_of(view.doc)) {
         metrics.fold_scale * state.settings().font_size
     } else {
         0.0
@@ -609,7 +612,7 @@ fn draw(
     // appeared or vanished between them.
     // `Some(width)` when this view wants the diagram, `None` when it wants the
     // plain bar — the same shape `Rail::layout` reads.
-    let minimap = (view.prefs.minimap(state.settings()) && chrome.minimap)
+    let minimap = (view.prefs.minimap(state.settings(), state.syntax_of(view.doc)) && chrome.minimap)
         .then_some(state.metrics().minimap_width);
     // Room after the last line is for a window you are *writing* in — it puts
     // the line you are working on up where you can see it. A popup is an answer
@@ -756,7 +759,7 @@ fn draw(
         visible_rows,
         wrap,
         scroll_x + view_cols,
-        view.prefs.show_whitespace(state.settings()),
+        view.prefs.show_whitespace(state.settings(), state.syntax_of(view.doc)),
     );
 
     // The lines this frame will read colours for: the rows of text, and the
@@ -892,7 +895,7 @@ fn draw(
     let banding = if state.is_popup(tab) {
         state.settings().popup_current_line
     } else {
-        view.prefs.current_line(state.settings())
+        view.prefs.current_line(state.settings(), state.syntax_of(view.doc))
     };
 
     // The brackets to mark: the one each caret is touching, and the one that
@@ -947,8 +950,29 @@ fn draw(
     // How far each laid-out line's indentation reaches, in display columns —
     // where its hairlines stop. Empty when the guides are off, which is also
     // the whole of the cost of having them off.
-    let guides = view.prefs.indent_guides(state.settings()).then(|| indents(&layout));
+    let guides = view.prefs.indent_guides(state.settings(), state.syntax_of(view.doc)).then(|| indents(&layout));
     let tab_stop = state.tab_width(doc).max(1) as u32;
+    // The lines heading the blocks the top line is inside, pinned over the
+    // rows they cover. Read off the indentation, as folding is.
+    let sticky: Vec<usize> = match chrome.gutter
+        && view.prefs.sticky_headers(state.settings(), state.syntax_of(view.doc))
+    {
+        true => {
+            // Kept per view against what it was read from: a still frame or a
+            // caret moving costs no walk back up the file.
+            let key = ui.scope_id().with(("sticky", tab));
+            let from = (first_line, doc.version, tab_stop);
+            match ui.data(|d| d.get_temp::<((usize, u64, u32), Vec<usize>)>(key)) {
+                Some((was, heads)) if was == from => heads,
+                _ => {
+                    let heads = crate::state::fold::heads(&doc.text, tab_stop as usize, first_line, STICKY_MOST);
+                    ui.data_mut(|d| d.insert_temp(key, (from, heads.clone())));
+                    heads
+                }
+            }
+        }
+        false => Vec::new(),
+    };
 
     for (index, row) in layout.rows.iter().enumerate() {
         let y = top + index as f32 * row_h - frac * row_h;
@@ -1844,6 +1868,53 @@ fn draw(
     // `AppState::complain_at`). One thing said about one word, in one place,
     // that can be scrolled, selected and copied — which a tooltip could not be.
 
+    for (index, &line) in sticky.iter().enumerate() {
+        let y = top + index as f32 * row_h;
+        let band = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(text_right, y + row_h));
+        painter.rect_filled(band, 0.0, g.background);
+        let text_painter = painter.with_clip_rect(band.intersect(Rect::from_min_max(
+            Pos2::new(rect.left() + gutter_w, y),
+            Pos2::new(text_right, y + row_h),
+        )));
+        let (start, end) = doc.line_range(line);
+        let raw: String = doc.text.slice(start..end).chars().collect();
+        let expanded = expand(&raw, tab_stop as usize, false);
+        let count = expanded.cols.len() - 1;
+        let plain = Style { fg: g.foreground, ..Style::default() };
+        let palette = highlights.and_then(|h| h.palette(scheme.key));
+        let mut pieces: Vec<(usize, usize, Style)> = Vec::new();
+        let mut at = 0;
+        for span in highlights.map(|h| h.line(line)).unwrap_or(&[]) {
+            let (s, e) = ((span.start as usize).max(at).min(count), (span.end as usize).min(count));
+            if s > at {
+                pieces.push((at, s, plain));
+            }
+            if e > s {
+                let style = palette.and_then(|p| p.get(span.scope as usize).copied()).unwrap_or(plain);
+                pieces.push((s, e, style));
+            }
+            at = at.max(e);
+        }
+        pieces.push((at, count, plain));
+        for (from, to, style) in pieces {
+            let (a, b) = (expanded.cols[from] as usize, expanded.cols[to] as usize);
+            let text: String = expanded.chars[a..b.min(expanded.chars.len())]
+                .iter()
+                .map(|&c| if c == CLUSTERED { ' ' } else { c })
+                .collect();
+            if !text.trim().is_empty() {
+                let at = Pos2::new(m.text_x0 + a as f32 * char_w, y + lead);
+                glyphs(&text_painter, at, Align2::LEFT_TOP, &text, &font, style.fg, style.font);
+            }
+        }
+        if index + 1 == sticky.len() {
+            painter.line_segment(
+                [Pos2::new(rect.left(), y + row_h - 0.5), Pos2::new(text_right, y + row_h - 0.5)],
+                Stroke::new(1.0, g.guide),
+            );
+        }
+    }
+
     if let Some(rail) = &map {
         draw_minimap(
             &full_painter,
@@ -2110,7 +2181,11 @@ fn draw(
             // character index resolved through the same bindings — so ctrl on
             // the gutter takes one more line exactly as it adds one more caret
             // in the text.
-            let target = if on_text {
+            // A press on a pinned header is the line it heads.
+            let pinned = ((press.y - top) / row_h).floor();
+            let target = if press.y >= top && (pinned as usize) < sticky.len() {
+                doc.line_range(sticky[pinned as usize]).0
+            } else if on_text {
                 // A selection dragged out over the rail keeps selecting: the
                 // pointer is clamped back into the text rather than ignored.
                 let pos = Pos2::new(press.x.min(text_right - 1.0), press.y);
@@ -2970,7 +3045,7 @@ fn link_under(
         .hover_pos()
         .filter(|p| p.x >= m.rect.left() + gutter_w)?;
     let (start, end, target) = doc.link_at(layout.char_at(m, pos))?;
-    if matches!(target, crate::state::document::LinkTarget::Url(_)) {
+    if matches!(target, crate::state::document::LinkTarget::Url(_) | crate::state::document::LinkTarget::Symbol(_)) {
         return Some((start, end, target));
     }
     match state

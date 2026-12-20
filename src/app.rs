@@ -892,6 +892,8 @@ impl eframe::App for App {
         // is to keep ready besides.
         state.sync_showing(workers);
         state.sync_warm(workers);
+        state.sync_outlines(workers);
+        state.sync_goto(workers);
 
         // Zoom is the one piece of state egui owns rather than us; push it
         // across only when it actually moved (it rebuilds the font atlas).

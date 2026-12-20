@@ -224,6 +224,9 @@ pub struct EditorView {
     /// wrap is: folding a function is a thing you do to the window you are
     /// reading through, not to the file.
     pub folds: super::fold::Folds,
+    /// Each expand of the selection: the carets before it and after it, so a
+    /// shrink retraces the steps while the carets are still what they left.
+    pub grown: Vec<(Vec<Caret>, Vec<Caret>)>,
 }
 
 impl EditorView {
@@ -243,6 +246,7 @@ impl EditorView {
             occurrences: None,
             matches: Derived::default(),
             folds: super::fold::Folds::default(),
+            grown: Vec::new(),
         }
     }
 

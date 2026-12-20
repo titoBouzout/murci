@@ -1307,6 +1307,10 @@ mod tests {
         let mut keymap = Keymap::default();
         assert_eq!(
             keymap.chord_for(&Command::CommandPalette),
+            Some(egui::KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::P))
+        );
+        assert_eq!(
+            keymap.chord_for(&Command::GotoAnything { prefix: String::new() }),
             Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::P))
         );
         assert!(keymap.chord_for(&Command::ToggleSidebar).is_some());

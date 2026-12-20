@@ -58,7 +58,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // here anybody chose; everything else wraps at the edge of the box.
     let wraps = state
         .view(popup.id)
-        .is_some_and(|v| v.prefs.word_wrap(state.settings()));
+        .is_some_and(|v| v.prefs.word_wrap(state.settings(), state.syntax_of(v.doc)));
     let doc = state
         .view(popup.id)
         .and_then(|v| state.docs.get(v.doc));

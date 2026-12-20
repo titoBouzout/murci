@@ -215,6 +215,8 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // there are radio buttons about the file in front of the user, which
         // is not a shape this page has.
         "indent_by_syntax" => Kind::Skip,
+        // Per language, each a view's own shape: edited in the file.
+        "view_by_syntax" => Kind::Skip,
         "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
         "caret_style" => Kind::Choice(&[
             ("thin", "Thin"),
@@ -245,6 +247,8 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         "formatters" => Kind::Skip,
         // A list of names and argvs, edited in the file like the formatters.
         "tools" => Kind::Skip,
+        // Pairs of a selector and characters, edited in the file.
+        "complete_triggers" => Kind::Skip,
         "font" => Kind::TextOnBlur,
         // A list of words a half-typed one fails to parse as, and the row
         // shows what the scheme made of it: committed when the field is left.
@@ -1725,8 +1729,10 @@ mod tests {
             vec![
                 "tools",
                 "auto_edits_off",
+                "view_by_syntax",
                 "indent_by_syntax",
                 "syntax_by_extension",
+                "complete_triggers",
                 "servers",
                 "formatters"
             ]

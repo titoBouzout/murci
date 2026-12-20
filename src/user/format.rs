@@ -80,6 +80,8 @@ pub struct Format {
     /// file's *name*, with `*` for any run of characters — the same glob
     /// `find.json` uses, because it is the same kind of answer.
     pub ignore: Vec<String>,
+    /// Syntaxes a save does not lay out, by the name the status bar shows.
+    pub not_on_save: Vec<String>,
     /// The formatters, best first.
     pub formatters: Vec<Formatter>,
 }
@@ -173,6 +175,7 @@ impl Default for Format {
             language_server: false,
             timeout_ms: 5_000,
             ignore: vec!["*.min.js".into(), "*.min.css".into()],
+            not_on_save: Vec::new(),
             formatters: default_formatters(),
         }
     }
@@ -435,6 +438,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("language_server", "Let the language server lay a file out when no formatter below matches it. Off by default: a server's formatter is its own opinion about a file the project already has one about, it is not what the project's build runs, and nobody installed it for that. The formatters below win wherever they match either way."),
     ("timeout_ms", "How long a formatter may take before it is killed. Past it the file is written exactly as it is on the screen — a save is never lost to a formatter that will not finish."),
     ("ignore", "Names never laid out, whatever would otherwise match them. `*` stands for any run of characters, and it is matched against the file's name rather than its path."),
+    ("not_on_save", "Languages a save does not lay out, by the syntax name the status bar shows: [\"Markdown\"]. Format still does, when asked."),
     ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: the markdown entry wraps prose at seventy columns, and declines where there is a prettier config saying what the project wants instead. `unless_run` asks the tool itself the same question — an argv that means stand aside when it succeeds, which is how `prettier --find-config-path` finds the config a name cannot see, at the price of a subprocess before the one that formats. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
 ];
 

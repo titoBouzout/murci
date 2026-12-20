@@ -35,6 +35,9 @@
   // Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise.
   "show_line_numbers": true,
 
+  // Whether the lines heading the blocks the top of the view is inside — the function, the class around it — stay pinned above the text as it scrolls, up to three of them. Clicking one goes there. Per view once a view says otherwise.
+  "sticky_headers": true,
+
   // Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise.
   "folding": true,
 
@@ -145,6 +148,9 @@
 
   // Give a file that does not end in a line terminator one when saving, in the file's own line ending. An empty file stays empty. Off in one language through auto_edits_off.
   "ensure_newline_at_eof_on_save": true,
+
+  // How a language's files are drawn where that differs from the settings above: {"Markdown": {"word_wrap": true, "minimap": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers and folding. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name.
+  "view_by_syntax": {},
 
   // What a language indents with, for the files that have not said: {"Go": {"tabs": true}, "Python": {"width": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name.
   "indent_by_syntax": {},

@@ -11,6 +11,12 @@
   // How many characters of a word are typed before that list opens on its own. The characters the server names as triggers — a dot, Rust's ::, a quote in a path — open it at once whatever this says.
   "complete_after_chars": 2,
 
+  // Where typing a word opens that list on its own, as a scope selector: "source - comment - string". Empty is everywhere. The server's trigger characters are not held to it.
+  "complete_selector": "",
+
+  // More characters that open the list at once, each where its scope selector matches: [{"selector": "text.html", "characters": "<"}]. For what a language wants that its server does not ask for.
+  "complete_triggers": [],
+
   // Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped.
   "format_code": true,
 

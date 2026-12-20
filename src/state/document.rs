@@ -475,6 +475,43 @@ const MAX_LINK: usize = 512;
 pub enum LinkTarget {
     Url(String),
     Path(crate::state::paths::Spec),
+    /// A row of an outline: the symbol it lists, by its index.
+    Symbol(usize),
+}
+
+/// What an outline tab lists: the symbols of another document, and the version
+/// of it they describe.
+pub struct Outline {
+    pub source: DocId,
+    pub symbols: Vec<crate::workers::lsp::Symbol>,
+    /// The source's version the symbols are of; `None` before the first answer.
+    pub version: Option<u64>,
+    /// The request out for them, if any.
+    pub asked: Option<u64>,
+    /// The caret and version the row was last picked for, so an unmoved caret
+    /// costs nothing.
+    pub followed: Option<(usize, u64)>,
+}
+
+impl Outline {
+    /// The row a position in the source is inside: the innermost symbol
+    /// holding it, which is the last of those that do in document order.
+    pub fn row_at(&self, (line, character): (usize, usize)) -> Option<usize> {
+        self.symbols.iter().rposition(|s| {
+            (s.line, s.character) <= (line, character) && (line, character) <= (s.end_line, s.end_character)
+        })
+    }
+
+    /// The tab's text: a row per symbol, indented by its depth.
+    pub fn text(&self) -> String {
+        if self.symbols.is_empty() {
+            return "no symbols\n".into();
+        }
+        self.symbols
+            .iter()
+            .map(|s| format!("{}{} {}\n", "  ".repeat(s.depth), crate::workers::lsp::kind_name(s.kind), s.name))
+            .collect()
+    }
 }
 
 pub struct Document {
@@ -515,6 +552,8 @@ pub struct Document {
     /// same span of lines the colours do, and is dropped the moment the text
     /// under it changes.
     pub corrections: Derived<Vec<Correction>>,
+    /// Set on an outline tab's document: what it lists.
+    pub outline: Option<Box<Outline>>,
     /// The window and the version the last check went out for, so scrolling
     /// inside what has already been asked about costs nothing and a frame does
     /// not re-ask sixty times a second.
@@ -713,6 +752,7 @@ impl Document {
             highlights: Derived::default(),
             diagnostics: Derived::default(),
             corrections: Derived::default(),
+            outline: None,
             prose_sent: None,
             history: History::default(),
             replaced: false,
@@ -1044,6 +1084,14 @@ impl Document {
     /// says where one was *named*, and whether anything is there is the
     /// filesystem's answer, off this thread ([`crate::state::LinkProbe`]).
     pub fn link_at(&self, at: usize) -> Option<(usize, usize, LinkTarget)> {
+        // An outline's every row is its symbol, from the name's indent on.
+        if let Some(outline) = &self.outline {
+            let row = self.text.char_to_line(at.min(self.len_chars()));
+            outline.symbols.get(row)?;
+            let (start, end) = self.line_range(row);
+            let indent = self.text.slice(start..end).chars().take_while(|c| *c == ' ').count();
+            return Some((start + indent, end, LinkTarget::Symbol(row)));
+        }
         if let Some((start, end, url)) = self.url_at(at) {
             // A `file:` URI is a file on this disk however it was spelled, and
             // the editor is what opens those. A hover answer writes its links

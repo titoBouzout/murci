@@ -298,6 +298,16 @@ pub struct Symbol {
     pub depth: usize,
 }
 
+/// What a `SymbolKind` is called, in a word.
+pub fn kind_name(kind: u32) -> &'static str {
+    const NAMES: [&str; 26] = [
+        "file", "module", "namespace", "package", "class", "method", "property", "field",
+        "constructor", "enum", "interface", "fn", "var", "const", "string", "number", "bool",
+        "array", "object", "key", "null", "member", "struct", "event", "operator", "type",
+    ];
+    (kind as usize).checked_sub(1).and_then(|i| NAMES.get(i)).copied().unwrap_or("symbol")
+}
+
 /// One thing a project declares, as `workspace/symbol` names it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Declared {

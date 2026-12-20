@@ -264,6 +264,9 @@ pub enum Command {
     /// you are: `{"command": "toggle_auto_edit", "syntax": "Markdown",
     /// "setting": "auto_indent"}`.
     ToggleAutoEdit { syntax: Option<String>, setting: String },
+    /// Whether files of one language wrap, where a view has not said; the
+    /// language in front of you when none is named.
+    ToggleSyntaxWrap { syntax: Option<String> },
     /// What files of one language indent with, when the file itself has said
     /// nothing: tabs, spaces, or no answer at all (`None`, which is the usual
     /// one — a language has an opinion about this only where the language has
@@ -455,6 +458,8 @@ pub enum Command {
     /// Whether this window folds at all — the arrows, the commands and the
     /// mark in the text. Off shows everything.
     ToggleFolding,
+    /// Whether this view pins the lines heading the blocks its top is inside.
+    ToggleStickyHeaders,
     /// Select the lines the selection touches, terminator included. Pointed at
     /// a character, the line that holds it — as another caret when `add`.
     SelectLine { add: bool },
@@ -509,6 +514,18 @@ pub enum Command {
     ReopenWithEncoding(Option<String>),
     /// Write the file in an encoding from now on, by name; with none, pick one.
     SaveWithEncoding(Option<String>),
+    /// Grow each selection to the next unit holding it: word, string,
+    /// brackets, line, block, paragraph, file.
+    ExpandSelection,
+    /// Back one step of that.
+    ShrinkSelection,
+    /// A file by name, then `:line:col`, `@symbol` or `#text`; opened with
+    /// `prefix` typed.
+    GotoAnything { prefix: String },
+    /// The file's symbols in a tab of their own, kept on the one the caret is in.
+    ShowOutline,
+    /// Everything the status line has said this session, in a tab.
+    ShowLog,
     /// What the file on disk holds against the buffer, as a patch.
     CompareWithDisk,
     /// The file that goes with this one: header and source, test and tested.
@@ -772,6 +789,7 @@ impl Command {
             ("Run Tool…".into(), Command::RunTool { name: None }),
             ("Compare".into(), Command::Compare),
             ("Compare With Saved".into(), Command::CompareWithDisk),
+            ("Show Log".into(), Command::ShowLog),
             ("Reopen with Encoding…".into(), Command::ReopenWithEncoding(None)),
             ("Save with Encoding…".into(), Command::SaveWithEncoding(None)),
             ("Git: Revert Change Under Cursor".into(), Command::RevertHunk),
@@ -864,8 +882,12 @@ impl Command {
             ),
             ("Next Misspelling".into(), Command::NextMisspelling { back: false }),
             ("Previous Misspelling".into(), Command::NextMisspelling { back: true }),
+            ("Toggle Word Wrap for This Syntax".into(), Command::ToggleSyntaxWrap { syntax: None }),
             ("Toggle Folding".into(), Command::ToggleFolding),
+            ("Toggle Sticky Headers".into(), Command::ToggleStickyHeaders),
             ("Select All".into(), Command::SelectAll),
+            ("Expand Selection".into(), Command::ExpandSelection),
+            ("Shrink Selection".into(), Command::ShrinkSelection),
             ("Select Line".into(), Command::SelectLine { add: false }),
             ("Select Word".into(), Command::SelectWord { add: false }),
             (
@@ -1067,6 +1089,9 @@ impl Command {
             ("Go To Line…".into(), Command::GotoLinePrompt),
             ("Go To Symbol…".into(), Command::GotoSymbol),
             ("Go To Symbol in Project…".into(), Command::GotoSymbolInProject),
+            ("Go To Anything…".into(), Command::GotoAnything { prefix: String::new() }),
+            ("Go To Text in File…".into(), Command::GotoAnything { prefix: "#".into() }),
+            ("Show Outline".into(), Command::ShowOutline),
             ("Show Type".into(), Command::Hover),
             ("Autocomplete".into(), Command::Complete),
             ("Signature Help".into(), Command::SignatureHelp),
@@ -1304,8 +1329,13 @@ impl Command {
     /// What the view the keyboard is in has said about how it draws — and
     /// `None` when there is no view, which is what leaves a switch about a
     /// view unticked in a window with nothing open.
-    fn view_prefs(state: &AppState, view: Option<TabId>) -> Option<&crate::user::session::ViewPrefs> {
-        Some(&state.views.get(&view?)?.prefs)
+    fn view_pref(
+        state: &AppState,
+        view: Option<TabId>,
+        read: fn(&crate::user::session::ViewPrefs, &crate::user::settings::Settings, Option<&str>) -> bool,
+    ) -> Option<bool> {
+        let view = state.views.get(&view?)?;
+        Some(read(&view.prefs, state.settings(), state.syntax_of(view.doc)))
     }
 
     /// Whether this command is a *switch*, and which way it is set.
@@ -1367,30 +1397,40 @@ impl Command {
                 };
                 state.settings().auto_edits(Some(&syntax)).get(setting)?
             }
+            Command::ToggleSyntaxWrap { syntax } => {
+                let syntax = match syntax {
+                    Some(syntax) => syntax.clone(),
+                    None => state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
+                };
+                crate::user::session::ViewPrefs::default().word_wrap(state.settings(), Some(&syntax))
+            }
             Command::ToggleSidebar => state.settings().sidebar_visible,
-            Command::ToggleFolding => Self::view_prefs(state, view)?.folding(state.settings()),
+            Command::ToggleFolding => Self::view_pref(state, view, crate::user::session::ViewPrefs::folding)?,
+            Command::ToggleStickyHeaders => {
+                Self::view_pref(state, view, crate::user::session::ViewPrefs::sticky_headers)?
+            }
             Command::ToggleMinimap => {
-                Self::view_prefs(state, view)?.minimap(state.settings())
+                Self::view_pref(state, view, crate::user::session::ViewPrefs::minimap)?
             }
             Command::ToggleMinimapScrollbar => state.settings().minimap_scrollbar,
             Command::ToggleCurrentLine => {
-                Self::view_prefs(state, view)?.current_line(state.settings())
+                Self::view_pref(state, view, crate::user::session::ViewPrefs::current_line)?
             }
             Command::ToggleWhitespace => {
-                Self::view_prefs(state, view)?.show_whitespace(state.settings())
+                Self::view_pref(state, view, crate::user::session::ViewPrefs::show_whitespace)?
             }
             Command::ToggleIndentGuides => {
-                Self::view_prefs(state, view)?.indent_guides(state.settings())
+                Self::view_pref(state, view, crate::user::session::ViewPrefs::indent_guides)?
             }
             Command::ToggleScrollPastEnd => state.settings().scroll_past_end,
-            Command::ToggleGutter => Self::view_prefs(state, view)?.show_gutter(state.settings()),
+            Command::ToggleGutter => Self::view_pref(state, view, crate::user::session::ViewPrefs::show_gutter)?,
             Command::ToggleLineNumbers => {
-                Self::view_prefs(state, view)?.show_line_numbers(state.settings())
+                Self::view_pref(state, view, crate::user::session::ViewPrefs::show_line_numbers)?
             }
             Command::ToggleSmoothScrolling => state.settings().smooth_scrolling,
             Command::ToggleTreeStickyParents => state.settings().tree_sticky_parents,
             Command::CaretStyle(style) => state.settings().caret_style == *style,
-            Command::ToggleWordWrap => Self::view_prefs(state, view)?.word_wrap(state.settings()),
+            Command::ToggleWordWrap => Self::view_pref(state, view, crate::user::session::ViewPrefs::word_wrap)?,
             _ => return None,
         })
     }
@@ -1674,6 +1714,7 @@ impl Command {
             "next_misspelling" => Command::NextMisspelling { back: false },
             "prev_misspelling" => Command::NextMisspelling { back: true },
             "toggle_folding" | "folding" => Command::ToggleFolding,
+            "toggle_sticky_headers" | "sticky_headers" => Command::ToggleStickyHeaders,
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
             "select_word" => Command::SelectWord { add: flag("add")? },
             "select_next_occurrence" | "find_under_expand" => {
@@ -1714,6 +1755,17 @@ impl Command {
             "goto_symbol_in_project" | "workspace_symbols" => Command::GotoSymbolInProject,
             "switch_file" | "switch_companion" => Command::SwitchCompanion,
             "compare_with_disk" | "compare_with_saved" => Command::CompareWithDisk,
+            "show_log" | "show_console" | "console" => Command::ShowLog,
+            "show_outline" | "outline" => Command::ShowOutline,
+            "goto_anything" | "show_overlay" => Command::GotoAnything {
+                prefix: match args.get("text") {
+                    None => String::new(),
+                    Some(Value::String(text)) => text.clone(),
+                    Some(other) => return Err(format!("`text` must be a string, got {other}")),
+                },
+            },
+            "expand_selection" => Command::ExpandSelection,
+            "shrink_selection" => Command::ShrinkSelection,
             "reopen_with_encoding" | "save_with_encoding" => {
                 let named = match args.get("encoding") {
                     None => None,
@@ -1856,6 +1908,7 @@ impl Command {
                     Some(other) => return Err(format!("`width` must be a number, got {other}")),
                 },
             },
+            "toggle_syntax_wrap" => Command::ToggleSyntaxWrap { syntax: syntax_argument(args)? },
             "toggle_auto_edit" => Command::ToggleAutoEdit {
                 syntax: syntax_argument(args)?,
                 setting: match args.get("setting") {
@@ -2470,6 +2523,7 @@ impl Command {
             },
             Command::NextMisspelling { back } => Action::NextMisspelling { tab: view?, back: *back },
             Command::ToggleFolding => Action::ToggleFolding,
+            Command::ToggleStickyHeaders => Action::ToggleStickyHeaders,
             Command::SelectLine { add } => Action::SelectLine {
                 tab: view?,
                 pos: at(),
@@ -2583,6 +2637,14 @@ impl Command {
             Command::OpenUnderCursor => Action::OpenUnderCursors(view?),
             Command::SwitchCompanion => Action::SwitchCompanion(view?),
             Command::CompareWithDisk => Action::DiffWithDisk(path()?),
+            Command::ShowLog => Action::ShowLog,
+            Command::ShowOutline => Action::ShowOutline(view?),
+            Command::GotoAnything { prefix } => match state.win().palette.is_some() {
+                true => Action::ClosePalette,
+                false => Action::OpenAnything(prefix.clone()),
+            },
+            Command::ExpandSelection => Action::ExpandSelection(view?),
+            Command::ShrinkSelection => Action::ShrinkSelection(view?),
             Command::ReopenWithEncoding(named) | Command::SaveWithEncoding(named) => {
                 let reopen = matches!(self, Command::ReopenWithEncoding(_));
                 let view = view?;
@@ -2619,7 +2681,7 @@ impl Command {
                     // A URL is a link because of how it is spelled, so there is
                     // nothing to find out: it goes to the desktop from here.
                     crate::state::document::LinkTarget::Url(url) => Action::OsOpenUrl(url),
-                    crate::state::document::LinkTarget::Path(_) => {
+                    crate::state::document::LinkTarget::Path(_) | crate::state::document::LinkTarget::Symbol(_) => {
                         Action::OpenLinkAt { view: view?, at }
                     }
                 }
@@ -2854,6 +2916,7 @@ impl Command {
             ),
             // It is about a language, so there is nothing to do until the
             // colourer has said which one this file is.
+            Command::ToggleSyntaxWrap { syntax } => Action::ToggleSyntaxWrap(about(state, syntax)?),
             Command::ToggleAutoEdit { syntax, setting } => Action::ToggleAutoEdit {
                 syntax: about(state, syntax)?,
                 setting: setting.clone(),
