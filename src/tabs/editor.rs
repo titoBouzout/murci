@@ -1999,6 +1999,7 @@ fn draw(
         let whole = |v: f32| if v > 0.0 { v.ceil() } else { v.floor() };
         if state.settings().smooth_scrolling {
             let max_x = hrail.as_ref().map(|h| h.max_scroll).unwrap_or(0.0);
+            let max_row = wrap.map_or(0, |width| tail_row(doc, folds, tab_width, width.max(1), bound_rows, max_scroll));
             actions.extend(glide(
                 ui,
                 tab,
@@ -2008,7 +2009,7 @@ fn draw(
                 state.tab_width(doc),
                 wrap,
                 (dx, dy),
-                (max_x, max_scroll),
+                (max_x, (max_scroll, max_row)),
             ));
         } else if dx != 0.0 || dy != 0.0 {
             actions.push(Action::Scroll {
@@ -4240,6 +4241,16 @@ pub fn step_rows(
     (line as f32 + at.fract(), at.floor().max(0.0) as usize)
 }
 
+/// A scroll no further than `max`, the last line and the row of it a view may
+/// stop on. Compared as a pair, fraction included: a view part way into the
+/// last line is not past it, and one past its last row is at that row.
+pub fn clamp_scroll((y, row): (f32, usize), (max, max_row): (f32, usize)) -> (f32, usize) {
+    if y.floor() > max || (y.floor() == max && row as f32 + y.fract() > max_row as f32) {
+        return (max, max_row);
+    }
+    (y, row)
+}
+
 /// A scroll as a position in lines: the line at the top, plus how far through
 /// its rows the view is. What the rail measures, because a wrapped line can be
 /// a screenful of rows and a rail counting whole lines cannot move through it.
@@ -5552,7 +5563,7 @@ fn glide(
     tab_width: usize,
     wrap: Option<usize>,
     (dx, dy): (f32, f32),
-    (max_x, max_y): (f32, f32),
+    (max_x, (max_y, max_row)): (f32, (f32, usize)),
 ) -> Option<Action> {
     let id = ui.scope_id().with(("scroll_glide", tab));
     let here = Vec2::new(view.scroll_x, view.scroll_y);
@@ -5562,11 +5573,13 @@ fn glide(
     if dx != 0.0 || dy != 0.0 {
         let mut left = glide.map(|g| g.left).unwrap_or(Vec2::ZERO) + Vec2::new(dx, dy);
         // Never further than there is to go: sideways the widget knows where
-        // the text ends, and down the line count is the bound a wrapped view
-        // shares — how far into its last line it may go is the state's clamp,
-        // and reaching it ends the glide the way the top of the file does.
+        // the text ends, and down so does a view that does not wrap. Wrapped,
+        // `left` is rows and the bound is lines, so the clamp on each step
+        // ends the glide the way the top of the file does.
         left.x = (here.x + left.x).clamp(0.0, max_x.max(0.0)) - here.x;
-        left.y = (here.y + left.y).clamp(0.0, max_y.max(0.0)) - here.y;
+        if wrap.is_none() {
+            left.y = (here.y + left.y).clamp(0.0, max_y.max(0.0)) - here.y;
+        }
         glide = Some(Glide { left, at: here, row: view.scroll_row });
     }
     let glide = glide?;
@@ -5584,8 +5597,9 @@ fn glide(
     // Where that step lands — the same walk the state will do when it applies
     // it, so the check at the top of the next frame is comparing against the
     // place this glide actually asked for.
-    let (mut y, row) = step_rows(doc, folds, tab_width, wrap, (view.scroll_y, view.scroll_row), step.y);
-    y = y.clamp(0.0, max_y.max(0.0));
+    let (mut y, mut row) = step_rows(doc, folds, tab_width, wrap, (view.scroll_y, view.scroll_row), step.y);
+    (y, row) = clamp_scroll((y, row), (max_y, max_row));
+    y = y.max(0.0);
     let next = Vec2::new((view.scroll_x + step.x).max(0.0), y);
     if next == here && row == view.scroll_row {
         ui.data_mut(|d| d.remove::<Glide>(id));
@@ -6328,6 +6342,19 @@ mod tests {
             }
             here = next;
         }
+    }
+
+    /// The end of a wrapped file is a line and a row of it: a smooth scroll
+    /// part way into that line is short of the end, not past it.
+    #[test]
+    fn a_scroll_is_clamped_as_a_line_and_a_row() {
+        assert_eq!(clamp_scroll((2.3, 0), (2.0, 18)), (2.3, 0));
+        assert_eq!(clamp_scroll((2.0, 17), (2.0, 18)), (2.0, 17));
+        assert_eq!(clamp_scroll((2.5, 18), (2.0, 18)), (2.0, 18));
+        assert_eq!(clamp_scroll((2.0, 19), (2.0, 18)), (2.0, 18));
+        assert_eq!(clamp_scroll((3.0, 0), (2.0, 18)), (2.0, 18));
+        // Unwrapped, the last line is as far as it goes.
+        assert_eq!(clamp_scroll((40.5, 0), (40.0, 0)), (40.0, 0));
     }
 
     /// A short line of plain text is one row whatever the layout would say,

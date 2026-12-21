@@ -4070,13 +4070,7 @@ impl AppState {
                     // furthest row of the line it stops on, not the row the
                     // walk had reached in the line after it. The two clamped
                     // apart is a view showing rows a different line has.
-                    let (mut y, mut row) = stepped;
-                    if y > max {
-                        y = max;
-                        row = max_row;
-                    } else if y == max {
-                        row = row.min(max_row);
-                    }
+                    let (mut y, row) = crate::tabs::editor::clamp_scroll(stepped, (max, max_row));
                     y = y.max(0.0);
                     let x = whole(view.scroll_x + dx).max(0.0);
                     moved = y != view.scroll_y || row != view.scroll_row || x != view.scroll_x;
@@ -4100,16 +4094,15 @@ impl AppState {
                     // moving through one worth a screenful — and where that
                     // lands is a row of it, clamped as a pair the way `Scroll`
                     // clamps.
-                    let (mut y, mut row) = match at {
-                        // Whole rows drop the part of one, rather than round
-                        // it up into a row the line may not have.
-                        Some((y, row)) => (if smooth { y } else { y.floor() }, row),
-                        None => (whole(y), 0),
-                    };
-                    if y.floor() > max || (y.floor() == max && row as f32 + y.fract() > max_row as f32) {
-                        y = max;
-                        row = max_row;
-                    }
+                    let (y, row) = crate::tabs::editor::clamp_scroll(
+                        match at {
+                            // Whole rows drop the part of one, rather than round
+                            // it up into a row the line may not have.
+                            Some((y, row)) => (if smooth { y } else { y.floor() }, row),
+                            None => (whole(y), 0),
+                        },
+                        (max, max_row),
+                    );
                     let y = y.max(0.0);
                     let x = whole(x).max(0.0);
                     moved = y != view.scroll_y || x != view.scroll_x || row != view.scroll_row;
