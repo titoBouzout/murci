@@ -590,8 +590,10 @@ impl Keymap {
     /// that adds a modifier never gets to run.
     ///
     /// `physical` asks about where the key sits rather than what it typed, and
-    /// only for a press whose typed key this map binds to nothing: a layout
-    /// that types something else there keeps its own meaning for it.
+    /// only for a shifted press whose typed key this map binds to nothing:
+    /// Shift is what made it type something else. Without Shift a different
+    /// key is a different layout (Dvorak's Ctrl+U sits where Ctrl+F does), and
+    /// it keeps its own meaning.
     fn pressed(&self, event: &egui::Event, modifiers: Modifiers, key: Key, physical: bool) -> bool {
         let egui::Event::Key {
             key: typed,
@@ -609,7 +611,8 @@ impl Keymap {
         match physical {
             false => *typed == key,
             true => {
-                *physical_key == Some(key)
+                held.shift
+                    && *physical_key == Some(key)
                     && *typed != key
                     && !self
                         .bindings
@@ -764,33 +767,25 @@ fn click_trigger(name: &str) -> Option<Trigger> {
     Some(Trigger::Click { button, count })
 }
 
-/// `Key::from_name` wants the canonical spelling (`PageUp`); keymaps are
-/// written in lower case, so try the spellings a human would use.
+/// `Key::from_name` wants egui's spelling (`PageUp`, `Comma`); keymaps are
+/// written in lower case, so any key's name is matched ignoring case, beside
+/// the short spellings a human would use.
 fn key_from_name(name: &str) -> Option<Key> {
-    let canonical = match name {
-        "esc" | "escape" => "Escape",
-        "enter" | "return" => "Enter",
-        "tab" => "Tab",
-        "space" => "Space",
-        "backspace" => "Backspace",
-        "delete" | "del" => "Delete",
-        "insert" | "ins" => "Insert",
-        "home" => "Home",
-        "end" => "End",
-        "pageup" | "page_up" | "pgup" => "PageUp",
-        "pagedown" | "page_down" | "pgdn" => "PageDown",
-        "up" | "arrowup" => "ArrowUp",
-        "down" | "arrowdown" => "ArrowDown",
-        "left" | "arrowleft" => "ArrowLeft",
-        "right" | "arrowright" => "ArrowRight",
-        "plus" => "+",
-        "minus" => "-",
-        "equals" | "equal" => "=",
-        other => {
-            return Key::from_name(other).or_else(|| Key::from_name(&other.to_uppercase()));
-        }
+    let name = match name {
+        "esc" => "Escape",
+        "del" => "Delete",
+        "ins" => "Insert",
+        "page_up" | "pgup" => "PageUp",
+        "page_down" | "pgdn" => "PageDown",
+        "equal" => "=",
+        "return" => "Enter",
+        "arrowup" => "Up",
+        "arrowdown" => "Down",
+        "arrowleft" => "Left",
+        "arrowright" => "Right",
+        other => other,
     };
-    Key::from_name(canonical)
+    Key::from_name(name).or_else(|| Key::ALL.iter().copied().find(|key| key.name().eq_ignore_ascii_case(name)))
 }
 
 #[cfg(test)]
@@ -928,6 +923,43 @@ mod tests {
             );
         }
         assert_eq!(bound(&tree, Modifiers::SHIFT, Key::Insert), None);
+    }
+
+    /// A key that types something unbound is not the bound key that sits in
+    /// its place on another layout: Dvorak's Ctrl+X (where QWERTY's B sits) is
+    /// not Ctrl+B.
+    #[test]
+    fn another_layouts_key_keeps_its_own_meaning() {
+        let keymap = Keymap::default();
+        let press = vec![key(Key::X, Key::B, PRIMARY)];
+        let (fired, left) = fire(&keymap, &AppState::default(), press.clone(), &command::Target::None, false);
+        assert!(fired.is_empty(), "{}", fired.len());
+        assert_eq!(left, press);
+    }
+
+    /// Every key egui names can be written in lower case, as a keymap is.
+    #[test]
+    fn every_key_is_reachable_by_its_name_in_lower_case() {
+        for key in Key::ALL {
+            assert_eq!(key_from_name(&key.name().to_lowercase()), Some(*key), "{}", key.name());
+        }
+        for (name, key) in [
+            ("comma", Key::Comma),
+            ("backtick", Key::Backtick),
+            ("pgdn", Key::PageDown),
+            ("f13", Key::F13),
+            ("up", Key::ArrowUp),
+            ("arrowleft", Key::ArrowLeft),
+            ("return", Key::Enter),
+            ("esc", Key::Escape),
+            ("space", Key::Space),
+            ("plus", Key::Plus),
+            ("minus", Key::Minus),
+            ("equals", Key::Equals),
+            ("equal", Key::Equals),
+        ] {
+            assert_eq!(key_from_name(name), Some(key));
+        }
     }
 
     #[test]
