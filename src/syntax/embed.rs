@@ -99,9 +99,9 @@ impl Marks {
 
     /// Whether the line can hold doc text at all, asked before replaying it:
     /// nearly every line answers no here and costs nothing more.
-    fn touches(&self, before: &ScopeStack, ops: &[(usize, ScopeStackOp)]) -> bool {
+    fn touches(&self, before: &ScopeStack, ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone) -> bool {
         before.as_slice().iter().any(|s| self.is_doc(*s))
-            || ops.iter().any(|(_, op)| matches!(op, ScopeStackOp::Push(s) if self.is_doc(*s)))
+            || ops.into_iter().any(|(_, op)| matches!(op, ScopeStackOp::Push(s) if self.is_doc(s)))
     }
 
     /// What a run under `stack` is to a string, and the depth of the outermost
@@ -134,19 +134,19 @@ impl Marks {
 fn runs(
     before: &ScopeStack,
     line: &str,
-    ops: &[(usize, ScopeStackOp)],
+    ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone,
     mut visit: impl FnMut(usize, usize, &[Scope]),
 ) -> Option<()> {
     let visible = line.trim_end_matches(['\n', '\r']).len();
     let mut stack = before.clone();
     let mut from = 0;
     for (offset, op) in ops {
-        let offset = (*offset).min(visible);
+        let offset = offset.min(visible);
         if offset > from {
             visit(from, offset, stack.as_slice());
             from = offset;
         }
-        stack.apply(op).ok()?;
+        stack.apply(&op).ok()?;
     }
     if visible > from {
         visit(from, visible, stack.as_slice());
@@ -179,8 +179,8 @@ enum Phase {
 /// Where the doc text of `line` is: past the marker, up to the end of the
 /// comment or the line. `None` when no character of the line is in a doc
 /// comment.
-fn doc_text(marks: &Marks, before: &ScopeStack, line: &str, ops: &[(usize, ScopeStackOp)]) -> Option<DocText> {
-    if !marks.touches(before, ops) {
+fn doc_text(marks: &Marks, before: &ScopeStack, line: &str, ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone) -> Option<DocText> {
+    if !marks.touches(before, ops.clone()) {
         return None;
     }
     let mut phase = Phase::Before;
@@ -533,7 +533,7 @@ impl<'s> Reader<'s> {
     }
 
     /// The strings of a line, and the `language=` comments on it.
-    fn scan<'l>(&self, before: &ScopeStack, line: &'l str, ops: &[(usize, ScopeStackOp)]) -> Option<Scan<'l>> {
+    fn scan<'l>(&self, before: &ScopeStack, line: &'l str, ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone) -> Option<Scan<'l>> {
         let mut scan = Scan::default();
         let mut current: Option<Region> = None;
         let (opens_inside, open_depth) = self.marks.part(before.as_slice());
@@ -640,9 +640,9 @@ impl<'s> Reader<'s> {
     /// `carry.open` with it. The ops that come back are not applied to any
     /// stack: the caller does that, as it does the host's, because it is also
     /// where they become spans.
-    pub fn line(&self, carry: &mut Carry, before: &ScopeStack, line: &str, ops: &[(usize, ScopeStackOp)]) -> Line {
+    pub fn line(&self, carry: &mut Carry, before: &ScopeStack, line: &str, ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone) -> Line {
         let doc = (self.markdown.is_some() || self.types.is_some())
-            .then(|| doc_text(&self.marks, before, line, ops))
+            .then(|| doc_text(&self.marks, before, line, ops.clone()))
             .flatten();
         let above = carry.jsdoc.take();
         let types: Vec<Read> = match (&doc, self.types) {
@@ -1088,7 +1088,7 @@ mod tests {
     fn the_marker_is_not_doc_text() {
         let marks = Marks::new().unwrap();
         let (before, ops) = jsdoc_line();
-        let text = doc_text(&marks, &before, " * text\n", &ops).unwrap();
+        let text = doc_text(&marks, &before, " * text\n", ops.iter().cloned()).unwrap();
         assert_eq!(text, DocText { first: 0, start: 2, end: 7, marked: true });
     }
 
@@ -1096,7 +1096,7 @@ mod tests {
     fn an_empty_line_inside_a_doc_comment_is_doc_text() {
         let marks = Marks::new().unwrap();
         let (before, _) = jsdoc_line();
-        assert_eq!(doc_text(&marks, &before, "\n", &[]), Some(DocText { first: 0, start: 0, end: 0, marked: false }));
+        assert_eq!(doc_text(&marks, &before, "\n", std::iter::empty()), Some(DocText { first: 0, start: 0, end: 0, marked: false }));
     }
 
     #[test]
@@ -1104,14 +1104,14 @@ mod tests {
         let marks = Marks::new().unwrap();
         let mut before = ScopeStack::new();
         before.push(Scope::new("source.js").unwrap());
-        assert_eq!(doc_text(&marks, &before, "let x = 1\n", &[]), None);
+        assert_eq!(doc_text(&marks, &before, "let x = 1\n", std::iter::empty()), None);
     }
 
     #[test]
     fn a_line_of_nothing_but_the_marker_is_an_empty_line() {
         let marks = Marks::new().unwrap();
         let (before, ops) = jsdoc_line();
-        let text = doc_text(&marks, &before, " *\n", &ops).unwrap();
+        let text = doc_text(&marks, &before, " *\n", ops.iter().cloned()).unwrap();
         assert_eq!((text.start, text.end), (2, 2));
     }
 }

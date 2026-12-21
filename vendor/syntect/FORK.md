@@ -205,6 +205,11 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   - A line paused part-way says how far it is settled
     (`ParseState::paused_line`), and the pause is handed that position: a
     caller colours a long line as far as it shows, and goes on from there.
+  - A pause packs the ops a line has so far (`ParseState::parse_line_packed`,
+    `LineOps`), about three bytes each where the list takes thirty-two. A
+    2.3 MB line with lines under it peaked at 205 MB in this editor and
+    peaks at 47, one that is all inside `(function(){` at 310 and 47.
+    `make bench` within its noise, `make conformance` the same.
   - A clone of a `ParseState` goes on numbering its lines' searches where
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a

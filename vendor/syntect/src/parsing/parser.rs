@@ -1,3 +1,4 @@
+use super::line_ops::LineOps;
 use super::regex::{GaveUp, Regex, Region};
 use super::scope::*;
 use super::syntax_definition::*;
@@ -7,6 +8,7 @@ use regex_syntax::escape;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Errors that can occur while parsing.
@@ -74,6 +76,28 @@ pub struct ParseLineOutput {
     pub replayed: Vec<(usize, Vec<(usize, ScopeStackOp)>)>,
     /// Warnings collected during parsing (e.g. branch point expiry).
     pub warnings: Vec<String>,
+}
+
+/// What [`ParseState::parse_line_packed`] answers with: a [`ParseLineOutput`]
+/// whose ops are [`LineOps`].
+#[derive(Debug, Clone, Default)]
+pub struct PackedLineOutput {
+    /// Ops for the current line.
+    pub ops: LineOps,
+    /// As [`ParseLineOutput::replayed`].
+    pub replayed: Vec<(usize, Vec<(usize, ScopeStackOp)>)>,
+    /// As [`ParseLineOutput::warnings`].
+    pub warnings: Vec<String>,
+}
+
+impl From<PackedLineOutput> for ParseLineOutput {
+    fn from(output: PackedLineOutput) -> ParseLineOutput {
+        ParseLineOutput {
+            ops: output.ops.into_vec(),
+            replayed: output.replayed,
+            warnings: output.warnings,
+        }
+    }
 }
 
 /// A line handed back while a branch was open, kept with what the caller drew
@@ -313,6 +337,10 @@ pub struct ParseState {
     /// The line `parse_line_pausable` stopped part-way through,
     /// to go on with when it is handed the same line again.
     paused: Option<Box<LineWalk>>,
+    /// The first ops of the line being parsed, packed at a pause. The list the
+    /// line's call has holds the ones after them, and the places its branch
+    /// points remember count from the first of these.
+    packed: LineOps,
     /// See [`Scratch`].
     scratch: Scratch,
 }
@@ -414,13 +442,12 @@ struct BranchPoint {
 /// returns.
 #[derive(Debug, Clone, Eq, PartialEq)]
 enum Prefix {
-    /// The first `len` ops of the call at `depth`, with the enclosing replay's
-    /// prefix in front when the call is one.
-    Pending {
-        depth: usize,
-        len: usize,
-    },
-    Taken(Vec<(usize, ScopeStackOp)>),
+    /// The first `len` ops of the call at `depth`, the line's `packed` ones
+    /// counted, with the enclosing replay's prefix in front when the call is one.
+    Pending { depth: usize, len: usize },
+    /// So many of the line's `packed` ops, which every branch point it left open
+    /// shares, and the ones after them.
+    Taken(Option<(Arc<LineOps>, usize)>, Vec<(usize, ScopeStackOp)>),
 }
 
 impl Prefix {
@@ -428,7 +455,12 @@ impl Prefix {
     /// then: the branch point is from a line whose call has returned.
     fn ops(&self) -> Vec<(usize, ScopeStackOp)> {
         match self {
-            Prefix::Taken(ops) => ops.clone(),
+            Prefix::Taken(None, ops) => ops.clone(),
+            Prefix::Taken(Some((packed, len)), ops) => packed
+                .iter()
+                .take(*len)
+                .chain(ops.iter().cloned())
+                .collect(),
             Prefix::Pending { .. } => {
                 debug_assert!(false, "a prefix read before its line was done");
                 Vec::new()
@@ -947,6 +979,10 @@ struct TokenBudget<'p> {
 /// nothing measurable.
 const TOKENS_PER_PAUSE_CHECK: usize = 16;
 
+/// How many ops a line has to have in its list for a pause to pack them: a line
+/// of a few pauses gains nothing by it.
+const WORTH_PACKING: usize = if cfg!(test) { 1 } else { 1024 };
+
 impl TokenBudget<'_> {
     fn unlimited() -> Self {
         TokenBudget {
@@ -1183,6 +1219,7 @@ impl ParseState {
             replay_line: None,
             replay_pending: None,
             flushed_ops: Vec::new(),
+            packed: LineOps::default(),
             warnings: Vec::new(),
             ignore_bad_patterns: false,
             escape_stack: Vec::new(),
@@ -1327,6 +1364,23 @@ impl ParseState {
         syntax_set: &SyntaxSet,
         pause: &mut dyn FnMut(usize) -> bool,
     ) -> Result<Option<ParseLineOutput>, ParsingError> {
+        let output = self.parse_line_packed(line, syntax_set, pause)?;
+        Ok(output.map(ParseLineOutput::from))
+    }
+
+    /// [`Self::parse_line_pausable`], with the ops as [`LineOps`]: a pause
+    /// packs the ones there are, so a line of megabytes is parsed
+    /// in little more memory than its text.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`parse_line`](Self::parse_line).
+    pub fn parse_line_packed(
+        &mut self,
+        line: &str,
+        syntax_set: &SyntaxSet,
+        pause: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Option<PackedLineOutput>, ParsingError> {
         let mut budget = TokenBudget {
             pause: Some(pause),
             ..TokenBudget::unlimited()
@@ -1342,10 +1396,16 @@ impl ParseState {
     /// A branch opened on this line ends it where the branch began, since a
     /// `fail` rewinds to there; one open from an earlier line can re-read the
     /// whole of it, and leaves nothing settled.
-    pub fn paused_line(&self) -> Option<(usize, &[(usize, ScopeStackOp)])> {
+    pub fn paused_line(
+        &self,
+    ) -> Option<(
+        usize,
+        impl Iterator<Item = (usize, ScopeStackOp)> + Clone + '_,
+    )> {
         let walk = self.paused.as_deref()?;
         let (at, len) = self.settled(walk);
-        Some((at, &walk.res[..len]))
+        let all = self.packed.iter().chain(walk.res.iter().cloned());
+        Some((at, all.take(len)))
     }
 
     /// How far into the line `walk` is reading nothing can take back, and how
@@ -1353,14 +1413,13 @@ impl ParseState {
     fn settled(&self, walk: &LineWalk) -> (usize, usize) {
         // `line_number` was moved on when the line began.
         let line = self.line_number.saturating_sub(1);
-        self.branch_points
-            .iter()
-            .fold((walk.match_start, walk.res.len()), |(at, len), bp| {
-                match bp.line_number == line {
-                    true => (at.min(bp.trigger_match_start), len.min(bp.ops_snapshot_len)),
-                    false => (0, 0),
-                }
-            })
+        self.branch_points.iter().fold(
+            (walk.match_start, self.packed.len() + walk.res.len()),
+            |(at, len), bp| match bp.line_number == line {
+                true => (at.min(bp.trigger_match_start), len.min(bp.ops_snapshot_len)),
+                false => (0, 0),
+            },
+        )
     }
 
     /// A parse with nothing that can pause it, which therefore finishes.
@@ -1372,7 +1431,9 @@ impl ParseState {
     ) -> Result<ParseLineOutput, ParsingError> {
         debug_assert!(budget.pause.is_none() && self.paused.is_none());
         let output = self.parse_line_budgeted(line, syntax_set, budget)?;
-        Ok(output.unwrap_or_else(|| unreachable!("nothing could pause it")))
+        Ok(output
+            .unwrap_or_else(|| unreachable!("nothing could pause it"))
+            .into())
     }
 
     fn parse_line_budgeted(
@@ -1380,7 +1441,7 @@ impl ParseState {
         line: &str,
         syntax_set: &SyntaxSet,
         budget: &mut TokenBudget<'_>,
-    ) -> Result<Option<ParseLineOutput>, ParsingError> {
+    ) -> Result<Option<PackedLineOutput>, ParsingError> {
         if let Some(message) = &self.lazy_contexts_error {
             return Err(ParsingError::CorruptLazyContexts(message.clone()));
         }
@@ -1406,6 +1467,8 @@ impl ParseState {
             alive
         });
         self.line_number += 1;
+        // A line that ended in an error leaves its own behind.
+        self.packed = LineOps::default();
 
         let ops = self.parse_line_inner(line, syntax_set, budget)?;
         Ok(self.end_line(line, ops))
@@ -1413,7 +1476,11 @@ impl ParseState {
 
     /// What is left of a line once its tokens are done — or `None` when it was
     /// paused instead, and is not done.
-    fn end_line(&mut self, line: &str, ops: Vec<(usize, ScopeStackOp)>) -> Option<ParseLineOutput> {
+    fn end_line(
+        &mut self,
+        line: &str,
+        ops: Vec<(usize, ScopeStackOp)>,
+    ) -> Option<PackedLineOutput> {
         if self.paused.is_some() {
             return None;
         }
@@ -1431,8 +1498,8 @@ impl ParseState {
 
         let warnings = std::mem::take(&mut self.warnings);
 
-        Some(ParseLineOutput {
-            ops,
+        Some(PackedLineOutput {
+            ops: std::mem::take(&mut self.packed).followed_by(ops),
             replayed,
             warnings,
         })
@@ -1476,6 +1543,8 @@ impl ParseState {
             // Checked to be empty below.
             branch_points: _,
             paused: _,
+            // Empty between lines.
+            packed: _,
             // Relative to a branch point, except as the `replayed` line tag.
             line_number: _,
             // Reset at the start of every line.
@@ -1508,14 +1577,38 @@ impl ParseState {
     fn take_prefixes(&mut self, ops: &[(usize, ScopeStackOp)], keep: Option<usize>) {
         let depth = self.call_depth;
         let replay = self.replay_line.as_ref().map(|replay| &replay.prefix);
+        let base = self.ops_base();
+        let mut packed = None;
         for bp in &mut self.branch_points {
             if let Prefix::Pending { depth: at, len } = bp.prefix_ops {
                 if at == depth && keep.is_none_or(|keep| len > keep) {
                     let mut prefix = replay.cloned().unwrap_or_default();
-                    prefix.extend_from_slice(&ops[..len.min(ops.len())]);
-                    bp.prefix_ops = Prefix::Taken(prefix);
+                    prefix.extend_from_slice(&ops[..len.saturating_sub(base).min(ops.len())]);
+                    let before = (base > 0).then(|| {
+                        let all = packed.get_or_insert_with(|| Arc::new(self.packed.clone()));
+                        (Arc::clone(all), len.min(base))
+                    });
+                    bp.prefix_ops = Prefix::Taken(before, prefix);
                 }
             }
+        }
+    }
+
+    /// How many of the running call's ops are in `packed` rather than in the
+    /// list it was handed: none of a replay's, whose line is another.
+    fn ops_base(&self) -> usize {
+        match self.call_depth {
+            1 => self.packed.len(),
+            _ => 0,
+        }
+    }
+
+    /// Keep the first `len` of the running call's ops, wherever they are.
+    fn cut_ops(&mut self, ops: &mut Vec<(usize, ScopeStackOp)>, len: usize) {
+        let base = self.ops_base();
+        ops.truncate(len.saturating_sub(base));
+        if len < base {
+            self.packed.truncate(len);
         }
     }
 
@@ -1625,6 +1718,9 @@ impl ParseState {
                 && self.replay_line.is_none()
                 && budget.pause_due(|| self.settled(&walk).0)
             {
+                if walk.res.len() >= WORTH_PACKING {
+                    self.packed.pack(&mut walk.res);
+                }
                 self.call_depth -= 1;
                 self.paused = Some(Box::new(walk));
                 return Ok(Vec::new());
@@ -2453,7 +2549,7 @@ impl ParseState {
                     // on, which is not `line_number` inside a replay. See
                     // `replay_line`.
                     line_number: self.cur_line_number(),
-                    ops_snapshot_len: ops.len(),
+                    ops_snapshot_len: self.ops_base() + ops.len(),
                     stack_depth: self.stack.len(),
                     non_consuming_push_at_snapshot: *non_consuming_push_at,
                     first_line_snapshot: self.first_line,
@@ -2466,7 +2562,7 @@ impl ParseState {
                     // already been given comes first. See `Replay::prefix`.
                     prefix_ops: Prefix::Pending {
                         depth: self.call_depth,
-                        len: ops.len(),
+                        len: self.ops_base() + ops.len(),
                     },
                     capture_ops: pat
                         .captures
@@ -2638,7 +2734,7 @@ impl ParseState {
             self.first_line = first_line_snapshot;
             *non_consuming_push_at = non_consuming_push_at_snapshot;
             self.take_prefixes(ops, Some(ops_snapshot_len));
-            ops.truncate(ops_snapshot_len.min(ops.len()));
+            self.cut_ops(ops, ops_snapshot_len);
 
             if is_cross_line {
                 // Re-parse each buffered line under the restored (pre-branch)
@@ -2685,7 +2781,7 @@ impl ParseState {
                 // just replaced. See `skipped_branches`.
                 self.skipped_branches.clear();
                 self.take_prefixes(ops, Some(0));
-                ops.clear();
+                self.cut_ops(ops, 0);
                 *start = 0;
                 *non_consuming_push_at = (0, 0, 0);
                 return Ok(true);
@@ -2855,7 +2951,7 @@ impl ParseState {
             // `skipped_branches`.
             self.skipped_branches.clear();
             self.take_prefixes(ops, Some(0));
-            ops.clear();
+            self.cut_ops(ops, 0);
             *start = 0;
             *non_consuming_push_at = (0, 0, 0);
 
@@ -2875,7 +2971,7 @@ impl ParseState {
         } else {
             // Same-line fail: truncate ops back to the snapshot point and rewind.
             self.take_prefixes(ops, Some(ops_snapshot_len));
-            ops.truncate(ops_snapshot_len.min(ops.len()));
+            self.cut_ops(ops, ops_snapshot_len);
             // except at column 0 of an empty line, where the
             // rewind goes to the end of it instead.
             //
@@ -2902,7 +2998,7 @@ impl ParseState {
             // sequence (trigger, Push), (match_end, Pop), (trigger,
             // Push), (match_end, Pop). `ScopeRegionIterator` then
             // panics in `easy.rs` because position goes backwards.
-            self.branch_points[bp_index].ops_snapshot_len = ops.len();
+            self.branch_points[bp_index].ops_snapshot_len = self.ops_base() + ops.len();
 
             // the trigger's own unwinding comes first, exactly
             // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
@@ -7961,7 +8057,8 @@ contexts:
         assert_eq!(asked, [2]);
         let (at, ops) = state.paused_line().unwrap();
         assert_eq!(at, 2);
-        assert!(whole.ops.starts_with(ops));
+        let ops: Vec<_> = ops.collect();
+        assert!(whole.ops.starts_with(&ops));
         let finished = loop {
             if let Some(out) = state
                 .parse_line_pausable(&line, &ss, &mut |_| true)
@@ -7972,6 +8069,58 @@ contexts:
         };
         assert_eq!(finished.ops, whole.ops);
         assert!(state.paused_line().is_none());
+    }
+
+    /// A branch opened after the ops before it were packed, and failed on the
+    /// next line: the correction starts with those ops all the same, whether
+    /// it takes the next alternative or has run out of them.
+    #[test]
+    fn a_correction_to_a_packed_line_has_all_of_it() {
+        for alternatives in ["try, plain", "try"] {
+            let syntax_str = format!(
+                r#"
+name: PackedPrefix
+scope: source.packed
+contexts:
+  main:
+    - match: 'a'
+      scope: a.packed
+    - match: 'TRY'
+      branch_point: point
+      branch: [{alternatives}]
+  try:
+    - match: 'a'
+      scope: a.try.packed
+    - match: 'FAIL'
+      fail: point
+  plain:
+    - match: 'a'
+      scope: a.plain.packed
+"#
+            );
+            let ss = link(SyntaxDefinition::load_from_str(&syntax_str, None).unwrap());
+            let lines = [
+                format!("{}TRY{}\n", "a ".repeat(200), "a ".repeat(200)),
+                "a FAIL a\n".to_string(),
+                "a\n".to_string(),
+            ];
+            let mut whole = ParseState::new(&ss.syntaxes()[0]);
+            let mut packed = whole.clone();
+            let mut corrected = 0;
+            for line in &lines {
+                let wanted = whole.parse_line(line, &ss).unwrap();
+                let got = loop {
+                    let out = packed.parse_line_packed(line, &ss, &mut |_| true).unwrap();
+                    if let Some(out) = out {
+                        break out;
+                    }
+                };
+                assert_eq!(got.ops.iter().collect::<Vec<_>>(), wanted.ops);
+                assert_eq!(got.replayed, wanted.replayed);
+                corrected += got.replayed.len();
+            }
+            assert_eq!(corrected, 1, "{alternatives}");
+        }
     }
 
     /// A clone taken while a line is paused finishes that line under the walk
@@ -9197,7 +9346,8 @@ contexts:
                             pauses += 1;
                             // What a pause calls settled is what the line comes to.
                             let (at, ops) = pieces.paused_line().unwrap();
-                            assert!(expected.ops.starts_with(ops), "{path}:{}", number + 1);
+                            let ops: Vec<_> = ops.collect();
+                            assert!(expected.ops.starts_with(&ops), "{path}:{}", number + 1);
                             assert!(
                                 ops.iter().all(|(op_at, _)| *op_at <= at),
                                 "{path}:{}",

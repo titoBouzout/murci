@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
-use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp};
+use syntect::parsing::{LineOps, PackedLineOutput, ParseState, ScopeStack, ScopeStackOp};
 
 use crate::state::action::Action;
 use crate::state::document::DocId;
@@ -1200,7 +1200,7 @@ fn highlight(
             .and_then(|_| slice.char_indices().nth(reach).map(|(at, _)| at));
         // A line can be the whole of a slice — a minified one is — so the
         // parser is asked to stop inside it as well, and goes on from there.
-        let parsed = state.parse_line_pausable(slice, set, &mut |settled| {
+        let parsed = state.parse_line_packed(slice, set, &mut |settled| {
             stop_at.is_some_and(|at| settled >= at) || out_of_time()
         });
         let out = match parsed {
@@ -1210,7 +1210,12 @@ fn highlight(
             }
             Ok(None) => {
                 *mid_line = true;
-                let settled = state.paused_line().filter(|(at, _)| stop_at.is_some_and(|stop| *at >= stop));
+                // As far as is drawn and no further, so a list of them is short:
+                // the rest of a line can settle all at once, with its last bracket.
+                let settled = state.paused_line().and_then(|(at, ops)| {
+                    let stop = stop_at.filter(|stop| at >= *stop)?;
+                    Some((stop, ops.take_while(|(at, _)| *at <= stop).collect::<Vec<_>>()))
+                });
                 if let Some((at, ops)) = settled {
                     let text = &slice[..at];
                     let mut under = stack.clone();
@@ -1220,7 +1225,7 @@ fn highlight(
                             prose: (!proser.is_empty()).then_some(ProseSink { proser: &mut *proser, line, out: &mut *prose }),
                             color: (!colorer.is_empty()).then_some(ColorSink { colorer: &mut *colorer, line, out: &mut *colors }),
                         };
-                        lines.push(runs_of(Some(&mut *scopes), &mut under, text, ops, &mut extras));
+                        lines.push(runs_of(Some(&mut *scopes), &mut under, text, ops.into_iter(), &mut extras));
                         *cut = Some(text.chars().count());
                         if let Some(before) = line_start.take() {
                             cache.mid = Some(MidLine { before: before.clone(), paused: state.clone() });
@@ -1237,7 +1242,7 @@ fn highlight(
                         color: (!colorer.is_empty()).then_some(ColorSink { colorer: &mut *colorer, line, out: &mut colors }),
                     };
                     let mut lines = lines.clone();
-                    lines.push(runs_of(Some(&mut scopes), &mut under, text, ops, &mut extras));
+                    lines.push(runs_of(Some(&mut scopes), &mut under, text, ops.into_iter(), &mut extras));
                     let mut stacks = scopes.into_table();
                     if let Some(reader) = &reader {
                         let injected = injected.clone();
@@ -1305,7 +1310,7 @@ fn highlight(
         }
         // Asked before `runs_of`, while `stack` is still the one the line
         // starts under.
-        let embedded = reader.as_ref().map(|reader| reader.line(inner, stack, slice, &out.ops)).unwrap_or_default();
+        let embedded = reader.as_ref().map(|reader| reader.line(inner, stack, slice, out.ops.iter())).unwrap_or_default();
         let mut extras = Extras {
             prose: (keep && !proser.is_empty()).then_some(ProseSink {
                 proser: &mut *proser,
@@ -1326,7 +1331,7 @@ fn highlight(
             keep.then_some(&mut *scopes),
             stack,
             slice,
-            &out.ops,
+            out.ops.iter(),
             &mut extras,
         );
         let mut opened = embedded.opened;
@@ -1337,7 +1342,7 @@ fn highlight(
                     keep.then_some(&mut *inner_scopes),
                     &mut ScopeStack::new(),
                     &read.fed,
-                    &read.output.ops,
+                    read.output.ops.iter().cloned(),
                     &mut Extras::default(),
                 );
                 if keep {
@@ -1361,7 +1366,7 @@ fn highlight(
                 keep.then_some(&mut *inner_scopes),
                 &mut reading.stack,
                 &read.fed,
-                &read.output.ops,
+                read.output.ops.iter().cloned(),
                 &mut Extras::default(),
             );
             if keep {
@@ -1502,9 +1507,9 @@ fn scope_at(
             cache.lay(n, &state, &stack, shift, &inner);
         }
         let slice = line_str(text.line(n), &mut owned);
-        if let Ok(out) = state.parse_line(slice, set) {
-            follow(reader.as_ref(), &mut inner, &stack, slice, &out.ops);
-            if out.ops.iter().all(|(_, op)| stack.apply(op).is_ok()) {
+        if let Ok(out) = parse_whole(&mut state, slice, set) {
+            follow(reader.as_ref(), &mut inner, &stack, slice, out.ops.iter());
+            if out.ops.iter().all(|(_, op)| stack.apply(&op).is_ok()) {
                 continue;
             }
         }
@@ -1520,10 +1525,10 @@ fn scope_at(
     let slice = line_str(text.line(line), &mut owned);
     let byte: usize = slice.chars().take(column).map(|c| c.len_utf8()).sum();
     let mut doc_stack = None;
-    if let Ok(out) = state.parse_line(slice, set) {
+    if let Ok(out) = parse_whole(&mut state, slice, set) {
         // What the embedded language said about the caret's character, when
         // it is in a region: in code, the answer is the stack it is coloured with.
-        let reads = follow(reader.as_ref(), &mut inner, &stack, slice, &out.ops);
+        let reads = follow(reader.as_ref(), &mut inner, &stack, slice, out.ops.iter());
         if let Some((read, mut before)) = reads.into_iter().find(|(read, _)| (read.column..read.column + read.chars).contains(&column))
             && let Some((fed_byte, _)) = read.fed.char_indices().nth(column - read.column)
         {
@@ -1534,7 +1539,7 @@ fn scope_at(
             }
             doc_stack = Some(before);
         }
-        for (offset, op) in out.ops {
+        for (offset, op) in out.ops.iter() {
             if offset > byte {
                 break;
             }
@@ -1652,7 +1657,7 @@ fn correct(
         let Some(held) = buffered.iter_mut().find(|b| b.line == at) else {
             continue;
         };
-        held.ops = ops.clone();
+        held.ops = ops.clone().into();
         earliest = earliest.min(at);
     }
     let from = buffered.iter().position(|b| b.line >= earliest)?;
@@ -1684,7 +1689,7 @@ fn correct(
             keep.then_some(&mut *scopes),
             stack,
             &held.text,
-            &held.ops,
+            held.ops.iter(),
             &mut extras,
         );
         if keep {
@@ -1692,6 +1697,27 @@ fn correct(
         }
     }
     Some(at)
+}
+
+/// A line parsed to its end, in pieces so that a long one's ops are packed on
+/// the way. See `ParseState::parse_line_packed`.
+fn parse_whole(
+    state: &mut ParseState,
+    line: &str,
+    set: &syntect::parsing::SyntaxSet,
+) -> Result<PackedLineOutput, syntect::parsing::ParsingError> {
+    /// How many times it is asked whether to pause before it does.
+    const PIECE: usize = 1024;
+    let mut asked = 0usize;
+    loop {
+        let out = state.parse_line_packed(line, set, &mut |_| {
+            asked += 1;
+            asked.is_multiple_of(PIECE)
+        })?;
+        if let Some(out) = out {
+            return Ok(out);
+        }
+    }
 }
 
 /// A line the parser may still take back.
@@ -1714,7 +1740,7 @@ struct Buffered {
     text: String,
     /// The scope stack before this line's first op.
     stack: ScopeStack,
-    ops: Vec<(usize, ScopeStackOp)>,
+    ops: LineOps,
 }
 
 /// A line's reads, each with the stack its parser had before it, taken into
@@ -1724,7 +1750,7 @@ fn follow(
     inner: &mut Carry,
     stack: &ScopeStack,
     slice: &str,
-    ops: &[(usize, ScopeStackOp)],
+    ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone,
 ) -> Vec<(Read, ScopeStack)> {
     let Some(reader) = reader else { return Vec::new() };
     let embedded = reader.line(inner, stack, slice, ops);
@@ -1815,7 +1841,7 @@ fn correct_inner(
             keep.then_some(&mut *scopes),
             stack,
             &h.read.fed,
-            &h.read.output.ops,
+            h.read.output.ops.iter().cloned(),
             &mut Extras::default(),
         );
         if keep && let Some(region) = injected.iter_mut().rev().find(|i| i.line == h.line && i.carried) {
@@ -1877,7 +1903,7 @@ fn runs_of(
     mut scopes: Option<&mut Scopes>,
     stack: &mut ScopeStack,
     line: &str,
-    ops: &[(usize, ScopeStackOp)],
+    ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone,
     extras: &mut Extras<'_>,
 ) -> Box<[Span]> {
     let Extras { prose, color } = extras;
@@ -1966,7 +1992,7 @@ fn runs_of(
     };
 
     for (offset, op) in ops {
-        let offset = (*offset).min(visible);
+        let offset = offset.min(visible);
         if offset > run_start {
             let from = column_at(run_start);
             let to = column_at(offset);
@@ -1995,7 +2021,7 @@ fn runs_of(
             }
             run_start = offset;
         }
-        if stack.apply(op).is_err() {
+        if stack.apply(&op).is_err() {
             break;
         }
         if let Some(sink) = prose.as_mut() {
@@ -2100,7 +2126,7 @@ fn highlight_segments(
         let mut buffered: Vec<Buffered> = Vec::new();
         for line in segment.start_line..segment.end_line.min(last) {
             let slice = line_str(text.line(line), &mut owned);
-            let Ok(out) = state.parse_line(slice, set) else {
+            let Ok(out) = parse_whole(&mut state, slice, set) else {
                 buffered.clear();
                 continue;
             };
@@ -2111,7 +2137,7 @@ fn highlight_segments(
                     continue;
                 };
                 if let Ok(held) = buffered.binary_search_by_key(&at, |b| b.line) {
-                    buffered[held].ops = ops;
+                    buffered[held].ops = ops.into();
                     earliest = Some(earliest.map_or(held, |e: usize| e.min(held)));
                 }
             }
@@ -2123,7 +2149,7 @@ fn highlight_segments(
                         Some(&mut scopes),
                         &mut stack,
                         &held.text,
-                        &held.ops,
+                        held.ops.iter(),
                         &mut Extras::default(),
                     );
                     if let Some(at) = slot(held.line) {
@@ -2139,7 +2165,7 @@ fn highlight_segments(
                 Some(&mut scopes),
                 &mut stack,
                 slice,
-                &out.ops,
+                out.ops.iter(),
                 &mut Extras::default(),
             );
             if let Some(at) = slot(line) {
