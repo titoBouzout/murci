@@ -102,9 +102,9 @@ enum Shown<'a> {
     Separator,
     Item {
         caption: std::borrow::Cow<'a, str>,
-        action: Action,
+        action: Box<Action>,
         /// The key that runs the same command, shown at the end of the row.
-        chord: Option<egui::KeyboardShortcut>,
+        chord: Option<crate::keymap::Shortcut>,
         /// A switch, and which way it is set — a tick in front of the caption.
         checked: Option<bool>,
     },
@@ -141,7 +141,7 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
                         ),
                         words => std::borrow::Cow::Borrowed(words),
                     },
-                    action,
+                    action: Box::new(action),
                     chord: state.keymaps.chord_for(command, target),
                     checked: command.checked(state),
                 },
@@ -199,7 +199,7 @@ fn entries(
                 let mark = super::menu::Mark::check(checked);
                 if super::menu::item(state, ui, mark, &caption, chord).clicked() {
                     ui.close();
-                    actions.push(action);
+                    actions.push(*action);
                 }
             }
         }

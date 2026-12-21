@@ -298,6 +298,8 @@ pub enum Action {
     /// manager owns the answer, so the state carries what was asked for and
     /// the frame loop is what tells it.
     ToggleFullscreen(crate::state::window::WindowId),
+    /// The chords of a key sequence struck so far in this window; empty ends it.
+    PendingKeys(crate::state::window::WindowId, Vec<crate::keymap::Chord>),
     /// Put the window out of the way, into whatever the desktop uses for
     /// windows that are out of the way.
     MinimizeWindow(crate::state::window::WindowId),

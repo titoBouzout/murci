@@ -122,6 +122,9 @@ pub struct Window {
     /// and one shared set of watches, in `AppState.tree_cache`.
     pub tree: FileTree,
     pub status: String,
+    /// The chords of a key sequence struck so far here, waiting for the next
+    /// one (`keymap`); empty when none is under way.
+    pub pending_keys: Vec<crate::keymap::Chord>,
     /// Whether this window has been asked to fill the screen. Ours to
     /// remember, because the window manager will not be asked twice for the
     /// same answer and F11 has to know which way it is toggling.
@@ -262,6 +265,7 @@ impl Window {
             popups: Vec::new(),
             tree: FileTree::default(),
             status: String::new(),
+            pending_keys: Vec::new(),
             fullscreen: false,
             pending_active: None,
             pending_order: Vec::new(),

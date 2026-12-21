@@ -76,11 +76,11 @@ pub fn item(
     ui: &mut egui::Ui,
     mark: Mark,
     caption: &str,
-    chord: Option<egui::KeyboardShortcut>,
+    chord: Option<crate::keymap::Shortcut>,
 ) -> egui::Response {
     let mut button = egui::Button::new(label(state, ui, mark, caption));
     if let Some(chord) = chord {
-        let text = crate::keymap::chord_text(ui.ctx(), &chord);
+        let text = chord.text(ui.ctx());
         button = button.shortcut_text(egui::RichText::new(text).color(state.theme().text_dim));
     }
     ui.add(button)

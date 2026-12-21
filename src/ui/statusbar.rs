@@ -226,7 +226,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // aim for. The button is there only while something is on the list,
         // which is nearly never (`ui::progress`).
         let busy = !state.tasks().is_empty();
-        if busy || !state.win().status.is_empty() {
+        // A key sequence under way is what the next key will be read as, so it
+        // stands in for the message until it ends.
+        let waiting = &state.win().pending_keys;
+        if busy || !state.win().status.is_empty() || !waiting.is_empty() {
             let left = egui::Rect::from_min_max(
                 room.min,
                 egui::pos2(
@@ -235,7 +238,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ),
             );
             if left.width() > 0.0 {
-                let full = state.win().status.clone();
+                let full = match waiting.is_empty() {
+                    true => state.win().status.clone(),
+                    false => format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())),
+                };
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(left)

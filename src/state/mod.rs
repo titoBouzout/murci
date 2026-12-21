@@ -3149,6 +3149,11 @@ impl AppState {
             Action::ResizeWindow(id, direction) => self.should_resize = Some((id, direction)),
             Action::MinimizeWindow(id) => self.should_minimize = Some(id),
             Action::MaximizeWindow(id) => self.should_maximize = Some(id),
+            Action::PendingKeys(id, keys) => {
+                if let Some(win) = self.win_by_mut(id) {
+                    win.pending_keys = keys;
+                }
+            }
             Action::ToggleFullscreen(id) => {
                 if let Some(win) = self.win_by_mut(id) {
                     win.fullscreen = !win.fullscreen;
