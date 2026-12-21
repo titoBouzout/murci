@@ -34,15 +34,9 @@ pub struct Find {
 pub const MAX_CONTEXT: usize = 20;
 
 impl Find {
-    pub fn load() -> Find {
-        let mut config = Find::default();
-        if let Some(path) = super::find_settings_path()
-            && let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(user) = super::jsonc::from_str(&text)
-        {
-            config = user;
-        }
-        config
+    pub fn load() -> (Find, Vec<String>) {
+        let (read, errors) = super::read_answers::<Find>(FIND, super::find_settings_path());
+        (read, errors)
     }
 
     /// Does this name go by one of them?
@@ -96,15 +90,12 @@ pub(super) fn matches(pattern: &str, name: &str) -> bool {
 }
 
 impl Find {
-    /// The file as the user keeps it: only what differs from the defaults,
-    /// each under the line that says what it does.
-    pub fn to_jsonc(&self) -> Result<String, String> {
-        super::overrides(FIND, self, &Find::default(), DOCS)
-    }
 
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
-        super::write_user(super::find_settings_path(), &self.to_jsonc()?)
+        super::save_answers(FIND, super::find_settings_path(), self, &Find::default(), DOCS, |text| {
+            super::answers_in::<Find>(FIND, text).0
+        })
     }
 }
 

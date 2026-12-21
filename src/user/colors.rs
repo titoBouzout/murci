@@ -131,11 +131,6 @@ impl Colors {
         }
     }
 
-    /// The file as the user keeps it: only what differs from the defaults,
-    /// each under the line that says what it does.
-    pub fn to_jsonc(&self) -> Result<String, String> {
-        super::overrides(super::COLORS, self, &Colors::default(), Colors::DOCS)
-    }
 
     /// Write it back, and hand back what was written so the caller can record
     /// it: the watcher is about to report this write, and recognising it by
@@ -143,11 +138,12 @@ impl Colors {
     /// over the colour the user just picked.
     pub fn save(&self) -> Result<(std::path::PathBuf, String), String> {
         let path = super::colors_path().ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let text = self.to_jsonc()?;
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let defaults = Colors::default();
+        let text = super::save_answers(super::COLORS, Some(path.clone()), self, &defaults, Colors::DOCS, |text| {
+            let mut held = Colors::default();
+            held.with(&rules(text).0);
+            held
+        })?;
         Ok((path, text))
     }
 }

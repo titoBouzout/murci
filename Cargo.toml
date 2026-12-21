@@ -88,7 +88,9 @@ notify-debouncer-full = "0.8.0"
 # A uuid's randomness. Already in the tree, under eframe.
 getrandom = "0.4.4"
 rfd = "0.18.0"
-ropey = "1.6.1"
+# `cr_lines` and not the default `unicode_lines`: a line is what a language
+# server, git and a compiler call one, so a form feed does not end it.
+ropey = { version = "1.6.1", default-features = false, features = ["cr_lines", "simd"] }
 # The hash behind every per-token lookup on the highlight worker: a scope stack
 # is a slice of `u64`s asked about once per token, three times a line, and
 # SipHash is built to resist an adversary who is not here. Already in the tree
@@ -144,6 +146,7 @@ csscolorparser = "0.9.2"
 similar = "3.3.0"
 # Reading and writing a file in an encoding other than UTF-8.
 encoding_rs = "0.8.44"
+chardetng = "1.0.0"
 
 
 # The window layer eframe already runs on, named here for one thing only: the
@@ -154,6 +157,8 @@ encoding_rs = "0.8.44"
 # where the compositor draws none, and a font rasterizer for its caption.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+# What a file carries besides its bytes: see `disk::has_attributes`.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 wl-clipboard-rs = "0.9.5"
 # The D-Bus layer accesskit already runs on — nothing new is linked in by naming
 # it here. It is named for one thing: the desktop's "open this with…" chooser,

@@ -76,6 +76,11 @@ impl Dialog {
         }
     }
 
+    /// Whether this is about a file another program changed under a buffer.
+    pub fn about_a_change_on_disk(&self) -> bool {
+        self.buttons.iter().any(|button| matches!(button.action, Some(Action::ReloadPath(_))))
+    }
+
     /// The common shape: an affirmative answer and a Cancel beside it.
     ///
     /// The affirmative is asked about because it is the one that cannot be

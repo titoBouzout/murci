@@ -206,7 +206,8 @@ pub struct TabSession {
     /// What the file is read and written in, when it is not UTF-8.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
-    pub text: Option<String>,
+    #[serde(with = "rope_text")]
+    pub text: Option<ropey::Rope>,
     /// A tab that was git output: the command that filled it, not what it
     /// said. Text a command can print again is not text worth keeping — and
     /// keeping it would be keeping something that stopped being true the
@@ -227,6 +228,22 @@ pub struct TabSession {
     /// comes back at the top of the file is a tab you have to find your place
     /// in again — the text is only half of what was open.
     pub view: ViewSession,
+}
+
+/// A rope as the string it holds, or null.
+mod rope_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(text: &Option<ropey::Rope>, s: S) -> Result<S::Ok, S::Error> {
+        match text {
+            Some(text) => s.collect_str(text),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ropey::Rope>, D::Error> {
+        Ok(Option::<String>::deserialize(d)?.map(|text| ropey::Rope::from_str(&text)))
+    }
 }
 
 /// The question a find-in-files tab was asking.
@@ -447,21 +464,56 @@ pub const MAX_WINDOWS: usize = 16;
 /// about rather than quietly copying on every exit.
 pub const MAX_UNSAVED: usize = 4 * 1024 * 1024;
 
+/// Whether the exit has written the session. Held over each write of it, so
+/// two never overlap.
+static LEFT: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+impl WindowSession {
+    /// Whether it holds text that is nowhere else.
+    pub fn has_unsaved(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.text.is_some())
+    }
+}
+
 impl Session {
     /// `None` when there is no session file, or it is unreadable garbage.
     pub fn load() -> Option<Session> {
         let path = super::session_path()?;
-        let text = std::fs::read_to_string(path).ok()?;
-        super::jsonc::from_str(&text).ok()
+        let text = std::fs::read_to_string(&path).ok()?;
+        match super::jsonc::from_str(&text) {
+            Ok(session) => Some(session),
+            Err(err) => {
+                // It may hold work that is nowhere else, and the exit writes
+                // over it: put aside, not lost.
+                let aside = path.with_extension("unreadable.json");
+                eprintln!("session: {err}; kept as {}", aside.display());
+                let _ = std::fs::rename(&path, aside);
+                None
+            }
+        }
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        let path = super::session_path().ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    /// Write it from a worker, while the editor runs. Does nothing once the
+    /// exit has written the last one, which must stay the last.
+    pub fn journal(&self) -> Result<(), String> {
+        let left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *left {
+            true => Ok(()),
+            false => self.save(),
         }
+    }
+
+    /// Write it on the way out: nothing is journaled after this.
+    pub fn save_last(&self) -> Result<(), String> {
+        let mut left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *left = true;
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let path = super::session_path().ok_or("no config directory")?;
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+        crate::disk::write(&path, text.as_bytes())
     }
 }
 

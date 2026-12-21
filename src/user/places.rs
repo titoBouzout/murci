@@ -135,12 +135,7 @@ impl Places {
     /// truncation anyway — this is so that it never has to.
     pub fn save(&self) -> Result<(), String> {
         let path = super::places_path().ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, self.encode()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+        crate::disk::write(&path, &self.encode())
     }
 
     /// The file, newest first and cut at whichever ceiling comes first.

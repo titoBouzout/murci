@@ -261,12 +261,7 @@ impl Store {
     /// must not leave a truncated file where a good one was.
     pub fn save(&self) -> Result<(), String> {
         let path = super::undo_path().ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, self.encode()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+        crate::disk::write(&path, &self.encode())
     }
 
     /// The file, newest entry first — which is the order the ceilings have to

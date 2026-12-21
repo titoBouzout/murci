@@ -875,7 +875,7 @@ impl Settings {
     /// A file that will not parse loses only itself: the defaults still stand,
     /// and so does the other file — and see [`Read::unreadable`] for the half
     /// of that sentence which is about not losing the file as well. A *value*
-    /// that will not parse loses only itself — see `salvage`.
+    /// that will not parse loses only itself — see `super::salvage`.
     pub fn load() -> Read {
         // The IO, and nothing else: what each of the two files holds, or the
         // reason it could not be said. Everything that decides anything is in
@@ -967,7 +967,7 @@ impl Settings {
             // user which one it was.
             Err(err) => {
                 errors.push(format!("settings: {err}"));
-                salvage(base)
+                super::salvage::<Settings>(base).clamped()
             }
         };
         Read { settings, errors, unreadable }
@@ -998,17 +998,17 @@ impl Settings {
             if keep.contains(&path) {
                 continue;
             }
-            let text = super::overrides(name, self, &defaults, docs)?;
             // Nothing to say and no file to say it in: the exit path writes
             // whatever happened, and a file of nothing is not worth making.
-            if text == super::overrides(name, &defaults, &defaults, docs)? && !path.exists() {
+            if !path.exists()
+                && super::overrides(name, self, &defaults, docs)?
+                    == super::overrides(name, &defaults, &defaults, docs)?
+            {
                 continue;
             }
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("{}: {e}", parent.display()))?;
-            }
-            std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = super::save_answers(name, Some(path.clone()), self, &defaults, docs, |text| {
+                Settings::from_files([(path.clone(), Ok(text.to_string()))]).settings
+            })?;
             wrote.push((path, text));
         }
         Ok(wrote)
@@ -1051,36 +1051,6 @@ impl Settings {
         self
     }
 }
-
-/// One bad value costs that value, and nothing else.
-///
-/// These are hand-edited files, which are the only files with a right to be
-/// out of step — so a `"zoom": "big"` has to leave the sidebar where it is and
-/// the font size where it was. Serde answers about the whole object at once,
-/// so the entries are put back one at a time and whichever will not go is left
-/// out.
-///
-/// Only ever on the way out of an error, and bounded by the number of
-/// preferences there are, which is fixed.
-fn salvage(user: serde_json::Map<String, serde_json::Value>) -> Settings {
-    let Ok(serde_json::Value::Object(defaults)) = serde_json::to_value(Settings::default()) else {
-        return Settings::default();
-    };
-    let mut good = defaults;
-    for (key, value) in user {
-        let mut trial = good.clone();
-        trial.insert(key.clone(), value);
-        if serde_json::from_value::<Settings>(serde_json::Value::Object(trial.clone())).is_ok() {
-            good = trial;
-        }
-    }
-    serde_json::from_value::<Settings>(serde_json::Value::Object(good))
-        .map(Settings::clamped)
-        .unwrap_or_default()
-}
-
-
-
 
 /// A program run on a file: what to call it, and its command line.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1444,7 +1414,7 @@ mod tests {
         base.insert("sidebar_side".into(), serde_json::json!("left"));
         base.insert("caret_style".into(), serde_json::json!("sideways"));
 
-        let settings = salvage(base);
+        let settings = super::super::salvage::<Settings>(base).clamped();
         assert_eq!(settings.font_size, 20.0, "a good value beside a bad one");
         assert_eq!(settings.sidebar_side, Side::Left);
         assert_eq!(settings.zoom, Settings::default().zoom, "the bad one");

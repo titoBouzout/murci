@@ -178,14 +178,17 @@ const SKIPPED_FILES_DOC: &str =
 /// Read a list of strings out of one of those files. A file that is not there
 /// is an empty list — the same answer as a file holding `[]`, which is what
 /// the editor starts with — and one that will not parse loses only itself.
-fn load_list(name: &str) -> Vec<String> {
-    let Some(path) = super::dir().map(|d| d.join(name)) else {
+fn load_list(name: &str, errors: &mut Vec<String>) -> Vec<String> {
+    let Some(Ok(text)) = super::dir().map(|d| std::fs::read_to_string(d.join(name))) else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
+    if super::jsonc::strip(&text).trim().is_empty() {
         return Vec::new();
-    };
-    super::jsonc::from_str(&text).unwrap_or_default()
+    }
+    super::jsonc::from_str(&text).unwrap_or_else(|err| {
+        errors.push(format!("{}: {err}", super::file_name(name)));
+        Vec::new()
+    })
 }
 
 /// And write one back, with its line of explanation above it. One entry per
@@ -208,13 +211,7 @@ fn list_json(doc: &str, list: &[String]) -> Result<String, String> {
 }
 
 fn save_list(name: &str, doc: &str, list: &[String]) -> Result<String, String> {
-    let path = super::dir().map(|d| d.join(name)).ok_or("no config directory")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    let text = list_json(doc, list)?;
-    std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(text)
+    super::save_list(super::dir().map(|d| d.join(name)), &list_json(doc, list)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -385,18 +382,14 @@ impl LanguageTool {
     /// The defaults, then the user's file on top of them, then the two lists
     /// that are files of their own. A file that will not parse loses only
     /// itself.
-    pub fn load() -> LanguageTool {
-        let mut config = LanguageTool::default();
-        if let Some(path) = super::dir().map(|d| d.join(LANGUAGE_TOOL))
-            && let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(user) = super::jsonc::from_str(&text) {
-                    config = user;
-                }
+    pub fn load() -> (LanguageTool, Vec<String>) {
+        let (mut config, mut errors) =
+            super::read_answers::<LanguageTool>(LANGUAGE_TOOL, super::language_tool_path());
         // The two lists are files of their own — the fields they land in are
         // `skip`ped, so nothing in the file above can have filled them.
-        config.ignored_words = load_list(IGNORED_WORDS);
-        config.skipped_files = load_list(SKIPPED_FILES);
-        config.clamped()
+        config.ignored_words = load_list(IGNORED_WORDS, &mut errors);
+        config.skipped_files = load_list(SKIPPED_FILES, &mut errors);
+        (config.clamped(), errors)
     }
 
     /// Writes the file. Called from a worker: everything in this module
@@ -406,13 +399,9 @@ impl LanguageTool {
     /// setting does not rewrite the words.
     /// Hands back what it wrote, for the same reason `Settings::save` does.
     pub fn save(&self) -> Result<String, String> {
-        let path = super::dir().map(|d| d.join(LANGUAGE_TOOL)).ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let text = self.to_jsonc()?;
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(text)
+        super::save_answers(LANGUAGE_TOOL, super::language_tool_path(), self, &LanguageTool::default(), DOCS, |text| {
+            super::answers_in::<LanguageTool>(LANGUAGE_TOOL, text).0.clamped()
+        })
     }
 
     pub fn save_ignored_words(&self) -> Result<String, String> {
@@ -425,6 +414,7 @@ impl LanguageTool {
 
     /// The file as the user keeps it: only what differs from the defaults,
     /// each under the line that says what it does.
+    #[cfg(test)]
     pub fn to_jsonc(&self) -> Result<String, String> {
         super::overrides(LANGUAGE_TOOL, self, &LanguageTool::default(), DOCS)
     }
@@ -447,9 +437,8 @@ impl LanguageTool {
     /// Is this word one the user said to leave alone? Case-insensitively: a
     /// word ignored at the start of a sentence is the same word.
     pub fn ignores_word(&self, word: &str) -> bool {
-        self.ignored_words
-            .iter()
-            .any(|w| w.eq_ignore_ascii_case(word))
+        let word = word.to_lowercase();
+        self.ignored_words.iter().any(|w| w.to_lowercase() == word)
     }
 
     /// Is this file one the user said to leave alone — this one by name, or

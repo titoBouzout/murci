@@ -476,6 +476,22 @@ pub struct Placing {
     pub until: std::time::Instant,
 }
 
+/// A write on its way to the disk: where to, and the buffer state it was of.
+struct Saving {
+    path: PathBuf,
+    state: u64,
+}
+
+/// What `AppState::journal_due` remembers between frames.
+#[derive(Default)]
+struct Journal {
+    /// Which unsaved work there was at the last look.
+    seen: Option<u64>,
+    /// When it first and last changed since it was written down.
+    moved: Option<(std::time::Instant, std::time::Instant)>,
+    writing: bool,
+}
+
 pub struct AppState {
     /// One map for the whole program, not one per window: that is what makes a
     /// file open in two windows one rope rather than two, and it is why windows
@@ -602,6 +618,8 @@ pub struct AppState {
     /// plus one zoom step. The sixth rule, and the one read that can break it.
     pub settings_errors: Vec<String>,
     settings_unreadable: Vec<PathBuf>,
+    /// The same complaints about the other files of answers, by file.
+    answers_errors: std::collections::BTreeMap<crate::user::UserFile, Vec<String>>,
     /// The face `settings().font` names, once somebody has read it, and the
     /// name it is the answer for. `None` is *nothing read yet* and leaves the
     /// built-in font alone; `Some((name, None))` is a name nothing answers to,
@@ -834,7 +852,13 @@ pub struct AppState {
     /// The buffer state captured at the moment a save was dispatched — what
     /// the file will hold when the write lands, named so that undoing back to
     /// it later reads as clean. See `Document::saved`.
-    saving: HashMap<PathBuf, u64>,
+    ///
+    /// By the number the write went out under, not by path: two saves of one
+    /// file are in flight at once, and each reply is about its own text.
+    saving: HashMap<u64, Saving>,
+    next_save: u64,
+    /// The unsaved work last handed to the journal, by what it was.
+    journal: Journal,
     /// Something let go of outside its window, waiting to find out which window
     /// it was let go over. At most one — a pointer drops one thing at a time.
     pending_drop: Option<PendingDrop>,
@@ -1133,6 +1157,7 @@ impl Default for AppState {
             folders: Vec::new(),
             settings_errors: Vec::new(),
             settings_unreadable: Vec::new(),
+            answers_errors: Default::default(),
             font_face: None,
             font_inflight: false,
             glyph_fonts: Vec::new(),
@@ -1189,6 +1214,8 @@ impl Default for AppState {
             pending_goto: None,
             referred: None,
             saving: HashMap::new(),
+            next_save: 0,
+            journal: Journal::default(),
             restoring: HashMap::new(),
             encodings_wanted: HashMap::new(),
             reopening: HashMap::new(),
@@ -2774,7 +2801,7 @@ impl AppState {
                 if let Some(action) = answer {
                     self.apply(action, w);
                 }
-                self.ask_server_questions();
+                self.next_question();
             }
             Action::RestoreDefaultConfig => {
                 // The confirmation names the folder, because "restore
@@ -2920,7 +2947,12 @@ impl AppState {
             Action::SweepTasks => {
                 self.tasks.sweep(std::time::Instant::now());
             }
-            Action::Quit => self.should_quit = true,
+            Action::Quit => self.quit(false),
+            Action::QuitNow { restart } => {
+                self.should_restart = restart;
+                self.should_quit = true;
+            }
+            Action::Journaled => self.journal.writing = false,
             Action::Error(msg) => self.set_status(format!("error: {msg}")),
 
             // ---- tabs ----------------------------------------------------
@@ -3003,8 +3035,41 @@ impl AppState {
                 self.win_mut().active_tab = keep_id.and_then(|id| self.win().tabs.iter().position(|t| t.id == id));
             }
             Action::CloseAllTabs => {
-                for index in (0..self.win().tabs.len()).rev() {
-                    self.close_tab(index, w);
+                let at_risk: Vec<String> = self
+                    .win()
+                    .tabs
+                    .iter()
+                    .filter(|tab| self.would_lose_work(tab.id))
+                    .filter_map(|tab| self.doc_of(tab.id).map(|doc| doc.title()))
+                    .collect();
+                if at_risk.is_empty() {
+                    self.apply(Action::CloseAllTabsNow { save: false }, w);
+                    return;
+                }
+                let mut question = dialog::Dialog::confirm(
+                    "Unsaved changes",
+                    "Save the changes to these before closing them?",
+                    dialog::Button::new("Save", Action::CloseAllTabsNow { save: true }),
+                )
+                .about(at_risk);
+                question.buttons.insert(1, dialog::Button::new("Don't Save", Action::CloseAllTabsNow { save: false }));
+                question.default = 0;
+                question.cancel = 2;
+                self.ask(question);
+            }
+            Action::CloseAllTabsNow { save } => {
+                let views: Vec<TabId> = self.win().tabs.iter().map(|tab| tab.id).collect();
+                for view in views {
+                    // The last of its views: closing the clones before it is
+                    // what makes it the last, so it is asked as each goes.
+                    match save && self.would_lose_work(view) {
+                        true => self.apply(Action::SaveAndCloseView(view), w),
+                        false => {
+                            if let Some((_, index)) = self.locate_view(view) {
+                                self.close_tab(index, w);
+                            }
+                        }
+                    }
                 }
             }
             Action::SaveTab { index, format } => self.save_tab(index, w, false, format),
@@ -3188,7 +3253,7 @@ impl AppState {
             Action::SavedAs { doc, path, close } => self.saved_as(doc, path, close, w),
             Action::FileGone { path } => {
                 // Our own write is about to put it back, and says so itself.
-                if self.saving.contains_key(&path) {
+                if self.is_saving(&path) {
                     return;
                 }
                 if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
@@ -4893,7 +4958,7 @@ impl AppState {
                 // read found is the file *before* that write, so following it
                 // would put the buffer back to what the disk is about to stop
                 // holding — and the save's own reply is the one that knows.
-                if self.saving.contains_key(&path) {
+                if self.is_saving(&path) {
                     return;
                 }
                 let Some(doc) = self.docs.get(id) else { return };
@@ -5202,7 +5267,7 @@ impl AppState {
                     .values()
                     .filter_map(|d| Some((d.path.clone()?, d.edited(), d.known(), d.encoding)))
                     // A write of ours in flight will say what that file holds.
-                    .filter(|(path, _, _, _)| !self.saving.contains_key(path))
+                    .filter(|(path, _, _, _)| !self.is_saving(path))
                     .collect();
                 let binaries = self.reads_binaries();
                 for (path, dirty, known, encoding) in open {
@@ -5247,7 +5312,7 @@ impl AppState {
                 // Same as a reload: a save that went out after the read did
                 // makes this answer about a version of the file that is on its
                 // way to being replaced by ours.
-                if self.saving.contains_key(&path) {
+                if self.is_saving(&path) {
                     return;
                 }
                 if let Some(kind) = crate::user::user_file(&path) {
@@ -5327,8 +5392,12 @@ impl AppState {
                 });
                 self.window = was;
             }
-            Action::FileSaved { path, disk } => {
-                if let Some(state) = self.saving.remove(&path)
+            Action::FileSaved { save, path, disk } => {
+                let saved = self.saving.remove(&save);
+                // Under the name it has now, which a rename may have changed
+                // while the write was out.
+                let path = saved.as_ref().map_or(path, |saved| saved.path.clone());
+                if let Some(Saving { state, .. }) = saved
                     && let Some(id) = self.doc_by_path(&path)
                         && let Some(doc) = self.docs.get_mut(id) {
                             // The state that went out is the state the file
@@ -5377,13 +5446,23 @@ impl AppState {
                     }
                 }
             }
-            Action::SaveFailed { path, error } => {
-                self.saving.remove(&path);
+            Action::SaveFailed { save, path, error } => {
+                let path = self.saving.remove(&save).map_or(path, |saved| saved.path);
                 // Nothing was written, so nothing that was waiting for it may
                 // happen — least of all a tab closing over changes still only
                 // in memory.
                 self.close_after_save.remove(&path);
                 self.set_status(format!("error: {error}"));
+            }
+            Action::EncodingFound { path, encoding } => {
+                match self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
+                    Some(doc) => doc.encoding = Some(encoding),
+                    // Its text is right behind, and takes it from here.
+                    None => {
+                        self.encodings_wanted.insert(path, encoding);
+                    }
+                }
+                self.set_status(format!("not UTF-8: read as {}", encoding.name()));
             }
             Action::FsChanged(paths) => {
                 // The servers hear about it too. A branch switched in a
@@ -5442,7 +5521,7 @@ impl AppState {
                     // about to open it anyway. A file that has gone answers
                     // with silence, because `known` says this read came from a
                     // notification rather than from somebody asking.
-                    if self.saving.contains_key(path) {
+                    if self.is_saving(path) {
                         continue;
                     }
                     // What we last agreed this file held — the buffer's, or,
@@ -6033,8 +6112,8 @@ impl AppState {
             return Some(read);
         }
         match (read, held, now) {
-            (Read::LanguageTool(read), Held::LanguageTool(held), Held::LanguageTool(now)) => {
-                Some(Read::LanguageTool(read.over(&held, &now)))
+            (Read::LanguageTool(read, errors), Held::LanguageTool(held), Held::LanguageTool(now)) => {
+                Some(Read::LanguageTool(read.over(&held, &now), errors))
             }
             _ => None,
         }
@@ -6042,7 +6121,20 @@ impl AppState {
 
     /// Put a file as read in force.
     fn put_user_read(&mut self, read: crate::user::Read, w: &Workers) {
-        use crate::user::Read;
+        use crate::user::{Read, UserFile};
+        // What is wrong with each of the files whose reading is one struct.
+        let said = match &read {
+            Read::LanguageTool(_, errors) => Some((UserFile::LanguageTool, errors)),
+            Read::Lsp(_, errors) => Some((UserFile::Lsp, errors)),
+            Read::Git(_, errors) => Some((UserFile::Git, errors)),
+            Read::Find(_, errors) => Some((UserFile::Find, errors)),
+            Read::Format(_, errors) => Some((UserFile::Format, errors)),
+            Read::Folders(_, errors) => Some((UserFile::Folders, errors)),
+            _ => None,
+        };
+        if let Some((kind, errors)) = said {
+            self.answers_errors.insert(kind, errors.clone());
+        }
         match read {
             Read::Settings(read) => {
                 self.settings_errors = read.errors;
@@ -6053,22 +6145,22 @@ impl AppState {
             Read::Colors(colors, errors) => self.put_colors(colors, errors),
             Read::Keymap(keymaps) => self.keymaps = keymaps,
             Read::Menus(menus) => self.menus = menus,
-            Read::LanguageTool(config) => self.set_language_tool(config, w),
-            Read::Lsp(config) => self.set_lsp_settings(config, w),
+            Read::LanguageTool(config, _) => self.set_language_tool(config, w),
+            Read::Lsp(config, _) => self.set_lsp_settings(config, w),
             // Nothing is derived from it and nothing is in flight because of
             // it: the next run reads it, and a run already going was the
             // command line the user meant when they started it.
-            Read::Git(git) => self.git_settings = std::sync::Arc::new(git),
+            Read::Git(git, _) => self.git_settings = std::sync::Arc::new(git),
             // Read by the next walk, and by nothing else: a search already
             // out there is the question the user asked, and re-scoping it
             // half way through would answer neither.
-            Read::Find(find) => self.find_settings = std::sync::Arc::new(find),
+            Read::Find(find, _) => self.find_settings = std::sync::Arc::new(find),
             // Read when the next file is saved, and by nothing else: a format
             // already out there is a subprocess that was started with what the
             // file said at the time, and re-deciding it half way through would
             // apply one tool's answer under another tool's name.
-            Read::Format(format) => self.format_settings = std::sync::Arc::new(format),
-            Read::Folders(folders) => self.folders = folders,
+            Read::Format(format, _) => self.format_settings = std::sync::Arc::new(format),
+            Read::Folders(folders, _) => self.folders = folders,
         }
     }
 
@@ -6081,6 +6173,7 @@ impl AppState {
             .or_else(|| self.metrics_errors.first())
             .or_else(|| self.colors_errors.first())
             .or_else(|| self.scheme_errors.first())
+            .or_else(|| self.answers_errors.values().flatten().next())
             .cloned()
     }
 
@@ -6453,9 +6546,8 @@ impl AppState {
         // for instead of a file saying one thing and a window doing another
         // until they next start the editor themselves.
         if self.settings_read && crate::user::settings::needs_restart(&was, &settings) {
-            self.should_restart = true;
-            self.should_quit = true;
             self.set_status("restarting: that setting is decided when a window is made");
+            self.quit(true);
         }
         self.settings_read = true;
         // Colours and geometry come from files of their own: `theme.json`,
@@ -6997,7 +7089,11 @@ impl AppState {
             tabs: first.tabs,
             // Every other window, so a two-screen arrangement comes back the
             // way it was left rather than collapsing into one.
-            windows: windows.take(session::MAX_WINDOWS - 1).collect(),
+            windows: windows
+                .enumerate()
+                .filter(|(at, win)| *at + 1 < session::MAX_WINDOWS || win.has_unsaved())
+                .map(|(_, win)| win)
+                .collect(),
             // The first window's sidebar is the top-level fields; every other
             // window's is in its own entry.
             tree_roots: first.tree_roots,
@@ -7141,8 +7237,8 @@ impl AppState {
                 // copied into the session file on every exit; that is the one
                 // case where reopening shows the file instead of the work.
                 let text = (doc.is_dirty() || doc.path.is_none())
-                    .then(|| doc.text.to_string())
-                    .filter(|text| text.len() <= session::MAX_UNSAVED);
+                    .then(|| doc.text.clone())
+                    .filter(|text| text.len_bytes() <= session::MAX_UNSAVED);
                 (doc.path.is_some() || text.is_some()).then_some((
                     index,
                     session::TabSession {
@@ -7159,7 +7255,11 @@ impl AppState {
                     },
                 ))
             })
-            .take(session::MAX_FILES)
+            // The cap is on files, which can be opened again. Work that is
+            // nowhere else is kept however many tabs it is in.
+            .enumerate()
+            .filter(|(at, (_, tab))| *at < session::MAX_FILES || tab.text.is_some())
+            .map(|(_, tab)| tab)
             .collect();
         // What was typed through a tab of results is in files nothing else
         // shows, and comes back as tabs of those files.
@@ -7177,8 +7277,8 @@ impl AppState {
             }
             for (doc, hidden) in self.session_unsaved(results) {
                 let Some(document) = self.docs.get(doc) else { continue };
-                let text = document.text.to_string();
-                if document.path.is_none() || text.len() > session::MAX_UNSAVED {
+                let text = document.text.clone();
+                if document.path.is_none() || text.len_bytes() > session::MAX_UNSAVED {
                     continue;
                 }
                 written.push((
@@ -7388,8 +7488,13 @@ impl AppState {
         // they are restored. Each file is asked for by the window it belongs
         // to, and `opening` remembers which, so a slow read still lands there.
         let first = self.windows[0].id;
-        let extra: Vec<session::WindowSession> =
-            session.windows.into_iter().take(session::MAX_WINDOWS - 1).collect();
+        let extra: Vec<session::WindowSession> = session
+            .windows
+            .into_iter()
+            .enumerate()
+            .filter(|(at, win)| *at + 1 < session::MAX_WINDOWS || win.has_unsaved())
+            .map(|(_, win)| win)
+            .collect();
         let mut restoring = vec![(
             first,
             session::WindowSession {
@@ -7498,7 +7603,12 @@ impl AppState {
             // Only meaningful once the strip has overflowed, which it cannot
             // do before the tabs are back — so it waits with `pending_active`.
             self.win_mut().pending_tab_scroll = (window.tab_scroll > 0.0).then_some(window.tab_scroll);
-            for tab in window.tabs.into_iter().take(session::MAX_FILES) {
+            let kept = window
+                .tabs
+                .into_iter()
+                .enumerate()
+                .filter(|(at, tab)| *at < session::MAX_FILES || tab.text.is_some());
+            for (_, tab) in kept {
                 let before = self.win().tabs.len();
                 let path = tab.path.clone();
                 self.restore_tab(tab, w);
@@ -7557,7 +7667,7 @@ impl AppState {
                     // Text of its own: the session file is where it lives, so
                     // it comes back from there and stays marked unsaved.
                     Some(text) => self.apply(
-                        Action::RestoreBuffer { path: tab.path, text },
+                        Action::RestoreBuffer { path: tab.path, text: text.to_string() },
                         w,
                     ),
                     // Nothing but a path: it is its file, read like any other.
@@ -9133,9 +9243,8 @@ impl AppState {
                 // one thing and the window doing another. Everything is on
                 // disk before the process goes — see `App::on_exit`.
                 if crate::user::settings::needs_restart(&was, &self.settings) {
-                    self.should_restart = true;
-                    self.should_quit = true;
                     self.set_status("restarting: that setting is decided when a window is made");
+                    self.quit(true);
                 }
             }
             false => {
@@ -9221,7 +9330,7 @@ impl AppState {
             other != id && state.win_by(other).is_some_and(|win| win.settings.is_none())
         };
         if !self.windows.iter().any(|win| elsewhere(self, win.id)) {
-            self.should_quit = true;
+            self.quit(false);
             return;
         }
         // Where its work goes: the window worked in most recently of the ones
@@ -9328,7 +9437,8 @@ impl AppState {
         }
         // A server's question up in this window is still owed an answer: it
         // goes back to the front of the queue, for a window that stays.
-        let owed = self.windows[index].dialog.take().and_then(|dialog| {
+        let standing = self.windows[index].dialog.take();
+        let owed = standing.as_ref().and_then(|dialog| {
             let asked = dialog.server_question()?;
             let choices = dialog
                 .buttons
@@ -9342,6 +9452,17 @@ impl AppState {
         if let Some(owed) = owed {
             self.server_questions.push_front(owed);
         }
+        // A question about a file goes where the file went.
+        let about_files: Vec<dialog::Dialog> = standing
+            .into_iter()
+            .chain(self.windows[index].questions.drain(..))
+            .filter(|dialog| dialog.about_a_change_on_disk())
+            .collect();
+        self.window = to;
+        for question in about_files {
+            self.ask(question);
+        }
+        self.window = id;
         self.windows.remove(index);
         self.focus_order.retain(|other| *other != id);
         // The one asymmetry between windows, and it is the platform's, not
@@ -10424,7 +10545,104 @@ impl AppState {
             dialog.cancel,
             dialog.buttons.len()
         );
-        self.win_mut().dialog = Some(dialog);
+        // One at a time, and none dropped: a second waits its turn, unless it
+        // is the one already being asked.
+        let win = self.win_mut();
+        let asked = |other: &dialog::Dialog| {
+            other.title == dialog.title && other.message == dialog.message && other.paths == dialog.paths
+        };
+        match win.dialog.is_some() {
+            true if win.dialog.iter().chain(win.questions.iter()).any(asked) => {}
+            true => win.questions.push_back(dialog),
+            false => win.dialog = Some(dialog),
+        }
+    }
+
+    /// Put up whatever is waiting for the dialog to be free.
+    fn next_question(&mut self) {
+        let win = self.win_mut();
+        if win.dialog.is_none() {
+            win.dialog = win.questions.pop_front();
+        }
+        self.ask_server_questions();
+    }
+
+    /// Leave, asking first when that would lose something. Nearly nothing is
+    /// lost: the session carries unsaved text whole, up to a size.
+    fn quit(&mut self, restart: bool) {
+        let mut lost: Vec<String> = self
+            .docs
+            .values()
+            .filter(|doc| doc.is_dirty() && !doc.read_only && doc.commit.is_none() && doc.linked.is_none())
+            .filter(|doc| doc.text.len_bytes() > session::MAX_UNSAVED)
+            .map(|doc| doc.title())
+            .collect();
+        if lost.is_empty() {
+            self.should_restart = restart;
+            self.should_quit = true;
+            return;
+        }
+        lost.sort();
+        self.ask(
+            dialog::Dialog::confirm(
+                "Unsaved changes",
+                "These are too large to be kept until next time. Quit, and lose what is not saved in them?",
+                dialog::Button::new("Quit", Action::QuitNow { restart }),
+            )
+            .about(lost),
+        );
+    }
+
+    /// Whether a write of this file is on its way to the disk.
+    fn is_saving(&self, path: &Path) -> bool {
+        self.saving.values().any(|saving| saving.path == path)
+    }
+
+    /// The session, when unsaved work has changed since it was last written
+    /// down and the typing has paused — and, if not yet, how long until then.
+    ///
+    /// The exit writes the session too; this is for the exits nobody chose.
+    /// Per frame it is a version compared per open document. What goes out
+    /// shares the ropes, so the text is only copied by the thread writing it.
+    pub fn journal_due(&mut self) -> Result<Box<Session>, Option<std::time::Duration>> {
+        /// How long without a keystroke, and how long at most with them.
+        const PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+        const AT_MOST: std::time::Duration = std::time::Duration::from_secs(20);
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (id, doc) in &self.docs {
+            if doc.is_dirty() && !doc.read_only {
+                (id, doc.version, &doc.path).hash(&mut hasher);
+            }
+        }
+        let now = hasher.finish();
+        if self.journal.seen != Some(now) {
+            // The first look is what the start read, which is on disk already.
+            if self.journal.seen.replace(now).is_some() {
+                let at = std::time::Instant::now();
+                self.journal.moved = Some(self.journal.moved.map_or((at, at), |(first, _)| (first, at)));
+            }
+        }
+        let Some((first, last)) = self.journal.moved else { return Err(None) };
+        let left = PAUSE
+            .saturating_sub(last.elapsed())
+            .min(AT_MOST.saturating_sub(first.elapsed()));
+        // One write at a time; the reply to it wakes the frame that asks again.
+        if !left.is_zero() || self.journal.writing {
+            return Err((!left.is_zero()).then_some(left));
+        }
+        self.journal.moved = None;
+        self.journal.writing = true;
+        Ok(Box::new(self.session()))
+    }
+
+    /// Open the unsaved tabs of a session that is not otherwise wanted: this
+    /// launch named its own files, and the next exit writes over the only copy.
+    pub fn restore_unsaved(&mut self, session: Session, w: &Workers) {
+        let windows = session.windows.into_iter().flat_map(|window| window.tabs);
+        for tab in session.tabs.into_iter().chain(windows).filter(|tab| tab.text.is_some()) {
+            self.restore_tab(tab, w);
+        }
     }
 
     /// Whether closing this tab would leave the editor with nothing open
@@ -12616,8 +12834,9 @@ impl AppState {
         // the file holds when it lands. Between the two, a notification about
         // this path is about a file we are in the middle of writing.
         let state = doc.history.state();
-        self.saving.insert(path.clone(), state);
-        w.fs.write_file(path, doc.text.clone(), doc.encoding);
+        self.next_save += 1;
+        self.saving.insert(self.next_save, Saving { path: path.clone(), state });
+        w.fs.write_file(self.next_save, path, doc.text.clone(), doc.encoding);
         // And the run of typing ends here, whatever the clock says. A save
         // names a state — this one — and the next character would otherwise
         // join the transaction that state is the end of, mint it a new name,
@@ -13906,7 +14125,9 @@ impl AppState {
         }
         for (_, old, new) in &moved {
             rename(&mut self.user_marks, old, new);
-            rename(&mut self.saving, old, new);
+            for saving in self.saving.values_mut().filter(|saving| saving.path == *old) {
+                saving.path.clone_from(new);
+            }
             rename(&mut self.close_after_save, old, new);
             if self.conflicts.remove(old) {
                 self.conflicts.insert(new.clone());
@@ -14294,7 +14515,7 @@ impl AppState {
         self.server_questions.retain(|(asked, _, _)| !asked.asked_by(pid));
         for win in &mut self.windows {
             if win.dialog.as_ref().and_then(|d| d.server_question()).is_some_and(|asked| asked.asked_by(pid)) {
-                win.dialog = None;
+                win.dialog = win.questions.pop_front();
             }
         }
         self.ask_server_questions();
@@ -22286,6 +22507,9 @@ fn prose_pieces(
 }
 
 #[cfg(test)]
+mod safety;
+
+#[cfg(test)]
 mod tests {
     /// What goes to the prose checker is every character of the window, in
     /// order: the prose the server reads, and the code between it as markup,
@@ -24779,7 +25003,7 @@ mod tests {
         assert_eq!(state.docs.get(a).unwrap().text.to_string(), "first\n");
         // The write is on its way rather than already done: Save As is the
         // ordinary save now, so the buffer is clean when `FileSaved` says so.
-        assert!(state.saving.contains_key(&two), "the write went out");
+        assert!(state.is_saving(&two), "the write went out");
         // Both tabs are still there, and both now show the one rope.
         assert_eq!(state.win().tabs.len(), 2);
         for tab in state.win().tabs.iter() {
@@ -24850,7 +25074,7 @@ mod tests {
             .docs
             .insert(Document::new(Some(path.clone()), Rope::from_str("mine\n")));
         state.open_doc_tab(doc);
-        state.saving.insert(path.clone(), state.docs[doc].history.state());
+        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state() });
 
         state.apply(Action::FsLostTrack, &w);
         // The tree relists — that is what losing track means — but nothing
@@ -25202,7 +25426,7 @@ mod tests {
         let mine = state.docs[doc].text.to_string();
 
         // The save goes out; the reply has not come back yet.
-        state.saving.insert(path.clone(), state.docs[doc].history.state());
+        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state() });
 
         // A read that started before it, arriving now.
         state.apply(
@@ -25432,11 +25656,11 @@ mod tests {
 
         // A save of this buffer, still in flight: the file is being written by
         // us, and reading it now would answer about neither version.
-        state.saving.insert(path.clone(), state.docs[doc].history.state());
+        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state() });
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(quiet(&rx, &path), "a write of ours still in flight was read back");
         assert!(state.win().dialog.is_none(), "our own save is not news");
-        state.saving.remove(&path);
+        state.saving.remove(&0);
 
         // What the editor writes for itself says what it wrote, so the
         // notification that follows finds the mark waiting for it rather than a
@@ -29460,7 +29684,7 @@ mod tests {
         state.apply(Action::CloseTab(0), &w);
         assert!(state.win().dialog.is_none(), "nothing to ask about");
         assert!(state.should_quit);
-        assert_eq!(state.session().tabs[0].text.as_deref(), Some("xfn main() {}\n"));
+        assert_eq!(state.session().tabs[0].text.as_ref().map(|t| t.to_string()).as_deref(), Some("xfn main() {}\n"));
 
         // And with a tab beside it, closing one is closing one.
         let (mut state, w, _tab) = with_a_file();
@@ -31298,7 +31522,7 @@ fn main() { pri
         // The question goes out and nothing is written yet: what is written is
         // to be the formatted text.
         state.apply(Action::Save { format: true }, &w);
-        assert!(!state.saving.contains_key(&path), "waiting on the formatter");
+        assert!(!state.is_saving(&path), "waiting on the formatter");
         let waiting = *state
             .asks
             .iter()
@@ -31315,7 +31539,7 @@ fn main() { pri
             },
             &w,
         );
-        assert!(state.saving.contains_key(&path), "the save happened anyway");
+        assert!(state.is_saving(&path), "the save happened anyway");
     }
 
     /// Save As is the ordinary save with a different name on the front: the
@@ -31340,7 +31564,7 @@ fn main() { pri
 
         assert_eq!(state.docs[doc].path.as_deref(), Some(path.as_path()), "it moved there");
         assert_eq!(state.formats.len(), 1, "and went through the formatter");
-        assert!(!state.saving.contains_key(&path), "which the write is waiting on");
+        assert!(!state.is_saving(&path), "which the write is waiting on");
 
         // And every road out of that still writes it.
         let request = *state.formats.keys().next().unwrap();
@@ -31348,7 +31572,7 @@ fn main() { pri
             Action::LaidOut { request, laid: crate::workers::format::Laid::Unchanged },
             &w,
         );
-        assert!(state.saving.contains_key(&path), "the save happened");
+        assert!(state.is_saving(&path), "the save happened");
     }
 
     /// An untitled tab saved on its way out waits for the write like any other
@@ -31455,9 +31679,9 @@ fn main() { pri
             });
             state.apply(Action::Save { format: true }, &w);
             let request = *state.formats.keys().next().expect("a job with a save behind it");
-            assert!(!state.saving.contains_key(&path), "waiting on the formatter");
+            assert!(!state.is_saving(&path), "waiting on the formatter");
             state.apply(Action::LaidOut { request, laid: way }, &w);
-            assert!(state.saving.contains_key(&path), "the save happened anyway");
+            assert!(state.is_saving(&path), "the save happened anyway");
         }
 
         // And the one that is not the formatter's fault: the answer describes
@@ -31487,7 +31711,7 @@ fn main() { pri
             &w,
         );
         assert_eq!(state.docs[doc].text.to_string(), before, "stale edits are dropped");
-        assert!(state.saving.contains_key(&path), "and the save happened anyway");
+        assert!(state.is_saving(&path), "and the save happened anyway");
     }
 
     /// What a formatter changed is one undo step, and every caret rides it —
@@ -31557,7 +31781,7 @@ fn main() { pri
         state.format_settings = std::sync::Arc::new(settings);
 
         state.apply(Action::Save { format: false }, &w);
-        assert!(state.saving.contains_key(&path), "written as it stands");
+        assert!(state.is_saving(&path), "written as it stands");
         assert!(!state.asks.values().any(|ask| ask.save), "nothing was asked");
         assert!(state.formats.is_empty(), "and nothing was dispatched either");
     }
@@ -36184,7 +36408,7 @@ fn main(el: DOMElement)
         let session = state.session();
         assert_eq!(session.tabs.len(), 1);
         assert!(session.tabs[0].path.is_none());
-        assert_eq!(session.tabs[0].text.as_deref(), Some("asd"));
+        assert_eq!(session.tabs[0].text.as_ref().map(|t| t.to_string()).as_deref(), Some("asd"));
         assert_eq!(session.active, Some(0));
         // And nothing else: an untitled buffer is its text and nowhere else.
         assert!(session.tabs[0].git.is_none());
@@ -36492,7 +36716,7 @@ fn main(el: DOMElement)
 
         let session = state.session();
         assert_eq!(session.tabs[0].path.as_deref(), Some(path.as_path()));
-        assert_eq!(session.tabs[0].text.as_deref(), Some("asdon disk\n"));
+        assert_eq!(session.tabs[0].text.as_ref().map(|t| t.to_string()).as_deref(), Some("asdon disk\n"));
 
 
         let mut back = AppState::default();

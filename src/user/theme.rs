@@ -550,18 +550,13 @@ impl Metrics {
     /// in silence, which is the worst possible answer to a typo — you change
     /// `raw_height` and nothing moves and nothing is said.
     pub fn load() -> (Metrics, Vec<String>) {
-        let mut metrics = Metrics::default();
-        let mut errors = Vec::new();
         let Some(path) = super::theme_path() else {
-            return (metrics.clamped(), errors);
+            return Default::default();
         };
         let Ok(text) = std::fs::read_to_string(&path) else {
-            return (metrics.clamped(), errors);
+            return Default::default();
         };
-        match super::jsonc::from_str::<Metrics>(&text) {
-            Ok(user) => metrics = user,
-            Err(err) => errors.push(format!("theme.json: {err}")),
-        }
+        let (metrics, mut errors) = super::answers_in::<Metrics>(super::THEME, &text);
         // Bounded by the file, and only when it is read.
         if let Ok(raw) = super::jsonc::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(&text) {
             for key in raw.keys() {
@@ -581,20 +576,11 @@ impl Metrics {
     /// ever writes this file at all.
     /// Hands back what it wrote, for the same reason `Settings::save` does.
     pub fn save(&self) -> Result<String, String> {
-        let path = super::theme_path().ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let text = self.to_jsonc()?;
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(text)
+        super::save_answers(super::THEME, super::theme_path(), self, &Metrics::default(), DOCS, |text| {
+            super::answers_in::<Metrics>(super::THEME, text).0.clamped()
+        })
     }
 
-    /// The file as the user keeps it: only what differs from the defaults,
-    /// each under the line that says what it does.
-    pub fn to_jsonc(&self) -> Result<String, String> {
-        super::overrides(super::THEME, self, &Metrics::default(), DOCS)
-    }
 
     /// Numbers that came out of a hand-edited file, kept inside what can be
     /// laid out. A negative padding or a zero-height row is a typo, not a

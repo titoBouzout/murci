@@ -641,11 +641,14 @@ impl SchemeFile {
     /// was written so our own write is recognised as ours.
     pub fn save(&self, name: &str) -> Result<(PathBuf, String), String> {
         let path = custom_path(name).ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        // One that does not parse is the user's to mend, not ours to replace.
+        if let Ok(held) = std::fs::read_to_string(&path)
+            && !super::jsonc::strip(&held).trim().is_empty()
+            && let Err(err) = super::jsonc::from_str::<SchemeFile>(&held)
+        {
+            return Err(format!("not written: {err}"));
         }
-        let text = self.to_json()?;
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = super::write_user(Some(path.clone()), &self.to_json()?)?;
         Ok((path, text))
     }
 }

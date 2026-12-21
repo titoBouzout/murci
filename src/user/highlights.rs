@@ -122,12 +122,7 @@ fn hash(bytes: &[u8]) -> u64 {
 /// Written whole, through a temporary file, like the other caches.
 pub fn save(bytes: &[u8]) -> Result<(), String> {
     let path = super::highlights_path().ok_or("no config directory")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::disk::write(&path, bytes)
 }
 
 /// The file, in the order given: whatever comes first is what the ceiling

@@ -349,15 +349,9 @@ fn prettier_config() -> Vec<String> {
 impl Format {
     /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
-    pub fn load() -> Format {
-        let mut config = Format::default();
-        if let Some(path) = super::format_settings_path()
-            && let Ok(text) = std::fs::read_to_string(path)
-            && let Ok(user) = super::jsonc::from_str(&text)
-        {
-            config = user;
-        }
-        config.clamped()
+    pub fn load() -> (Format, Vec<String>) {
+        let (read, errors) = super::read_answers::<Format>(FORMAT, super::format_settings_path());
+        (read.clamped(), errors)
     }
 
     /// A budget of zero is a formatter killed before it has started, and a
@@ -419,15 +413,12 @@ impl Format {
             .collect()
     }
 
-    /// The file as the user keeps it: only what differs from the defaults,
-    /// each under the line that says what it does.
-    pub fn to_jsonc(&self) -> Result<String, String> {
-        super::overrides(FORMAT, self, &Format::default(), DOCS)
-    }
 
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
-        super::write_user(super::format_settings_path(), &self.to_jsonc()?)
+        super::save_answers(FORMAT, super::format_settings_path(), self, &Format::default(), DOCS, |text| {
+            super::answers_in::<Format>(FORMAT, text).0.clamped()
+        })
     }
 }
 

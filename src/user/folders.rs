@@ -29,27 +29,29 @@ pub fn is_folders_file(candidate: &Path) -> bool {
 }
 
 /// The list as it is on disk: sorted, without duplicates, and without the
-/// entries that are not absolute paths. A file that will not parse reads as an
-/// empty list rather than as an error — the menu it feeds is a convenience, and
-/// the user has the file open in front of them either way.
+/// entries that are not absolute paths, and what is wrong with it. A file that
+/// will not parse is an empty list here and is never written over (`save`).
 ///
 /// Sorted here rather than at each place that shows it, so the file, the menu
 /// and what gets written back all agree on one order.
-pub fn load() -> Vec<PathBuf> {
-    let Some(path) = path() else {
-        return Vec::new();
+pub fn load() -> (Vec<PathBuf>, Vec<String>) {
+    let Some(Ok(text)) = path().map(std::fs::read_to_string) else {
+        return Default::default();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+    if super::jsonc::strip(&text).trim().is_empty() {
+        return Default::default();
+    }
+    let raw: Vec<String> = match super::jsonc::from_str(&text) {
+        Ok(raw) => raw,
+        Err(err) => return (Vec::new(), vec![format!("folders.json: {err}")]),
     };
-    let raw: Vec<String> = super::jsonc::from_str(&text).unwrap_or_default();
     let mut out: Vec<PathBuf> = raw
         .into_iter()
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .collect();
     sort(&mut out);
-    out
+    (out, Vec::new())
 }
 
 /// Alphabetical by the path as it is written, which is the order the menu
@@ -61,17 +63,16 @@ pub fn sort(folders: &mut Vec<PathBuf>) {
 
 pub fn save(folders: &[PathBuf]) -> Result<(), String> {
     super::ensure()?;
-    let path = path().ok_or("no config directory")?;
     let lines: Vec<String> = folders.iter().map(|p| p.display().to_string()).collect();
     let text = serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())?;
-    std::fs::write(&path, format!("{text}\n")).map_err(|e| format!("{}: {e}", path.display()))
+    super::save_list(path(), &format!("{text}\n")).map(|_| ())
 }
 
 /// Add a folder and hand back the list as it now stands. Already there means
 /// nothing is written — this runs on every folder that is opened, and the
 /// common case is one that has been opened before.
 pub fn remember(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
-    let mut folders = load();
+    let (mut folders, _) = load();
     if folders.contains(&folder) {
         return Ok(folders);
     }
@@ -85,7 +86,7 @@ pub fn remember(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
 /// disk that is not mounted. One `is_dir` per entry, on a worker thread, and
 /// only when the user asks for it.
 pub fn clear_missing() -> Result<Vec<PathBuf>, String> {
-    let folders = load();
+    let (folders, _) = load();
     let kept: Vec<PathBuf> = folders.iter().filter(|p| p.is_dir()).cloned().collect();
     if kept.len() != folders.len() {
         save(&kept)?;

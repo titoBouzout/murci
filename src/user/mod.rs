@@ -272,12 +272,6 @@ fn entries<T: serde::Serialize>(
     defaults: Option<&T>,
     docs: &[(&str, &str)],
 ) -> Result<String, String> {
-    let object = |value: &T| -> Result<serde_json::Map<String, serde_json::Value>, String> {
-        match serde_json::to_value(value).map_err(|e| e.to_string())? {
-            serde_json::Value::Object(map) => Ok(map),
-            _ => Err("not an object".to_string()),
-        }
-    };
     let map = object(value)?;
     let defaults = defaults.map(object).transpose()?;
     let mut written = Vec::new();
@@ -286,17 +280,28 @@ fn entries<T: serde::Serialize>(
         if defaults.as_ref().is_some_and(|d| d.get(*field) == Some(value)) {
             continue;
         }
-        // On the line with its name, unless it holds a shape of its own: then
-        // it is laid out over several lines, indented under the name.
-        let value = match nested(value) {
-            true => indented(&serde_json::to_string_pretty(value).map_err(|e| e.to_string())?),
-            false => serde_json::to_string(value).map_err(|e| e.to_string())?,
-        };
+        let value = rendered(value)?;
         written.push(format!("  // {doc}\n  {field:?}: {value}"));
     }
     Ok(match written.is_empty() {
         true => "{\n}\n".to_string(),
         false => format!("{{\n{}\n}}\n", written.join(",\n\n")),
+    })
+}
+
+fn object<T: serde::Serialize>(value: &T) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match serde_json::to_value(value).map_err(|e| e.to_string())? {
+        serde_json::Value::Object(map) => Ok(map),
+        _ => Err("not an object".to_string()),
+    }
+}
+
+/// On the line with its name, unless it holds a shape of its own: then it is
+/// laid out over several lines, indented under the name.
+fn rendered(value: &serde_json::Value) -> Result<String, String> {
+    Ok(match nested(value) {
+        true => indented(&serde_json::to_string_pretty(value).map_err(|e| e.to_string())?),
+        false => serde_json::to_string(value).map_err(|e| e.to_string())?,
     })
 }
 
@@ -318,6 +323,127 @@ fn indented(text: &str) -> String {
     text.replace('\n', "\n  ")
 }
 
+/// A file of answers over its defaults, and what is wrong with it. A value the
+/// struct will not take costs that value; text that will not parse costs the
+/// whole reading, and `save_answers` leaves such a file alone.
+pub fn read_answers<T>(name: &str, path: Option<PathBuf>) -> (T, Vec<String>)
+where
+    T: Default + serde::Serialize + serde::de::DeserializeOwned,
+{
+    match path.map(std::fs::read_to_string) {
+        Some(Ok(text)) => answers_in(name, &text),
+        Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => {
+            (T::default(), vec![format!("{}: {err}", file_name(name))])
+        }
+        _ => (T::default(), Vec::new()),
+    }
+}
+
+fn answers_in<T>(name: &str, text: &str) -> (T, Vec<String>)
+where
+    T: Default + serde::Serialize + serde::de::DeserializeOwned,
+{
+    use serde_json::Value;
+    let name = file_name(name);
+    let user = match jsonc::from_str::<Value>(text) {
+        Ok(Value::Object(user)) => user,
+        Ok(_) => return (T::default(), vec![format!("{name}: not a set of settings")]),
+        Err(_) if jsonc::strip(text).trim().is_empty() => return Default::default(),
+        Err(err) => return (T::default(), vec![format!("{name}: {err}")]),
+    };
+    match serde_json::from_value(Value::Object(user.clone())) {
+        Ok(answers) => (answers, Vec::new()),
+        Err(err) => (salvage(user), vec![format!("{name}: {err}")]),
+    }
+}
+
+/// The entries of `user` the struct will take, each tried on top of the ones
+/// before it: serde answers about a whole object at once. Bounded by the
+/// entries of one hand-written file, and only on the way out of an error.
+pub fn salvage<T>(user: serde_json::Map<String, serde_json::Value>) -> T
+where
+    T: Default + serde::de::DeserializeOwned,
+{
+    let mut good = serde_json::Map::new();
+    for (key, value) in user {
+        good.insert(key.clone(), value);
+        if serde_json::from_value::<T>(serde_json::Value::Object(good.clone())).is_err() {
+            good.remove(&key);
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default()
+}
+
+/// The user's own name for one of the files: its last part.
+fn file_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+/// Bring a file of answers up to `value`, and hand back what it now holds.
+///
+/// Only the entries that differ from what the file already means are touched,
+/// so comments, order and names we do not know stay as the user typed them.
+/// `read` is what the file's text means to this program. A file that does not
+/// parse is an error and is not written: nothing in `value` came from it.
+pub fn save_answers<T: serde::Serialize>(
+    name: &str,
+    path: Option<PathBuf>,
+    value: &T,
+    defaults: &T,
+    docs: &[(&str, &str)],
+    read: impl Fn(&str) -> T,
+) -> Result<String, String> {
+    let path = path.ok_or("no config directory")?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) if !jsonc::strip(&text).trim().is_empty() => {
+            changed_answers(&text, value, &read(&text), defaults, docs)
+                .map_err(|err| format!("{}: not written: {err}", file_name(name)))?
+        }
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {err}", path.display()));
+        }
+        _ => overrides(name, value, defaults, docs)?,
+    };
+    write_user(Some(path), &text)
+}
+
+/// `text` with the entries in which `value` differs from `held` changed.
+fn changed_answers<T: serde::Serialize>(
+    text: &str,
+    value: &T,
+    held: &T,
+    defaults: &T,
+    docs: &[(&str, &str)],
+) -> Result<String, String> {
+    jsonc::from_str::<serde_json::Map<String, serde_json::Value>>(text).map_err(|e| e.to_string())?;
+    let (value, held, defaults) = (object(value)?, object(held)?, object(defaults)?);
+    let mut out = text.to_string();
+    for (field, doc) in docs {
+        let answer = value.get(*field).ok_or_else(|| format!("no entry `{field}`"))?;
+        if held.get(*field) == Some(answer) {
+            continue;
+        }
+        let said = match defaults.get(*field) == Some(answer) {
+            true => None,
+            false => Some(rendered(answer)?),
+        };
+        out = jsonc::put(&out, field, said.as_deref(), doc).ok_or("its entries could not be found")?;
+    }
+    Ok(out)
+}
+
+/// Write one of the lists that are files of their own, unless what is there
+/// is something else or does not parse: then it is the user's to mend.
+pub fn save_list(path: Option<PathBuf>, text: &str) -> Result<String, String> {
+    if let Some(Ok(held)) = path.as_ref().map(std::fs::read_to_string)
+        && !jsonc::strip(&held).trim().is_empty()
+        && let Err(err) = jsonc::from_str::<Vec<String>>(&held)
+    {
+        return Err(format!("not written: {err}"));
+    }
+    write_user(path, text)
+}
+
 /// Write one of our files, making the folder it lives in if it is not there
 /// yet, and hand back what was written.
 ///
@@ -327,10 +453,7 @@ fn indented(text: &str) -> String {
 /// answer that caused it (the sixth rule).
 pub fn write_user(path: Option<PathBuf>, text: &str) -> Result<String, String> {
     let path = path.ok_or("no config directory")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::disk::write(&path, text.as_bytes())?;
     Ok(text.to_string())
 }
 
@@ -707,12 +830,30 @@ impl UserFile {
             UserFile::ColorScheme => return None,
             UserFile::Keymap => Read::Keymap(crate::keymap::Keymaps::load()),
             UserFile::Menus => Read::Menus(menus::Menus::load()),
-            UserFile::LanguageTool => Read::LanguageTool(language_tool::LanguageTool::load()),
-            UserFile::Lsp => Read::Lsp(lsp::Lsp::load()),
-            UserFile::Git => Read::Git(git::Git::load()),
-            UserFile::Find => Read::Find(find::Find::load()),
-            UserFile::Format => Read::Format(format::Format::load()),
-            UserFile::Folders => Read::Folders(folders::load()),
+            UserFile::LanguageTool => {
+                let (read, errors) = language_tool::LanguageTool::load();
+                Read::LanguageTool(read, errors)
+            }
+            UserFile::Lsp => {
+                let (read, errors) = lsp::Lsp::load();
+                Read::Lsp(read, errors)
+            }
+            UserFile::Git => {
+                let (read, errors) = git::Git::load();
+                Read::Git(read, errors)
+            }
+            UserFile::Find => {
+                let (read, errors) = find::Find::load();
+                Read::Find(read, errors)
+            }
+            UserFile::Format => {
+                let (read, errors) = format::Format::load();
+                Read::Format(read, errors)
+            }
+            UserFile::Folders => {
+                let (read, errors) = folders::load();
+                Read::Folders(read, errors)
+            }
         })
     }
 }
@@ -724,12 +865,12 @@ pub enum Read {
     Colors(colors::Colors, Vec<String>),
     Keymap(crate::keymap::Keymaps),
     Menus(menus::Menus),
-    LanguageTool(language_tool::LanguageTool),
-    Lsp(lsp::Lsp),
-    Git(git::Git),
-    Find(find::Find),
-    Format(format::Format),
-    Folders(Vec<PathBuf>),
+    LanguageTool(language_tool::LanguageTool, Vec<String>),
+    Lsp(lsp::Lsp, Vec<String>),
+    Git(git::Git, Vec<String>),
+    Find(find::Find, Vec<String>),
+    Format(format::Format, Vec<String>),
+    Folders(Vec<PathBuf>, Vec<String>),
 }
 
 /// The file this path is, if the editor holds its contents in memory and would
@@ -836,7 +977,7 @@ fn make_folders(dir: &Path) -> Result<bool, String> {
         let Some(folder) = path.parent() else { continue };
         if make(folder)? {
             made = true;
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::disk::write(&path, text.as_bytes())?;
         }
     }
     Ok(made)
@@ -908,7 +1049,7 @@ pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::disk::write(&path, text.as_bytes())?;
     }
     Ok(path)
 }

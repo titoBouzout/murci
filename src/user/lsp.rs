@@ -224,28 +224,20 @@ fn default_servers() -> BTreeMap<String, Server> {
 impl Lsp {
     /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
-    pub fn load() -> Lsp {
-        let mut config = Lsp::default();
-        if let Some(path) = super::lsp_path()
-            && let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(user) = super::jsonc::from_str(&text) {
-                    config = user;
-                }
-        config.clamped()
+    pub fn load() -> (Lsp, Vec<String>) {
+        let (read, errors) = super::read_answers::<Lsp>(LSP, super::lsp_path());
+        (read.clamped(), errors)
     }
 
-    /// The file as the user keeps it: only what differs from the defaults,
-    /// each under the line that says what it does.
-    pub fn to_jsonc(&self) -> Result<String, String> {
-        super::overrides(LSP, self, &Lsp::default(), DOCS)
-    }
 
     /// Write it back. Called from a worker: this touches the filesystem, and
     /// the settings window has already applied what it says. Hands back what
     /// it wrote, so the notification it causes is recognised as ours (the
     /// sixth rule).
     pub fn save(&self) -> Result<String, String> {
-        super::write_user(super::lsp_path(), &self.to_jsonc()?)
+        super::save_answers(LSP, super::lsp_path(), self, &Lsp::default(), DOCS, |text| {
+            super::answers_in::<Lsp>(LSP, text).0.clamped()
+        })
     }
 
     pub fn clamped(mut self) -> Lsp {

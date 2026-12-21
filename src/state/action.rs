@@ -245,6 +245,10 @@ pub enum Action {
     /// are measured against.
     SweepTasks,
     Quit,
+    /// Go without asking: the answer to the question `Quit` may raise.
+    QuitNow { restart: bool },
+    /// The unsaved work handed over to be written down has been.
+    Journaled,
 
     /// Ask the backend for a clipboard event. The editor already handles
     /// `Event::Cut`/`Copy`/`Paste`, so a menu entry routes through the same
@@ -312,6 +316,8 @@ pub enum Action {
     /// too; without it a modified tab stays open.
     CloseOtherTabs { keep: usize, force: bool },
     CloseAllTabs,
+    /// The answer to the question that may raise.
+    CloseAllTabsNow { save: bool },
     /// Save one tab by index, not whichever happens to be active — a context
     /// menu acts on the thing that was right-clicked. `format` as in
     /// [`Action::Save`].
@@ -1008,11 +1014,15 @@ pub enum Action {
     /// because the question is about where the file *is*: every open document
     /// in that folder gets the same answer, and one folder is one read.
     GitBranch { dir: PathBuf, branch: Option<String> },
-    FileSaved { path: PathBuf, disk: Option<u64> },
+    /// `save` is the number the write went out under.
+    FileSaved { save: u64, path: PathBuf, disk: Option<u64> },
     /// A write that did not land. Named, like a failed read, because things
     /// wait on a save by path — a tab closing after it, in particular, which
     /// must not close later on the back of some other successful write.
-    SaveFailed { path: PathBuf, error: String },
+    SaveFailed { save: u64, path: PathBuf, error: String },
+    /// What a file nobody named an encoding for turned out to be written in.
+    /// Sent ahead of its text, and only when that is not UTF-8.
+    EncodingFound { path: PathBuf, encoding: crate::state::encoding::Enc },
     /// The answer to asking the other windows for a file. `elsewhere` means
     /// one of them already holds it and has been told to show it — this window
     /// must not read it, because a second buffer onto one file is two ideas of

@@ -93,7 +93,7 @@ impl App {
     /// an answer already in hand.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        session: Option<Session>,
+        mut session: Option<Session>,
         args: Vec<std::path::PathBuf>,
     ) -> Self {
         let (workers, inbox) = Workers::new();
@@ -181,7 +181,10 @@ impl App {
             app.state
                 .apply(Action::WindowGeometry(first, geometry), &app.workers);
         }
-        let session = session.filter(|_| !named_folder && files.is_empty());
+        let wanted = !named_folder && files.is_empty();
+        if !wanted && let Some(session) = session.take() {
+            app.state.restore_unsaved(session, &app.workers);
+        }
 
         if let Some(session) = session {
             // Nothing was open at all — not even an unsaved buffer, which is
@@ -238,6 +241,16 @@ impl App {
         }
 
         app
+    }
+}
+
+/// A session with what the compositor calls this set of windows, which is the
+/// window layer's to say and nothing `AppState` knows.
+fn named(session: Session) -> Session {
+    Session {
+        #[cfg(target_os = "linux")]
+        wayland_session: winit::platform::wayland::session_id(),
+        ..session
     }
 }
 
@@ -713,9 +726,9 @@ impl eframe::App for App {
         // being closed, and taking that for the close button would withdraw
         // the request and leave the process running with a window fewer.
         if ctx.input(|i| i.viewport().close_requested()) && !state.should_quit {
-            if state.windows().len() > 1 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
+            // Withdrawn even for the only window: there may be a question to
+            // ask first, and quitting closes the root itself.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             actions.push(Action::CloseWindow(root));
         }
         dirty |= !actions.is_empty();
@@ -892,6 +905,21 @@ impl eframe::App for App {
         // ends the frame it started in is never written at all.
         if let Some(left) = state.sync_settings(workers) {
             ctx.request_repaint_after(left);
+        }
+        // Work that is nowhere but in memory, written down as it pauses.
+        match state.journal_due() {
+            Ok(session) => {
+                let tx = workers.actions.clone();
+                let session = named(*session);
+                std::thread::spawn(move || {
+                    if let Err(err) = session.journal() {
+                        let _ = tx.send(Action::Error(format!("session: {err}")));
+                    }
+                    let _ = tx.send(Action::Journaled);
+                });
+            }
+            Err(Some(left)) => ctx.request_repaint_after(left),
+            Err(None) => {}
         }
         // A scheme asked for since the last frame, read off this thread.
         state.sync_scheme(workers);
@@ -1114,12 +1142,7 @@ impl eframe::App for App {
         // left. Read here rather than kept in `AppState`: it is the window
         // layer's answer, it arrives from the compositor a moment after the
         // program starts, and this is the only place it is wanted.
-        let session = Session {
-            #[cfg(target_os = "linux")]
-            wayland_session: winit::platform::wayland::session_id(),
-            ..self.state.session()
-        };
-        if let Err(err) = session.save() {
+        if let Err(err) = named(self.state.session()).save_last() {
             eprintln!("session: {err}");
         }
         // And where every file was, including the ones no tab holds any more.

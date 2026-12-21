@@ -132,14 +132,9 @@ impl Default for Git {
 impl Git {
     /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
-    pub fn load() -> Git {
-        let mut config = Git::default();
-        if let Some(path) = super::git_settings_path()
-            && let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(user) = super::jsonc::from_str(&text) {
-                    config = user;
-                }
-        config.filled()
+    pub fn load() -> (Git, Vec<String>) {
+        let (read, errors) = super::read_answers::<Git>(GIT, super::git_settings_path());
+        (read.filled(), errors)
     }
 
     /// An entry emptied goes back to the default.
@@ -212,15 +207,12 @@ impl Git {
         ]
     }
 
-    /// The file as the user keeps it: only what differs from the defaults,
-    /// each under the line that says what it does.
-    pub fn to_jsonc(&self) -> Result<String, String> {
-        super::overrides(GIT, self, &Git::default(), DOCS)
-    }
 
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
-        super::write_user(super::git_settings_path(), &self.to_jsonc()?)
+        super::save_answers(GIT, super::git_settings_path(), self, &Git::default(), DOCS, |text| {
+            super::answers_in::<Git>(GIT, text).0.filled()
+        })
     }
 }
 

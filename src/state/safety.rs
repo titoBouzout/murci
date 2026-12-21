@@ -1,0 +1,272 @@
+//! Ways the user's text could be lost or changed without being asked about,
+//! each once real. Driven through `apply` and the real workers.
+
+use super::*;
+use crate::testing::temp_path;
+use std::time::{Duration, Instant};
+
+type Replies = crossbeam_channel::Receiver<Action>;
+
+/// Apply what comes back until `done`, or fail saying what was waited for.
+fn until(state: &mut AppState, w: &Workers, rx: &Replies, what: &str, done: impl Fn(&AppState) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done(state) {
+        assert!(Instant::now() < end, "waited too long for {what}");
+        if let Ok(action) = rx.recv_timeout(Duration::from_millis(50)) {
+            state.apply(action, w);
+        }
+    }
+}
+
+/// Apply everything until nothing has come for a while.
+fn settle(state: &mut AppState, w: &Workers, rx: &Replies) {
+    while let Ok(action) = rx.recv_timeout(Duration::from_millis(400)) {
+        state.apply(action, w);
+    }
+}
+
+fn opened(texts: &[(&str, &[u8])]) -> (AppState, Workers, Replies, Vec<PathBuf>) {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let mut paths = Vec::new();
+    for (name, bytes) in texts {
+        let path = temp_path(name);
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.canonicalize().unwrap();
+        state.apply(Action::OpenPath(path.clone()), &w);
+        until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&path).is_some());
+        paths.push(path);
+    }
+    (state, w, rx, paths)
+}
+
+fn view_of(state: &AppState, path: &Path) -> TabId {
+    let doc = state.doc_by_path(path).unwrap();
+    *state.views.iter().find(|(_, view)| view.doc == doc).unwrap().0
+}
+
+fn type_in(state: &mut AppState, w: &Workers, tab: TabId, text: &str) {
+    state.apply(Action::Edit { tab, op: EditOp::Insert(text.into()) }, w);
+}
+
+fn save(state: &mut AppState, w: &Workers) {
+    let index = state.win().active_tab.unwrap();
+    state.apply(Action::SaveTab { index, format: false }, w);
+}
+
+#[test]
+fn a_file_that_is_not_utf8_is_saved_in_what_it_was_written_in() {
+    let (mut state, w, rx, paths) = opened(&[("latin", b"caf\xe9 na\xefve\n")]);
+    let tab = view_of(&state, &paths[0]);
+    assert_eq!(state.doc_of(tab).unwrap().text.to_string(), "café naïve\n");
+    type_in(&mut state, &w, tab, "x");
+    save(&mut state, &w);
+    until(&mut state, &w, &rx, "the save", |state| state.saving.is_empty());
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), b"xcaf\xe9 na\xefve\n");
+}
+
+#[test]
+fn quitting_keeps_every_unsaved_tab_and_asks_about_what_it_cannot() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    for i in 0..session::MAX_FILES + 6 {
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        type_in(&mut state, &w, tab, &format!("work {i}"));
+    }
+    let unsaved = |state: &AppState| state.session().tabs.iter().filter(|tab| tab.text.is_some()).count();
+    assert!(unsaved(&state) >= session::MAX_FILES + 6);
+
+    let tab = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, tab, &"x".repeat(session::MAX_UNSAVED + 1));
+    for leave in [Action::Quit, Action::CloseWindow(state.win().id)] {
+        state.apply(leave, &w);
+        assert!(!state.should_quit && state.win().dialog.is_some());
+        state.apply(Action::AnswerDialog(1), &w);
+        assert!(!state.should_quit, "cancelled");
+    }
+    state.apply(Action::Quit, &w);
+    state.apply(Action::AnswerDialog(0), &w);
+    assert!(state.should_quit);
+}
+
+#[test]
+fn closing_every_tab_asks_about_the_ones_with_work_in_them() {
+    let (mut state, w, rx, paths) = opened(&[("all-a", b"a\n"), ("all-b", b"b\n")]);
+    let tab = view_of(&state, &paths[1]);
+    type_in(&mut state, &w, tab, "mine ");
+    state.apply(Action::CloseAllTabs, &w);
+    assert_eq!(state.win().tabs.len(), 2);
+    assert_eq!(state.win().dialog.as_ref().unwrap().paths.len(), 1);
+    state.apply(Action::AnswerDialog(2), &w);
+    assert_eq!(state.win().tabs.len(), 2, "cancelled");
+    state.apply(Action::CloseAllTabs, &w);
+    state.apply(Action::AnswerDialog(0), &w);
+    until(&mut state, &w, &rx, "the tabs", |state| state.win().tabs.is_empty());
+    assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "mine b\n");
+}
+
+#[test]
+fn every_file_changed_under_a_buffer_is_asked_about() {
+    let (mut state, w, rx, paths) = opened(&[("two-a", b"a\n"), ("two-b", b"b\n")]);
+    for path in &paths {
+        let tab = view_of(&state, path);
+        type_in(&mut state, &w, tab, "mine");
+        std::fs::write(path, "theirs\n").unwrap();
+    }
+    state.apply(Action::FsChanged(paths.clone()), &w);
+    until(&mut state, &w, &rx, "both questions", |state| state.conflicts.len() == 2);
+    let mut asked = Vec::new();
+    while let Some(dialog) = &state.win().dialog {
+        asked.push(dialog.message.clone());
+        let keep = dialog.cancel;
+        state.apply(Action::AnswerDialog(keep), &w);
+    }
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(state.conflicts.is_empty());
+}
+
+#[test]
+fn two_saves_in_flight_are_two_answers() {
+    let (mut state, w, rx, paths) = opened(&[("twice", b"one\n")]);
+    let tab = view_of(&state, &paths[0]);
+    for text in ["a", "b"] {
+        type_in(&mut state, &w, tab, text);
+        save(&mut state, &w);
+    }
+    type_in(&mut state, &w, tab, "c");
+    until(&mut state, &w, &rx, "both saves", |state| state.saving.is_empty());
+    settle(&mut state, &w, &rx);
+    let disk = std::fs::read_to_string(&paths[0]).unwrap();
+    assert_eq!(disk, "abone\n");
+    let doc = state.doc_of(tab).unwrap();
+    assert_eq!(doc.disk, Some(crate::workers::fs::mark(&disk)));
+    assert!(doc.is_dirty() && state.win().dialog.is_none());
+}
+
+#[test]
+fn a_backup_made_by_renaming_does_not_take_the_tab() {
+    let (mut state, w, rx, paths) = opened(&[("emacs", b"old\n")]);
+    let doc = state.doc_by_path(&paths[0]).unwrap();
+    // The folder is watched from a worker: until it is, nothing is heard.
+    settle(&mut state, &w, &rx);
+    std::fs::rename(&paths[0], format!("{}~", paths[0].display())).unwrap();
+    std::fs::write(&paths[0], "new\n").unwrap();
+    until(&mut state, &w, &rx, "the new text", |state| state.docs[doc].text == "new\n");
+    assert_eq!(state.docs[doc].path.as_deref(), Some(paths[0].as_path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_move_leaves_everything_and_a_copied_link_is_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let (w, rx) = Workers::new();
+    let finished = |rx: &Replies| loop {
+        match rx.recv_timeout(Duration::from_secs(20)).expect("an answer") {
+            Action::Status(said) => return Ok(said),
+            Action::Error(said) => return Err(said),
+            _ => {}
+        }
+    };
+    let from = temp_path("links");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::write(from.join("f"), b"x").unwrap();
+    std::os::unix::fs::symlink(".", from.join("loop")).unwrap();
+    let to = temp_path("links-copy");
+    w.fs.copy(from, to.clone());
+    finished(&rx).unwrap();
+    assert_eq!(std::fs::read_link(to.join("loop")).unwrap(), Path::new("."));
+    assert_eq!(std::fs::read(to.join("f")).unwrap(), b"x");
+
+    let locked = temp_path("locked");
+    let from = locked.join("src");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::write(from.join("only"), b"x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root is refused nothing.
+    let refused = std::fs::write(locked.join("probe"), b"").is_err();
+    let to = temp_path("moved");
+    w.fs.rename(from.clone(), to.clone());
+    let answer = finished(&rx);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if refused {
+        assert!(answer.is_err());
+        assert!(from.join("only").exists() && !to.exists());
+    }
+}
+
+#[test]
+fn a_rule_added_to_an_ignore_file_keeps_the_rest_of_it() {
+    let root = temp_path("ignore-repo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap();
+    std::fs::write(root.join(".gitignore"), b"# caf\xe9\r\nsecret.env\r\n").unwrap();
+    let (w, rx) = Workers::new();
+    let run = crate::git::Run {
+        op: crate::git::Op::Status,
+        root: root.clone(),
+        rel: vec![],
+        title: String::new(),
+        steps: vec![crate::git::Step::Ignore(vec!["x.log".into()])],
+        syntax: None,
+        tab: false,
+    };
+    crate::workers::git::run(&w.actions, 1, run, Default::default());
+    while !matches!(rx.recv_timeout(Duration::from_secs(20)).expect("an answer"), Action::GitFinished { .. }) {}
+    assert_eq!(std::fs::read(root.join(".gitignore")).unwrap(), b"# caf\xe9\r\nsecret.env\r\n/x.log\r\n");
+}
+
+#[test]
+fn unsaved_work_is_journaled_once_typing_pauses() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::NewFile, &w);
+    assert!(matches!(state.journal_due(), Err(None)), "what the start read is on disk");
+    let tab = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, tab, "work");
+    assert!(matches!(state.journal_due(), Err(Some(_))), "still typing");
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+    state.journal.moved = Some((long_ago, long_ago));
+    let Ok(session) = state.journal_due() else { panic!("due") };
+    assert!(session.tabs.iter().any(|tab| tab.text.as_ref().is_some_and(|text| text == "work")));
+    assert!(matches!(state.journal_due(), Err(None)), "written once");
+}
+
+/// A launch that names its own files still brings back text that is only in
+/// the session it did not ask for: the next exit writes over that session.
+#[test]
+fn unsaved_text_survives_a_launch_with_arguments() {
+    let (w, _rx) = Workers::new();
+    let unsaved = session::TabSession { text: Some("mine".into()), ..Default::default() };
+    let file = session::TabSession { path: Some("/nowhere/at/all".into()), ..Default::default() };
+    let window = session::WindowSession { tabs: vec![unsaved.clone()], ..Default::default() };
+    let session = Session { tabs: vec![file, unsaved], windows: vec![window], ..Default::default() };
+    let mut state = AppState::default();
+    state.restore_unsaved(session, &w);
+    let texts: Vec<String> = state.docs.values().map(|doc| doc.text.to_string()).collect();
+    assert_eq!(texts, ["mine", "mine"]);
+}
+
+#[test]
+fn a_file_of_answers_with_a_mistake_in_it_is_never_written_over() {
+    use crate::user::git::Git;
+    let path = temp_path("answers.json");
+    let save = |git: &Git| {
+        crate::user::save_answers("git.json", Some(path.clone()), git, &Git::default(), crate::user::git::DOCS, |text| {
+            crate::user::jsonc::from_str(text).unwrap_or_default()
+        })
+    };
+    let broken = "{ \"push\": [\"push\"] \"pull\": [\"pull\"] }";
+    std::fs::write(&path, broken).unwrap();
+    let mut git = Git { status: vec!["status".into(), "-s".into()], ..Default::default() };
+    assert!(save(&git).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+    // And in one that parses, only what changed does.
+    let mine = "{\n  // mine\n  \"push\": [\"push\", \"origin\"], // why\n  \"odd\": 1\n}\n";
+    std::fs::write(&path, mine).unwrap();
+    git.push = vec!["push".into(), "origin".into()];
+    let text = save(&git).unwrap();
+    assert!(text.starts_with("{\n  // mine\n  \"push\": [\"push\", \"origin\"], // why\n  \"odd\": 1,"), "{text}");
+    assert!(text.contains("\"status\": [\"status\",\"-s\"]"), "{text}");
+}

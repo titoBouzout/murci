@@ -149,6 +149,8 @@ pub struct Window {
     /// time: it is modal, so nothing that could raise a second one can be
     /// reached while it is up.
     pub dialog: Option<Dialog>,
+    /// Questions raised while that one was up, oldest first.
+    pub questions: std::collections::VecDeque<Dialog>,
     /// Which half of the window was last worked in, and the folder of the last
     /// file on disk it showed. Together they are what a dialog opens on: the
     /// folder the user is in, rather than the one the project happens to be
@@ -272,6 +274,7 @@ impl Window {
             pending_tab_scroll: None,
             palette: None,
             dialog: None,
+            questions: Default::default(),
             report: None,
             completion: None,
             picker: None,

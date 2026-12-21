@@ -103,7 +103,9 @@ pub enum FsRequest {
     /// the first thing to ask is answered with a modal question about a file
     /// nobody touched.
     MarkFile { path: PathBuf },
-    WriteFile(PathBuf, Rope, Option<crate::state::encoding::Enc>),
+    /// `save` is the number the reply is matched by: two saves of one file are
+    /// two replies, and each is about the text it was sent with.
+    WriteFile { save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc> },
     /// The whole set of directories a scope wants watched, replacing whatever
     /// it asked for last. Declarative rather than incremental: the worker
     /// diffs it against what is installed, so no call site can leak a watch by
@@ -270,8 +272,8 @@ impl FsHandle {
     pub fn check_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, known: Option<u64>) {
         let _ = self.io.send(FsRequest::CheckFile { path, binary, encoding, known });
     }
-    pub fn write_file(&self, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {
-        let _ = self.io.send(FsRequest::WriteFile(path, text, encoding));
+    pub fn write_file(&self, save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {
+        let _ = self.io.send(FsRequest::WriteFile { save, path, text, encoding });
     }
     /// Declare the directories `scope` wants watched — all of them, and only
     /// them. Each one is watched non-recursively: a recursive watch on a deep
@@ -610,6 +612,11 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                             continue;
                         }
                         drop(wanted);
+                        // Somebody put the old text aside and wrote the file
+                        // again, as Emacs does: the file is still where it was.
+                        if from.exists() {
+                            continue;
+                        }
                         let _ = watch_actions.send(Action::PathMoved {
                             from: from.clone(),
                             to: to.clone(),
@@ -731,7 +738,10 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             // unpacking over it, a build writing it every second — is one read
             // of what it says now, not one read per event each answering about
             // a version that was already gone before it started.
-            if req.follows().is_some_and(|path| {
+            // Not one a person asked for: a question from the watcher behind it
+            // answers less than they wanted, and would lose them the rest.
+            let asked = matches!(&req, FsRequest::ReloadFile { asked: true, .. });
+            if !asked && req.follows().is_some_and(|path| {
                 queue.iter().any(|other| other.follows() == Some(path))
             }) {
                 continue;
@@ -741,8 +751,9 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let _ = actions.send(Action::FontRead { data: read_font(&name), name });
                 }
                 FsRequest::ReadFile { path, binary, encoding } => match read_file(&path, binary, encoding) {
-                    Ok(Some(text)) => {
+                    Ok(Some(FileText { rope: text, found })) => {
                         let disk = mark_rope(&text);
+                        tell_encoding(&actions, &path, found);
                         let _ = actions.send(Action::FileLoaded { path, text, disk: Some(disk) });
                     }
                     // Not ours to show. The desktop knows what opens it, so it
@@ -765,11 +776,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     // dropped unsent — the newer request answers, once, with
                     // what the file says now.
                     queue.extend(rx.try_iter());
-                    if queue.iter().any(|other| other.follows() == Some(path.as_path())) {
+                    if !asked && queue.iter().any(|other| other.follows() == Some(path.as_path())) {
                         continue;
                     }
                     match read {
-                    Ok(Some(text)) => {
+                    Ok(Some(FileText { rope: text, found })) => {
                         // The whole point of reading it: what came back, compared
                         // with what we already have, here on the thread that has
                         // the bytes. A file written with the same contents — a
@@ -781,6 +792,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         // it was.
                         let disk = mark_rope(&text);
                         if known != Some(disk) {
+                            tell_encoding(&actions, &path, found);
                             let _ = actions.send(Action::FileReloaded { path, text, disk: Some(disk) });
                         }
                     }
@@ -824,7 +836,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     {
                         let _ = actions.send(Action::FileGone { path: path.clone() });
                     }
-                    if let Ok(Some(text)) = read {
+                    if let Ok(Some(FileText { rope: text, .. })) = read {
                         let disk = mark_rope(&text);
                         if known != Some(disk) {
                             // The mark travels with the answer even though the
@@ -837,12 +849,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
                 FsRequest::MarkFile { path } => {
-                    if let Ok(Some(text)) = read_file(&path, true, None) {
+                    if let Ok(Some(FileText { rope: text, .. })) = read_file(&path, true, None) {
                         let mark = mark_rope(&text);
                         let _ = actions.send(Action::FileMark { path, mark });
                     }
                 }
-                FsRequest::WriteFile(path, text, encoding) => {
+                FsRequest::WriteFile { save, path, text, encoding } => {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
@@ -857,7 +869,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let written = match encoding {
                         None => write_rope(&path, &text).map_err(|e| e.to_string()),
                         Some(encoding) => match crate::state::encoding::encode(&text.to_string(), encoding) {
-                            Ok(bytes) => std::fs::write(&path, bytes).map_err(|e| e.to_string()),
+                            Ok(bytes) => crate::disk::replace(&path, |out| out.write_all(&bytes)).map_err(|e| e.to_string()),
                             Err(missing) => Err(format!("{} has no way to write {missing:?}", encoding.name())),
                         },
                     };
@@ -865,11 +877,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         Ok(()) => {
                             // What is on disk now, so the notification this write is
                             // about to cause is recognised as this write.
-                            let _ = actions.send(Action::FileSaved { path, disk: Some(disk) });
+                            let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk) });
                         }
                         Err(e) => {
                             let error = format!("save {}: {e}", path.display());
-                            let _ = actions.send(Action::SaveFailed { path, error });
+                            let _ = actions.send(Action::SaveFailed { save, path, error });
                         }
                     }
                 }
@@ -1121,7 +1133,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 FsRequest::DiffDisk { path, ours, encoding } => {
                     let patch = match read_file(&path, false, encoding) {
                         Ok(Some(disk)) => Ok(crate::state::diff::patch(
-                            &disk.to_string(),
+                            &disk.rope.to_string(),
                             &ours.to_string(),
                             "on disk",
                             "this buffer",
@@ -1325,6 +1337,21 @@ pub fn word_place(window: &str, word: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// A file as read. `found` is the encoding it turned out to be in, when nobody
+/// asked for one and it is not UTF-8.
+#[derive(Debug, PartialEq)]
+struct FileText {
+    rope: Rope,
+    found: Option<crate::state::encoding::Enc>,
+}
+
+/// Say what a file turned out to be written in, ahead of its text.
+fn tell_encoding(actions: &Sender<Action>, path: &Path, found: Option<crate::state::encoding::Enc>) {
+    if let Some(encoding) = found {
+        let _ = actions.send(Action::EncodingFound { path: path.to_path_buf(), encoding });
+    }
+}
+
 /// The file's text, or `None` when it has none: a binary.
 ///
 /// A text editor showing a PNG as a screenful of replacement characters is
@@ -1337,21 +1364,25 @@ pub fn word_place(window: &str, word: &str) -> Option<(usize, usize)> {
 /// `binary` is the caller saying it wants the bytes even so — what
 /// `binary_files: "open"` means. Then there is no such thing as a file this
 /// cannot show, only one that is not worth looking at.
-fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding::Enc>) -> std::io::Result<Option<Rope>> {
+///
+/// With the text comes the encoding it was found to be in, when that is not
+/// the one asked for: what a save of it has to write.
+fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding::Enc>) -> std::io::Result<Option<FileText>> {
     use std::io::Read;
 
-    // Read whole and substitute what is not UTF-8. The slow way and the only
-    // way for text that is not text: two copies of the file, one of them
-    // discarded. Everything below is about not coming here.
-    let substituted = |path: &Path| -> std::io::Result<Option<Rope>> {
-        let buf = std::fs::read(path)?;
-        Ok(Some(Rope::from_str(&String::from_utf8_lossy(&buf))))
+    // Read whole, in whatever it turns out to be. The slow way: two copies of
+    // the file, one of them discarded. Everything below is about not coming
+    // here.
+    let detected = |path: &Path| -> std::io::Result<Option<FileText>> {
+        let (text, found) = crate::state::encoding::detect(std::fs::read(path)?);
+        Ok(Some(FileText { rope: Rope::from_str(&text), found }))
     };
 
     // Asked for by name: no sniffing, since UTF-16 is full of NULs.
     if let Some(encoding) = encoding {
         let bytes = std::fs::read(path)?;
-        return Ok(Some(Rope::from_str(&crate::state::encoding::decode(&bytes, encoding))));
+        let rope = Rope::from_str(&crate::state::encoding::decode(&bytes, encoding));
+        return Ok(Some(FileText { rope, found: None }));
     }
 
     let file = std::fs::File::open(path)?;
@@ -1359,6 +1390,9 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
     // and handed to the rope afterwards rather than read twice.
     let mut head = Vec::with_capacity(BINARY_SNIFF);
     (&file).take(BINARY_SNIFF as u64).read_to_end(&mut head)?;
+    if crate::state::encoding::is_marked_utf16(&head) {
+        return detected(path);
+    }
     let nul = head.contains(&0);
     // Not ours to show. The desktop knows what opens it.
     if !binary && nul {
@@ -1368,7 +1402,7 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
     // surrounds it in a real binary is not, so the rope would refuse this and
     // send it here in a moment; it goes now, and the file is read once.
     if nul {
-        return substituted(path);
+        return detected(path);
     }
 
     // Straight into the rope, off the file. Nothing here ever holds the whole
@@ -1378,11 +1412,11 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
     // and 97 ms of frame loop, against 57 MB and none.
     let head = std::io::Cursor::new(head);
     match Rope::from_reader(std::io::BufReader::new(head.chain(&file))) {
-        Ok(rope) => Ok(Some(rope)),
+        Ok(rope) => Ok(Some(FileText { rope, found: None })),
         // Not UTF-8 after all — a Latin-1 log, a file half-written by
         // something that does not care. The rare path now, rather than the one
         // every file took.
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => substituted(path),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => detected(path),
         Err(e) => Err(e),
     }
 }
@@ -1391,21 +1425,11 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
 ///
 /// What `std::fs::write` would do, without the `String` in the middle: a rope
 /// is already the bytes in order, so they go straight into a buffered writer.
-/// Truncating and in place, exactly as before — this is about the copy, not
-/// about how the file is replaced.
+/// Beside the file and renamed over it: see [`crate::disk::replace`].
 fn write_rope(path: &Path, text: &Rope) -> std::io::Result<()> {
-    use std::io::Write;
-    let file = std::fs::File::create(path)?;
-    // A rope's chunks are about a kilobyte each, so the buffer is what decides
-    // how many write calls a file takes: 53 MB is 53,777 chunks, and measured
-    // over it, 8 KB (the default) is 49.9 ms, 64 KB is 42.3, 256 KB is 38.8
-    // and a megabyte no better. The old `to_string` and one `write` was 75.5,
-    // of which 39.9 was the string.
-    let mut out = std::io::BufWriter::with_capacity(256 * 1024, file);
-    for chunk in text.chunks() {
-        out.write_all(chunk.as_bytes())?;
-    }
-    out.flush()
+    crate::disk::replace(path, |out| {
+        text.chunks().try_for_each(|chunk| out.write_all(chunk.as_bytes()))
+    })
 }
 
 /// The mark of a text: one number that says "this is what was on disk".
@@ -1466,9 +1490,14 @@ const BINARY_SNIFF: usize = 8192;
 fn move_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
-        Err(rename_failed) => {
-            if !from.exists() {
-                return Err(rename_failed);
+        Err(refused) => {
+            // Any other refusal — a folder that may not be written — is the
+            // answer: copying round it would empty a folder it cannot remove.
+            use std::io::ErrorKind::{AlreadyExists, CrossesDevices, DirectoryNotEmpty};
+            let merge = matches!(refused.kind(), AlreadyExists | DirectoryNotEmpty)
+                || (cfg!(windows) && from.is_dir() && to.is_dir());
+            if !merge && refused.kind() != CrossesDevices {
+                return Err(refused);
             }
             // Only now is there anything to weigh: the rename that did not
             // work cost one syscall, and a stat walk before it would have been
@@ -1485,9 +1514,15 @@ fn move_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
 }
 
 fn copy_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
-    if !from.is_dir() {
+    // What is at this name, not what it leads to: a link is copied as a link,
+    // or one pointing up its own folder would be copied until the path is full.
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    if !kind.is_dir() {
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+        if kind.is_symlink() {
+            return copy_link(from, to, task);
         }
         return copy_file(from, to, task);
     }
@@ -1497,6 +1532,22 @@ fn copy_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
         copy_path(&entry.path(), &to.join(entry.file_name()), task)?;
     }
     Ok(())
+}
+
+fn copy_link(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // Over whatever is there, as the copy of a file is.
+        if to.symlink_metadata().is_ok_and(|there| !there.is_dir()) {
+            delete::file(to)?;
+        }
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        task.advance(0, || from.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        Ok(())
+    }
+    // Making a link takes a privilege on Windows, so what it leads to is copied.
+    #[cfg(not(unix))]
+    copy_file(from, to, task)
 }
 
 /// One file, reporting the bytes as they land.
@@ -1512,7 +1563,12 @@ fn copy_file(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
     /// Eight megabytes: a couple of frames' worth of disk on anything modern,
     /// so a chunk is neither a stutter nor a bar that crawls.
     const CHUNK: u64 = 8 * 1024 * 1024;
-    let size = std::fs::metadata(from).map(|meta| meta.len()).unwrap_or(0);
+    let meta = std::fs::metadata(from)?;
+    // Opening a pipe waits for somebody to write to it, forever.
+    if !meta.is_file() {
+        return Err(std::io::Error::other(format!("{}: not a file", from.display())));
+    }
+    let size = meta.len();
     let name = || from.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if size <= CHUNK {
         std::fs::copy(from, to)?;
@@ -1543,7 +1599,7 @@ fn copy_file(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
 /// bar that finishes early, and a copy that refused to start because one entry
 /// could not be stat'd would be worse than either.
 fn weigh(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::metadata(path) else {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
     };
     if !meta.is_dir() {
@@ -1973,7 +2029,7 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
         last = from;
         out.replace_range(from..to, replacement);
     }
-    match std::fs::write(path, out) {
+    match crate::disk::replace(path, |to| to.write_all(out.as_bytes())) {
         Ok(()) => notify_parent(actions, path),
         Err(e) => {
             let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
@@ -2260,7 +2316,7 @@ mod tests {
         }));
         // Opening a file is not a re-read of it: its answer *is* the tab.
         assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, encoding: None }));
-        assert!(!follows(FsRequest::WriteFile(path.clone(), Rope::from_str("x"), None)));
+        assert!(!follows(FsRequest::WriteFile { save: 1, path: path.clone(), text: Rope::from_str("x"), encoding: None }));
         assert!(!follows(FsRequest::Create { path: path.clone(), dir: false }));
         assert!(!follows(FsRequest::Remove {
             paths: vec![path.clone()],
@@ -2338,17 +2394,17 @@ mod tests {
         let latin = root.join("latin.txt");
         std::fs::write(&latin, b"caf\xe9\n").unwrap();
         let read = read_file(&latin, false, Some(encoding_rs::WINDOWS_1252)).unwrap().unwrap();
-        assert_eq!(read.to_string(), "café\n");
+        assert_eq!(read.rope.to_string(), "café\n");
         let wide = root.join("wide.txt");
         std::fs::write(&wide, crate::state::encoding::encode("é\n", encoding_rs::UTF_16LE).unwrap()).unwrap();
-        assert_eq!(read_file(&wide, false, Some(encoding_rs::UTF_16LE)).unwrap().unwrap().to_string(), "é\n");
+        assert_eq!(read_file(&wide, false, Some(encoding_rs::UTF_16LE)).unwrap().unwrap().rope.to_string(), "é\n");
 
         let (workers, rx) = crate::workers::Workers::new();
-        workers.fs.write_file(latin.clone(), Rope::from_str("crème\n"), Some(encoding_rs::WINDOWS_1252));
+        workers.fs.write_file(1, latin.clone(), Rope::from_str("crème\n"), Some(encoding_rs::WINDOWS_1252));
         let saved = about_a_file(&rx, Duration::from_secs(5)).unwrap();
         assert!(matches!(saved, Action::FileSaved { .. }), "the save did not land");
         assert_eq!(std::fs::read(&latin).unwrap(), b"cr\xe8me\n");
-        workers.fs.write_file(latin.clone(), Rope::from_str("→\n"), Some(encoding_rs::WINDOWS_1252));
+        workers.fs.write_file(2, latin.clone(), Rope::from_str("→\n"), Some(encoding_rs::WINDOWS_1252));
         let failed = about_a_file(&rx, Duration::from_secs(5)).unwrap();
         assert!(matches!(failed, Action::SaveFailed { .. }), "a character it lacks was written");
         assert_eq!(std::fs::read(&latin).unwrap(), b"cr\xe8me\n", "the file is untouched");
@@ -2370,17 +2426,17 @@ mod tests {
         std::fs::write(root.join("latin.txt"), b"caf\xe9 cr\xe8me\n").unwrap();
         assert_eq!(read_file(&root.join("image.png"), false, None).unwrap(), None);
         assert_eq!(
-            read_file(&root.join("notes.txt"), false, None).unwrap().map(|t| t.to_string()),
+            read_file(&root.join("notes.txt"), false, None).unwrap().map(|t| t.rope.to_string()),
             Some("hello\n".to_string())
         );
         assert!(read_file(&root.join("latin.txt"), false, None)
             .unwrap()
-            .is_some_and(|t| t.to_string().contains("caf")));
+            .is_some_and(|t| t.rope.to_string() == "café crème\n" && t.found.is_some()));
         // Asked for anyway — `binary_files: "open"` — there is no such thing
         // as a file this cannot hand back, only one not worth looking at.
         assert!(read_file(&root.join("image.png"), true, None)
             .unwrap()
-            .is_some_and(|t| t.to_string().contains("PNG")));
+            .is_some_and(|t| t.rope.to_string().contains("PNG")));
         let _ = delete::dir_all(&root);
     }
 
@@ -2408,7 +2464,7 @@ mod tests {
         assert!(text.len() > BINARY_SNIFF * 4, "the fixture is not long enough");
         std::fs::write(&path, &text).unwrap();
 
-        let rope = read_file(&path, false, None).unwrap().expect("it is text");
+        let rope = read_file(&path, false, None).unwrap().expect("it is text").rope;
         assert_eq!(rope.len_bytes(), text.len(), "a different number of bytes came back");
         // Compared against the rope rather than a string made out of it: this
         // fixture is a megabyte, and `to_string` would build a second copy of

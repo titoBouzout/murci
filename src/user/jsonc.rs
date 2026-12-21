@@ -92,6 +92,123 @@ pub fn strip(text: &str) -> String {
     out
 }
 
+/// One `"name": value` of the object a file is, by where it is in the text.
+struct Member {
+    name: String,
+    start: usize,
+    value: std::ops::Range<usize>,
+}
+
+/// The entries of the object `text` is, and where its closing brace stands.
+/// `text` has parsed as an object: this only finds where things are.
+fn members(text: &str) -> Option<(Vec<Member>, usize)> {
+    let plain = strip(text);
+    let bytes = plain.as_bytes();
+    let skip = |mut at: usize| {
+        while bytes.get(at).is_some_and(|b| b.is_ascii_whitespace() || *b == b',') {
+            at += 1;
+        }
+        at
+    };
+    // One string, or one run up to what ends a value at this depth.
+    let value_end = |mut at: usize| {
+        let mut depth = 0usize;
+        while let Some(&byte) = bytes.get(at) {
+            match byte {
+                b'"' => {
+                    at += 1;
+                    while bytes.get(at).is_some_and(|b| *b != b'"') {
+                        at += if bytes[at] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'[' | b'{' => depth += 1,
+                b']' | b'}' if depth == 0 => break,
+                b']' | b'}' => depth -= 1,
+                b',' | b':' if depth == 0 => break,
+                _ => {}
+            }
+            at += 1;
+        }
+        at
+    };
+    let mut at = skip(plain.find('{')? + 1);
+    let mut out = Vec::new();
+    while *bytes.get(at)? != b'}' {
+        let start = at;
+        let colon = value_end(at);
+        let name = serde_json::from_str(plain.get(start..colon)?.trim()).ok()?;
+        let from = skip(colon + 1);
+        let to = value_end(from);
+        let to = from + plain.get(from..to)?.trim_end().len();
+        out.push(Member { name, start, value: from..to });
+        at = skip(to);
+    }
+    Some((out, at))
+}
+
+/// The file with one entry changed, and every other byte the user's own: their
+/// comments, their order, names this build has never heard of. `None` takes
+/// the entry out. An entry written new gets `doc` on the line above it.
+///
+/// `text` has to have parsed as an object already; anything else is `None`.
+pub fn put(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<String> {
+    let (members, close) = members(text)?;
+    let mut out = text.to_string();
+    // The last of two of one name, which is the one a reader goes by.
+    match (members.iter().rfind(|m| m.name == name), value) {
+        (Some(member), Some(value)) => out.replace_range(member.value.clone(), value),
+        (None, None) => {}
+        (Some(member), None) => {
+            let said = format!("// {doc}");
+            let before = text[..member.start].trim_end();
+            let mut from = match before.ends_with(&said) {
+                true => before.len() - said.len(),
+                false => member.start,
+            };
+            // The line it is on goes with it, when nothing else is on it.
+            let line = text[..from].rfind('\n').map_or(0, |at| at + 1);
+            if text[line..from].trim().is_empty() {
+                from = line;
+            }
+            let mut to = member.value.end;
+            let plain = strip(text);
+            let gap = plain[to..].len() - plain[to..].trim_start().len();
+            if plain.as_bytes().get(to + gap) == Some(&b',') && text[to..to + gap].trim().is_empty() {
+                to += gap + 1;
+            } else if text[to..].starts_with(',') {
+                to += 1;
+            }
+            let rest = &text[to..];
+            let blank = rest.len() - rest.trim_start_matches([' ', '\t', '\r']).len();
+            if rest[blank..].starts_with('\n') && from == line {
+                to += blank + 1;
+            }
+            out.replace_range(from..to, "");
+        }
+        (None, Some(value)) => {
+            let at = text[..close].trim_end().len();
+            let entry = format!("\n\n  // {doc}\n  {name:?}: {value}\n");
+            out.replace_range(at..close, &entry);
+            if let Some(last) = members.last()
+                && !comma_after(text, last.value.end)
+            {
+                out.insert(last.value.end, ',');
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether the next thing after `at` that is not space or a comment is a comma.
+fn comma_after(text: &str, at: usize) -> bool {
+    // A brace right after a trailing comma is what makes `strip` drop it, so
+    // the question is put with the rest of the text cut off at the comma.
+    text[at..]
+        .match_indices(',')
+        .next()
+        .is_some_and(|(comma, _)| strip(&text[..at + comma + 1])[at..].trim() == ",")
+}
+
 /// Parse a user file. The one entry point, so no loader can forget that these
 /// files are allowed to have comments in them.
 pub fn from_str<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
@@ -134,6 +251,34 @@ mod tests {
     fn ordinary_commas_are_left_alone() {
         let value: serde_json::Value = from_str(r#"{ "a": 1, "b": 2 }"#).unwrap();
         assert_eq!(value["b"], 2);
+    }
+
+    /// Changing one answer changes that answer's bytes and no others.
+    #[test]
+    fn one_entry_changes_and_the_rest_stays_as_it_was_typed() {
+        let text = "{ // mine\n  \"a\": 1, // why, one\n  \"odd\": [1, {\"a\": 2}],\n  /* é */ \"b\": \"x,}\" // last\n}\n";
+        let put = |text: &str, name: &str, value: Option<&str>| {
+            let out = put(text, name, value, "says").unwrap();
+            let _: serde_json::Value = from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+            out
+        };
+        assert_eq!(put(text, "a", Some("7")), text.replace("\"a\": 1", "\"a\": 7"));
+        assert_eq!(put(text, "b", Some("[2]")), text.replace("\"x,}\"", "[2]"));
+        assert_eq!(put(text, "gone", None), text);
+
+        let added = put(text, "c", Some("3"));
+        assert!(added.contains("\"x,}\", // last\n\n  // says\n  \"c\": 3\n}"), "{added}");
+        assert_eq!(put(&added, "c", None).replace("\"x,}\",", "\"x,}\"").replace("last\n\n}", "last\n}"), text);
+
+        for gone in ["a", "odd", "b"] {
+            let value: serde_json::Value = from_str(&put(text, gone, None)).unwrap();
+            assert!(value.get(gone).is_none());
+            assert_eq!(value.as_object().unwrap().len(), 2);
+        }
+        for text in ["{}", "{\n}\n", "{ \"a\": 1, }", "{ \"a\": 1, // x, y\n }", "// top\n{ \"a\": 1 // x, y\n }"] {
+            let value: serde_json::Value = from_str(&put(text, "z", Some("true"))).unwrap();
+            assert_eq!(value["z"], true, "{text}");
+        }
     }
 
     #[test]

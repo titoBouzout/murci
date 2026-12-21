@@ -395,8 +395,13 @@ fn ignore(root: &std::path::Path, rel: &[String]) -> (bool, String) {
         return (false, "nothing picked to ignore".into());
     }
     let path = root.join(".gitignore");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut text = existing.replace("\r\n", "\n");
+    // Bytes: a comment in some other encoding is no reason to lose the rules.
+    let mut text = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return (false, format!("{}: {err}", path.display())),
+    };
+    let ending: &[u8] = if text.windows(2).any(|pair| pair == b"\r\n") { b"\r\n" } else { b"\n" };
     let mut added: Vec<String> = Vec::new();
     let mut known: Vec<&String> = Vec::new();
     for entry in rel {
@@ -409,22 +414,23 @@ fn ignore(root: &std::path::Path, rel: &[String]) -> (bool, String) {
         let line = ignore_line(entry, root.join(entry).is_dir());
         // The same line by hand, unanchored or not: still there, still ours
         // not to write twice.
-        if text.lines().any(|l| l.trim() == line || l.trim() == *entry) {
+        let there = |l: &[u8]| l.trim_ascii() == line.as_bytes() || l.trim_ascii() == entry.as_bytes();
+        if text.split(|byte| *byte == b'\n').any(there) {
             known.push(entry);
             continue;
         }
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        if !text.is_empty() && !text.ends_with(b"\n") {
+            text.extend_from_slice(ending);
         }
-        text.push_str(&line);
-        text.push('\n');
+        text.extend_from_slice(line.as_bytes());
+        text.extend_from_slice(ending);
         added.push(line);
     }
     if added.is_empty() {
         return (true, format!("already ignored: {}", rel.join(" ")));
     }
-    if let Err(err) = std::fs::write(&path, &text) {
-        return (false, format!("{}: {err}", path.display()));
+    if let Err(err) = crate::disk::write(&path, &text) {
+        return (false, err);
     }
     // A tracked path keeps being tracked: git's ignore rules are about files it
     // is not already following, so the line just written has no effect until
