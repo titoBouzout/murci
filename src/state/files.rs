@@ -294,6 +294,11 @@ impl AppState {
         const PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
         const AT_MOST: std::time::Duration = std::time::Duration::from_secs(20);
         use std::hash::{Hash, Hasher};
+        // Tabs of the last session still being read are not in this one yet,
+        // and writing it now would be writing them out of it.
+        if !self.opening.is_empty() || !self.restoring.is_empty() {
+            return Err(None);
+        }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for (id, doc) in &self.docs {
             if doc.is_dirty() && !doc.read_only {

@@ -431,3 +431,23 @@ fn a_file_that_ends_its_lines_with_cr_has_lines() {
     type_in(&mut state, &w, tab, "!");
     assert_eq!(state.doc_of(tab).unwrap().text, "ab!\rcd\r");
 }
+
+/// A session half put back is not written over the whole one.
+#[test]
+fn nothing_is_journaled_while_tabs_are_still_being_read() {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::NewFile, &w);
+    assert!(matches!(state.journal_due(), Err(None)));
+    let path = temp_path("still-reading");
+    std::fs::write(&path, "x\n").unwrap();
+    state.apply(Action::OpenPath(path.clone()), &w);
+    let blank = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, blank, "work");
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+    state.journal.moved = Some((long_ago, long_ago));
+    assert!(state.journal_due().is_err(), "one tab is not here yet");
+    until(&mut state, &w, &rx, "the file", |state| state.opening.is_empty());
+    let Ok(session) = state.journal_due() else { panic!("due") };
+    assert_eq!(session.tabs.len(), 2);
+}
