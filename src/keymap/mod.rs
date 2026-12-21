@@ -42,7 +42,9 @@
 //! `keys` may also be a list, a sequence struck one after the other:
 //! `["primary+k", "primary+u"]`. The first chord waits for the next (the status
 //! line shows what is waiting); a key that completes nothing ends the wait and
-//! does nothing. A sequence beats a single binding of its first chord. Only
+//! does nothing, while the chord held down repeating is not a next one. A
+//! sequence beats a single binding of its first chord, and a field keeps the
+//! keys it types, so none starts on one there. Only
 //! keys make a sequence, and Ctrl+C, Ctrl+X and Ctrl+V cannot end one: the
 //! backend turns those into clipboard events before they are keys.
 //!
@@ -134,12 +136,12 @@ impl Binding {
         self.trigger == other.trigger && self.modifiers == other.modifiers && self.prefix == other.prefix
     }
 
-    /// What is shown beside the command, if the binding is keys.
-    fn shortcut(&self) -> Option<Shortcut> {
+    /// Every chord struck to run it, if the binding is keys.
+    fn struck(&self) -> Option<Vec<Chord>> {
         let Trigger::Key(key) = self.trigger else {
             return None;
         };
-        Some(Shortcut::of(self.prefix.iter().copied().chain([(self.modifiers, key)])))
+        Some(self.prefix.iter().copied().chain([(self.modifiers, key)]).collect())
     }
 }
 
@@ -163,6 +165,27 @@ impl Shortcut {
             }
         };
         self.0.iter().map(chord).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// What decides whether a sequence's command may run from here, now.
+struct Gate<'g, R> {
+    state: &'g AppState,
+    target: &'g command::Target,
+    /// A text field has the keyboard and reads bare keys.
+    typing: bool,
+    runs: R,
+}
+
+impl<R: Fn(&Action) -> bool> Gate<'_, R> {
+    /// Whether the command resolves, here, to something that may run.
+    fn runs(&self, command: &Command) -> bool {
+        command.to_action_for(self.state, self.target).is_some_and(|a| (self.runs)(&a))
+    }
+
+    /// Whether the command might: it does nothing right now, or what it does may run.
+    fn may_run(&self, command: &Command) -> bool {
+        command.to_action_for(self.state, self.target).is_none_or(|a| (self.runs)(&a))
     }
 }
 
@@ -305,12 +328,12 @@ impl Keymaps {
         };
         let over = self.get(layer);
         // What the layer does not bind falls through to the main map, unless
-        // the layer takes that chord for something else.
-        over.chord_for(command).or_else(|| {
-            let chord = self.get(Layer::Main).chord_for(command)?;
-            let taken = over.bindings.iter().any(|b| b.shortcut().as_ref() == Some(&chord));
-            (!taken).then_some(chord)
-        })
+        // the layer takes those keys for something else.
+        let struck = over.struck_for(command).or_else(|| {
+            let struck = self.get(Layer::Main).struck_for(command)?;
+            (!over.takes(&struck, 0)).then_some(struck)
+        })?;
+        Some(Shortcut::of(struck))
     }
 }
 
@@ -438,19 +461,18 @@ impl Keymap {
     /// binding of it whose keys no later binding takes for something else, nor
     /// a sequence goes on past. Bounded by the map, which is a file written by
     /// hand.
-    pub fn chord_for(&self, command: &Command) -> Option<Shortcut> {
+    fn struck_for(&self, command: &Command) -> Option<Vec<Chord>> {
         self.bindings.iter().enumerate().rev().find_map(|(at, binding)| {
-            if binding.command != *command {
-                return None;
-            }
-            let Trigger::Key(key) = binding.trigger else {
-                return None;
-            };
-            let struck: Vec<Chord> = binding.prefix.iter().copied().chain([(binding.modifiers, key)]).collect();
-            let taken = self.bindings[at + 1..].iter().any(|later| later.same_keys(binding))
-                || self.bindings.iter().any(|b| b.prefix.starts_with(&struck));
-            if taken { None } else { binding.shortcut() }
+            let struck = binding.struck().filter(|_| binding.command == *command)?;
+            (!self.takes(&struck, at + 1)).then_some(struck)
         })
+    }
+
+    /// Whether striking these keys does something else here: a binding from
+    /// `from` on is struck the same way, or any sequence goes on past them.
+    fn takes(&self, struck: &[Chord], from: usize) -> bool {
+        self.bindings[from..].iter().any(|b| b.struck().as_deref() == Some(struck))
+            || self.bindings.iter().any(|b| b.prefix.starts_with(struck))
     }
 
     /// Match this frame's input against the map. Matched input is consumed, so
@@ -506,7 +528,8 @@ impl Keymap {
 
         ctx.input_mut(|input| {
             if !pending.is_empty() || self.bindings.iter().any(|b| !b.prefix.is_empty()) {
-                self.sequences(&mut keys, input, state, target, &runs, &mut fired);
+                let gate = Gate { state, target, typing, runs: &runs };
+                self.sequences(&mut keys, input, &gate, &mut fired);
             }
 
             // What a key typed first, then where it sits: Shift+/ arrives as
@@ -518,9 +541,7 @@ impl Keymap {
                     let Trigger::Key(key) = binding.trigger else {
                         continue;
                     };
-                    // Shift only picks a letter's case, so a field reads Shift+A too.
-                    let bare = Modifiers { shift: false, ..binding.modifiers }.is_none();
-                    if typing && bare && a_field_reads(key) {
+                    if typing && a_field_reads(binding.modifiers, key) {
                         continue;
                     }
                     // Gated on the chord having actually been pressed, so
@@ -675,27 +696,34 @@ impl Keymap {
         &'a self,
         keys: &mut Vec<Chord>,
         input: &mut egui::InputState,
-        state: &AppState,
-        target: &command::Target,
-        runs: &impl Fn(&Action) -> bool,
+        gate: &Gate<impl Fn(&Action) -> bool>,
         fired: &mut Vec<&'a Command>,
     ) {
         let mut its_text = false;
         for event in std::mem::take(&mut input.events) {
-            if !matches!(event, egui::Event::Key { pressed: true, .. }) {
+            let egui::Event::Key { pressed: true, repeat, .. } = event else {
                 if !(its_text && matches!(event, egui::Event::Text(_))) {
                     input.events.push(event);
                 }
                 its_text = false;
                 continue;
-            }
+            };
             its_text = false;
-            let mine = self.layer == Layer::Main || self.goes_on(keys).next().is_some();
-            if !keys.is_empty() && !mine {
-                input.events.push(event);
-                continue;
+            if !keys.is_empty() {
+                // A map holds the sequence if any of its own go on from, or
+                // end after, what was struck.
+                let mine = self.layer == Layer::Main || self.bindings.iter().any(|b| b.prefix.starts_with(keys));
+                if !mine {
+                    input.events.push(event);
+                    continue;
+                }
+                // The chord just struck, still held, repeating: not a next one.
+                if repeat {
+                    its_text = true;
+                    continue;
+                }
             }
-            match self.step(keys, &event, state, target, runs) {
+            match self.step(keys, &event, gate) {
                 Step::Fire(command) => {
                     fired.push(command);
                     keys.clear();
@@ -719,14 +747,7 @@ impl Keymap {
     /// What one key press does after these chords. Ending a sequence comes
     /// first, then going on with one; a sequence that could not run its
     /// command from here does not wait for a key.
-    fn step<'a>(
-        &'a self,
-        keys: &[Chord],
-        event: &egui::Event,
-        state: &AppState,
-        target: &command::Target,
-        runs: &impl Fn(&Action) -> bool,
-    ) -> Step<'a> {
+    fn step<'a>(&'a self, keys: &[Chord], event: &egui::Event, gate: &Gate<impl Fn(&Action) -> bool>) -> Step<'a> {
         let struck = |(modifiers, key): Chord| {
             self.pressed(event, modifiers, key, false) || self.pressed(event, modifiers, key, true)
         };
@@ -735,15 +756,17 @@ impl Keymap {
                 let Trigger::Key(key) = b.trigger else { return false };
                 b.prefix == keys
                     && struck((b.modifiers, key))
-                    && b.command.to_action_for(state, target).is_some_and(|a| runs(&a))
+                    && gate.runs(&b.command)
             });
             if let Some(binding) = ends {
                 return Step::Fire(&binding.command);
             }
         }
+        // A field keeps the keys it types: a sequence cannot start on one.
         self.goes_on(keys)
-            .filter(|b| b.command.to_action_for(state, target).is_none_or(|a| runs(&a)))
+            .filter(|b| gate.may_run(&b.command))
             .map(|b| b.prefix[keys.len()])
+            .filter(|&(modifiers, key)| !(keys.is_empty() && gate.typing && a_field_reads(modifiers, key)))
             .find(|chord| struck(*chord))
             .map_or(Step::Miss, Step::Wait)
     }
@@ -789,9 +812,13 @@ impl Keymap {
     }
 }
 
-/// Whether a focused text field reads this key unmodified. Escape and the
+/// Whether a focused text field reads this chord as typing: a key with no
+/// modifier but Shift, which only picks a letter's case. Escape and the
 /// function keys type nothing and move nothing, so a field leaves them to us.
-fn a_field_reads(key: Key) -> bool {
+fn a_field_reads(modifiers: Modifiers, key: Key) -> bool {
+    if !(Modifiers { shift: false, ..modifiers }).is_none() {
+        return false;
+    }
     let function = key.name().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
     !function
         && !matches!(
@@ -1612,18 +1639,18 @@ mod tests {
     fn the_chord_shown_is_the_one_that_runs_it() {
         let mut keymap = Keymap::default();
         assert_eq!(
-            keymap.chord_for(&Command::CommandPalette),
+            shown(&keymap, &Command::CommandPalette),
             Some(Shortcut::of([(PRIMARY | Modifiers::SHIFT, Key::P)]))
         );
         assert_eq!(
-            keymap.chord_for(&Command::GotoAnything { prefix: String::new() }),
+            shown(&keymap, &Command::GotoAnything { prefix: String::new() }),
             Some(Shortcut::of([(PRIMARY, Key::P)]))
         );
-        assert!(keymap.chord_for(&Command::ToggleSidebar).is_some());
+        assert!(shown(&keymap, &Command::ToggleSidebar).is_some());
         keymap.extend_from_json(r#"[{ "keys": "primary+b", "command": "quit" }]"#, "test");
-        assert_eq!(keymap.chord_for(&Command::ToggleSidebar), None);
+        assert_eq!(shown(&keymap, &Command::ToggleSidebar), None);
         assert_eq!(
-            keymap.chord_for(&Command::Quit),
+            shown(&keymap, &Command::Quit),
             Some(Shortcut::of([(PRIMARY, Key::B)]))
         );
     }
@@ -1636,6 +1663,9 @@ mod tests {
         let row = command::Target::Selection;
         let save = Some(Shortcut::of([(PRIMARY, Key::S)]));
         assert_eq!(keymaps.chord_for(&Command::Save, &row), save);
+        keymaps.maps[Layer::Tree as usize].extend_from_json(r#"[{ "keys": ["primary+s", "x"], "command": "rename" }]"#, "test");
+        assert_eq!(keymaps.chord_for(&Command::Save, &row), None, "a sequence of the tree's starts there");
+        let mut keymaps = Keymaps::default();
         keymaps.maps[Layer::Tree as usize].extend_from_json(r#"[{ "keys": "primary+s", "command": "rename" }]"#, "test");
         assert_eq!(keymaps.chord_for(&Command::Save, &row), None);
     }
@@ -1673,6 +1703,11 @@ mod tests {
         let none = command::Target::None;
         assert!(fire(&keymap, &state, press(), &none, true).0.is_empty());
         assert!(!fire(&keymap, &state, press(), &none, false).0.is_empty());
+    }
+
+    /// What a map shows beside a command.
+    fn shown(keymap: &Keymap, command: &Command) -> Option<Shortcut> {
+        keymap.struck_for(command).map(Shortcut::of)
     }
 
     /// A map with `primary+k primary+u` toggling the sidebar.
@@ -1760,13 +1795,58 @@ mod tests {
         assert_eq!(left, press);
     }
 
+    /// A surface's map ends a sequence of its own, rather than leaving its
+    /// last key to the main map.
+    #[test]
+    fn a_surfaces_sequence_ends_there() {
+        let mut tree = Keymap::built_in(Layer::Tree);
+        tree.extend_from_json(r#"[{ "keys": ["primary+k", "primary+u"], "command": "toggle_sidebar" }]"#, "test");
+        let state = waiting(vec![(PRIMARY, Key::K)]);
+        let (fired, left) = fire(&tree, &state, vec![key(Key::U, Key::U, PRIMARY)], &command::Target::Selection, false);
+        assert!(left.is_empty(), "{left:?}");
+        assert!(matches!(fired.as_slice(), [Action::ToggleSidebar, Action::PendingKeys(_, keys)] if keys.is_empty()));
+    }
+
+    /// The first chord held down repeats; that is not the next chord.
+    #[test]
+    fn a_held_chord_repeating_keeps_the_wait() {
+        let keymap = with_sequence();
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        // One context, so egui sees K still down and calls the second press a repeat.
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let input = egui::RawInput { events: vec![key(Key::K, Key::K, PRIMARY)], ..Default::default() };
+            let mut fired = Vec::new();
+            let _ = crate::testing::frame(&ctx, input, |ui| fired = keymap.dispatch(&state, ui.ctx()));
+            for action in fired {
+                state.apply(action, &w);
+            }
+        }
+        assert_eq!(state.win().pending_keys, [(PRIMARY, Key::K)]);
+    }
+
+    /// A field keeps the keys it types, so a sequence cannot start on one there.
+    #[test]
+    fn a_bare_first_chord_is_left_to_a_field() {
+        let mut keymap = Keymap::default();
+        keymap.extend_from_json(r#"[{ "keys": ["g", "g"], "command": "toggle_sidebar" }]"#, "test");
+        let press = || vec![key(Key::G, Key::G, Modifiers::NONE)];
+        let state = waiting(Vec::new());
+        let none = command::Target::None;
+        let (fired, left) = fire(&keymap, &state, press(), &none, true);
+        assert!(fired.is_empty() && left == press(), "{left:?}");
+        let (fired, _) = fire(&keymap, &state, press(), &none, false);
+        assert!(matches!(fired.as_slice(), [Action::PendingKeys(..)]));
+    }
+
     #[test]
     fn a_sequence_is_shown_chord_by_chord() {
         let keymap = with_sequence();
-        let shown = keymap.chord_for(&Command::ToggleSidebar).unwrap();
-        assert_eq!(shown, Shortcut::of([(PRIMARY, Key::K), (PRIMARY, Key::U)]));
+        let sequence = shown(&keymap, &Command::ToggleSidebar).unwrap();
+        assert_eq!(sequence, Shortcut::of([(PRIMARY, Key::K), (PRIMARY, Key::U)]));
         // And Ctrl+K alone no longer runs what it was bound to, so it is not shown.
-        assert_eq!(keymap.chord_for(&Command::SelectOccurrence(crate::state::tab::Occurrence::Skip)), None);
+        assert_eq!(shown(&keymap, &Command::SelectOccurrence(crate::state::tab::Occurrence::Skip)), None);
     }
 
     /// The palette's keys are its map's, and mean nothing while it is down.
