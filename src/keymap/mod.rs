@@ -347,7 +347,7 @@ struct RawBinding {
 
 /// One chord, or a sequence of them.
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, expecting = "a chord, or a list of chords")]
 enum Keys {
     One(String),
     Sequence(Vec<String>),
@@ -411,14 +411,22 @@ impl Keymap {
     }
 
     fn extend_from_json(&mut self, text: &str, origin: &str) {
-        let raw: Vec<RawBinding> = match crate::user::jsonc::from_str(text) {
+        let raw: Vec<Value> = match crate::user::jsonc::from_str(text) {
             Ok(raw) => raw,
             Err(err) => {
                 self.errors.push(format!("{origin}: {err}"));
                 return;
             }
         };
-        for entry in raw {
+        // One entry at a time, so a mistyped one costs itself and not the file.
+        for (at, value) in raw.into_iter().enumerate() {
+            let entry: RawBinding = match serde_json::from_value(value) {
+                Ok(entry) => entry,
+                Err(err) => {
+                    self.errors.push(format!("{origin}: binding {}: {err}", at + 1));
+                    continue;
+                }
+            };
             match parse_binding(&entry) {
                 // An unbinding takes the chord out of the map, so the key
                 // reaches what is under it: a map below, or the text.
@@ -527,7 +535,9 @@ impl Keymap {
         let mut keys = pending.clone();
 
         ctx.input_mut(|input| {
-            if !pending.is_empty() || self.bindings.iter().any(|b| !b.prefix.is_empty()) {
+            // Most frames strike no key, and the scans below are over the map.
+            let struck = input.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }));
+            if struck && (!pending.is_empty() || self.bindings.iter().any(|b| !b.prefix.is_empty())) {
                 let gate = Gate { state, target, typing, runs: &runs };
                 self.sequences(&mut keys, input, &gate, &mut fired);
             }
@@ -535,7 +545,7 @@ impl Keymap {
             // What a key typed first, then where it sits: Shift+/ arrives as
             // `?`, and only the key's place still says `ctrl+shift+/`. Not
             // while a sequence is under way: every key is the sequence's.
-            let singles = pending.is_empty() && keys.is_empty();
+            let singles = struck && pending.is_empty() && keys.is_empty();
             for physical in [false, true].into_iter().filter(|_| singles) {
                 for binding in self.bindings.iter().rev().filter(|b| b.prefix.is_empty()) {
                     let Trigger::Key(key) = binding.trigger else {
@@ -1708,6 +1718,21 @@ mod tests {
     /// What a map shows beside a command.
     fn shown(keymap: &Keymap, command: &Command) -> Option<Shortcut> {
         keymap.struck_for(command).map(Shortcut::of)
+    }
+
+    /// A mistyped entry is reported and skipped; the rest of the file stands.
+    #[test]
+    fn a_bad_entry_costs_only_itself() {
+        let mut keymap = Keymap::default();
+        keymap.extend_from_json(
+            r#"[{ "keys": 5, "command": "quit" },
+                { "keys": "primary+j" },
+                { "keys": "primary+b", "command": "quit" }]"#,
+            "test",
+        );
+        assert_eq!(keymap.errors.len(), 2, "{:?}", keymap.errors);
+        assert!(keymap.errors[0].contains("a chord, or a list of chords"), "{:?}", keymap.errors);
+        assert_eq!(shown(&keymap, &Command::Quit), Some(Shortcut::of([(PRIMARY, Key::B)])));
     }
 
     /// A map with `primary+k primary+u` toggling the sidebar.
