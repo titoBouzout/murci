@@ -696,17 +696,10 @@ fn draw(
         shown: lines_shown(doc, folds, tab_width, probe_wrap, here, screen_rows),
         ..Scale::lines(at, screen_rows, rail_max, rail_content)
     };
-    // Where the map shows the view: gliding after it when the view itself
-    // lands at once, so the map moves fluidly rather than a row at a time.
-    let map_here = match minimap.is_some() && !state.settings().smooth_scrolling {
-        true => map_glide(ui.ctx(), tab, (view.doc, doc), folds, tab_width, probe_wrap, here, rect.height() / metrics.minimap_row),
-        false => here,
-    };
     // The map is drawn a row of it per row of the screen, so it is measured in
     // rows wherever they can be counted, and in an estimate of them where they
     // cannot, with the rows hung off the thumb either way.
-    let map_at = line_position(doc, folds, tab_width, probe_wrap, map_here);
-    let map_scale = Scale::lines(map_at, screen_rows, rail_max, rail_content);
+    let map_scale = Scale::lines(at, screen_rows, rail_max, rail_content);
     let map_scale = match probe_wrap.filter(|_| minimap.is_some()) {
         Some(width) => {
             let cap = (rect.height() / metrics.minimap_row).max(1.0) as usize * MAP_COUNTED;
@@ -724,7 +717,7 @@ fn draw(
     let view_cols = cols_of(&map, &bar);
     let wrap = wraps.then_some(view_cols as usize);
     if let Some(rail) = map.as_mut() {
-        rail.window = MapMemory::window(ui.ctx(), tab, rail, (view.doc, doc), folds, tab_width, wrap, map_here);
+        rail.window = MapMemory::window(ui.ctx(), tab, rail, (view.doc, doc), folds, tab_width, wrap, here);
     }
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
@@ -5548,81 +5541,6 @@ struct Glide {
 /// deciding when to arrive.
 const GLIDE_TAU: f32 = 0.06;
 
-/// Where the minimap last showed a view: its document, the version, and the
-/// scroll it was drawn at.
-#[derive(Clone, Copy)]
-struct MapGlide {
-    doc: crate::state::document::DocId,
-    version: u64,
-    at: (f32, usize),
-}
-
-/// The scroll the minimap draws a view at: a glide from where it was drawn
-/// last toward `here`, eased the way the view's own smooth scroll is. Lands
-/// at once on another document or version, while a button is held (the thumb
-/// stays under the pointer), and on a jump further than `limit` rows, which
-/// is too far to count.
-#[allow(clippy::too_many_arguments)]
-fn map_glide(
-    ctx: &egui::Context,
-    tab: TabId,
-    (doc_id, doc): (crate::state::document::DocId, &Document),
-    folds: &Folds,
-    tab_width: usize,
-    wrap: Option<usize>,
-    here: (f32, usize),
-    limit: f32,
-) -> (f32, usize) {
-    let id = egui::Id::unique("minimap-glide").with(tab);
-    let was = ctx
-        .data(|d| d.get_temp::<MapGlide>(id))
-        .filter(|g| g.doc == doc_id && g.version == doc.version)
-        .filter(|_| !ctx.input(|i| i.pointer.any_down()));
-    let left = was.and_then(|g| rows_between(doc, folds, tab_width, wrap, g.at, here, limit));
-    let at = match (was, left) {
-        (Some(was), Some(left)) if left.abs() >= 0.01 => {
-            let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
-            ctx.request_repaint();
-            step_rows(doc, folds, tab_width, wrap, was.at, left * (1.0 - (-dt / GLIDE_TAU).exp()))
-        }
-        _ => here,
-    };
-    ctx.data_mut(|d| d.insert_temp(id, MapGlide { doc: doc_id, version: doc.version, at }));
-    at
-}
-
-/// How many rows the view moves going from one scroll to another, negative
-/// upwards, or `None` past `limit`: walks only the lines in between.
-fn rows_between(
-    doc: &Document,
-    folds: &Folds,
-    tab_width: usize,
-    wrap: Option<usize>,
-    from: (f32, usize),
-    to: (f32, usize),
-    limit: f32,
-) -> Option<f32> {
-    let Some(width) = wrap else {
-        let rows = to.0 - from.0;
-        return (rows.abs() <= limit).then_some(rows);
-    };
-    let key = |(y, row): (f32, usize)| (y.max(0.0).floor() as usize, row as f32 + y.max(0.0).fract());
-    let (a, b, sign) = match key(from) <= key(to) {
-        true => (key(from), key(to), 1.0),
-        false => (key(to), key(from), -1.0),
-    };
-    if b.0 >= folds.visible_lines(doc.len_lines()) {
-        return None;
-    }
-    let mut rows = b.1 - a.1;
-    for visible in a.0..b.0 {
-        rows += line_rows(doc, tab_width, width.max(1), folds.to_doc(visible), None).max(1) as f32;
-        if rows > limit {
-            return None;
-        }
-    }
-    (rows <= limit).then_some(sign * rows)
-}
 
 #[allow(clippy::too_many_arguments)]
 fn glide(
