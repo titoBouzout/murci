@@ -203,9 +203,12 @@ pub fn put(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<Str
     Some(out)
 }
 
+/// A string of an array, and where it is in the text.
+type Item = (String, std::ops::Range<usize>);
+
 /// The strings of the array `text` is and where each stands, with where its
 /// brackets open and close. `text` has parsed as an array of strings.
-fn items(text: &str) -> Option<(Vec<(String, std::ops::Range<usize>)>, usize, usize)> {
+fn items(text: &str) -> Option<(Vec<Item>, usize, usize)> {
     let plain = strip(text);
     let bytes = plain.as_bytes();
     let open = plain.find('[')?;

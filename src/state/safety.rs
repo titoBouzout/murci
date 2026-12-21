@@ -577,7 +577,7 @@ fn a_session_comes_back_without_the_folders_that_are_gone() {
         ..Default::default()
     };
     let kept = session.without_missing();
-    assert_eq!(kept.tree_roots, [there.clone()]);
+    assert_eq!(kept.tree_roots, std::slice::from_ref(&there));
     assert_eq!(kept.open, [(there.clone(), there.clone()), (there.clone(), there.join("in"))]);
     assert_eq!(kept.last_dir, None);
     assert!(kept.windows[0].tree_roots.is_empty());

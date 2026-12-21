@@ -431,7 +431,6 @@ fn draw(
     // The editing area is the scheme's to colour; the window around it is the theme's.
     let scheme = state.scheme();
     let g = scheme.globals();
-    let severity_color = |s: Severity| scheme.severity(s).unwrap_or(theme.severity(s));
     // Whether typing lands here: a view that is not is drawn with the scheme's
     // inactive selection, and its caret holds still.
     let has_keyboard = cx.is_active_tab
@@ -827,7 +826,6 @@ fn draw(
     // Where the folded-away blocks are marked in the text, filled in as the
     // rows are painted and read again by the press handling below. At most one
     // per row on screen.
-    let mut fold_marks: Vec<(Rect, usize)> = Vec::new();
     // The arrow the pointer is actually on, which lights up: the arrow has to
     // say it is a thing that can be pressed before it is pressed.
     let fold_hover = response
@@ -854,7 +852,6 @@ fn draw(
     // Whether the colour a value says is drawn under it. A preference, not a
     // view's answer: it is about what a *value* is worth showing, which is the
     // same question wherever that rope is open (see the eighth rule).
-    let swatches = state.settings().color_preview;
     // What the prose checker made of the text on screen. The same shape as a
     // diagnostic and drawn the same way — a squiggle under the run it is
     // about — in its own colour, because a misspelling is not a compile error
@@ -953,7 +950,6 @@ fn draw(
     // How far each laid-out line's indentation reaches, in display columns —
     // where its hairlines stop. Empty when the guides are off, which is also
     // the whole of the cost of having them off.
-    let guides = view.prefs.indent_guides(state.settings(), state.syntax_of(view.doc)).then(|| indents(&layout));
     let tab_stop = state.tab_width(doc).max(1) as u32;
     // The lines heading the blocks the top line is inside, pinned over the
     // rows they cover. Read off the indentation, as folding is.
@@ -977,901 +973,62 @@ fn draw(
         false => Vec::new(),
     };
 
-    for (index, row) in layout.rows.iter().enumerate() {
-        let y = top + index as f32 * row_h - frac * row_h;
-        if y > rect.bottom() {
-            break;
-        }
-        let line = &layout.lines[row.line];
-        let (row_start, row_end) = row.range;
-        // Absolute character range of this visual row.
-        let (abs_start, abs_end) = (line.start + row_start, line.start + row_end);
-        let n = line.end - line.start;
-        let base = line.col(row_start) as f32;
-        let x_of = |offset: usize| m.text_x0 + (line.col(offset) as f32 - base) * char_w;
+    let page = Page {
+        state,
+        theme,
+        scheme,
+        g,
+        metrics,
+        tab,
+        view,
+        doc,
+        chrome,
+        folds,
+        response: &response,
+        layout: &layout,
+        m: &m,
+        font: &font,
+        painter: &painter,
+        band_painter,
+        carets,
+        highlights,
+        rect,
+        inset,
+        gutter_w,
+        gutter_edge,
+        text_right,
+        row_h,
+        char_w,
+        top,
+        frac,
+        lead,
+        scroll_x,
+        wraps,
+        wrap,
+        tab_width,
+        cursor,
+        cursor_line,
+        has_keyboard,
+    };
+    let fold_marks = page.rows(&Marks {
+        matched,
+        brackets: &brackets,
+        tag_names: &tag_names,
+        symbol: symbol_mark,
+        banding,
+    });
 
-        // The carets whose range reaches this row, and only those.
-        let touching = carets_touching(carets, abs_start, abs_end);
-
-        // Current-line band, one per caret: every caret is a cursor, so every
-        // caret's line is a current line. On a wrapped line every one of its
-        // rows is banded, which is what makes it read as one line. It stays up
-        // under a selection — the selection paints over it, so a caret's line
-        // never goes dark. Bounded by the carets that reach this line, found
-        // by binary search, so a caret per line costs one band per row.
-        let on_current_line = || in_play(carets, line.start, line.end);
-        // A severity wash, under everything else on the row: what a complaint
-        // at the top of a hover is coloured by, so an error and a hint are told
-        // apart by the colour of the block rather than by reading the word at
-        // the front of the sentence. Bands are sorted and disjoint, so the one
-        // covering this line is found by binary search — a document with a
-        // hundred complaints costs one lookup per row on screen.
-        if !doc.bands.is_empty() {
-            let found = doc
-                .bands
-                .binary_search_by(|b| {
-                    if line.line < b.from {
-                        std::cmp::Ordering::Greater
-                    } else if line.line >= b.to {
-                        std::cmp::Ordering::Less
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .ok();
-            if let Some(band) = found.and_then(|i| doc.bands.get(i)) {
-                // Out to the border of the box, and — for the row against an
-                // edge of it — up to that edge as well. The text of a bare view
-                // is inset by `popup_padding` (see `inset` above), so a wash
-                // that stopped where the text stops would leave a hairline of
-                // page between the complaint and the frame on three sides, and
-                // the complaint would read as a coloured rectangle floating in
-                // the popup rather than as the popup's own headline. Only when
-                // the row really is against the edge: scrolled, the text runs
-                // under the inset and the wash goes with it.
-                let (mut y0, mut y1) = (y, y + row_h);
-                let mut corners = egui::CornerRadius::ZERO;
-                let r = metrics.rounding(metrics.popup_rounding).nw;
-                if bleed {
-                    // The block keeps the box's padding under its last line,
-                    // exactly as it keeps it above its first and at both sides:
-                    // a complaint is a thing written *in* a coloured block, and
-                    // a block whose colour stopped at the descenders read as a
-                    // highlighter pen drawn over the words. It grows into the
-                    // blank line that follows — which is one line and stays
-                    // one — so the answer under it is not pushed anywhere.
-                    if line.line + 1 == band.to && row_end >= n {
-                        y1 += inset.bottom;
-                    }
-                    if (y - top).abs() < 0.5 {
-                        y0 = rect.top();
-                        // The box's own corners, or the wash would square off
-                        // the two the frame rounded and stand a shade outside
-                        // its border.
-                        corners.nw = r;
-                        corners.ne = r;
-                    }
-                    if y1 >= rect.bottom() - inset.bottom - 0.5 {
-                        y1 = rect.bottom();
-                        corners.sw = r;
-                        corners.se = r;
-                    }
-                }
-                band_painter.rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(rect.left() + gutter_edge, y0),
-                        Pos2::new(rect.right(), y1),
-                    ),
-                    corners,
-                    severity_color(band.severity).gamma_multiply(BAND_WASH),
-                );
-            }
-        }
-
-        if banding && on_current_line() {
-            painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(rect.left() + gutter_edge, y),
-                    Vec2::new(rect.width() - gutter_edge, row_h),
-                ),
-                0.0,
-                g.line_highlight,
-            );
-        }
-
-        // What each run of this row is drawn like. Worked out before anything
-        // is painted under the text, because a rule's background goes under the
-        // selection and its foreground over it.
-        let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
-        let first = matched.partition_point(|&(_, end)| end <= abs_start);
-        let mut row_matches: Vec<(usize, usize)> =
-            matched[first..].iter().copied().take_while(|&(at, _)| at <= abs_end).collect();
-        // A tab of find results marks what its query matches in the lines of
-        // files it shows, as the search under the tab bar does, worked out from
-        // the text as it is now: edited or not, the marks never disagree with the line.
-        if let Some(found) = doc.linked.as_deref()
-            && found.line_in(&doc.text, line.line).is_some()
-        {
-            let (_, line_end) = crate::state::needle::content_range(&doc.text, line.line);
-            // A window around the row rather than the whole line: a result can
-            // be a minified file's whole line, and only the row is drawn. A
-            // match longer than the reach, cut by the window, is marked short.
-            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start);
-            let to = (abs_end + FOUND_REACH).min(line_end);
-            if from < to {
-                let window: String = doc.text.slice(from..to).chars().collect();
-                row_matches.extend(
-                    found
-                        .pattern
-                        .spans(&window)
-                        .into_iter()
-                        .map(|(start, end)| (from + start, from + end))
-                        .filter(|&(at, end)| end > abs_start && at <= abs_end),
-                );
-                row_matches.sort_unstable();
-                row_matches.dedup();
-            }
-        }
-        let runs = text_runs(&RowText {
-            scheme,
-            doc,
-            line,
-            spans: highlights.map(|h| h.line(line.line)).unwrap_or(&[]),
-            palette: highlights.and_then(|h| h.palette(scheme.key)),
-            row: line.shown(row.range, scroll_x),
-            selections: &selections,
-            selection_fg: match has_keyboard {
-                true => g.selection_foreground,
-                false => g.inactive_selection_foreground,
-            },
-            brackets: &brackets,
-            tags: &tag_names,
-            matches: &row_matches,
-        });
-        for run in &runs {
-            if let Some(bg) = run.drawn.bg {
-                let (x1, x2) = (x_of(run.from), x_of(run.to));
-                painter.rect_filled(Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)), 0.0, bg);
-            }
-        }
-
-        // The other places the search matches: the scheme's `find_highlight`
-        // behind them and its `highlight` round them, the text in
-        // `find_highlight_foreground` (the text pass). The match the carets
-        // are on is a selection, drawn over this by the loop below, so "where
-        // I am" and "where else it is" never look the same.
-        for &(at, end) in &row_matches {
-            let x1 = x_of(at.clamp(abs_start, abs_end) - line.start);
-            let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
-            if x2 > x1 {
-                let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
-                painter.rect_filled(band, 0.0, g.find_highlight);
-                painter.rect_stroke(band, 0.0, Stroke::new(1.0, g.highlight), egui::StrokeKind::Inside);
-            }
-        }
-
-        // Selection bands, one per caret. A selection that continues past this
-        // row covers the break, so extend it by one cell for a continuous look.
-        let (fill, border) = match has_keyboard {
-            true => (g.selection, g.selection_border),
-            false => (g.inactive_selection, g.selection_border),
-        };
-        for &(sel_start, sel_end) in &selections {
-            if sel_end <= abs_start || sel_start > abs_end {
-                continue;
-            }
-            let s = sel_start.clamp(abs_start, abs_end) - line.start;
-            let e = sel_end.clamp(abs_start, abs_end) - line.start;
-            let x1 = x_of(s);
-            let mut x2 = x_of(e);
-            if sel_end > abs_end {
-                x2 += char_w * 0.5;
-            }
-            if x2 > x1 {
-                let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
-                painter.rect_filled(band, 0.0, fill);
-                if border.a() > 0 && g.selection_border_width > 0.0 {
-                    painter.rect_stroke(
-                        band,
-                        0.0,
-                        Stroke::new(g.selection_border_width, border),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            }
-        }
-
-        // A hairline down each level this line is indented past, under the
-        // text: it is the shape of the block you are inside, which is a thing
-        // to see out of the corner of an eye rather than a thing to read.
-        // Bounded by the levels this line actually has, which is bounded by the
-        // width of the window — a line indented past the right edge draws
-        // nothing, because the guides past `base` are all that is on screen.
-        if let Some(indent) = guides.as_ref().map(|g| g[row.line]) {
-            let mut col = base as u32;
-            // The first guide at or after this row's left edge: on an unwrapped
-            // line that is column zero, and on a continuation row it is
-            // wherever the row happens to start.
-            if !col.is_multiple_of(tab_stop) {
-                col += tab_stop - col % tab_stop;
-            }
-            // Column zero is not a level of indentation, it is the edge of the
-            // text: a hairline there says nothing about the block this line is
-            // in and runs down every line of the file. The first guide worth
-            // drawing is the one at the first tab stop.
-            if col == 0 {
-                col = tab_stop;
-            }
-            while col < indent {
-                let x = (m.text_x0 + (col as f32 - base) * char_w).round() + 0.5;
-                painter.line_segment(
-                    [Pos2::new(x, y), Pos2::new(x, y + row_h)],
-                    Stroke::new(1.0, g.guide),
-                );
-                col += tab_stop;
-            }
-        }
-
-        // The matched brackets: a box in `brackets_background` where a scheme
-        // asks for one, then marked as `brackets_options` say — an underline
-        // here, a colour or a weight in the text pass below.
-        for at in brackets.iter().copied() {
-            if at < abs_start || at >= abs_end {
-                continue;
-            }
-            let s = at - line.start;
-            let (x1, x2) = (x_of(s), x_of(s + 1));
-            if x2 <= x1 {
-                continue;
-            }
-            if g.brackets_background.a() > 0 {
-                painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
-                    0.0,
-                    g.brackets_background,
-                );
-            }
-            underline_at(&painter, x1, x2, y + row_h - lead - 1.0, g.brackets_foreground, g.brackets_options.underline);
-        }
-
-        // Text, one draw call per run drawn alike, clipped to this row.
-        //
-        // The runs this line wants heavier — a hover's emphasis, and nothing
-        // at all in a file. Found by binary search, so a row pays for its own.
-        let strong = doc.emphasis_on(line.line);
-        let chars = &line.chars;
-        // The columns as the text pass draws them: a grapheme drawn on its own
-        // is a blank in the run around it.
-        let run_text = |a: usize, b: usize| -> String {
-            chars[a..b.min(chars.len())]
-                .iter()
-                .map(|&c| if c == CLUSTERED { ' ' } else { c })
-                .collect()
-        };
-        for run in &runs {
-            let (from, to) = (run.from, run.to);
-            let (a, b) = (line.col(from) as usize, line.col(to) as usize);
-            if b <= a || a >= chars.len() {
-                continue;
-            }
-            let Drawn { fg: color, font: style, .. } = run.drawn;
-            let text = run_text(a, b);
-            let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y + lead);
-            if !text.trim().is_empty() {
-                glyphs(&painter, at, Align2::LEFT_TOP, &text, &font, color, style);
-            }
-            // Each in the middle of its columns, in the run's colour — which a
-            // colour emoji keeps its own colours through.
-            let clusters = &line.clusters;
-            let first = clusters.partition_point(|c| (c.col as usize) < a);
-            for cluster in clusters[first..].iter().take_while(|c| (c.col as usize) < b) {
-                let mid = cluster.col as f32 + cluster.width as f32 / 2.0 - base;
-                glyphs(&painter, Pos2::new(m.text_x0 + mid * char_w, y + lead), Align2::CENTER_TOP, &cluster.text, &font, color, style);
-            }
-            if style.underline != Underline::None {
-                let x2 = m.text_x0 + (b as f32 - base) * char_w;
-                underline_at(&painter, at.x, x2, y + row_h - lead - 1.0, color, style.underline);
-            }
-            // Emphasis without a bold font, the way `glyphs` draws bold.
-            for emphasis in strong {
-                let (s, e) = ((emphasis.start as usize).max(from), (emphasis.end as usize).min(to));
-                if e <= s || style.bold {
-                    continue;
-                }
-                let (a2, b2) = (line.col(s) as usize, line.col(e) as usize);
-                if b2 <= a2 || a2 >= chars.len() {
-                    continue;
-                }
-                let over = run_text(a2, b2);
-                let at = Pos2::new(m.text_x0 + (a2 as f32 - base) * char_w, y + lead);
-                glyphs(&painter, at, Align2::LEFT_TOP, &over, &font, color, Font { bold: true, glow: false, ..style });
-            }
-        }
-
-        // What the text pass left blank: the name of a character that draws
-        // nothing, and the dots and arrows standing in for whitespace when
-        // those are asked for. Clipped to this row's columns, so a run of dots
-        // that a wrap cut in half is drawn in the halves it was cut into.
-        //
-        // Bounded by the marks of one line — runs of spaces are one mark each,
-        // so an indented line of code is a handful — and only ever on a line
-        // that has any, which for most files is none.
-        if !line.marks.is_empty() {
-            let first = line.col(row_start);
-            let last = line.col(row_end);
-            for mark in &line.marks {
-                let width = mark.text.chars().count() as u32;
-                if mark.col >= last || mark.col + width <= first {
-                    continue;
-                }
-                let from = first.saturating_sub(mark.col);
-                let at = mark.col + from;
-                let text: String = mark
-                    .text
-                    .chars()
-                    .skip(from as usize)
-                    .take((last - at) as usize)
-                    .collect();
-                painter.text(
-                    Pos2::new(m.text_x0 + (at as f32 - base) * char_w, y + lead),
-                    Align2::LEFT_TOP,
-                    text,
-                    font.clone(),
-                    match mark.kind {
-                        MarkKind::Named => theme.invisible,
-                        MarkKind::Blank => g.invisibles,
-                    },
-                );
-            }
-        }
-
-        // The swatch: the colour a value says, drawn along the bottom of the
-        // row for exactly the columns the value occupies.
-        //
-        // Nothing is computed here. The runs and their colours came off the
-        // colourer with the highlights — one walk of the line, which had
-        // already happened — and a row finds its own by binary search, so this
-        // is a rectangle per colour on screen and no more. Whether it is drawn
-        // at all is this window's answer (`color_preview`); the runs are the
-        // document's, and the other window may be showing them or not.
-        if swatches && let Some(colors) = highlights {
-            for run in colors.colors_on(line.line) {
-                let s = (run.start as usize).clamp(row_start, row_end);
-                let e = (run.end as usize).clamp(row_start, row_end);
-                if e <= s {
-                    continue;
-                }
-                let h = theme.metrics.color_swatch_height;
-                let bar = Rect::from_min_max(
-                    Pos2::new(x_of(s), y + row_h - h),
-                    Pos2::new(x_of(e), y + row_h),
-                );
-                let [r, g, b, a] = run.value.rgba;
-                painter.rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(r, g, b, a));
-                // A hairline around it, because the two colours a swatch most
-                // needs to show are the ones that vanish into a background:
-                // white on a light scheme, and anything transparent, which is
-                // the background itself. Half way between the page's two
-                // colours, so it shows on either.
-                painter.rect_stroke(
-                    bar,
-                    0.0,
-                    Stroke::new(1.0, scheme.globals().gutter_foreground),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-
-        // Diagnostic underlines, for the part of the range on this row.
-        {
-            for item in doc.diagnostics_over(line.line) {
-                let s = match item.line == line.line {
-                    true => doc.char_of_lsp(item.line, item.start_u16) - line.start,
-                    false => 0,
-                };
-                let e = if item.end_line == line.line {
-                    doc.char_of_lsp(item.end_line, item.end_u16) - line.start
-                } else {
-                    n
-                };
-                let Some((s, e)) = mark_on_row(s, e, n, (row_start, row_end)) else {
-                    continue;
-                };
-                let x1 = x_of(s);
-                let x2 = x_of(e);
-                let color = severity_color(item.severity);
-                painter.line_segment(
-                    [
-                        Pos2::new(x1, y + row_h - lead - 1.5),
-                        Pos2::new(x2.max(x1 + char_w), y + row_h - lead - 1.5),
-                    ],
-                    Stroke::new(1.5, color),
-                );
-            }
-        }
-
-        // The symbol picked out of the list of what this file declares, under
-        // the name it landed on. A quiet underline in the text's own colour
-        // rather than a band or a selection: the caret is already there, and
-        // this only has to say "this is the one you asked for" while you read
-        // what is around it. One range, so it costs one clamp per row.
-        if let Some(mark) = symbol_mark {
-            let s = mark.0.saturating_sub(line.start);
-            let e = mark.1.saturating_sub(line.start);
-            let s = s.min(n).clamp(row_start, row_end);
-            let e = e.min(n).clamp(row_start, row_end);
-            if e > s && mark.1 > line.start && mark.0 < line.end {
-                painter.line_segment(
-                    [
-                        Pos2::new(x_of(s), y + row_h - lead - 1.0),
-                        Pos2::new(x_of(e), y + row_h - lead - 1.0),
-                    ],
-                    Stroke::new(1.0, g.gutter_foreground),
-                );
-            }
-        }
-
-        // The prose checker's own marks, under the same rows. Bounded by the
-        // corrections of the window on screen, which is what the checker was
-        // given in the first place.
-        {
-            for item in doc.corrections_on(line.line) {
-                let s = doc.char_of_lsp(item.line, item.start_u16) - line.start;
-                let e = if item.end_line == line.line {
-                    doc.char_of_lsp(item.end_line, item.end_u16) - line.start
-                } else {
-                    n
-                };
-                let Some((s, e)) = mark_on_row(s, e, n, (row_start, row_end)) else {
-                    continue;
-                };
-                let x1 = x_of(s);
-                let x2 = x_of(e).max(x1 + char_w);
-                let color = match item.misspelling {
-                    true => g.misspelling,
-                    false => theme.grammar,
-                };
-                // Dotted rather than solid: a squiggle from a language server
-                // is a fact about the code, and one from a spell checker is
-                // an opinion about a sentence. They have to be tellable apart
-                // at a glance, and on a row of text a line's *texture* is the
-                // one difference that survives being four pixels tall.
-                let y = y + row_h - lead - 1.0;
-                let step = (char_w / 2.0).max(2.0);
-                let mut x = x1;
-                while x < x2 {
-                    let to = (x + step * 0.6).min(x2);
-                    painter.line_segment(
-                        [Pos2::new(x, y), Pos2::new(to, y)],
-                        Stroke::new(1.5, color),
-                    );
-                    x += step;
-                }
-                // No tooltip: clicking here opens the report, and the
-                // report says all of this and more — the complaint, the rule,
-                // and the buttons that answer it. A tooltip alongside would be
-                // the same sentence twice, in two boxes, one of which cannot
-                // be clicked.
-            }
-        }
-
-        // The mark that says a block was folded away here, at the end of the
-        // line that is still on show. It is the only thing on the screen that
-        // says the lines are missing rather than gone, so it is drawn *in the
-        // text*, where the eye reading the line will meet it — the arrow in the
-        // gutter is off in the margin and says the same thing to nobody who is
-        // reading the code.
-        //
-        // Clickable, and remembered as a rect rather than worked out again from
-        // the pointer: the press that lands on it is answered next to the one
-        // that lands on the arrow, so the two behave alike.
-        if line.folded.is_some() && row_end == n {
-            let x = x_of(n) + char_w * 0.5;
-            let w = char_w * 2.5;
-            let mark = Rect::from_min_size(
-                Pos2::new(x, y + lead * 0.5 + 1.0),
-                Vec2::new(w, (row_h - lead - 2.0).max(4.0)),
-            );
-            painter.rect_filled(mark, 3.0, g.selection);
-            painter.text(
-                mark.center(),
-                Align2::CENTER_CENTER,
-                "…",
-                font.clone(),
-                g.gutter_foreground,
-            );
-            fold_marks.push((mark, line.line));
-        }
-    }
-
-    // Rulers, over the rows so a band or a selection cannot hide one: a column
-    // is a fixed x on every row, so one line per ruler. Not in a popup's answer.
-    if !chrome.is_bare() {
-        let text_area = painter.clip_rect().intersect(Rect::from_min_max(
-            Pos2::new(rect.left() + gutter_w, rect.top()),
-            rect.max,
-        ));
-        let ruled = painter.with_clip_rect(text_area);
-        for &col in &state.settings().rulers {
-            let x = (text_x0 + col as f32 * char_w).round() + 0.5;
-            if x >= text_area.left() && x <= text_area.right() {
-                ruled.vline(x, text_area.y_range(), Stroke::new(1.0, g.rulers));
-            }
-        }
-    }
-
-    // The rules a composed document marked: an empty line the renderer left
-    // where a `---` was, drawn as the line across the popup that it means.
-    // Bounded by the rows on screen and found by binary search, so a document
-    // with a rule between every paragraph costs one lookup per row.
-    if !doc.rules.is_empty() {
-        for (index, row) in layout.rows.iter().enumerate() {
-            let line = layout.lines[row.line].line;
-            if row.range.0 != 0 || doc.rules.binary_search(&line).is_err() {
-                continue;
-            }
-            let y = top + (index as f32 + 0.5) * row_h - frac * row_h;
-            painter.line_segment(
-                [
-                    Pos2::new(rect.left() + gutter_w, y),
-                    Pos2::new(text_right, y),
-                ],
-                Stroke::new(1.0, g.guide),
-            );
-        }
-    }
-
-    // Links in a document that is read rather than edited — a hover reply, a
-    // list of locations — are live without a modifier, so they are underlined
-    // wherever they are rather than only under the pointer: a thing that
-    // behaves like a link has to look like one before it is clicked. Bounded by
-    // the lines on screen, each of them capped at a couple of hundred columns
-    // by the renderer that composed them.
-    if doc.read_only {
-        let mut done = usize::MAX;
-        for row in &layout.rows {
-            if row.line == done {
-                continue;
-            }
-            done = row.line;
-            for (start, end, _) in doc.links_on(layout.lines[row.line].line) {
-                underline(&painter, &m, &layout, (start, end), theme.accent, Underline::Plain);
-            }
-        }
-    }
-
-    // The other places the name under the caret is used, in `occurrence` —
-    // a colour of the scheme's own, so it can be tuned or turned into the
-    // background like any other. It was a dimmed grey first, on the reasoning
-    // that nobody asked for it, and a one-pixel line at half the brightness of
-    // the *dim* colour is a line you cannot see against code at all. A mark
-    // that has to be hunted for is a mark that is not there; a colour no glyph
-    // under it is wearing is what makes it findable without being loud.
-    //
-    // Bounded by the ranges on screen, which were found by binary search
-    // above, and each one is drawn per visual row it covers so a name that
-    // wraps is still one underline.
-    for range in occurrences {
-        underline(&painter, &m, &layout, *range, theme.occurrence, Underline::Plain);
-    }
-
-    // The tag the caret is standing in and the one that answers it, marked as
-    // the scheme's `tags_options` say. Two ranges at most, each drawn per
-    // visual row it covers.
-    if g.tags_options.underline != Underline::None {
-        for range in tag_names.iter().copied() {
-            underline(&painter, &m, &layout, range, g.tags_foreground, g.tags_options.underline);
-        }
-    }
+    page.over_rows(occurrences, &tag_names);
 
     // Gutter, painted last so text scrolled horizontally slides under it.
     if has_gutter {
-        painter.rect_filled(
-            Rect::from_min_size(rect.left_top(), Vec2::new(gutter_edge, rect.height())),
-            0.0,
-            g.gutter,
-        );
-        // The worst thing the server has to say about each line on screen, one
-        // entry per laid-out line. Built once for the whole gutter rather than
-        // searched per row: the diagnostics are sorted by line, so the ones in
-        // the span on screen are a slice found by binary search, and what this
-        // costs is the problems *visible* — a file with a thousand of them
-        // three screens down costs nothing here.
-        //
-        // A folded line answers for the block it swallowed: the mark is the
-        // only thing left saying there is a problem under it, and the block's
-        // problems are another slice of the same sorted list.
-        let mut marks: Vec<Option<Severity>> = Vec::new();
-        if diag_w > 0.0 && !layout.lines.is_empty() {
-            marks = vec![None; layout.lines.len()];
-            let first = layout.lines[0].line;
-            let last = layout.lines[layout.lines.len() - 1].line;
-            let last = layout.lines.last().and_then(|l| l.folded).unwrap_or(last);
-            for item in doc.diagnostics_in(first..last + 1) {
-                // Which laid-out line owns it: the one it is on, or — when that
-                // line is hidden — the fold head above it, which is the last
-                // line laid out before it.
-                let at = layout.lines.partition_point(|l| l.line <= item.line);
-                let Some(index) = at.checked_sub(1) else {
-                    continue;
-                };
-                let entry = &layout.lines[index];
-                if entry.line != item.line && entry.folded.is_none_or(|end| item.line > end) {
-                    continue;
-                }
-                // Worst wins: `Severity` orders error first, so a line with
-                // both is a line with an error on it.
-                marks[index] = Some(marks[index].map_or(item.severity, |s| s.min(item.severity)));
-            }
-        }
-        // How much of its colour a mark in the gutter keeps while the line it
-        // is on is not in play. The arrows have two colours to say that with —
-        // `gutter_foreground` and `gutter_foreground_highlight` — and a diagnostic has one of
-        // its own, which is the whole point of it, so it says the same thing by
-        // being drawn faint. Taken from the pair rather than picked here, so a
-        // theme that dims its numbers gently dims its marks gently too, and one
-        // that gives both the same colour dims nothing at all.
-        let mark_dim = {
-            let level = |c: Color32| {
-                (c.r() as f32 + c.g() as f32 + c.b() as f32) / (3.0 * 255.0)
-            };
-            let active = level(g.gutter_foreground_highlight);
-            match active > 0.0 {
-                true => (level(g.gutter_foreground) / active).clamp(0.2, 1.0),
-                false => 1.0,
-            }
-        };
-        for (index, row) in layout.rows.iter().enumerate() {
-            let entry = &layout.lines[row.line];
-            let y = top + index as f32 * row_h - frac * row_h;
-            // Every line holding a caret reads as active, not just the
-            // primary's: the gutter is where you check which lines you are
-            // about to edit.
-            let active = carets_touching(carets, entry.start, entry.end).next().is_some();
-            // The band the text got, carried across the gutter: a current line
-            // that stops at the line number is a band that stops halfway. Every
-            // row of a wrapped line, like the text side, which is what keeps
-            // one line reading as one line.
-            if banding && in_play(carets, entry.start, entry.end) {
-                let band =
-                    Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(gutter_edge, row_h));
-                // The page under it first: `line_highlight` is usually
-                // translucent, and over the gutter's own fill the same colour
-                // would come out a different one — two shades of "this line"
-                // across one band.
-                painter.rect_filled(band, 0.0, g.background);
-                painter.rect_filled(band, 0.0, g.line_highlight);
-            }
-            // What the server said about this line, at the gutter's left edge.
-            // On the first row of a line, like the number and the arrow: a
-            // wrapped line is one line and gets one mark.
-            if let Some(severity) = marks.get(row.line).copied().flatten()
-                && row.range.0 == 0
-            {
-                let glyph = match severity {
-                    Severity::Error => crate::ui::icon::ERROR,
-                    Severity::Warning => crate::ui::icon::WARNING,
-                    _ => crate::ui::icon::INFO,
-                };
-                // Sized to the row rather than to the code: the mark is read as
-                // a shape down the edge, and a font-size icon beside a
-                // line-spaced row would sit in a puddle of air.
-                //
-                // The whole of its column: the column is the mark, and the air
-                // around it is the gutter's gaps, the same ones the numbers and
-                // the arrows keep. Capped by the row, so a theme asking for a
-                // wide one does not get marks that touch each other down the
-                // screen.
-                painter.text(
-                    Pos2::new(rect.left() + diag_x + diag_w * 0.5, y + row_h * 0.5),
-                    Align2::CENTER_CENTER,
-                    glyph,
-                    FontId::proportional(diag_w.min(row_h * 0.9)),
-                    // Faint until the line is in play, exactly as the fold
-                    // arrow beside it is: a column of marks down the edge is
-                    // there to be read as a shape, and at full strength it
-                    // out-shouts the code it is about. A caret on the line is
-                    // what brings it up, which is the same answer the number
-                    // and the arrow give.
-                    match active {
-                        true => severity_color(severity),
-                        false => severity_color(severity).gamma_multiply(mark_dim),
-                    },
-                );
-            }
-            // The arrow that folds this line's block, if it has one. Always
-            // drawn, in the gutter's own dim colour until the pointer is on it:
-            // where a block can be folded is part of the shape of the file, and
-            // a column that only appears once you have already gone looking for
-            // it cannot tell you that. The question "does a block start here"
-            // is still asked only of the rows on screen, which is what bounds
-            // it — one indent probe per row, per frame.
-            //
-            // On the first row of a line, like the number: a wrapped line has
-            // one block, not one per row it takes.
-            if fold_w > 0.0 && row.range.0 == 0 {
-                let folded = entry.folded.is_some();
-                let arrow = folded || layout.foldable(row.line, &doc.text, state.tab_width(doc));
-                if arrow {
-                    let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + row_h * 0.5);
-                    let on_it = fold_hover == Some(entry.line);
-                    let color = if folded || on_it || active {
-                        g.gutter_foreground_highlight
-                    } else {
-                        g.gutter_foreground
-                    };
-                    // Pointing down at the block it would swallow, and to the
-                    // right — at the line it left behind — once it has.
-                    //
-                    // The whole of its column, like the mark at the other end:
-                    // the column *is* the arrow, and what keeps it off the
-                    // numbers and off the rule is the gutter's gaps. It stays a
-                    // target wider than it is drawn all the same — the press
-                    // takes the gap after it too, which is the nearest thing to
-                    // it and belongs to nothing else. Capped by the row, as the
-                    // diagnostic mark is, so a wide gutter does not stack them
-                    // into each other.
-                    painter.text(
-                        mid,
-                        Align2::CENTER_CENTER,
-                        match folded {
-                            true => crate::ui::icon::CHEVRON_RIGHT,
-                            false => crate::ui::icon::CHEVRON_DOWN,
-                        },
-                        FontId::proportional(fold_w.min(row_h * 0.9)),
-                        color,
-                    );
-                }
-            }
-            // A wrapped line is numbered once: continuation rows carry no
-            // number, exactly as they carry no new line.
-            if !numbers || row.range.0 != 0 {
-                continue;
-            }
-            let line = match results {
-                None => entry.line,
-                Some(linked) => {
-                    let text_of = |id: DocId| state.docs.get(id).map(|d| d.text.clone());
-                    let Some(line) = linked
-                        .line_in(&doc.text, entry.line)
-                        .and_then(|(index, down)| Some(linked.first_line(index, &text_of)? + down))
-                    else {
-                        continue;
-                    };
-                    line
-                }
-            };
-            let color = if active {
-                g.gutter_foreground_highlight
-            } else {
-                g.gutter_foreground
-            };
-            painter.text(
-                Pos2::new(
-                    rect.left() + numbers_x + numbers_w,
-                    y + lead,
-                ),
-                Align2::RIGHT_TOP,
-                format!("{}", line + 1),
-                font.clone(),
-                color,
-            );
-        }
-        // Not a rule down the edge: the text passes *under* the gutter, and a
-        // shadow is what says so. Drawn after the gutter's own fill, onto the
-        // text beside it.
-        crate::ui::shadow_x(
-            &painter,
-            rect.left() + gutter_edge,
-            theme.metrics.shadow_width,
-            g.shadow,
-            egui::Rangef::new(rect.top(), rect.bottom()),
-        );
+        page.gutter(&Columns { banding, numbers, numbers_w, results, diag_w, fold_w, diag_x, numbers_x, fold_x, fold_hover });
     }
 
     // Carets, each on whichever visual row holds it. Only the ones inside the
     // laid-out span can be on screen, so the rest are never looked at.
-    let focused = cx.is_active_tab;
-    if focused {
-        let t = ui.input(|i| i.time);
-        // A window the keyboard is not in is not where typing lands, so its
-        // caret has nothing to say and blinking it is a frame a second thirty
-        // times over for a window nobody is looking at — the whole of what
-        // this editor was doing while it sat idle behind something else. It
-        // stays drawn, solid, so the window still shows where you were.
-        // The sidebar having the keyboard is the same thing said inside one
-        // window: while the file tree is what the arrows move in, typing does
-        // not land here either, and two things drawn as though they had the
-        // keyboard — a ring on a row and a blinking caret — is the interface
-        // lying to whichever of them the user is not in. The caret stays,
-        // solid, saying where you were.
-        // Every caret blinks on the same beat: out of phase they read as
-        // separate cursors rather than one multi-caret edit.
-        //
-        // And it fades rather than snaps. An edge that appears and vanishes
-        // between two frames is exactly the event peripheral vision is built to
-        // catch, which is the wrong thing to spend on a mark that is only there
-        // to say where typing lands. `alpha` holds at 1 and at 0 for most of
-        // the cycle — a caret that spent every frame mid-fade would be a caret
-        // that is never quite drawn — and eases between the two.
-        // The beat starts again whenever the caret moves. A caret that blinks
-        // off the instant it arrives somewhere is a caret you then have to
-        // look for, and the blink is there to *find* it — so every click, every
-        // arrow key and every edit restarts the cycle at fully drawn, the way
-        // every text field anywhere does.
-        //
-        // What "moved" means is one number, not a walk of the carets: the
-        // primary's two ends, how many there are, and the buffer's version. An
-        // edit that leaves the primary where it was still moved the text under
-        // it, and a caret added or dropped elsewhere changes the count. In
-        // egui's transient memory, like the other properties of a gesture: it
-        // is a phase, and a phase that is lost is one blink out of step.
-        //
-        // Coming back to the window is in there too: a caret that resumes
-        // half-faded is one the eye has to find again, which is the same
-        // reason a moved caret restarts.
-        let beat = (
-            carets.first().map(|c| c.cursor).unwrap_or(0),
-            carets.last().map(|c| c.cursor).unwrap_or(0),
-            carets.len(),
-            doc.version,
-            has_keyboard,
-        );
-        let elapsed = caret::phase(ui, ui.scope_id().with(("caret_beat", tab)), beat, t);
-        let blink_ms = if has_keyboard {
-            state.settings().caret_blink_ms
-        } else {
-            0
-        };
-        let smooth = state.settings().caret_blink_smooth;
-        let alpha = caret::alpha(elapsed, blink_ms, smooth);
-        let span = layout.span();
-        let mut any = false;
-        // Where an input method is to put its candidates, and what it has
-        // composed so far: at the primary caret, since there is one of it.
-        let mut composing: Option<Rect> = None;
-        for caret in carets_touching(carets, span.0, span.1) {
-            any = true;
-            let Some((index, x)) = layout.caret(&m, caret.cursor.min(doc.len_chars())) else {
-                continue;
-            };
-            let y = top + index as f32 * row_h - frac * row_h;
-            if caret.primary && x >= rect.left() + gutter_w - 1.0 {
-                composing = Some(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)));
-            }
-            if x >= rect.left() + gutter_w - 1.0 {
-                // One character, read straight out of the rope at a caret that
-                // is already on screen: it costs what the carets on screen
-                // cost, and only a block ever draws it.
-                let at = caret.cursor.min(doc.len_chars());
-                let shape = caret::Shape {
-                    style: state.settings().caret_style,
-                    // A block is Sublime's `block_caret`, with the text over it
-                    // in whichever of the page's two colours stands off it.
-                    colour: match state.settings().caret_style {
-                        crate::user::settings::CaretStyle::Block => g.block_caret,
-                        _ => g.caret,
-                    },
-                    over: Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)),
-                    lead,
-                    under: (at < doc.len_chars()).then(|| caret::Under {
-                        ch: doc.text.char(at),
-                        font: font.clone(),
-                        colour: farther(g.block_caret, g.foreground, g.background),
-                    }),
-                };
-                caret::paint(&painter, &shape, alpha);
-            }
-        }
-        // Nothing here polls, so an editor with nothing happening in it wakes a
-        // handful of times a second at most, and an unfocused one — `blink_ms`
-        // of zero above — not at all.
-        if any {
-            caret::keep_blinking(ui, elapsed, blink_ms, smooth);
-        }
-        if let Some(at) = composing.filter(|_| ui.memory(|mem| mem.has_focus(response.id)) && !doc.read_only) {
-            compose(ui, &painter, tab, rect, at, &font, g);
-        }
+    if cx.is_active_tab {
+        page.carets(ui);
     }
 
     // A squiggle used to raise a tooltip of its own for the moment before a
@@ -1881,52 +1038,7 @@ fn draw(
     // `AppState::complain_at`). One thing said about one word, in one place,
     // that can be scrolled, selected and copied — which a tooltip could not be.
 
-    for (index, &line) in sticky.iter().enumerate() {
-        let y = top + index as f32 * row_h;
-        let band = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(text_right, y + row_h));
-        painter.rect_filled(band, 0.0, g.background);
-        let text_painter = painter.with_clip_rect(band.intersect(Rect::from_min_max(
-            Pos2::new(rect.left() + gutter_w, y),
-            Pos2::new(text_right, y + row_h),
-        )));
-        let (start, end) = doc.line_range(line);
-        let raw: String = doc.text.slice(start..end).chars().collect();
-        let expanded = expand(&raw, tab_stop as usize, false);
-        let count = expanded.cols.len() - 1;
-        let plain = Style { fg: g.foreground, ..Style::default() };
-        let palette = highlights.and_then(|h| h.palette(scheme.key));
-        let mut pieces: Vec<(usize, usize, Style)> = Vec::new();
-        let mut at = 0;
-        for span in highlights.map(|h| h.line(line)).unwrap_or(&[]) {
-            let (s, e) = ((span.start as usize).max(at).min(count), (span.end as usize).min(count));
-            if s > at {
-                pieces.push((at, s, plain));
-            }
-            if e > s {
-                let style = palette.and_then(|p| p.get(span.scope as usize).copied()).unwrap_or(plain);
-                pieces.push((s, e, style));
-            }
-            at = at.max(e);
-        }
-        pieces.push((at, count, plain));
-        for (from, to, style) in pieces {
-            let (a, b) = (expanded.cols[from] as usize, expanded.cols[to] as usize);
-            let text: String = expanded.chars[a..b.min(expanded.chars.len())]
-                .iter()
-                .map(|&c| if c == CLUSTERED { ' ' } else { c })
-                .collect();
-            if !text.trim().is_empty() {
-                let at = Pos2::new(m.text_x0 + a as f32 * char_w, y + lead);
-                glyphs(&text_painter, at, Align2::LEFT_TOP, &text, &font, style.fg, style.font);
-            }
-        }
-        if index + 1 == sticky.len() {
-            painter.line_segment(
-                [Pos2::new(rect.left(), y + row_h - 0.5), Pos2::new(text_right, y + row_h - 0.5)],
-                Stroke::new(1.0, g.guide),
-            );
-        }
-    }
+    page.headers(&sticky);
 
     if let Some(rail) = &map {
         draw_minimap(
@@ -2173,303 +1285,7 @@ fn draw(
     // click that opened it.
     let mut clicked_mark: Option<Action> = None;
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
-        // Where the button went *down*, not where the pointer has got to since.
-        // egui only decides a press is a drag once it has moved past
-        // `max_click_dist` — six points, which is most of a character — and it
-        // reports `drag_started` on a frame whose pointer position is already
-        // that far along, and further still if the hand was quick. Placing the
-        // caret from that is why a selection begun on the `t` of `thing` came
-        // out as `hing`: the anchor was dropped wherever the drag had reached
-        // by the time egui called it one, so it looked like the pointer had to
-        // be held well to the left of a letter to catch it.
-        //
-        // `press_origin` is cleared on release, and on that frame the position
-        // reported *is* the release — which for a click is within the same six
-        // points of where it began, or egui would not have called it a click.
-        // So the fallback is the ordinary click and costs nothing.
-        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-        let on_text = press.x >= rect.left() + gutter_w;
-        {
-            // Over the gutter a click means the start of the line pressed on,
-            // and over the text the character pressed on. Either way it is one
-            // character index resolved through the same bindings — so ctrl on
-            // the gutter takes one more line exactly as it adds one more caret
-            // in the text.
-            // A press on a pinned header is the line it heads.
-            let pinned = ((press.y - top) / row_h).floor();
-            let target = if press.y >= top && (pinned as usize) < sticky.len() {
-                doc.line_range(sticky[pinned as usize]).0
-            } else if on_text {
-                // A selection dragged out over the rail keeps selecting: the
-                // pointer is clamped back into the text rather than ignored.
-                let pos = Pos2::new(press.x.min(text_right - 1.0), press.y);
-                layout.char_at(&m, pos)
-            } else {
-                doc.line_range(layout.line_at(&m, press)).0
-            };
-            let modifiers = ui.input(|i| i.modifiers);
-
-            // A press on a link is the link's, whatever the mousemap has to
-            // say about that chord: the text underlined itself and grew a
-            // pointing hand, so a click landing anywhere else would be the
-            // editor going back on what it just showed. It resolves as a
-            // command like everything else, so `open_link` is bindable too.
-            let opened = link.is_some()
-                && (response.clicked_by(egui::PointerButton::Primary)
-                    || response.drag_started_by(egui::PointerButton::Primary));
-            if opened {
-                let clicked = crate::keymap::command::Target::Char {
-                    view: tab,
-                    pos: target,
-                };
-                if let Some(action) =
-                    crate::keymap::command::Command::OpenLink.to_action_for(state, &clicked)
-                {
-                    actions.push(action);
-                }
-            }
-
-            // And a press on a swatch is the swatch's, on the same terms. The
-            // wheel is placed around the pointer that opened it — the same two
-            // ways of asking the report has, and the same reason: the answer
-            // belongs under the hand that asked the question. A chord opens it
-            // through `Command::PickColor`, which hangs it under the value
-            // instead.
-            let picking = swatch.is_some()
-                && !opened
-                && (response.clicked_by(egui::PointerButton::Primary)
-                    || response.drag_started_by(egui::PointerButton::Primary));
-            if picking {
-                actions.push(Action::PickColor {
-                    view: tab,
-                    at: swatch.map(|(start, _)| start).unwrap_or(target),
-                    pointer: Some((pos.x, pos.y)),
-                });
-            }
-
-            // What a click does is a binding, not a rule written here: the
-            // chord resolves through the mousemap exactly like a keystroke,
-            // carrying the character it landed on as its target.
-            let mut resolve = |button: crate::keymap::Button, count: u8| {
-                if let Some(command) = state.keymaps.get(crate::keymap::Layer::Main).click(modifiers, button, count) {
-                    let clicked = crate::keymap::command::Target::Char {
-                        view: tab,
-                        pos: target,
-                    };
-                    // Over the line numbers the same chord means the same thing
-                    // to a whole line, so the mousemap still says what a click
-                    // does there — it is read in line terms rather than
-                    // character ones.
-                    let command = if on_text { command.clone() } else { gutter(command) };
-                    if let Some(action) = command.to_action_for(state, &clicked) {
-                        actions.push(action);
-                    }
-                }
-            };
-
-            // Where a run of clicks is counted, and the reason it is counted
-            // here at all: egui counts a click when the button comes back
-            // *up*, and the gesture this is for never lets it up. Double click
-            // and hold, and the word has to be selected while the button is
-            // still down — before the pointer has moved, because a selection
-            // that only appears once you move is a selection you had to guess
-            // was coming.
-            //
-            // So the release of the previous click is remembered — when, where
-            // and what egui made of it — and a press soon enough after it,
-            // close enough to it, is the next click in the run. The same two
-            // numbers egui itself compares, so a press this decides is a
-            // double click is one egui would have called a double click.
-            //
-            // In egui's own transient memory rather than in `AppState`, for
-            // the same reason the rail's grab offset is: it is a property of
-            // one gesture, and a gesture is over by the next frame the state
-            // layer would care about.
-            let last_click = response.id.with("last_click");
-            let word_drag = response.id.with("word_drag");
-            let line_drag = response.id.with("line_drag");
-            let handled = response.id.with("press_handled");
-            let now = ui.input(|i| i.time);
-            let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-            let repeat = pressed.then(|| {
-                let (window, slop) = ui.ctx().options(|o| {
-                    (
-                        o.input_options.max_double_click_delay,
-                        o.input_options.max_click_dist,
-                    )
-                });
-                let press = ui.input(|i| {
-                    i.pointer.press_start_time().zip(i.pointer.press_origin())
-                });
-                let previous = ui.data(|d| d.get_temp::<(f64, Pos2, u8)>(last_click));
-                let count = match (previous, press) {
-                    (Some((at, was, count)), Some((down, from)))
-                        if down - at < window && (was - from).length() <= slop =>
-                    {
-                        (count + 1).min(3)
-                    }
-                    _ => 1,
-                };
-                // And what a drag out of this press will mean: out of a double
-                // click the selection grows by whole words, which is what that
-                // press selected, and out of a press on the line numbers by
-                // whole lines, which is what *that* press selected. Decided
-                // here, at the press, because it is a property of the gesture
-                // and not of wherever the pointer has got to since: a selection
-                // dragged out in the text that strays over the gutter on its way
-                // down is still a selection of characters.
-                ui.data_mut(|d| d.insert_temp(word_drag, count >= 2 && on_text));
-                ui.data_mut(|d| d.insert_temp(line_drag, !on_text));
-                count
-            });
-            // A repeat click is resolved on the way down and not again on the
-            // way up; a plain one is left to egui to report, so a press that
-            // turns out to be a drag is a drag rather than a click that
-            // happened first.
-            let taken = repeat.is_some_and(|count| count >= 2);
-            if taken {
-                ui.data_mut(|d| d.insert_temp(handled, true));
-            }
-            let already = ui.data(|d| d.get_temp::<bool>(handled)) == Some(true);
-
-            for (button, egui_button) in [
-                (crate::keymap::Button::Left, egui::PointerButton::Primary),
-                (crate::keymap::Button::Middle, egui::PointerButton::Middle),
-                (crate::keymap::Button::Right, egui::PointerButton::Secondary),
-            ] {
-                // The link, or the swatch, took this press.
-                if (opened || picking) && button == crate::keymap::Button::Left {
-                    continue;
-                }
-                if button == crate::keymap::Button::Left {
-                    if taken {
-                        resolve(button, repeat.unwrap_or(1));
-                        continue;
-                    }
-                    // The press already did it. Its release says nothing more.
-                    if already {
-                        continue;
-                    }
-                }
-                // A double click is *also* a click as far as egui is
-                // concerned, and a triple is all three. So they resolve
-                // narrowest-last: the word selection has to land after the
-                // plain click that would otherwise collapse it.
-                if response.clicked_by(egui_button) || response.drag_started_by(egui_button) {
-                    resolve(button, 1);
-                }
-                if response.double_clicked_by(egui_button) {
-                    resolve(button, 2);
-                }
-                if response.triple_clicked_by(egui_button) {
-                    resolve(button, 3);
-                }
-            }
-            // On a mark, and it was the left button that landed there: the
-            // only way the report opens by pointer. It used to open on the
-            // pointer coming to *rest* on the mark as well, which meant it
-            // arrived while you were reading past the word rather than when
-            // you asked — a box of buttons over the text for a pause nobody
-            // had meant as a question. A click is deliberate, so the answer
-            // stays until it is dismissed, the way a right click's does.
-            //
-            // The character *under* the pointer, not the one the caret went
-            // to: `char_at` rounds to the nearest boundary, so a click on the
-            // right half of a word's last letter is a caret after the word and
-            // an index the mark does not cover. A hover asks with `char_under`
-            // for the same reason, and the two have to agree about which word
-            // was pointed at.
-            let under = layout.char_under(&m, press);
-            if on_text && !opened && response.clicked_by(egui::PointerButton::Primary)
-                && let Some(at) = under.filter(|at| doc.correction_at(*at).is_some()) {
-                    clicked_mark = Some(Action::ShowReport {
-                        view: tab,
-                        at,
-                        pointer: Some((pos.x, pos.y)),
-                    });
-                }
-
-            // Cleared by the button coming up, whatever came of the press —
-            // a drag that ends far from where it began reports no click at
-            // all, and a flag left set would swallow the next one.
-            if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
-                ui.data_mut(|d| d.remove::<bool>(handled));
-            }
-
-            // A press in this view is a press *outside* whatever it opened:
-            // that popup answered a question about where the caret was, and
-            // the caret has just moved somewhere else.
-            if (response.clicked() || response.drag_started())
-                && state.popup_for(tab).is_some()
-            {
-                actions.push(Action::ClosePopupsOf { view: tab });
-            }
-            // Clicking inside a popup the pointer opened means it is being
-            // read: it stops being something that disappears on its own.
-            if (response.clicked() || response.secondary_clicked() || response.drag_started())
-                && state.is_transient(tab)
-            {
-                actions.push(Action::PinPopup { view: tab });
-            }
-
-            // What this click was, for the press that may follow it. egui's
-            // own count, not the one worked out above: it is the authority on
-            // what a click was once the button is up, and the run has to
-            // continue from what it says or the third click of a triple would
-            // be counted against a second that egui never agreed was one.
-            if response.clicked_by(egui::PointerButton::Primary) {
-                let count = if response.triple_clicked_by(egui::PointerButton::Primary) {
-                    3
-                } else if response.double_clicked_by(egui::PointerButton::Primary) {
-                    2
-                } else {
-                    1
-                };
-                ui.data_mut(|d| d.insert_temp(last_click, (now, pos, count as u8)));
-            }
-
-            // A drag continues whatever its press started — it is not a chord
-            // of its own, so it stretches the caret that press left primary.
-            // Out of a press on the gutter it stretches by whole lines, which
-            // is what that press selected in the first place, and out of a
-            // double click by whole words, which is what *that* press selected.
-            //
-            // Both are read from the press, never from where the pointer is
-            // now: crossing into the gutter mid-drag would otherwise turn a
-            // selection of characters into a selection of whole lines under the
-            // user's hand, and crossing out of it would turn it back. So the
-            // target is resolved in the gesture's own terms as well — the line
-            // the pointer is on for a line drag, the character for the others.
-            // Only the left button. A drag is how a selection is stretched, and the
-            // press that started it is the press that placed the caret — the
-            // other buttons never placed one, so there is nothing of theirs to
-            // stretch. Right-clicking and moving the hand a little on the way to
-            // the menu used to select the text it passed over.
-            if response.dragged_by(egui::PointerButton::Primary)
-                && !response.drag_started_by(egui::PointerButton::Primary)
-            {
-                let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
-                let by_line = ui.data(|d| d.get_temp::<bool>(line_drag)) == Some(true);
-                if by_line {
-                    let pos = doc.line_range(layout.line_at(&m, pos)).0;
-                    actions.push(Action::ExtendCursorLines { tab, pos });
-                } else {
-                    // Clamped back into the text, so a drag that wanders out
-                    // over the gutter or the rail keeps selecting rather than
-                    // stopping at the edge.
-                    let pos = Pos2::new(
-                        pos.x.clamp(rect.left() + gutter_w, text_right - 1.0),
-                        pos.y,
-                    );
-                    let pos = layout.char_at(&m, pos);
-                    actions.push(if by_word {
-                        Action::ExtendCursorWords { tab, pos }
-                    } else {
-                        Action::ExtendCursor { tab, pos }
-                    });
-                }
-            }
-        }
+        clicked_mark = page.press(ui, pos, &Under { sticky: &sticky, link: link.as_ref(), swatch }, &mut actions);
     }
 
     // The arrow has had the whole gesture. Cleared *here* rather than where it
@@ -2659,6 +1475,1401 @@ fn draw(
     // reaches into the last one — or it parks the caret underneath it, which is
     // the caret being one row off screen as far as the eye is concerned.
     let clear = rect.bottom() - top - hrail.as_ref().map_or(0.0, |_| HBAR_H);
+    actions.extend(page.follow(clear, (at, rail_max), view_cols));
+
+    actions
+}
+
+/// What every layer of a frame is drawn from: worked out once at the top of
+/// `draw`, and only read after.
+struct Page<'a> {
+    state: &'a crate::state::AppState,
+    theme: &'a Theme,
+    scheme: &'a crate::user::color_scheme::ColorScheme,
+    g: &'a crate::user::color_scheme::Globals,
+    metrics: &'a crate::user::theme::Metrics,
+    tab: TabId,
+    view: &'a EditorView,
+    doc: &'a Document,
+    chrome: Chrome,
+    folds: &'a crate::state::fold::Folds,
+    response: &'a egui::Response,
+    layout: &'a Layout,
+    m: &'a Metrics,
+    font: &'a FontId,
+    painter: &'a egui::Painter,
+    /// For what reaches the edges of a popup, past the text's own clip.
+    band_painter: &'a egui::Painter,
+    carets: &'a [Caret],
+    highlights: Option<&'a crate::syntax::HighlightMap>,
+    rect: Rect,
+    inset: crate::user::theme::Edges,
+    gutter_w: f32,
+    gutter_edge: f32,
+    text_right: f32,
+    row_h: f32,
+    char_w: f32,
+    top: f32,
+    frac: f32,
+    lead: f32,
+    scroll_x: f32,
+    wraps: bool,
+    wrap: Option<usize>,
+    tab_width: usize,
+    /// The caret the view follows, and its line.
+    cursor: usize,
+    cursor_line: usize,
+    has_keyboard: bool,
+}
+
+/// What is marked in the text of a frame, in characters of the document.
+struct Marks<'a> {
+    matched: &'a [(usize, usize)],
+    brackets: &'a [usize],
+    tag_names: &'a [(usize, usize)],
+    /// The symbol a jump landed on.
+    symbol: Option<(usize, usize)>,
+    /// Whether the carets' lines wear the current-line band.
+    banding: bool,
+}
+
+/// The columns of the gutter: which there are, how wide, and where.
+struct Columns<'a> {
+    banding: bool,
+    numbers: bool,
+    numbers_w: f32,
+    results: Option<&'a crate::state::linked::Linked>,
+    diag_w: f32,
+    fold_w: f32,
+    diag_x: f32,
+    numbers_x: f32,
+    fold_x: f32,
+    fold_hover: Option<usize>,
+}
+
+/// One row being drawn: the part of a line it shows, and where.
+struct RowAt<'a> {
+    line: &'a LineLayout,
+    y: f32,
+    range: (usize, usize),
+    /// The column its left edge is at.
+    base: f32,
+}
+
+/// What the pointer is over, when it is pressed.
+struct Under<'a> {
+    /// The lines of the headers pinned at the top.
+    sticky: &'a [usize],
+    link: Option<&'a (usize, usize, crate::state::document::LinkTarget)>,
+    swatch: Option<(usize, usize)>,
+}
+
+impl Page<'_> {
+    fn severity(&self, severity: Severity) -> Color32 {
+        self.scheme.severity(severity).unwrap_or(self.theme.severity(severity))
+    }
+
+    /// The rows of text: what is behind them, what marks them, and the text. Answers where
+    /// the folded blocks are marked, at most one a row.
+    fn rows(&self, marks: &Marks) -> Vec<(Rect, usize)> {
+        let Page { state, scheme, g, view, doc, layout, m, font, painter, carets, highlights, rect, gutter_edge, row_h, char_w, top, frac, lead, scroll_x, tab_width, has_keyboard, .. } = *self;
+        let guides = view.prefs.indent_guides(state.settings(), state.syntax_of(view.doc)).then(|| indents(layout));
+        let tab_stop = tab_width.max(1) as u32;
+        let Marks { matched, brackets, tag_names, symbol: symbol_mark, banding } = *marks;
+        let mut fold_marks: Vec<(Rect, usize)> = Vec::new();
+    for (index, row) in layout.rows.iter().enumerate() {
+        let y = top + index as f32 * row_h - frac * row_h;
+        if y > rect.bottom() {
+            break;
+        }
+        let line = &layout.lines[row.line];
+        let (row_start, row_end) = row.range;
+        // Absolute character range of this visual row.
+        let (abs_start, abs_end) = (line.start + row_start, line.start + row_end);
+        let n = line.end - line.start;
+        let base = line.col(row_start) as f32;
+        let x_of = |offset: usize| m.text_x0 + (line.col(offset) as f32 - base) * char_w;
+        let at = RowAt { line, y, range: row.range, base };
+
+        // The carets whose range reaches this row, and only those.
+        let touching = carets_touching(carets, abs_start, abs_end);
+
+        // Current-line band, one per caret: every caret is a cursor, so every
+        // caret's line is a current line. On a wrapped line every one of its
+        // rows is banded, which is what makes it read as one line. It stays up
+        // under a selection — the selection paints over it, so a caret's line
+        // never goes dark. Bounded by the carets that reach this line, found
+        // by binary search, so a caret per line costs one band per row.
+        let on_current_line = || in_play(carets, line.start, line.end);
+        self.wash(&at);
+        if banding && on_current_line() {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.left() + gutter_edge, y),
+                    Vec2::new(rect.width() - gutter_edge, row_h),
+                ),
+                0.0,
+                g.line_highlight,
+            );
+        }
+
+        // What each run of this row is drawn like. Worked out before anything
+        // is painted under the text, because a rule's background goes under the
+        // selection and its foreground over it.
+        let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
+        let first = matched.partition_point(|&(_, end)| end <= abs_start);
+        let mut row_matches: Vec<(usize, usize)> =
+            matched[first..].iter().copied().take_while(|&(at, _)| at <= abs_end).collect();
+        // A tab of find results marks what its query matches in the lines of
+        // files it shows, as the search under the tab bar does, worked out from
+        // the text as it is now: edited or not, the marks never disagree with the line.
+        if let Some(found) = doc.linked.as_deref()
+            && found.line_in(&doc.text, line.line).is_some()
+        {
+            let (_, line_end) = crate::state::needle::content_range(&doc.text, line.line);
+            // A window around the row rather than the whole line: a result can
+            // be a minified file's whole line, and only the row is drawn. A
+            // match longer than the reach, cut by the window, is marked short.
+            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start);
+            let to = (abs_end + FOUND_REACH).min(line_end);
+            if from < to {
+                let window: String = doc.text.slice(from..to).chars().collect();
+                row_matches.extend(
+                    found
+                        .pattern
+                        .spans(&window)
+                        .into_iter()
+                        .map(|(start, end)| (from + start, from + end))
+                        .filter(|&(at, end)| end > abs_start && at <= abs_end),
+                );
+                row_matches.sort_unstable();
+                row_matches.dedup();
+            }
+        }
+        let runs = text_runs(&RowText {
+            scheme,
+            doc,
+            line,
+            spans: highlights.map(|h| h.line(line.line)).unwrap_or(&[]),
+            palette: highlights.and_then(|h| h.palette(scheme.key)),
+            row: line.shown(row.range, scroll_x),
+            selections: &selections,
+            selection_fg: match has_keyboard {
+                true => g.selection_foreground,
+                false => g.inactive_selection_foreground,
+            },
+            brackets,
+            tags: tag_names,
+            matches: &row_matches,
+        });
+        for run in &runs {
+            if let Some(bg) = run.drawn.bg {
+                let (x1, x2) = (x_of(run.from), x_of(run.to));
+                painter.rect_filled(Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)), 0.0, bg);
+            }
+        }
+
+        // The other places the search matches: the scheme's `find_highlight`
+        // behind them and its `highlight` round them, the text in
+        // `find_highlight_foreground` (the text pass). The match the carets
+        // are on is a selection, drawn over this by the loop below, so "where
+        // I am" and "where else it is" never look the same.
+        for &(at, end) in &row_matches {
+            let x1 = x_of(at.clamp(abs_start, abs_end) - line.start);
+            let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
+            if x2 > x1 {
+                let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
+                painter.rect_filled(band, 0.0, g.find_highlight);
+                painter.rect_stroke(band, 0.0, Stroke::new(1.0, g.highlight), egui::StrokeKind::Inside);
+            }
+        }
+
+        // Selection bands, one per caret. A selection that continues past this
+        // row covers the break, so extend it by one cell for a continuous look.
+        let (fill, border) = match has_keyboard {
+            true => (g.selection, g.selection_border),
+            false => (g.inactive_selection, g.selection_border),
+        };
+        for &(sel_start, sel_end) in &selections {
+            if sel_end <= abs_start || sel_start > abs_end {
+                continue;
+            }
+            let s = sel_start.clamp(abs_start, abs_end) - line.start;
+            let e = sel_end.clamp(abs_start, abs_end) - line.start;
+            let x1 = x_of(s);
+            let mut x2 = x_of(e);
+            if sel_end > abs_end {
+                x2 += char_w * 0.5;
+            }
+            if x2 > x1 {
+                let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
+                painter.rect_filled(band, 0.0, fill);
+                if border.a() > 0 && g.selection_border_width > 0.0 {
+                    painter.rect_stroke(
+                        band,
+                        0.0,
+                        Stroke::new(g.selection_border_width, border),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+
+        // A hairline down each level this line is indented past, under the
+        // text: it is the shape of the block you are inside, which is a thing
+        // to see out of the corner of an eye rather than a thing to read.
+        // Bounded by the levels this line actually has, which is bounded by the
+        // width of the window — a line indented past the right edge draws
+        // nothing, because the guides past `base` are all that is on screen.
+        if let Some(indent) = guides.as_ref().map(|g| g[row.line]) {
+            let mut col = base as u32;
+            // The first guide at or after this row's left edge: on an unwrapped
+            // line that is column zero, and on a continuation row it is
+            // wherever the row happens to start.
+            if !col.is_multiple_of(tab_stop) {
+                col += tab_stop - col % tab_stop;
+            }
+            // Column zero is not a level of indentation, it is the edge of the
+            // text: a hairline there says nothing about the block this line is
+            // in and runs down every line of the file. The first guide worth
+            // drawing is the one at the first tab stop.
+            if col == 0 {
+                col = tab_stop;
+            }
+            while col < indent {
+                let x = (m.text_x0 + (col as f32 - base) * char_w).round() + 0.5;
+                painter.line_segment(
+                    [Pos2::new(x, y), Pos2::new(x, y + row_h)],
+                    Stroke::new(1.0, g.guide),
+                );
+                col += tab_stop;
+            }
+        }
+
+        // The matched brackets: a box in `brackets_background` where a scheme
+        // asks for one, then marked as `brackets_options` say — an underline
+        // here, a colour or a weight in the text pass below.
+        for at in brackets.iter().copied() {
+            if at < abs_start || at >= abs_end {
+                continue;
+            }
+            let s = at - line.start;
+            let (x1, x2) = (x_of(s), x_of(s + 1));
+            if x2 <= x1 {
+                continue;
+            }
+            if g.brackets_background.a() > 0 {
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
+                    0.0,
+                    g.brackets_background,
+                );
+            }
+            underline_at(painter, x1, x2, y + row_h - lead - 1.0, g.brackets_foreground, g.brackets_options.underline);
+        }
+
+        self.text(&at, &runs);
+        self.marks_on(&at, symbol_mark);
+
+        // The mark that says a block was folded away here, at the end of the
+        // line that is still on show. It is the only thing on the screen that
+        // says the lines are missing rather than gone, so it is drawn *in the
+        // text*, where the eye reading the line will meet it — the arrow in the
+        // gutter is off in the margin and says the same thing to nobody who is
+        // reading the code.
+        //
+        // Clickable, and remembered as a rect rather than worked out again from
+        // the pointer: the press that lands on it is answered next to the one
+        // that lands on the arrow, so the two behave alike.
+        if line.folded.is_some() && row_end == n {
+            let x = x_of(n) + char_w * 0.5;
+            let w = char_w * 2.5;
+            let mark = Rect::from_min_size(
+                Pos2::new(x, y + lead * 0.5 + 1.0),
+                Vec2::new(w, (row_h - lead - 2.0).max(4.0)),
+            );
+            painter.rect_filled(mark, 3.0, g.selection);
+            painter.text(
+                mark.center(),
+                Align2::CENTER_CENTER,
+                "…",
+                font.clone(),
+                g.gutter_foreground,
+            );
+            fold_marks.push((mark, line.line));
+        }
+    }
+        fold_marks
+    }
+
+    /// What a complaint at the top of a hover is coloured by.
+    fn wash(&self, row: &RowAt) {
+        let Page { metrics, doc, chrome, band_painter, rect, inset, gutter_edge, row_h, top, .. } = *self;
+        let RowAt { line, y, range: (_, row_end), .. } = *row;
+        let n = line.end - line.start;
+        let bleed = chrome.is_bare();
+        // A severity wash, under everything else on the row: what a complaint
+        // at the top of a hover is coloured by, so an error and a hint are told
+        // apart by the colour of the block rather than by reading the word at
+        // the front of the sentence. Bands are sorted and disjoint, so the one
+        // covering this line is found by binary search — a document with a
+        // hundred complaints costs one lookup per row on screen.
+        if !doc.bands.is_empty() {
+            let found = doc
+                .bands
+                .binary_search_by(|b| {
+                    if line.line < b.from {
+                        std::cmp::Ordering::Greater
+                    } else if line.line >= b.to {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .ok();
+            if let Some(band) = found.and_then(|i| doc.bands.get(i)) {
+                // Out to the border of the box, and — for the row against an
+                // edge of it — up to that edge as well. The text of a bare view
+                // is inset by `popup_padding` (see `inset` above), so a wash
+                // that stopped where the text stops would leave a hairline of
+                // page between the complaint and the frame on three sides, and
+                // the complaint would read as a coloured rectangle floating in
+                // the popup rather than as the popup's own headline. Only when
+                // the row really is against the edge: scrolled, the text runs
+                // under the inset and the wash goes with it.
+                let (mut y0, mut y1) = (y, y + row_h);
+                let mut corners = egui::CornerRadius::ZERO;
+                let r = metrics.rounding(metrics.popup_rounding).nw;
+                if bleed {
+                    // The block keeps the box's padding under its last line,
+                    // exactly as it keeps it above its first and at both sides:
+                    // a complaint is a thing written *in* a coloured block, and
+                    // a block whose colour stopped at the descenders read as a
+                    // highlighter pen drawn over the words. It grows into the
+                    // blank line that follows — which is one line and stays
+                    // one — so the answer under it is not pushed anywhere.
+                    if line.line + 1 == band.to && row_end >= n {
+                        y1 += inset.bottom;
+                    }
+                    if (y - top).abs() < 0.5 {
+                        y0 = rect.top();
+                        // The box's own corners, or the wash would square off
+                        // the two the frame rounded and stand a shade outside
+                        // its border.
+                        corners.nw = r;
+                        corners.ne = r;
+                    }
+                    if y1 >= rect.bottom() - inset.bottom - 0.5 {
+                        y1 = rect.bottom();
+                        corners.sw = r;
+                        corners.se = r;
+                    }
+                }
+                band_painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(rect.left() + gutter_edge, y0),
+                        Pos2::new(rect.right(), y1),
+                    ),
+                    corners,
+                    self.severity(band.severity).gamma_multiply(BAND_WASH),
+                );
+            }
+        }
+    }
+
+    /// The text of a row, and what stands for the characters that draw nothing.
+    fn text(&self, row: &RowAt, runs: &[Run]) {
+        let Page { theme, g, doc, m, font, painter, row_h, char_w, lead, .. } = *self;
+        let RowAt { line, y, range: (row_start, row_end), base } = *row;
+        // Text, one draw call per run drawn alike, clipped to this row.
+        //
+        // The runs this line wants heavier — a hover's emphasis, and nothing
+        // at all in a file. Found by binary search, so a row pays for its own.
+        let strong = doc.emphasis_on(line.line);
+        let chars = &line.chars;
+        // The columns as the text pass draws them: a grapheme drawn on its own
+        // is a blank in the run around it.
+        let run_text = |a: usize, b: usize| -> String {
+            chars[a..b.min(chars.len())]
+                .iter()
+                .map(|&c| if c == CLUSTERED { ' ' } else { c })
+                .collect()
+        };
+        for run in runs {
+            let (from, to) = (run.from, run.to);
+            let (a, b) = (line.col(from) as usize, line.col(to) as usize);
+            if b <= a || a >= chars.len() {
+                continue;
+            }
+            let Drawn { fg: color, font: style, .. } = run.drawn;
+            let text = run_text(a, b);
+            let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y + lead);
+            if !text.trim().is_empty() {
+                glyphs(painter, at, Align2::LEFT_TOP, &text, font, color, style);
+            }
+            // Each in the middle of its columns, in the run's colour — which a
+            // colour emoji keeps its own colours through.
+            let clusters = &line.clusters;
+            let first = clusters.partition_point(|c| (c.col as usize) < a);
+            for cluster in clusters[first..].iter().take_while(|c| (c.col as usize) < b) {
+                let mid = cluster.col as f32 + cluster.width as f32 / 2.0 - base;
+                glyphs(painter, Pos2::new(m.text_x0 + mid * char_w, y + lead), Align2::CENTER_TOP, &cluster.text, font, color, style);
+            }
+            if style.underline != Underline::None {
+                let x2 = m.text_x0 + (b as f32 - base) * char_w;
+                underline_at(painter, at.x, x2, y + row_h - lead - 1.0, color, style.underline);
+            }
+            // Emphasis without a bold font, the way `glyphs` draws bold.
+            for emphasis in strong {
+                let (s, e) = ((emphasis.start as usize).max(from), (emphasis.end as usize).min(to));
+                if e <= s || style.bold {
+                    continue;
+                }
+                let (a2, b2) = (line.col(s) as usize, line.col(e) as usize);
+                if b2 <= a2 || a2 >= chars.len() {
+                    continue;
+                }
+                let over = run_text(a2, b2);
+                let at = Pos2::new(m.text_x0 + (a2 as f32 - base) * char_w, y + lead);
+                glyphs(painter, at, Align2::LEFT_TOP, &over, font, color, Font { bold: true, glow: false, ..style });
+            }
+        }
+
+        // What the text pass left blank: the name of a character that draws
+        // nothing, and the dots and arrows standing in for whitespace when
+        // those are asked for. Clipped to this row's columns, so a run of dots
+        // that a wrap cut in half is drawn in the halves it was cut into.
+        //
+        // Bounded by the marks of one line — runs of spaces are one mark each,
+        // so an indented line of code is a handful — and only ever on a line
+        // that has any, which for most files is none.
+        if !line.marks.is_empty() {
+            let first = line.col(row_start);
+            let last = line.col(row_end);
+            for mark in &line.marks {
+                let width = mark.text.chars().count() as u32;
+                if mark.col >= last || mark.col + width <= first {
+                    continue;
+                }
+                let from = first.saturating_sub(mark.col);
+                let at = mark.col + from;
+                let text: String = mark
+                    .text
+                    .chars()
+                    .skip(from as usize)
+                    .take((last - at) as usize)
+                    .collect();
+                painter.text(
+                    Pos2::new(m.text_x0 + (at as f32 - base) * char_w, y + lead),
+                    Align2::LEFT_TOP,
+                    text,
+                    font.clone(),
+                    match mark.kind {
+                        MarkKind::Named => theme.invisible,
+                        MarkKind::Blank => g.invisibles,
+                    },
+                );
+            }
+        }
+    }
+
+    /// What is drawn on the text of a row: swatches, and what the servers say.
+    fn marks_on(&self, row: &RowAt, symbol_mark: Option<(usize, usize)>) {
+        let Page { state, theme, scheme, g, doc, m, painter, highlights, row_h, char_w, lead, .. } = *self;
+        let RowAt { line, y, range: (row_start, row_end), base } = *row;
+        let n = line.end - line.start;
+        let x_of = |offset: usize| m.text_x0 + (line.col(offset) as f32 - base) * char_w;
+        let swatches = state.settings().color_preview;
+        // The swatch: the colour a value says, drawn along the bottom of the
+        // row for exactly the columns the value occupies.
+        //
+        // Nothing is computed here. The runs and their colours came off the
+        // colourer with the highlights — one walk of the line, which had
+        // already happened — and a row finds its own by binary search, so this
+        // is a rectangle per colour on screen and no more. Whether it is drawn
+        // at all is this window's answer (`color_preview`); the runs are the
+        // document's, and the other window may be showing them or not.
+        if swatches && let Some(colors) = highlights {
+            for run in colors.colors_on(line.line) {
+                let s = (run.start as usize).clamp(row_start, row_end);
+                let e = (run.end as usize).clamp(row_start, row_end);
+                if e <= s {
+                    continue;
+                }
+                let h = theme.metrics.color_swatch_height;
+                let bar = Rect::from_min_max(
+                    Pos2::new(x_of(s), y + row_h - h),
+                    Pos2::new(x_of(e), y + row_h),
+                );
+                let [r, g, b, a] = run.value.rgba;
+                painter.rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(r, g, b, a));
+                // A hairline around it, because the two colours a swatch most
+                // needs to show are the ones that vanish into a background:
+                // white on a light scheme, and anything transparent, which is
+                // the background itself. Half way between the page's two
+                // colours, so it shows on either.
+                painter.rect_stroke(
+                    bar,
+                    0.0,
+                    Stroke::new(1.0, scheme.globals().gutter_foreground),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+
+        // Diagnostic underlines, for the part of the range on this row.
+        {
+            for item in doc.diagnostics_over(line.line) {
+                let s = match item.line == line.line {
+                    true => doc.char_of_lsp(item.line, item.start_u16) - line.start,
+                    false => 0,
+                };
+                let e = if item.end_line == line.line {
+                    doc.char_of_lsp(item.end_line, item.end_u16) - line.start
+                } else {
+                    n
+                };
+                let Some((s, e)) = mark_on_row(s, e, n, (row_start, row_end)) else {
+                    continue;
+                };
+                let x1 = x_of(s);
+                let x2 = x_of(e);
+                let color = self.severity(item.severity);
+                painter.line_segment(
+                    [
+                        Pos2::new(x1, y + row_h - lead - 1.5),
+                        Pos2::new(x2.max(x1 + char_w), y + row_h - lead - 1.5),
+                    ],
+                    Stroke::new(1.5, color),
+                );
+            }
+        }
+
+        // The symbol picked out of the list of what this file declares, under
+        // the name it landed on. A quiet underline in the text's own colour
+        // rather than a band or a selection: the caret is already there, and
+        // this only has to say "this is the one you asked for" while you read
+        // what is around it. One range, so it costs one clamp per row.
+        if let Some(mark) = symbol_mark {
+            let s = mark.0.saturating_sub(line.start);
+            let e = mark.1.saturating_sub(line.start);
+            let s = s.min(n).clamp(row_start, row_end);
+            let e = e.min(n).clamp(row_start, row_end);
+            if e > s && mark.1 > line.start && mark.0 < line.end {
+                painter.line_segment(
+                    [
+                        Pos2::new(x_of(s), y + row_h - lead - 1.0),
+                        Pos2::new(x_of(e), y + row_h - lead - 1.0),
+                    ],
+                    Stroke::new(1.0, g.gutter_foreground),
+                );
+            }
+        }
+
+        // The prose checker's own marks, under the same rows. Bounded by the
+        // corrections of the window on screen, which is what the checker was
+        // given in the first place.
+        {
+            for item in doc.corrections_on(line.line) {
+                let s = doc.char_of_lsp(item.line, item.start_u16) - line.start;
+                let e = if item.end_line == line.line {
+                    doc.char_of_lsp(item.end_line, item.end_u16) - line.start
+                } else {
+                    n
+                };
+                let Some((s, e)) = mark_on_row(s, e, n, (row_start, row_end)) else {
+                    continue;
+                };
+                let x1 = x_of(s);
+                let x2 = x_of(e).max(x1 + char_w);
+                let color = match item.misspelling {
+                    true => g.misspelling,
+                    false => theme.grammar,
+                };
+                // Dotted rather than solid: a squiggle from a language server
+                // is a fact about the code, and one from a spell checker is
+                // an opinion about a sentence. They have to be tellable apart
+                // at a glance, and on a row of text a line's *texture* is the
+                // one difference that survives being four pixels tall.
+                let y = y + row_h - lead - 1.0;
+                let step = (char_w / 2.0).max(2.0);
+                let mut x = x1;
+                while x < x2 {
+                    let to = (x + step * 0.6).min(x2);
+                    painter.line_segment(
+                        [Pos2::new(x, y), Pos2::new(to, y)],
+                        Stroke::new(1.5, color),
+                    );
+                    x += step;
+                }
+                // No tooltip: clicking here opens the report, and the
+                // report says all of this and more — the complaint, the rule,
+                // and the buttons that answer it. A tooltip alongside would be
+                // the same sentence twice, in two boxes, one of which cannot
+                // be clicked.
+            }
+        }
+    }
+
+    /// What is drawn across the rows once they are: rulers, rules, links, and the names
+    /// the caret is in.
+    fn over_rows(&self, occurrences: &[(usize, usize)], tag_names: &[(usize, usize)]) {
+        let Page { state, theme, g, doc, chrome, layout, m, painter, rect, gutter_w, text_right, row_h, char_w, top, frac, .. } = *self;
+    // Rulers, over the rows so a band or a selection cannot hide one: a column
+    // is a fixed x on every row, so one line per ruler. Not in a popup's answer.
+    if !chrome.is_bare() {
+        let text_area = painter.clip_rect().intersect(Rect::from_min_max(
+            Pos2::new(rect.left() + gutter_w, rect.top()),
+            rect.max,
+        ));
+        let ruled = painter.with_clip_rect(text_area);
+        for &col in &state.settings().rulers {
+            let x = (m.text_x0 + col as f32 * char_w).round() + 0.5;
+            if x >= text_area.left() && x <= text_area.right() {
+                ruled.vline(x, text_area.y_range(), Stroke::new(1.0, g.rulers));
+            }
+        }
+    }
+
+    // The rules a composed document marked: an empty line the renderer left
+    // where a `---` was, drawn as the line across the popup that it means.
+    // Bounded by the rows on screen and found by binary search, so a document
+    // with a rule between every paragraph costs one lookup per row.
+    if !doc.rules.is_empty() {
+        for (index, row) in layout.rows.iter().enumerate() {
+            let line = layout.lines[row.line].line;
+            if row.range.0 != 0 || doc.rules.binary_search(&line).is_err() {
+                continue;
+            }
+            let y = top + (index as f32 + 0.5) * row_h - frac * row_h;
+            painter.line_segment(
+                [
+                    Pos2::new(rect.left() + gutter_w, y),
+                    Pos2::new(text_right, y),
+                ],
+                Stroke::new(1.0, g.guide),
+            );
+        }
+    }
+
+    // Links in a document that is read rather than edited — a hover reply, a
+    // list of locations — are live without a modifier, so they are underlined
+    // wherever they are rather than only under the pointer: a thing that
+    // behaves like a link has to look like one before it is clicked. Bounded by
+    // the lines on screen, each of them capped at a couple of hundred columns
+    // by the renderer that composed them.
+    if doc.read_only {
+        let mut done = usize::MAX;
+        for row in &layout.rows {
+            if row.line == done {
+                continue;
+            }
+            done = row.line;
+            for (start, end, _) in doc.links_on(layout.lines[row.line].line) {
+                underline(painter, m, layout, (start, end), theme.accent, Underline::Plain);
+            }
+        }
+    }
+
+    // The other places the name under the caret is used, in `occurrence` —
+    // a colour of the scheme's own, so it can be tuned or turned into the
+    // background like any other. It was a dimmed grey first, on the reasoning
+    // that nobody asked for it, and a one-pixel line at half the brightness of
+    // the *dim* colour is a line you cannot see against code at all. A mark
+    // that has to be hunted for is a mark that is not there; a colour no glyph
+    // under it is wearing is what makes it findable without being loud.
+    //
+    // Bounded by the ranges on screen, which were found by binary search
+    // above, and each one is drawn per visual row it covers so a name that
+    // wraps is still one underline.
+    for range in occurrences {
+        underline(painter, m, layout, *range, theme.occurrence, Underline::Plain);
+    }
+
+    // The tag the caret is standing in and the one that answers it, marked as
+    // the scheme's `tags_options` say. Two ranges at most, each drawn per
+    // visual row it covers.
+    if g.tags_options.underline != Underline::None {
+        for range in tag_names.iter().copied() {
+            underline(painter, m, layout, range, g.tags_foreground, g.tags_options.underline);
+        }
+    }
+    }
+
+    /// The strip beside the text: marks, numbers and arrows, and its shadow.
+    fn gutter(&self, columns: &Columns) {
+        let Page { state, theme, g, doc, layout, font, painter, carets, rect, gutter_edge, row_h, top, frac, lead, .. } = *self;
+        let Columns { banding, numbers, numbers_w, results, diag_w, fold_w, diag_x, numbers_x, fold_x, fold_hover } = *columns;
+    // Gutter, painted last so text scrolled horizontally slides under it.
+        painter.rect_filled(
+            Rect::from_min_size(rect.left_top(), Vec2::new(gutter_edge, rect.height())),
+            0.0,
+            g.gutter,
+        );
+        // The worst thing the server has to say about each line on screen, one
+        // entry per laid-out line. Built once for the whole gutter rather than
+        // searched per row: the diagnostics are sorted by line, so the ones in
+        // the span on screen are a slice found by binary search, and what this
+        // costs is the problems *visible* — a file with a thousand of them
+        // three screens down costs nothing here.
+        //
+        // A folded line answers for the block it swallowed: the mark is the
+        // only thing left saying there is a problem under it, and the block's
+        // problems are another slice of the same sorted list.
+        let mut marks: Vec<Option<Severity>> = Vec::new();
+        if diag_w > 0.0 && !layout.lines.is_empty() {
+            marks = vec![None; layout.lines.len()];
+            let first = layout.lines[0].line;
+            let last = layout.lines[layout.lines.len() - 1].line;
+            let last = layout.lines.last().and_then(|l| l.folded).unwrap_or(last);
+            for item in doc.diagnostics_in(first..last + 1) {
+                // Which laid-out line owns it: the one it is on, or — when that
+                // line is hidden — the fold head above it, which is the last
+                // line laid out before it.
+                let at = layout.lines.partition_point(|l| l.line <= item.line);
+                let Some(index) = at.checked_sub(1) else {
+                    continue;
+                };
+                let entry = &layout.lines[index];
+                if entry.line != item.line && entry.folded.is_none_or(|end| item.line > end) {
+                    continue;
+                }
+                // Worst wins: `Severity` orders error first, so a line with
+                // both is a line with an error on it.
+                marks[index] = Some(marks[index].map_or(item.severity, |s| s.min(item.severity)));
+            }
+        }
+        // How much of its colour a mark in the gutter keeps while the line it
+        // is on is not in play. The arrows have two colours to say that with —
+        // `gutter_foreground` and `gutter_foreground_highlight` — and a diagnostic has one of
+        // its own, which is the whole point of it, so it says the same thing by
+        // being drawn faint. Taken from the pair rather than picked here, so a
+        // theme that dims its numbers gently dims its marks gently too, and one
+        // that gives both the same colour dims nothing at all.
+        let mark_dim = {
+            let level = |c: Color32| {
+                (c.r() as f32 + c.g() as f32 + c.b() as f32) / (3.0 * 255.0)
+            };
+            let active = level(g.gutter_foreground_highlight);
+            match active > 0.0 {
+                true => (level(g.gutter_foreground) / active).clamp(0.2, 1.0),
+                false => 1.0,
+            }
+        };
+        for (index, row) in layout.rows.iter().enumerate() {
+            let entry = &layout.lines[row.line];
+            let y = top + index as f32 * row_h - frac * row_h;
+            // Every line holding a caret reads as active, not just the
+            // primary's: the gutter is where you check which lines you are
+            // about to edit.
+            let active = carets_touching(carets, entry.start, entry.end).next().is_some();
+            // The band the text got, carried across the gutter: a current line
+            // that stops at the line number is a band that stops halfway. Every
+            // row of a wrapped line, like the text side, which is what keeps
+            // one line reading as one line.
+            if banding && in_play(carets, entry.start, entry.end) {
+                let band =
+                    Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(gutter_edge, row_h));
+                // The page under it first: `line_highlight` is usually
+                // translucent, and over the gutter's own fill the same colour
+                // would come out a different one — two shades of "this line"
+                // across one band.
+                painter.rect_filled(band, 0.0, g.background);
+                painter.rect_filled(band, 0.0, g.line_highlight);
+            }
+            // What the server said about this line, at the gutter's left edge.
+            // On the first row of a line, like the number and the arrow: a
+            // wrapped line is one line and gets one mark.
+            if let Some(severity) = marks.get(row.line).copied().flatten()
+                && row.range.0 == 0
+            {
+                let glyph = match severity {
+                    Severity::Error => crate::ui::icon::ERROR,
+                    Severity::Warning => crate::ui::icon::WARNING,
+                    _ => crate::ui::icon::INFO,
+                };
+                // Sized to the row rather than to the code: the mark is read as
+                // a shape down the edge, and a font-size icon beside a
+                // line-spaced row would sit in a puddle of air.
+                //
+                // The whole of its column: the column is the mark, and the air
+                // around it is the gutter's gaps, the same ones the numbers and
+                // the arrows keep. Capped by the row, so a theme asking for a
+                // wide one does not get marks that touch each other down the
+                // screen.
+                painter.text(
+                    Pos2::new(rect.left() + diag_x + diag_w * 0.5, y + row_h * 0.5),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::proportional(diag_w.min(row_h * 0.9)),
+                    // Faint until the line is in play, exactly as the fold
+                    // arrow beside it is: a column of marks down the edge is
+                    // there to be read as a shape, and at full strength it
+                    // out-shouts the code it is about. A caret on the line is
+                    // what brings it up, which is the same answer the number
+                    // and the arrow give.
+                    match active {
+                        true => self.severity(severity),
+                        false => self.severity(severity).gamma_multiply(mark_dim),
+                    },
+                );
+            }
+            // The arrow that folds this line's block, if it has one. Always
+            // drawn, in the gutter's own dim colour until the pointer is on it:
+            // where a block can be folded is part of the shape of the file, and
+            // a column that only appears once you have already gone looking for
+            // it cannot tell you that. The question "does a block start here"
+            // is still asked only of the rows on screen, which is what bounds
+            // it — one indent probe per row, per frame.
+            //
+            // On the first row of a line, like the number: a wrapped line has
+            // one block, not one per row it takes.
+            if fold_w > 0.0 && row.range.0 == 0 {
+                let folded = entry.folded.is_some();
+                let arrow = folded || layout.foldable(row.line, &doc.text, state.tab_width(doc));
+                if arrow {
+                    let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + row_h * 0.5);
+                    let on_it = fold_hover == Some(entry.line);
+                    let color = if folded || on_it || active {
+                        g.gutter_foreground_highlight
+                    } else {
+                        g.gutter_foreground
+                    };
+                    // Pointing down at the block it would swallow, and to the
+                    // right — at the line it left behind — once it has.
+                    //
+                    // The whole of its column, like the mark at the other end:
+                    // the column *is* the arrow, and what keeps it off the
+                    // numbers and off the rule is the gutter's gaps. It stays a
+                    // target wider than it is drawn all the same — the press
+                    // takes the gap after it too, which is the nearest thing to
+                    // it and belongs to nothing else. Capped by the row, as the
+                    // diagnostic mark is, so a wide gutter does not stack them
+                    // into each other.
+                    painter.text(
+                        mid,
+                        Align2::CENTER_CENTER,
+                        match folded {
+                            true => crate::ui::icon::CHEVRON_RIGHT,
+                            false => crate::ui::icon::CHEVRON_DOWN,
+                        },
+                        FontId::proportional(fold_w.min(row_h * 0.9)),
+                        color,
+                    );
+                }
+            }
+            // A wrapped line is numbered once: continuation rows carry no
+            // number, exactly as they carry no new line.
+            if !numbers || row.range.0 != 0 {
+                continue;
+            }
+            let line = match results {
+                None => entry.line,
+                Some(linked) => {
+                    let text_of = |id: DocId| state.docs.get(id).map(|d| d.text.clone());
+                    let Some(line) = linked
+                        .line_in(&doc.text, entry.line)
+                        .and_then(|(index, down)| Some(linked.first_line(index, &text_of)? + down))
+                    else {
+                        continue;
+                    };
+                    line
+                }
+            };
+            let color = if active {
+                g.gutter_foreground_highlight
+            } else {
+                g.gutter_foreground
+            };
+            painter.text(
+                Pos2::new(
+                    rect.left() + numbers_x + numbers_w,
+                    y + lead,
+                ),
+                Align2::RIGHT_TOP,
+                format!("{}", line + 1),
+                font.clone(),
+                color,
+            );
+        }
+        // Not a rule down the edge: the text passes *under* the gutter, and a
+        // shadow is what says so. Drawn after the gutter's own fill, onto the
+        // text beside it.
+        crate::ui::shadow_x(
+            painter,
+            rect.left() + gutter_edge,
+            theme.metrics.shadow_width,
+            g.shadow,
+            egui::Rangef::new(rect.top(), rect.bottom()),
+        );
+    }
+
+    /// The carets, blinking together, and what an input method is composing at one.
+    fn carets(&self, ui: &egui::Ui) {
+        let Page { state, g, tab, doc, response, layout, m, font, painter, carets, rect, gutter_w, row_h, char_w, top, frac, lead, has_keyboard, .. } = *self;
+        let t = ui.input(|i| i.time);
+        // A window the keyboard is not in is not where typing lands, so its
+        // caret has nothing to say and blinking it is a frame a second thirty
+        // times over for a window nobody is looking at — the whole of what
+        // this editor was doing while it sat idle behind something else. It
+        // stays drawn, solid, so the window still shows where you were.
+        // The sidebar having the keyboard is the same thing said inside one
+        // window: while the file tree is what the arrows move in, typing does
+        // not land here either, and two things drawn as though they had the
+        // keyboard — a ring on a row and a blinking caret — is the interface
+        // lying to whichever of them the user is not in. The caret stays,
+        // solid, saying where you were.
+        // Every caret blinks on the same beat: out of phase they read as
+        // separate cursors rather than one multi-caret edit.
+        //
+        // And it fades rather than snaps. An edge that appears and vanishes
+        // between two frames is exactly the event peripheral vision is built to
+        // catch, which is the wrong thing to spend on a mark that is only there
+        // to say where typing lands. `alpha` holds at 1 and at 0 for most of
+        // the cycle — a caret that spent every frame mid-fade would be a caret
+        // that is never quite drawn — and eases between the two.
+        // The beat starts again whenever the caret moves. A caret that blinks
+        // off the instant it arrives somewhere is a caret you then have to
+        // look for, and the blink is there to *find* it — so every click, every
+        // arrow key and every edit restarts the cycle at fully drawn, the way
+        // every text field anywhere does.
+        //
+        // What "moved" means is one number, not a walk of the carets: the
+        // primary's two ends, how many there are, and the buffer's version. An
+        // edit that leaves the primary where it was still moved the text under
+        // it, and a caret added or dropped elsewhere changes the count. In
+        // egui's transient memory, like the other properties of a gesture: it
+        // is a phase, and a phase that is lost is one blink out of step.
+        //
+        // Coming back to the window is in there too: a caret that resumes
+        // half-faded is one the eye has to find again, which is the same
+        // reason a moved caret restarts.
+        let beat = (
+            carets.first().map(|c| c.cursor).unwrap_or(0),
+            carets.last().map(|c| c.cursor).unwrap_or(0),
+            carets.len(),
+            doc.version,
+            has_keyboard,
+        );
+        let elapsed = caret::phase(ui, ui.scope_id().with(("caret_beat", tab)), beat, t);
+        let blink_ms = if has_keyboard {
+            state.settings().caret_blink_ms
+        } else {
+            0
+        };
+        let smooth = state.settings().caret_blink_smooth;
+        let alpha = caret::alpha(elapsed, blink_ms, smooth);
+        let span = layout.span();
+        let mut any = false;
+        // Where an input method is to put its candidates, and what it has
+        // composed so far: at the primary caret, since there is one of it.
+        let mut composing: Option<Rect> = None;
+        for caret in carets_touching(carets, span.0, span.1) {
+            any = true;
+            let Some((index, x)) = layout.caret(m, caret.cursor.min(doc.len_chars())) else {
+                continue;
+            };
+            let y = top + index as f32 * row_h - frac * row_h;
+            if caret.primary && x >= rect.left() + gutter_w - 1.0 {
+                composing = Some(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)));
+            }
+            if x >= rect.left() + gutter_w - 1.0 {
+                // One character, read straight out of the rope at a caret that
+                // is already on screen: it costs what the carets on screen
+                // cost, and only a block ever draws it.
+                let at = caret.cursor.min(doc.len_chars());
+                let shape = caret::Shape {
+                    style: state.settings().caret_style,
+                    // A block is Sublime's `block_caret`, with the text over it
+                    // in whichever of the page's two colours stands off it.
+                    colour: match state.settings().caret_style {
+                        crate::user::settings::CaretStyle::Block => g.block_caret,
+                        _ => g.caret,
+                    },
+                    over: Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)),
+                    lead,
+                    under: (at < doc.len_chars()).then(|| caret::Under {
+                        ch: doc.text.char(at),
+                        font: font.clone(),
+                        colour: farther(g.block_caret, g.foreground, g.background),
+                    }),
+                };
+                caret::paint(painter, &shape, alpha);
+            }
+        }
+        // Nothing here polls, so an editor with nothing happening in it wakes a
+        // handful of times a second at most, and an unfocused one — `blink_ms`
+        // of zero above — not at all.
+        if any {
+            caret::keep_blinking(ui, elapsed, blink_ms, smooth);
+        }
+        if let Some(at) = composing.filter(|_| ui.memory(|mem| mem.has_focus(response.id)) && !doc.read_only) {
+            compose(ui, painter, tab, rect, at, font, g);
+        }
+    }
+
+    /// The heads of the blocks the top of the screen is inside, pinned over it.
+    fn headers(&self, sticky: &[usize]) {
+        let Page { scheme, g, doc, m, font, painter, highlights, rect, gutter_w, text_right, row_h, char_w, top, lead, tab_width, .. } = *self;
+        let tab_stop = tab_width.max(1);
+    for (index, &line) in sticky.iter().enumerate() {
+        let y = top + index as f32 * row_h;
+        let band = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(text_right, y + row_h));
+        painter.rect_filled(band, 0.0, g.background);
+        let text_painter = painter.with_clip_rect(band.intersect(Rect::from_min_max(
+            Pos2::new(rect.left() + gutter_w, y),
+            Pos2::new(text_right, y + row_h),
+        )));
+        let (start, end) = doc.line_range(line);
+        let raw: String = doc.text.slice(start..end).chars().collect();
+        let expanded = expand(&raw, tab_stop, false);
+        let count = expanded.cols.len() - 1;
+        let plain = Style { fg: g.foreground, ..Style::default() };
+        let palette = highlights.and_then(|h| h.palette(scheme.key));
+        let mut pieces: Vec<(usize, usize, Style)> = Vec::new();
+        let mut at = 0;
+        for span in highlights.map(|h| h.line(line)).unwrap_or(&[]) {
+            let (s, e) = ((span.start as usize).max(at).min(count), (span.end as usize).min(count));
+            if s > at {
+                pieces.push((at, s, plain));
+            }
+            if e > s {
+                let style = palette.and_then(|p| p.get(span.scope as usize).copied()).unwrap_or(plain);
+                pieces.push((s, e, style));
+            }
+            at = at.max(e);
+        }
+        pieces.push((at, count, plain));
+        for (from, to, style) in pieces {
+            let (a, b) = (expanded.cols[from] as usize, expanded.cols[to] as usize);
+            let text: String = expanded.chars[a..b.min(expanded.chars.len())]
+                .iter()
+                .map(|&c| if c == CLUSTERED { ' ' } else { c })
+                .collect();
+            if !text.trim().is_empty() {
+                let at = Pos2::new(m.text_x0 + a as f32 * char_w, y + lead);
+                glyphs(&text_painter, at, Align2::LEFT_TOP, &text, font, style.fg, style.font);
+            }
+        }
+        if index + 1 == sticky.len() {
+            painter.line_segment(
+                [Pos2::new(rect.left(), y + row_h - 0.5), Pos2::new(text_right, y + row_h - 0.5)],
+                Stroke::new(1.0, g.guide),
+            );
+        }
+    }
+    }
+
+    /// What a press on the text or the gutter does, and a drag from one. Answers the
+    /// report a click on a mark opens, which goes in after everything else.
+    fn press(&self, ui: &egui::Ui, pos: Pos2, under: &Under, actions: &mut Vec<Action>) -> Option<Action> {
+        let Page { state, tab, doc, response, layout, m, rect, gutter_w, text_right, row_h, top, .. } = *self;
+        let Under { sticky, link, swatch } = *under;
+    let mut clicked_mark: Option<Action> = None;
+        // Where the button went *down*, not where the pointer has got to since.
+        // egui only decides a press is a drag once it has moved past
+        // `max_click_dist` — six points, which is most of a character — and it
+        // reports `drag_started` on a frame whose pointer position is already
+        // that far along, and further still if the hand was quick. Placing the
+        // caret from that is why a selection begun on the `t` of `thing` came
+        // out as `hing`: the anchor was dropped wherever the drag had reached
+        // by the time egui called it one, so it looked like the pointer had to
+        // be held well to the left of a letter to catch it.
+        //
+        // `press_origin` is cleared on release, and on that frame the position
+        // reported *is* the release — which for a click is within the same six
+        // points of where it began, or egui would not have called it a click.
+        // So the fallback is the ordinary click and costs nothing.
+        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+        let on_text = press.x >= rect.left() + gutter_w;
+        {
+            // Over the gutter a click means the start of the line pressed on,
+            // and over the text the character pressed on. Either way it is one
+            // character index resolved through the same bindings — so ctrl on
+            // the gutter takes one more line exactly as it adds one more caret
+            // in the text.
+            // A press on a pinned header is the line it heads.
+            let pinned = ((press.y - top) / row_h).floor();
+            let target = if press.y >= top && (pinned as usize) < sticky.len() {
+                doc.line_range(sticky[pinned as usize]).0
+            } else if on_text {
+                // A selection dragged out over the rail keeps selecting: the
+                // pointer is clamped back into the text rather than ignored.
+                let pos = Pos2::new(press.x.min(text_right - 1.0), press.y);
+                layout.char_at(m, pos)
+            } else {
+                doc.line_range(layout.line_at(m, press)).0
+            };
+            let modifiers = ui.input(|i| i.modifiers);
+
+            // A press on a link is the link's, whatever the mousemap has to
+            // say about that chord: the text underlined itself and grew a
+            // pointing hand, so a click landing anywhere else would be the
+            // editor going back on what it just showed. It resolves as a
+            // command like everything else, so `open_link` is bindable too.
+            let opened = link.is_some()
+                && (response.clicked_by(egui::PointerButton::Primary)
+                    || response.drag_started_by(egui::PointerButton::Primary));
+            if opened {
+                let clicked = crate::keymap::command::Target::Char {
+                    view: tab,
+                    pos: target,
+                };
+                if let Some(action) =
+                    crate::keymap::command::Command::OpenLink.to_action_for(state, &clicked)
+                {
+                    actions.push(action);
+                }
+            }
+
+            // And a press on a swatch is the swatch's, on the same terms. The
+            // wheel is placed around the pointer that opened it — the same two
+            // ways of asking the report has, and the same reason: the answer
+            // belongs under the hand that asked the question. A chord opens it
+            // through `Command::PickColor`, which hangs it under the value
+            // instead.
+            let picking = swatch.is_some()
+                && !opened
+                && (response.clicked_by(egui::PointerButton::Primary)
+                    || response.drag_started_by(egui::PointerButton::Primary));
+            if picking {
+                actions.push(Action::PickColor {
+                    view: tab,
+                    at: swatch.map(|(start, _)| start).unwrap_or(target),
+                    pointer: Some((pos.x, pos.y)),
+                });
+            }
+
+            // What a click does is a binding, not a rule written here: the
+            // chord resolves through the mousemap exactly like a keystroke,
+            // carrying the character it landed on as its target.
+            let mut resolve = |button: crate::keymap::Button, count: u8| {
+                if let Some(command) = state.keymaps.get(crate::keymap::Layer::Main).click(modifiers, button, count) {
+                    let clicked = crate::keymap::command::Target::Char {
+                        view: tab,
+                        pos: target,
+                    };
+                    // Over the line numbers the same chord means the same thing
+                    // to a whole line, so the mousemap still says what a click
+                    // does there — it is read in line terms rather than
+                    // character ones.
+                    let command = if on_text { command.clone() } else { gutter(command) };
+                    if let Some(action) = command.to_action_for(state, &clicked) {
+                        actions.push(action);
+                    }
+                }
+            };
+
+            // Where a run of clicks is counted, and the reason it is counted
+            // here at all: egui counts a click when the button comes back
+            // *up*, and the gesture this is for never lets it up. Double click
+            // and hold, and the word has to be selected while the button is
+            // still down — before the pointer has moved, because a selection
+            // that only appears once you move is a selection you had to guess
+            // was coming.
+            //
+            // So the release of the previous click is remembered — when, where
+            // and what egui made of it — and a press soon enough after it,
+            // close enough to it, is the next click in the run. The same two
+            // numbers egui itself compares, so a press this decides is a
+            // double click is one egui would have called a double click.
+            //
+            // In egui's own transient memory rather than in `AppState`, for
+            // the same reason the rail's grab offset is: it is a property of
+            // one gesture, and a gesture is over by the next frame the state
+            // layer would care about.
+            let last_click = response.id.with("last_click");
+            let word_drag = response.id.with("word_drag");
+            let line_drag = response.id.with("line_drag");
+            let handled = response.id.with("press_handled");
+            let now = ui.input(|i| i.time);
+            let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+            let repeat = pressed.then(|| {
+                let (window, slop) = ui.ctx().options(|o| {
+                    (
+                        o.input_options.max_double_click_delay,
+                        o.input_options.max_click_dist,
+                    )
+                });
+                let press = ui.input(|i| {
+                    i.pointer.press_start_time().zip(i.pointer.press_origin())
+                });
+                let previous = ui.data(|d| d.get_temp::<(f64, Pos2, u8)>(last_click));
+                let count = match (previous, press) {
+                    (Some((at, was, count)), Some((down, from)))
+                        if down - at < window && (was - from).length() <= slop =>
+                    {
+                        (count + 1).min(3)
+                    }
+                    _ => 1,
+                };
+                // And what a drag out of this press will mean: out of a double
+                // click the selection grows by whole words, which is what that
+                // press selected, and out of a press on the line numbers by
+                // whole lines, which is what *that* press selected. Decided
+                // here, at the press, because it is a property of the gesture
+                // and not of wherever the pointer has got to since: a selection
+                // dragged out in the text that strays over the gutter on its way
+                // down is still a selection of characters.
+                ui.data_mut(|d| d.insert_temp(word_drag, count >= 2 && on_text));
+                ui.data_mut(|d| d.insert_temp(line_drag, !on_text));
+                count
+            });
+            // A repeat click is resolved on the way down and not again on the
+            // way up; a plain one is left to egui to report, so a press that
+            // turns out to be a drag is a drag rather than a click that
+            // happened first.
+            let taken = repeat.is_some_and(|count| count >= 2);
+            if taken {
+                ui.data_mut(|d| d.insert_temp(handled, true));
+            }
+            let already = ui.data(|d| d.get_temp::<bool>(handled)) == Some(true);
+
+            for (button, egui_button) in [
+                (crate::keymap::Button::Left, egui::PointerButton::Primary),
+                (crate::keymap::Button::Middle, egui::PointerButton::Middle),
+                (crate::keymap::Button::Right, egui::PointerButton::Secondary),
+            ] {
+                // The link, or the swatch, took this press.
+                if (opened || picking) && button == crate::keymap::Button::Left {
+                    continue;
+                }
+                if button == crate::keymap::Button::Left {
+                    if taken {
+                        resolve(button, repeat.unwrap_or(1));
+                        continue;
+                    }
+                    // The press already did it. Its release says nothing more.
+                    if already {
+                        continue;
+                    }
+                }
+                // A double click is *also* a click as far as egui is
+                // concerned, and a triple is all three. So they resolve
+                // narrowest-last: the word selection has to land after the
+                // plain click that would otherwise collapse it.
+                if response.clicked_by(egui_button) || response.drag_started_by(egui_button) {
+                    resolve(button, 1);
+                }
+                if response.double_clicked_by(egui_button) {
+                    resolve(button, 2);
+                }
+                if response.triple_clicked_by(egui_button) {
+                    resolve(button, 3);
+                }
+            }
+            // On a mark, and it was the left button that landed there: the
+            // only way the report opens by pointer. It used to open on the
+            // pointer coming to *rest* on the mark as well, which meant it
+            // arrived while you were reading past the word rather than when
+            // you asked — a box of buttons over the text for a pause nobody
+            // had meant as a question. A click is deliberate, so the answer
+            // stays until it is dismissed, the way a right click's does.
+            //
+            // The character *under* the pointer, not the one the caret went
+            // to: `char_at` rounds to the nearest boundary, so a click on the
+            // right half of a word's last letter is a caret after the word and
+            // an index the mark does not cover. A hover asks with `char_under`
+            // for the same reason, and the two have to agree about which word
+            // was pointed at.
+            let under = layout.char_under(m, press);
+            if on_text && !opened && response.clicked_by(egui::PointerButton::Primary)
+                && let Some(at) = under.filter(|at| doc.correction_at(*at).is_some()) {
+                    clicked_mark = Some(Action::ShowReport {
+                        view: tab,
+                        at,
+                        pointer: Some((pos.x, pos.y)),
+                    });
+                }
+
+            // Cleared by the button coming up, whatever came of the press —
+            // a drag that ends far from where it began reports no click at
+            // all, and a flag left set would swallow the next one.
+            if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+                ui.data_mut(|d| d.remove::<bool>(handled));
+            }
+
+            // A press in this view is a press *outside* whatever it opened:
+            // that popup answered a question about where the caret was, and
+            // the caret has just moved somewhere else.
+            if (response.clicked() || response.drag_started())
+                && state.popup_for(tab).is_some()
+            {
+                actions.push(Action::ClosePopupsOf { view: tab });
+            }
+            // Clicking inside a popup the pointer opened means it is being
+            // read: it stops being something that disappears on its own.
+            if (response.clicked() || response.secondary_clicked() || response.drag_started())
+                && state.is_transient(tab)
+            {
+                actions.push(Action::PinPopup { view: tab });
+            }
+
+            // What this click was, for the press that may follow it. egui's
+            // own count, not the one worked out above: it is the authority on
+            // what a click was once the button is up, and the run has to
+            // continue from what it says or the third click of a triple would
+            // be counted against a second that egui never agreed was one.
+            if response.clicked_by(egui::PointerButton::Primary) {
+                let count = if response.triple_clicked_by(egui::PointerButton::Primary) {
+                    3
+                } else if response.double_clicked_by(egui::PointerButton::Primary) {
+                    2
+                } else {
+                    1
+                };
+                ui.data_mut(|d| d.insert_temp(last_click, (now, pos, count as u8)));
+            }
+
+            // A drag continues whatever its press started — it is not a chord
+            // of its own, so it stretches the caret that press left primary.
+            // Out of a press on the gutter it stretches by whole lines, which
+            // is what that press selected in the first place, and out of a
+            // double click by whole words, which is what *that* press selected.
+            //
+            // Both are read from the press, never from where the pointer is
+            // now: crossing into the gutter mid-drag would otherwise turn a
+            // selection of characters into a selection of whole lines under the
+            // user's hand, and crossing out of it would turn it back. So the
+            // target is resolved in the gesture's own terms as well — the line
+            // the pointer is on for a line drag, the character for the others.
+            // Only the left button. A drag is how a selection is stretched, and the
+            // press that started it is the press that placed the caret — the
+            // other buttons never placed one, so there is nothing of theirs to
+            // stretch. Right-clicking and moving the hand a little on the way to
+            // the menu used to select the text it passed over.
+            if response.dragged_by(egui::PointerButton::Primary)
+                && !response.drag_started_by(egui::PointerButton::Primary)
+            {
+                let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
+                let by_line = ui.data(|d| d.get_temp::<bool>(line_drag)) == Some(true);
+                if by_line {
+                    let pos = doc.line_range(layout.line_at(m, pos)).0;
+                    actions.push(Action::ExtendCursorLines { tab, pos });
+                } else {
+                    // Clamped back into the text, so a drag that wanders out
+                    // over the gutter or the rail keeps selecting rather than
+                    // stopping at the edge.
+                    let pos = Pos2::new(
+                        pos.x.clamp(rect.left() + gutter_w, text_right - 1.0),
+                        pos.y,
+                    );
+                    let pos = layout.char_at(m, pos);
+                    actions.push(if by_word {
+                        Action::ExtendCursorWords { tab, pos }
+                    } else {
+                        Action::ExtendCursor { tab, pos }
+                    });
+                }
+            }
+        }
+        clicked_mark
+    }
+
+    /// The scroll that keeps the caret on screen, when this view is following it.
+    fn follow(&self, clear: f32, (at, rail_max): (f32, f32), view_cols: f32) -> Vec<Action> {
+        let Page { state, tab, view, doc, folds, layout, m, rect, gutter_w, row_h, char_w, frac, wraps, wrap, tab_width, cursor, cursor_line, .. } = *self;
+        let mut actions = Vec::new();
     let rows = (clear / row_h).floor().max(1.0) as usize;
     // How much of the file is kept beyond the caret. Zero by default, so a
     // click near an edge leaves the text exactly where the user aimed at it;
@@ -2669,7 +2880,7 @@ fn draw(
     // a caret that was not laid out at all — above the first row or past the
     // last — and `frac` is what the top row is scrolled up by, so a row half
     // off the top does not count as on screen.
-    let here = layout.caret(&m, cursor);
+    let here = layout.caret(m, cursor);
     let row = here.map(|(index, _)| index as f32 - frac);
     let on_screen =
         |row: f32| row >= margin as f32 && row + 1.0 + margin as f32 <= rows as f32;
@@ -2771,8 +2982,8 @@ fn draw(
             x: view.scroll_x,
         });
     }
-
-    actions
+        actions
+    }
 }
 
 /// What the pointer was doing last frame: where it was, and when it stopped

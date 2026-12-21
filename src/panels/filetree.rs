@@ -254,7 +254,7 @@ impl Panel for FileTreePanel {
         // free to be scrolled away from meanwhile.
         let mut followed = false;
         if let Some((ask, wanted)) = state.tree().asked() {
-            let found = rows.position(&wanted, None);
+            let found = rows.position(wanted, None);
             let mut scroll_to = |area: egui::ScrollArea, index: usize| {
                 followed = true;
                 area.vertical_scroll_offset(view.offset_for(ask, was, index, rows.get(index).map_or(0, |row| row.depth)))

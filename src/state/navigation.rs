@@ -871,7 +871,8 @@ impl AppState {
     /// a file is reached — and the mark is what is left behind once the
     /// list has gone, so the answer to "where is it" is still on screen
     /// when the thing that asked has closed.
-    pub(super) fn goto_symbol(&mut self, path: PathBuf, line: usize, character: usize, end_line: usize, end_character: usize, from: Option<PathBuf>, w: &Workers) {
+    pub(super) fn goto_symbol(&mut self, path: PathBuf, span: crate::workers::lsp::Span, from: Option<PathBuf>, w: &Workers) {
+                let crate::workers::lsp::Span { line, character, end_line, end_character } = span;
                 self.apply(
                     Action::RevealLocation {
                         path: path.clone(),

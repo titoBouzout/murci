@@ -919,12 +919,12 @@ impl AppState {
 }
 
 impl AppState {
-    pub(super) fn undo_history_loaded(&mut self, store: Box<crate::user::undo::Store>, w: &Workers) {
+    pub(super) fn undo_history_loaded(&mut self, store: crate::user::undo::Store, w: &Workers) {
                 self.undo_read = true;
                 // Under what this session already knows: a tab closed an hour
                 // ago left a history for a path the file may also have an
                 // entry for, and the newer one is the one in hand.
-                self.undo_store.absorb(*store);
+                self.undo_store.absorb(store);
                 // And the keystroke that asked for it, now that there is
                 // something for it to walk back through.
                 for (tab, undo) in std::mem::take(&mut self.undo_pending) {

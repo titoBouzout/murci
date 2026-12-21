@@ -2557,7 +2557,7 @@ impl AppState {
                 self.saved_highlights = *store;
                 self.adopt_saved_highlights();
             }
-            Action::UndoHistoryLoaded(store) => self.undo_history_loaded(store, w),
+            Action::UndoHistoryLoaded(store) => self.undo_history_loaded(*store, w),
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
             // The clipboard is asked what it *holds* before it is asked for
             // text. A file manager's copy offers a list of files and, on this
@@ -2794,7 +2794,7 @@ impl AppState {
                 end_line,
                 end_character,
                 from,
-            } => self.goto_symbol(path, line, character, end_line, end_character, from, w),
+            } => self.goto_symbol(path, crate::workers::lsp::Span { line, character, end_line, end_character }, from, w),
             Action::ClearSymbolMark => self.win_mut().marked_symbol = None,
             Action::RevealLocation { path, line, col, utf16, from } => self.reveal_location(path, line, col, utf16, from, w),
             Action::OpenFileDialog => self.open_file_dialog(w),

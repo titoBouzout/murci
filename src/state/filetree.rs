@@ -91,11 +91,6 @@ impl TreeCache {
         self.listings.contains_key(dir)
     }
 
-    /// Whether the user is waiting on this row.
-    pub fn is_loading(&self, dir: &Path) -> bool {
-        self.loading.contains(dir)
-    }
-
     /// Whether anything at all is being waited on.
     pub fn nothing_loading(&self) -> bool {
         self.loading.is_empty()
@@ -1395,12 +1390,12 @@ mod tests {
         cache.listed(dir.clone(), DirListing::default());
 
         assert!(cache.claim(&dir));
-        assert!(!cache.is_loading(&dir), "the rows are there; nobody is waiting");
+        assert!(!cache.loading.contains(&dir), "the rows are there; nobody is waiting");
 
         cache.waiting(&dir);
-        assert!(cache.is_loading(&dir));
+        assert!(cache.loading.contains(&dir));
         cache.listed(dir.clone(), DirListing::default());
-        assert!(!cache.is_loading(&dir), "and it comes off when the disk answers");
+        assert!(!cache.loading.contains(&dir), "and it comes off when the disk answers");
     }
 
     fn listing(dir: &str, names: &[(&str, bool)]) -> (PathBuf, DirListing) {
