@@ -35329,7 +35329,7 @@ fn main(el: DOMElement)
         };
         assert_eq!(chord(Modifiers::NONE, 1), Command::Select(SelectMode::Replace));
         assert_eq!(
-            chord(Modifiers::COMMAND, 1),
+            chord(crate::keymap::PRIMARY, 1),
             Command::Select(SelectMode::Toggle)
         );
         assert_eq!(

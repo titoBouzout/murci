@@ -13,7 +13,12 @@
 //! Later bindings win, so a user file only needs the chords it disagrees with.
 //! A command with nothing to do right now leaves the key to the binding before
 //! it, so one key can mean several things in turn; binding a chord to `"none"`
-//! unbinds it.
+//! unbinds it, leaving the key to whatever is under the map (Option+W types ∑
+//! on a Mac only once nothing binds it).
+//!
+//! Every map has an overlay per platform (`keymap-macos.json`, `-linux`,
+//! `-windows`), read after it: the shared file is written once, and the
+//! overlay holds only what that platform's habits disagree with.
 //!
 //! Each surface that takes the keyboard has a map of its own (`Layer`): the
 //! file tree (`keymap-tree.json`, `mousemap-tree.json`), the palette and the
@@ -24,7 +29,9 @@
 //! state that consuming cannot express — so the other layers refuse those.
 //!
 //! Chord grammar: `mod+mod+trigger`, case-insensitive.
-//!   modifiers  `ctrl` (= `cmd` on macOS), `alt`, `shift`
+//!   modifiers  `primary` (⌘ on macOS, Ctrl elsewhere), `ctrl` (the Control
+//!              key everywhere), `cmd` (⌘; macOS only, since the backend
+//!              reports Super nowhere else), `alt`, `shift`
 //!   triggers   any key name (`a`, `f5`, `escape`, `pageup`, `=`, `+`, `-`),
 //!              a wheel direction (`wheelup`, `wheeldown`, `wheelleft`,
 //!              `wheelright`), or a click (`click`, `doubleclick`,
@@ -80,8 +87,22 @@ pub enum Trigger {
     Click { button: Button, count: u8 },
 }
 
+/// The built-in text of a platform overlay the editor has nothing to put in.
+const NO_OVERLAY: &str = "[]";
+
+const MAC: bool = cfg!(target_os = "macos");
+/// The Control key, in the shape the backend reports it: off a Mac it is also
+/// egui's `command`.
+const CONTROL: Modifiers = Modifiers { ctrl: true, command: !MAC, ..Modifiers::NONE };
+/// ⌘, as the backend reports it on a Mac.
+const CMD: Modifiers = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
+/// The platform's shortcut modifier: ⌘ on a Mac, Control elsewhere.
+pub(crate) const PRIMARY: Modifiers = if MAC { CMD } else { CONTROL };
+
 #[derive(Clone)]
 pub struct Binding {
+    /// Exactly what the backend reports while the chord is held, so a press
+    /// matches by equality and Ctrl+⌘+A is never also ⌘A.
     pub modifiers: Modifiers,
     pub trigger: Trigger,
     pub command: Command,
@@ -105,19 +126,30 @@ impl Layer {
     pub const ALL: [Layer; 4] = [Layer::Main, Layer::Tree, Layer::Palette, Layer::Field];
 
     /// The files the layer is read from, in layering order: each one's path in
-    /// the user folder, and the built-in text it starts from.
+    /// the user folder, and the built-in text it starts from. The platform's
+    /// overlays come last, so the shared files never have to know about them.
     pub fn files(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Layer::Main => &[
                 (user::KEYMAP, user::DEFAULT_KEYMAP),
                 (user::MOUSEMAP, user::DEFAULT_MOUSEMAP),
+                (user::KEYMAP_OS, user::DEFAULT_KEYMAP_OS),
+                (user::MOUSEMAP_OS, NO_OVERLAY),
             ],
             Layer::Tree => &[
                 (user::KEYMAP_TREE, user::DEFAULT_KEYMAP_TREE),
                 (user::MOUSEMAP_TREE, user::DEFAULT_MOUSEMAP_TREE),
+                (user::KEYMAP_TREE_OS, NO_OVERLAY),
+                (user::MOUSEMAP_TREE_OS, NO_OVERLAY),
             ],
-            Layer::Palette => &[(user::KEYMAP_PALETTE, user::DEFAULT_KEYMAP_PALETTE)],
-            Layer::Field => &[(user::KEYMAP_FIELD, user::DEFAULT_KEYMAP_FIELD)],
+            Layer::Palette => &[
+                (user::KEYMAP_PALETTE, user::DEFAULT_KEYMAP_PALETTE),
+                (user::KEYMAP_PALETTE_OS, NO_OVERLAY),
+            ],
+            Layer::Field => &[
+                (user::KEYMAP_FIELD, user::DEFAULT_KEYMAP_FIELD),
+                (user::KEYMAP_FIELD_OS, NO_OVERLAY),
+            ],
         }
     }
 
@@ -273,6 +305,11 @@ impl Keymap {
         };
         for entry in raw {
             match parse_binding(&entry) {
+                // An unbinding takes the chord out of the map, so the key
+                // reaches what is under it: a map below, or the text.
+                Ok(binding) if binding.command == Command::None => self.bindings.retain(|b| {
+                    b.trigger != binding.trigger || b.modifiers != binding.modifiers
+                }),
                 // Rejected where it was written, so the status line says so
                 // rather than the wheel quietly doing two things at once.
                 Ok(binding) => match self.layer.refuses(binding.trigger) {
@@ -306,7 +343,7 @@ impl Keymap {
         self.bindings
             .iter()
             .rev()
-            .find(|b| b.trigger == trigger && modifiers.matches_exact(b.modifiers))
+            .find(|b| b.trigger == trigger && modifiers == b.modifiers)
             .map(|b| &b.command)
     }
 
@@ -381,16 +418,13 @@ impl Keymap {
                     if !input.events.iter().any(pressed) {
                         continue;
                     }
-                    // `none` is an unbinding: the chord is taken and nothing
-                    // runs. Any other command with nothing to do right now
-                    // leaves the key alone, so Escape bound to "collapse the
-                    // extra carets" still closes a menu when there are none.
-                    if binding.command != Command::None {
-                        match binding.command.to_action_for(state, target) {
-                            None => continue,
-                            Some(action) if text_elsewhere && moves_the_text(&action) => continue,
-                            Some(_) => {}
-                        }
+                    // A command with nothing to do right now leaves the key
+                    // alone, so Escape bound to "collapse the extra carets"
+                    // still closes a menu when there are none.
+                    match binding.command.to_action_for(state, target) {
+                        None => continue,
+                        Some(action) if text_elsewhere && moves_the_text(&action) => continue,
+                        Some(_) => {}
                     }
                     // Key repeat can deliver the same chord more than once.
                     let before = input.events.len();
@@ -435,9 +469,8 @@ impl Keymap {
                     };
                     let binding = self.bindings.iter().rev().find(|b| {
                         b.trigger == Trigger::Key(key)
-                            && Modifiers::COMMAND.matches_exact(b.modifiers)
-                            && (b.command == Command::None
-                                || b.command.to_action_for(state, target).is_some())
+                            && b.modifiers == PRIMARY
+                            && b.command.to_action_for(state, target).is_some()
                     });
                     match binding {
                         Some(binding) => {
@@ -490,7 +523,7 @@ impl Keymap {
                 {
                     let matched = wheel_trigger(*delta).and_then(|trigger| {
                         self.bindings.iter().rev().find(|b| {
-                            b.trigger == trigger && modifiers.matches_exact(b.modifiers)
+                            b.trigger == trigger && *modifiers == b.modifiers
                         })
                     });
                     if let Some(binding) = matched {
@@ -538,7 +571,7 @@ impl Keymap {
         else {
             return false;
         };
-        if !held.matches_exact(modifiers) {
+        if *held != modifiers {
             return false;
         }
         match physical {
@@ -549,7 +582,7 @@ impl Keymap {
                     && !self
                         .bindings
                         .iter()
-                        .any(|b| b.trigger == Trigger::Key(*typed) && held.matches_exact(b.modifiers))
+                        .any(|b| b.trigger == Trigger::Key(*typed) && *held == b.modifiers)
             }
         }
     }
@@ -637,9 +670,11 @@ fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger), String> {
     let mut modifiers = Modifiers::NONE;
     for name in mods {
         match name.as_str() {
-            // `command` maps to ctrl everywhere but macOS, where it is ⌘.
-            "ctrl" | "control" | "cmd" | "command" | "mod" | "primary" => {
-                modifiers = modifiers.plus(Modifiers::COMMAND)
+            "primary" => modifiers = modifiers.plus(PRIMARY),
+            "ctrl" | "control" => modifiers = modifiers.plus(CONTROL),
+            "cmd" | "command" | "super" if MAC => modifiers = modifiers.plus(CMD),
+            "cmd" | "command" | "super" => {
+                return Err(format!("`{name}` is a Mac key: bind it in a -macos map"))
             }
             "alt" | "option" => modifiers = modifiers.plus(Modifiers::ALT),
             "shift" => modifiers = modifiers.plus(Modifiers::SHIFT),
@@ -825,12 +860,12 @@ mod tests {
         };
 
         let keymap = Keymap::default();
-        assert_eq!(bound(&keymap, Modifiers::COMMAND, Key::V), Some(Command::Paste));
-        assert_eq!(bound(&keymap, Modifiers::COMMAND, Key::C), None);
-        assert_eq!(bound(&keymap, Modifiers::COMMAND, Key::X), None);
+        assert_eq!(bound(&keymap, PRIMARY, Key::V), Some(Command::Paste));
+        assert_eq!(bound(&keymap, PRIMARY, Key::C), None);
+        assert_eq!(bound(&keymap, PRIMARY, Key::X), None);
         for (modifiers, key) in [
             (Modifiers::SHIFT, Key::Insert),
-            (Modifiers::COMMAND, Key::Insert),
+            (PRIMARY, Key::Insert),
             (Modifiers::SHIFT, Key::Delete),
         ] {
             assert_eq!(bound(&keymap, modifiers, key), None, "{modifiers:?} {key:?}");
@@ -844,7 +879,7 @@ mod tests {
             (Key::V, ClipOp::Paste),
         ] {
             assert_eq!(
-                bound(&tree, Modifiers::COMMAND, key),
+                bound(&tree, PRIMARY, key),
                 Some(Command::ClipboardFiles(op))
             );
         }
@@ -855,15 +890,15 @@ mod tests {
     fn chords() {
         assert_eq!(
             parse_chord("ctrl+shift+p").unwrap(),
-            (Modifiers::COMMAND.plus(Modifiers::SHIFT), Trigger::Key(Key::P))
+            (PRIMARY.plus(Modifiers::SHIFT), Trigger::Key(Key::P))
         );
         assert_eq!(
             parse_chord("ctrl++").unwrap(),
-            (Modifiers::COMMAND, Trigger::Key(Key::Plus))
+            (PRIMARY, Trigger::Key(Key::Plus))
         );
         assert_eq!(
             parse_chord("CTRL+WheelDown").unwrap(),
-            (Modifiers::COMMAND, Trigger::WheelDown)
+            (PRIMARY, Trigger::WheelDown)
         );
         assert_eq!(
             parse_chord("f5").unwrap(),
@@ -872,7 +907,7 @@ mod tests {
         assert_eq!(
             parse_chord("ctrl+click").unwrap(),
             (
-                Modifiers::COMMAND,
+                PRIMARY,
                 Trigger::Click {
                     button: Button::Left,
                     count: 1
@@ -935,11 +970,7 @@ mod tests {
             source: egui::MouseWheelSource::Wheel,
             modifiers,
         };
-        let ctrl = Modifiers {
-            ctrl: true,
-            command: true,
-            ..Modifiers::NONE
-        };
+        let ctrl = PRIMARY;
 
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::ModifiersChanged(ctrl));
@@ -1018,13 +1049,13 @@ mod tests {
         state.apply(Action::NewFile, &w);
         let press = || {
             let mut input = egui::RawInput::default();
-            input.events.push(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+            input.events.push(egui::Event::ModifiersChanged(PRIMARY));
             input.events.push(egui::Event::Key {
                 key: Key::Delete,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: Modifiers::COMMAND,
+                modifiers: PRIMARY,
             });
             input
         };
@@ -1065,7 +1096,7 @@ mod tests {
 
         let ctrl_shift = Modifiers {
             shift: true,
-            ..Modifiers::COMMAND
+            ..PRIMARY
         };
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::ModifiersChanged(ctrl_shift));
@@ -1100,7 +1131,7 @@ mod tests {
     fn click_chords_match_their_modifiers_exactly() {
         let keymap = Keymap::default();
         let plain = keymap.click(Modifiers::NONE, Button::Left, 1);
-        let ctrl = keymap.click(Modifiers::COMMAND, Button::Left, 1);
+        let ctrl = keymap.click(PRIMARY, Button::Left, 1);
         assert_eq!(plain, Some(&Command::PlaceCursor));
         assert_eq!(ctrl, Some(&Command::AddCaret));
         assert_eq!(
@@ -1110,11 +1141,11 @@ mod tests {
         // The modified double click adds a word rather than replacing — the
         // `add` argument is what makes it multi-caret, and it is a binding.
         assert_eq!(
-            keymap.click(Modifiers::COMMAND, Button::Left, 2),
+            keymap.click(PRIMARY, Button::Left, 2),
             Some(&Command::SelectWord { add: true })
         );
         assert_eq!(
-            keymap.click(Modifiers::COMMAND, Button::Left, 3),
+            keymap.click(PRIMARY, Button::Left, 3),
             Some(&Command::SelectLine { add: true })
         );
         // Nothing is bound to the middle button by default, and an unbound
@@ -1173,28 +1204,55 @@ mod tests {
         state
     }
 
-    /// `none` takes the chord and runs nothing, rather than letting the
-    /// built-in binding underneath it run as if nothing had been said.
+    /// `none` takes the built-in binding away and leaves the key to what is
+    /// under the map: on a Mac, Option+W has to type its ∑.
     #[test]
     fn none_unbinds_a_key() {
         let mut keymap = Keymap::default();
-        keymap.extend_from_json(r#"[{ "keys": "ctrl+b", "command": "none" }]"#, "test");
-        let (fired, left) = fire(
-            &keymap,
-            &AppState::default(),
-            vec![key(Key::B, Key::B, Modifiers::COMMAND)],
-            &command::Target::None,
-            false,
+        keymap.extend_from_json(
+            r#"[{ "keys": "primary+b", "command": "none" }, { "keys": "alt+w", "command": "none" }]"#,
+            "test",
         );
+        let press = vec![key(Key::B, Key::B, PRIMARY), key(Key::W, Key::W, Modifiers::ALT)];
+        let (fired, left) = fire(&keymap, &AppState::default(), press.clone(), &command::Target::None, false);
         assert!(fired.is_empty(), "{}", fired.len());
-        assert!(left.is_empty(), "the chord was not taken: {left:?}");
+        assert_eq!(left, press, "an unbound chord is not taken");
+    }
+
+    /// Control and the platform's shortcut key are one key off a Mac, and a
+    /// Mac's ⌘ is named only where a Mac reads it.
+    #[test]
+    fn the_modifiers_are_the_platforms_keys() {
+        let (primary, _) = parse_chord("primary+a").unwrap();
+        let (ctrl, _) = parse_chord("ctrl+a").unwrap();
+        assert_eq!(primary == ctrl, !MAC);
+        assert_eq!(parse_chord("cmd+a").is_ok(), MAC);
+        let (both, _) = parse_chord("ctrl+primary+a").unwrap();
+        assert_eq!(both == primary, !MAC);
+    }
+
+    /// Every platform's overlay parses wherever the tests run, since only one
+    /// of them is compiled into a build. The Mac's names ⌘, which only a Mac
+    /// reads, so every error it may have off a Mac is that one.
+    #[test]
+    fn every_platforms_keymap_parses() {
+        for (os, text) in [
+            ("macos", include_str!("../../assets/shortcuts/keymap-macos.json")),
+            ("linux", include_str!("../../assets/shortcuts/keymap-linux.json")),
+            ("windows", include_str!("../../assets/shortcuts/keymap-windows.json")),
+        ] {
+            let mut keymap = Keymap::default();
+            keymap.extend_from_json(text, os);
+            let real: Vec<_> = keymap.errors.iter().filter(|e| MAC || !e.contains("is a Mac key")).collect();
+            assert!(real.is_empty(), "{os}: {real:?}");
+        }
     }
 
     /// Shift+/ types `?`, so `ctrl+shift+/` is matched by where the key sits —
     /// unless `?` itself is bound, which then is what the user meant.
     #[test]
     fn a_shifted_chord_is_matched_by_where_the_key_sits() {
-        let ctrl_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+        let ctrl_shift = PRIMARY.plus(Modifiers::SHIFT);
         let press = vec![key(Key::Questionmark, Key::Slash, ctrl_shift)];
         let mut keymap = Keymap::default();
         keymap.extend_from_json(r#"[{ "keys": "ctrl+shift+/", "command": "toggle_sidebar" }]"#, "test");
@@ -1273,18 +1331,18 @@ mod tests {
             [Action::MoveCursor { motion: Motion::Left, extend: false, .. }]
         ));
         assert!(matches!(
-            one(Key::ArrowRight, Modifiers::COMMAND.plus(Modifiers::SHIFT)).as_slice(),
+            one(Key::ArrowRight, PRIMARY.plus(Modifiers::SHIFT)).as_slice(),
             [Action::MoveCursor { motion: Motion::WordRight, extend: true, .. }]
         ));
         assert!(matches!(
-            one(Key::End, Modifiers::COMMAND).as_slice(),
+            one(Key::End, PRIMARY).as_slice(),
             [Action::MoveCursor { motion: Motion::DocEnd, extend: false, .. }]
         ));
         assert!(matches!(
             one(Key::Backspace, Modifiers::NONE).as_slice(),
             [Action::Edit { op: EditOp::Backspace, .. }]
         ));
-        assert!(matches!(one(Key::Z, Modifiers::COMMAND).as_slice(), [Action::Undo { .. }]));
+        assert!(matches!(one(Key::Z, PRIMARY).as_slice(), [Action::Undo { .. }]));
         // A modifier nothing binds is not the key without it.
         assert!(one(Key::Backspace, Modifiers::ALT.plus(Modifiers::SHIFT)).is_empty());
 
@@ -1307,18 +1365,18 @@ mod tests {
         let mut keymap = Keymap::default();
         assert_eq!(
             keymap.chord_for(&Command::CommandPalette),
-            Some(egui::KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::P))
+            Some(egui::KeyboardShortcut::new(PRIMARY | Modifiers::SHIFT, Key::P))
         );
         assert_eq!(
             keymap.chord_for(&Command::GotoAnything { prefix: String::new() }),
-            Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::P))
+            Some(egui::KeyboardShortcut::new(PRIMARY, Key::P))
         );
         assert!(keymap.chord_for(&Command::ToggleSidebar).is_some());
         keymap.extend_from_json(r#"[{ "keys": "ctrl+b", "command": "quit" }]"#, "test");
         assert_eq!(keymap.chord_for(&Command::ToggleSidebar), None);
         assert_eq!(
             keymap.chord_for(&Command::Quit),
-            Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::B))
+            Some(egui::KeyboardShortcut::new(PRIMARY, Key::B))
         );
     }
 

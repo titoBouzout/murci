@@ -716,6 +716,8 @@ pub enum Command {
     /// picks them with a wheel; this is the same answers as text.
     OpenColors,
     OpenKeymap,
+    /// Open this platform's keymap overlay: what differs from `keymap.json` here.
+    OpenOsKeymap,
     OpenMousemap,
     /// Open one of the context menu files.
     OpenMenu(MenuId),
@@ -1272,6 +1274,7 @@ impl Command {
             ("Edit Theme…".into(), Command::OpenTheme),
             ("Edit Window Colors…".into(), Command::OpenColors),
             ("Edit Keymap…".into(), Command::OpenKeymap),
+            (format!("Edit Keymap ({})…", crate::user::OS_NAME), Command::OpenOsKeymap),
             ("Edit Mousemap…".into(), Command::OpenMousemap),
             ("Edit Tab Menu…".into(), Command::OpenMenu(MenuId::Tab)),
             ("Edit Editor Menu…".into(), Command::OpenMenu(MenuId::Editor)),
@@ -1933,6 +1936,7 @@ impl Command {
             "open_theme" => Command::OpenTheme,
             "open_colors" | "open_colours" => Command::OpenColors,
             "open_keymap" => Command::OpenKeymap,
+            "open_os_keymap" => Command::OpenOsKeymap,
             "open_mousemap" => Command::OpenMousemap,
             "open_menu" => Command::OpenMenu(match string("menu")?.as_str() {
                 "tab" | "tabs" => MenuId::Tab,
@@ -2971,6 +2975,7 @@ impl Command {
             Command::OpenTheme => Action::OpenUserFile(crate::user::THEME),
             Command::OpenColors => Action::OpenUserFile(crate::user::COLORS),
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
+            Command::OpenOsKeymap => Action::OpenUserFile(crate::user::KEYMAP_OS),
             Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
             Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),
             Command::OpenDefault(name) => {
@@ -3209,6 +3214,7 @@ mod tests {
             crate::user::THEME,
             crate::user::COLORS,
             crate::user::KEYMAP,
+            crate::user::KEYMAP_OS,
             crate::user::MOUSEMAP,
         ] {
             assert!(opens.contains(&wanted), "nothing opens {wanted}");

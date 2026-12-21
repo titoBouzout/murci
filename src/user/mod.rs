@@ -39,6 +39,35 @@ pub mod undo;
 
 use std::path::{Path, PathBuf};
 
+/// The platform a map overlay is named for, as a literal so paths can be `concat!`ed.
+#[cfg(target_os = "macos")]
+macro_rules! os {
+    () => {
+        "macos"
+    };
+    (name) => {
+        "macOS"
+    };
+}
+#[cfg(target_os = "windows")]
+macro_rules! os {
+    () => {
+        "windows"
+    };
+    (name) => {
+        "Windows"
+    };
+}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+macro_rules! os {
+    () => {
+        "linux"
+    };
+    (name) => {
+        "Linux"
+    };
+}
+
 /// The built-in maps. Also what gets written into a fresh user folder.
 pub const DEFAULT_KEYMAP: &str = include_str!("../../assets/shortcuts/keymap.json");
 pub const DEFAULT_MOUSEMAP: &str = include_str!("../../assets/shortcuts/mousemap.json");
@@ -49,6 +78,9 @@ pub const DEFAULT_MOUSEMAP_TREE: &str = include_str!("../../assets/shortcuts/mou
 /// The palette's and the find row's: what a key means in the field they type in.
 pub const DEFAULT_KEYMAP_PALETTE: &str = include_str!("../../assets/shortcuts/keymap-palette.json");
 pub const DEFAULT_KEYMAP_FIELD: &str = include_str!("../../assets/shortcuts/keymap-field.json");
+/// What this platform's keys mean that the others' do not, read over the
+/// shared map: ⌘ moves by lines on a Mac, and Option types.
+pub const DEFAULT_KEYMAP_OS: &str = include_str!(concat!("../../assets/shortcuts/keymap-", os!(), ".json"));
 
 /// What the editor does, as opposed to what it looks like: `settings/` holds
 /// the preferences and the prose checker's configuration, both of them answers
@@ -82,6 +114,16 @@ pub const KEYMAP_TREE: &str = "shortcuts/keymap-tree.json";
 pub const MOUSEMAP_TREE: &str = "shortcuts/mousemap-tree.json";
 pub const KEYMAP_PALETTE: &str = "shortcuts/keymap-palette.json";
 pub const KEYMAP_FIELD: &str = "shortcuts/keymap-field.json";
+/// Each map's overlay for this platform, read after the shared one: what the
+/// keys mean only here. Only the keymap has a built-in one.
+pub const KEYMAP_OS: &str = concat!("shortcuts/keymap-", os!(), ".json");
+pub const MOUSEMAP_OS: &str = concat!("shortcuts/mousemap-", os!(), ".json");
+pub const KEYMAP_TREE_OS: &str = concat!("shortcuts/keymap-tree-", os!(), ".json");
+pub const MOUSEMAP_TREE_OS: &str = concat!("shortcuts/mousemap-tree-", os!(), ".json");
+pub const KEYMAP_PALETTE_OS: &str = concat!("shortcuts/keymap-palette-", os!(), ".json");
+pub const KEYMAP_FIELD_OS: &str = concat!("shortcuts/keymap-field-", os!(), ".json");
+/// What the platform is called in a caption.
+pub const OS_NAME: &str = os!(name);
 /// Where you were, rather than what you chose: `session/` holds what was open,
 /// where you were in files that no longer are, and the folders you work in.
 /// None of it is a default of ours — it is what the editor accumulated.
@@ -165,6 +207,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { name: MOUSEMAP_TREE, text: DEFAULT_MOUSEMAP_TREE, caption: "File Tree Mousemap", start: LIST },
     BuiltIn { name: KEYMAP_PALETTE, text: DEFAULT_KEYMAP_PALETTE, caption: "Palette Keymap", start: LIST },
     BuiltIn { name: KEYMAP_FIELD, text: DEFAULT_KEYMAP_FIELD, caption: "Find Field Keymap", start: LIST },
+    BuiltIn { name: KEYMAP_OS, text: DEFAULT_KEYMAP_OS, caption: concat!("Keymap (", os!(name), ")"), start: LIST },
     BuiltIn { name: menus::MenuId::Tab.file_name(), text: menus::MenuId::Tab.default_json(), caption: "Tab Menu", start: Start::Copy },
     BuiltIn { name: menus::MenuId::Editor.file_name(), text: menus::MenuId::Editor.default_json(), caption: "Editor Menu", start: Start::Copy },
     BuiltIn { name: menus::MenuId::Tree.file_name(), text: menus::MenuId::Tree.default_json(), caption: "File Tree Menu", start: Start::Copy },
@@ -898,6 +941,8 @@ mod tests {
             (MOUSEMAP_TREE, Some(UserFile::Keymap)),
             (KEYMAP_PALETTE, Some(UserFile::Keymap)),
             (KEYMAP_FIELD, Some(UserFile::Keymap)),
+            (KEYMAP_OS, Some(UserFile::Keymap)),
+            (MOUSEMAP_TREE_OS, Some(UserFile::Keymap)),
             (lsp::LSP, Some(UserFile::Lsp)),
             (git::GIT, Some(UserFile::Git)),
             (find::FIND, Some(UserFile::Find)),

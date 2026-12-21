@@ -219,7 +219,8 @@ first. Adding behaviour means:
   `src/keymap/command.rs` (bindable in `keymap.json` and `mousemap.json`);
 - a row in `Command::catalogue()` if someone would look for it by name (it is
   the menu bar — there is no other);
-- a default chord in `assets/shortcuts/keymap.json`, or in the map of the
+- a default chord in `assets/shortcuts/keymap.json` (and in
+  `keymap-macos.json` where a Mac's habit differs), or in the map of the
   surface it is about (`keymap::Layer`: the tree, the palette, the find row's
   fields), dispatched over it while that surface has the keyboard. A widget
   reads a key itself only when what it moves is egui's state rather than ours:
@@ -331,6 +332,9 @@ the platform config dir only if the install folder is read-only), laid out as
   as in Sublime.
 - `shortcuts/`: `keymap.json`, `mousemap.json`, and one map per surface that
   takes the keyboard (`-tree`, `-palette`, `-field`), used only while it has it.
+  Each is followed by its platform overlay (`keymap-macos.json`, `-linux`,
+  `-windows`) holding only what differs there. Chords say `primary` for ⌘ on a
+  Mac and Ctrl elsewhere; `ctrl` is the Control key and `cmd` is ⌘.
 - `menus/`: the context menus, one file per surface.
 - `session/`: `session.json` (what was open), `places.bin` (recent positions),
   `undo.bin` (undo stacks, read on first Ctrl+Z), `folders.json` (the folders

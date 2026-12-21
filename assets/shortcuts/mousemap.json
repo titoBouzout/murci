@@ -4,19 +4,19 @@
   { "keys": "doubleclick", "command": "select_word" },
   { "keys": "tripleclick", "command": "select_line" },
 
-  { "keys": "ctrl+click", "command": "add_caret" },
-  { "keys": "ctrl+doubleclick", "command": "select_word", "args": { "add": true } },
-  { "keys": "ctrl+tripleclick", "command": "select_line", "args": { "add": true } },
+  { "keys": "primary+click", "command": "add_caret" },
+  { "keys": "primary+doubleclick", "command": "select_word", "args": { "add": true } },
+  { "keys": "primary+tripleclick", "command": "select_line", "args": { "add": true } },
 
   { "keys": "back", "command": "navigate_back" },
   { "keys": "forward", "command": "navigate_forward" },
-  { "keys": "ctrl+back", "command": "navigate_back", "args": { "across_files": true } },
-  { "keys": "ctrl+forward", "command": "navigate_forward", "args": { "across_files": true } },
+  { "keys": "primary+back", "command": "navigate_back", "args": { "across_files": true } },
+  { "keys": "primary+forward", "command": "navigate_forward", "args": { "across_files": true } },
 
-  { "keys": "ctrl+shift+click", "command": "goto_definition" },
+  { "keys": "primary+shift+click", "command": "goto_definition" },
 
-  { "keys": "ctrl+wheelup", "command": "adjust_zoom", "args": { "delta": 0.1 } },
-  { "keys": "ctrl+wheeldown", "command": "adjust_zoom", "args": { "delta": -0.1 } },
+  { "keys": "primary+wheelup", "command": "adjust_zoom", "args": { "delta": 0.1 } },
+  { "keys": "primary+wheeldown", "command": "adjust_zoom", "args": { "delta": -0.1 } },
 
   { "keys": "alt+wheelup", "command": "adjust_font_size", "args": { "delta": 1 } },
   { "keys": "alt+wheeldown", "command": "adjust_font_size", "args": { "delta": -1 } }

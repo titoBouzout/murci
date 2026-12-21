@@ -1,0 +1,78 @@
+// Read after keymap.json on macOS: only where a Mac's habits differ. `primary`
+// there is ⌘ here; `ctrl` is the Control key and `cmd` is ⌘.
+[
+  // ⌘ moves by lines and to the ends of the file, Option by words.
+  { "keys": "cmd+left", "command": "move_to", "args": { "to": "bol" } },
+  { "keys": "cmd+right", "command": "move_to", "args": { "to": "eol" } },
+  { "keys": "cmd+shift+left", "command": "move_to", "args": { "to": "bol", "extend": true } },
+  { "keys": "cmd+shift+right", "command": "move_to", "args": { "to": "eol", "extend": true } },
+  { "keys": "cmd+up", "command": "move_to", "args": { "to": "bof" } },
+  { "keys": "cmd+down", "command": "move_to", "args": { "to": "eof" } },
+  { "keys": "cmd+shift+up", "command": "move_to", "args": { "to": "bof", "extend": true } },
+  { "keys": "cmd+shift+down", "command": "move_to", "args": { "to": "eof", "extend": true } },
+  { "keys": "alt+left", "command": "move", "args": { "by": "words" } },
+  { "keys": "alt+right", "command": "move", "args": { "by": "words", "forward": true } },
+  { "keys": "alt+shift+left", "command": "move", "args": { "by": "words", "extend": true } },
+  { "keys": "alt+shift+right", "command": "move", "args": { "by": "words", "forward": true, "extend": true } },
+  { "keys": "cmd+backspace", "command": "delete_to_line_start" },
+  { "keys": "cmd+delete", "command": "delete_to_line_end" },
+  { "keys": "alt+backspace", "command": "delete_word" },
+  { "keys": "alt+delete", "command": "delete_word", "args": { "forward": true } },
+
+  // The Control keys every Cocoa text field answers to.
+  { "keys": "ctrl+a", "command": "move_to", "args": { "to": "bol" } },
+  { "keys": "ctrl+e", "command": "move_to", "args": { "to": "eol" } },
+  { "keys": "ctrl+b", "command": "move", "args": { "by": "characters" } },
+  { "keys": "ctrl+f", "command": "move", "args": { "by": "characters", "forward": true } },
+  { "keys": "ctrl+p", "command": "move", "args": { "by": "lines" } },
+  { "keys": "ctrl+n", "command": "move", "args": { "by": "lines", "forward": true } },
+  { "keys": "ctrl+h", "command": "left_delete" },
+  { "keys": "ctrl+d", "command": "right_delete" },
+  { "keys": "ctrl+k", "command": "delete_to_line_end" },
+  { "keys": "ctrl+t", "command": "transpose" },
+
+  // What the arrows did with ⌘ and Option before they moved the caret.
+  { "keys": "ctrl+cmd+up", "command": "move_line_up" },
+  { "keys": "ctrl+cmd+down", "command": "move_line_down" },
+  { "keys": "ctrl+alt+up", "command": "scroll_lines", "args": { "amount": -1 } },
+  { "keys": "ctrl+alt+down", "command": "scroll_lines", "args": { "amount": 1 } },
+  { "keys": "ctrl+shift+up", "command": "add_caret_above" },
+  { "keys": "ctrl+shift+down", "command": "add_caret_below" },
+  { "keys": "cmd+alt+up", "command": "switch_file" },
+  { "keys": "cmd+alt+left", "command": "prev_tab" },
+  { "keys": "cmd+alt+right", "command": "next_tab" },
+  { "keys": "ctrl+-", "command": "navigate_back" },
+  { "keys": "ctrl+shift+-", "command": "navigate_forward" },
+  { "keys": "ctrl+alt+-", "command": "navigate_back", "args": { "across_files": true } },
+  { "keys": "ctrl+alt+shift+-", "command": "navigate_forward", "args": { "across_files": true } },
+  { "keys": "ctrl+shift+cmd+right", "command": "expand_selection" },
+  { "keys": "ctrl+shift+cmd+left", "command": "shrink_selection" },
+
+  // Option+letter types a character (∑, ø, ç), so none of those is a chord.
+  { "keys": "alt+o", "command": "none" },
+  { "keys": "alt+d", "command": "none" },
+  { "keys": "ctrl+alt+d", "command": "open_under_cursor" },
+  { "keys": "alt+.", "command": "none" },
+  { "keys": "cmd+alt+.", "command": "close_tag" },
+  { "keys": "alt+t", "command": "none" },
+  { "keys": "alt+shift+t", "command": "none" },
+  { "keys": "ctrl+shift+t", "command": "transpose_words" },
+  { "keys": "alt+n", "command": "none" },
+  { "keys": "ctrl+alt+n", "command": "insert_numbers", "args": { "start": 1, "step": 1 } },
+  { "keys": "alt+shift+w", "command": "none" },
+  { "keys": "ctrl+shift+w", "command": "wrap_in_tag", "args": { "tag": "p" } },
+  { "keys": "alt+c", "command": "none" },
+  { "keys": "ctrl+alt+c", "command": "shelf_case" },
+  { "keys": "alt+b", "command": "none" },
+  { "keys": "ctrl+alt+b", "command": "focus_sidebar" },
+  { "keys": "alt+w", "command": "none" },
+  { "keys": "ctrl+alt+w", "command": "toggle_word_wrap" },
+
+  // ⌘H hides the application and ⌘Y is not redo on a Mac.
+  { "keys": "cmd+h", "command": "none" },
+  { "keys": "cmd+alt+e", "command": "replace_next" },
+  { "keys": "cmd+y", "command": "none" },
+  { "keys": "alt+f3", "command": "none" },
+  { "keys": "ctrl+cmd+g", "command": "select_all_occurrences" },
+  { "keys": "ctrl+cmd+f", "command": "toggle_fullscreen" }
+]
