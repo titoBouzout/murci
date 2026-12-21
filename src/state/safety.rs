@@ -343,3 +343,80 @@ fn an_escape_cut_off_inside_a_character_is_only_text() {
     let odd = PathBuf::from("/tmp/a b/é%20,:#.txt");
     assert_eq!(paths::of_uri(&paths::file_url(&odd)), Some(odd));
 }
+
+/// Chinese, Japanese and Korean arrive composed: the platform is told where
+/// the caret is, the text being composed stays out of the buffer, and what is
+/// committed goes into it.
+#[test]
+fn an_input_method_types_into_the_view() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::NewFile, &w);
+    let tab = state.active_tab_id().unwrap();
+    let ctx = egui::Context::default();
+    let frame = |state: &mut AppState, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+        for action in actions {
+            state.apply(action, &w);
+        }
+        out.platform_output.ime
+    };
+    for _ in 0..3 {
+        frame(&mut state, Vec::new());
+    }
+    let idle = frame(&mut state, Vec::new()).expect("somewhere to compose");
+    let preedit = egui::ImeEvent::Preedit { text: "にほん".into(), active_range_chars: None };
+    let composing = frame(&mut state, vec![egui::Event::Ime(preedit)]).expect("still somewhere");
+    let composing = frame(&mut state, Vec::new()).unwrap_or(composing);
+    assert!(composing.cursor_rect.left() > idle.cursor_rect.left(), "the candidates follow what is composed");
+    assert_eq!(state.doc_of(tab).unwrap().len_chars(), 0);
+    frame(&mut state, vec![egui::Event::Ime(egui::ImeEvent::Commit("日本".into()))]);
+    assert_eq!(state.doc_of(tab).unwrap().text, "日本");
+    let after = frame(&mut state, Vec::new()).unwrap();
+    assert!(after.cursor_rect.width() <= 1.0);
+}
+
+/// A run of typing, of Backspace or of Delete is kept as one edit, and undoing
+/// it is still the text and the redo it was.
+#[test]
+fn a_run_of_keys_is_kept_as_one_edit() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::NewFile, &w);
+    let tab = state.active_tab_id().unwrap();
+    let text = |state: &AppState| state.doc_of(tab).unwrap().text.to_string();
+    let steps = |state: &AppState| state.doc_of(tab).unwrap().history.steps().last().unwrap().edits.len();
+    for c in ["h", "é", "l", "l", "o"] {
+        type_in(&mut state, &w, tab, c);
+    }
+    assert_eq!(steps(&state), 1);
+    state.apply(Action::Undo { tab }, &w);
+    assert_eq!(text(&state), "");
+    state.apply(Action::Redo { tab }, &w);
+    assert_eq!(text(&state), "héllo");
+    for _ in 0..3 {
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+    }
+    assert_eq!((text(&state).as_str(), steps(&state)), ("hé", 1));
+    state.apply(Action::Undo { tab }, &w);
+    assert_eq!(text(&state), "héllo");
+}
+
+#[test]
+fn a_column_pasted_into_a_crlf_file_lands_a_line_a_caret() {
+    let (mut state, w, _rx, paths) = opened(&[("crlf-column", b"a\r\nb\r\n")]);
+    let tab = view_of(&state, &paths[0]);
+    state.views.get_mut(&tab).unwrap().set_carets(vec![
+        Caret::at(0),
+        Caret { primary: true, ..Caret::at(3) },
+    ]);
+    state.apply(Action::Edit { tab, op: EditOp::Paste("1\n2".into()) }, &w);
+    assert_eq!(state.doc_of(tab).unwrap().text, "1a\r\n2b\r\n");
+}

@@ -49,7 +49,7 @@ SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 
-.PHONY: help all build run check test bench bench-frame profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test bench bench-frame bench-search profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -142,7 +142,7 @@ clipboard: ## the clipboard tests — they take the clipboard while they run
 
 syntaxes: ## re-fetch Sublime's definitions, then rebuild
 	rm -f .syntaxes/stamp .syntaxes/extra-stamp
-	$(BUDGET) $(BUILD_BUDGET) "syntaxes" $(CARGO) build --release
+	$(BUDGET) $(BUILD_BUDGET) "syntaxes" env MURCI_SYNTAXES_FETCH=1 $(CARGO) build --release
 
 # What a line of colouring costs. Release, because a debug build measures the
 # absence of optimisation; `#[ignore]`d and named, because a number that moves
@@ -159,6 +159,9 @@ bench-frame: ## what a frame of the editor costs, in microseconds
 # Only the test binary is recorded, named by cargo itself rather than guessed:
 # cargo's own work would otherwise be a fifth of the samples. User space
 # only, since `perf_event_paranoid` 2 refuses kernel samples.
+bench-search: ## what looking through a project costs, in milliseconds
+	$(BUDGET) $(BENCH_BUDGET) "bench-search" $(CARGO) test --release -- --ignored --nocapture what_a_search_costs
+
 PROFILE ?= what_a_line_costs
 # Frame pointers, because perf's DWARF unwinding stops at libc here and never
 # says which of our code called the allocator or `memmove`.
@@ -222,7 +225,7 @@ syntect-drift: ## what code differs between vendor/syntect and the upstream clon
 syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
-	  --skip what_a_line_costs --skip what_a_frame_costs --skip how_long_does \
+	  --skip what_a_line_costs --skip what_a_frame_costs --skip what_a_search_costs --skip how_long_does \
 	  --skip through_the_real_clipboard
 
 # Whatever the syntax tests are about. A change under any of these is a change

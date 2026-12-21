@@ -660,6 +660,15 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
                 FsRequest::Watch { scope, dirs, files } => {
+                    if scope == WatchScope::Docs {
+                        // The repositories the open files are in, for the one
+                        // file in each that names the branch.
+                        let mut repos: Vec<PathBuf> = dirs.iter().filter_map(|dir| head_dir(dir)).collect();
+                        repos.sort();
+                        repos.dedup();
+                        let heads = repos.iter().map(|dir| dir.join("HEAD")).collect();
+                        watches.declare(WatchScope::Repos, repos, heads);
+                    }
                     watches.declare(scope, dirs, files);
                     *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
                 }
@@ -729,6 +738,15 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
 /// place and its turn — a write, a rename, a delete is something the user asked
 /// for once, and two of them are two things that have to happen.
 fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
+    let bulk = {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let actions = actions.clone();
+        std::thread::Builder::new()
+            .name("fs-bulk".into())
+            .spawn(move || run_bulk(rx, actions))
+            .expect("spawn fs bulk worker");
+        tx
+    };
     let mut queue: VecDeque<FsRequest> = VecDeque::new();
     while let Ok(first) = rx.recv() {
         queue.push_back(first);
@@ -932,174 +950,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         }
                     }
                 }
-                FsRequest::Rename { from, to } => {
-                    // A rename is instant and says nothing. The move it falls
-                    // back to when the two ends are on different disks — a cut
-                    // pasted from a stick — is a copy of every byte, and that
-                    // is what the reporter is here for: it is quiet until the
-                    // work outlives `Reporter::DELAY`, so the ordinary rename
-                    // never reaches the list.
-                    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let mut task = Reporter::after(&actions, format!("Moving {name}"), 0);
-                    let moved = move_path(&from, &to, &mut task);
-                    match moved {
-                    Ok(()) => {
-                        task.finish(None);
-                        // Before the listings: a tab still pointing at the old name
-                        // is a tab whose next save writes the file back into
-                        // existence where it used to be.
-                        let _ = actions.send(Action::PathMoved {
-                            from: from.clone(),
-                            to: to.clone(),
-                        });
-                        notify_parent(&actions, &from);
-                        notify_parent(&actions, &to);
-                        let _ = actions.send(Action::Status(format!(
-                            "renamed to {}",
-                            to.file_name().unwrap_or_default().to_string_lossy()
-                        )));
-                    }
-                    Err(e) => {
-                        let message = format!("rename {}: {e}", from.display());
-                        task.finish(Some(message.clone()));
-                        let _ = actions.send(Action::Error(message));
-                    }
-                    }
-                }
-                FsRequest::Copy { from, to } => {
-                    // The one thing this worker does that is bounded by the
-                    // *user's* disk rather than by what is on screen: a folder
-                    // of ten thousand files is ten thousand reads and writes,
-                    // and until it is over the only sign the editor is working
-                    // is that nothing has appeared in the tree yet. So it says
-                    // so — through a reporter that stays quiet unless the copy
-                    // outlives `Reporter::DELAY`, which nearly every copy of a
-                    // single file does not.
-                    //
-                    // Bytes rather than files, because that is what the time is
-                    // proportional to, and the total is a walk of `metadata`
-                    // over the same tree the copy is about to walk anyway. It
-                    // is not a recursive walk of anything on screen: it is the
-                    // thing the user asked to be copied, and copying it means
-                    // visiting all of it.
-                    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let mut task = Reporter::after(&actions, format!("Copying {name}"), 0);
-                    task.resize(weigh(&from));
-                    match copy_path(&from, &to, &mut task) {
-                        Ok(()) => {
-                            task.finish(None);
-                            notify_parent(&actions, &to);
-                            let _ = actions.send(Action::Status(format!(
-                                "copied to {}",
-                                to.file_name().unwrap_or_default().to_string_lossy()
-                            )));
-                        }
-                        Err(e) => {
-                            let message = format!("copy {}: {e}", from.display());
-                            task.finish(Some(message.clone()));
-                            let _ = actions.send(Action::Error(message));
-                        }
-                    }
-                }
-                FsRequest::Remove { paths, permanent } => {
-                    // Deleting is the one thing the editor does that its own undo
-                    // cannot take back, so it goes to the desktop's trash, where
-                    // the file manager can put it back. Whether there *is* a trash
-                    // is not asked in advance and not remembered: it is per path
-                    // and it changes under us — a file on a stick with no writable
-                    // `.Trash-$uid`, a container with no data directory — so the
-                    // filesystem is asked by trying, and the ones it refuses come
-                    // back as a second question. That is also why nothing here
-                    // falls through to `remove_file` on its own: permanent means
-                    // the user answered that question.
-                    let mut removed: Vec<PathBuf> = Vec::new();
-                    let mut refused: Vec<PathBuf> = Vec::new();
-                    let mut reason = String::new();
-                    // Counted in paths, not in bytes: what a trash takes is a
-                    // rename, and what a permanent delete of a folder takes is
-                    // its entries — neither is proportional to how big the
-                    // files are. Quiet unless the whole thing outlives
-                    // `Reporter::DELAY`, which emptying a handful of files
-                    // does not.
-                    let mut task = Reporter::after(
-                        &actions,
-                        match permanent {
-                            true => "Deleting",
-                            false => "Moving to the trash",
-                        },
-                        paths.len() as u64,
-                    );
-                    for path in paths {
-                        task.advance(1, || {
-                            path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-                        });
-                        // Asked here as well as inside the three operations, which
-                        // all refuse it too: without this a path the filter stops
-                        // would look to the loop below like a path the *trash*
-                        // stopped, and the user would be offered the permanent
-                        // deletion of something nothing here will ever delete.
-                        if let Some(why) = delete::too_dangerous_to_delete(&path) {
-                            let _ = actions.send(Action::Error(why));
-                            continue;
-                        }
-                        if !permanent {
-                            match delete::to_trash(&path) {
-                                Ok(()) => {
-                                    notify_parent(&actions, &path);
-                                    removed.push(path);
-                                }
-                                Err(e) => {
-                                    if reason.is_empty() {
-                                        reason = e.to_string();
-                                    }
-                                    refused.push(path);
-                                }
-                            }
-                            continue;
-                        }
-                        match delete::any(&path) {
-                            Ok(()) => {
-                                notify_parent(&actions, &path);
-                                removed.push(path);
-                            }
-                            Err(e) => {
-                                let _ = actions
-                                    .send(Action::Error(format!("delete {}: {e}", path.display())));
-                            }
-                        }
-                    }
-                    // The views onto what has just gone: sent before the
-                    // status line says so, so the tab is already away when the
-                    // message about it appears.
-                    if !removed.is_empty() {
-                        let _ = actions.send(Action::PathsDeleted(removed.clone()));
-                    }
-                    match (removed.as_slice(), permanent) {
-                        ([], _) => {}
-                        ([one], false) => {
-                            let _ = actions
-                                .send(Action::Status(format!("moved {} to the trash", one.display())));
-                        }
-                        (many, false) => {
-                            let _ = actions.send(Action::Status(format!(
-                                "moved {} items to the trash",
-                                many.len()
-                            )));
-                        }
-                        ([one], true) => {
-                            let _ =
-                                actions.send(Action::Status(format!("deleted {}", one.display())));
-                        }
-                        (many, true) => {
-                            let _ =
-                                actions.send(Action::Status(format!("deleted {} items", many.len())));
-                        }
-                    }
-                    if !refused.is_empty() {
-                        let _ = actions.send(Action::TrashUnavailable {
-                            paths: refused,
-                            reason,
-                        });
+                // In its turn, so it is of what the saves before it wrote, and
+                // then on its own thread: a big folder must not hold up a save.
+                req @ (FsRequest::Rename { .. } | FsRequest::Copy { .. } | FsRequest::Remove { .. }) => {
+                    if let Some(req) = quick_rename(req, &actions) {
+                        let _ = bulk.send(req);
                     }
                 }
                 FsRequest::Search(request) => {
@@ -1148,6 +1003,202 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
     }
 }
 
+/// A rename that is only a rename, done on the spot; anything else is handed
+/// back for the thread that has the time.
+fn quick_rename(req: FsRequest, actions: &Sender<Action>) -> Option<FsRequest> {
+    match req {
+        FsRequest::Rename { from, to } => match std::fs::rename(&from, &to) {
+            Ok(()) => {
+                renamed(actions, &from, &to);
+                None
+            }
+            Err(_) => Some(FsRequest::Rename { from, to }),
+        },
+        req => Some(req),
+    }
+}
+
+/// Say that a path has moved.
+fn renamed(actions: &Sender<Action>, from: &Path, to: &Path) {
+    // Before the listings: a tab still pointing at the old name is a tab whose
+    // next save writes the file back into existence where it used to be.
+    let _ = actions.send(Action::PathMoved { from: from.to_path_buf(), to: to.to_path_buf() });
+    notify_parent(actions, from);
+    notify_parent(actions, to);
+    let _ = actions.send(Action::Status(format!(
+        "renamed to {}",
+        to.file_name().unwrap_or_default().to_string_lossy()
+    )));
+}
+
+/// What is bounded by the user's disk rather than by one file: copies, moves
+/// between disks, and deletions. One at a time, in the order they were asked.
+fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
+    while let Ok(req) = rx.recv() {
+        match req {
+            FsRequest::Rename { from, to } => {
+                // A rename is instant and says nothing. The move it falls
+                // back to when the two ends are on different disks — a cut
+                // pasted from a stick — is a copy of every byte, and that
+                // is what the reporter is here for: it is quiet until the
+                // work outlives `Reporter::DELAY`, so the ordinary rename
+                // never reaches the list.
+                let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let mut task = Reporter::after(&actions, format!("Moving {name}"), 0);
+                let moved = move_path(&from, &to, &mut task);
+                match moved {
+                Ok(()) => {
+                    task.finish(None);
+                    renamed(&actions, &from, &to);
+                }
+                Err(e) => {
+                    let message = format!("rename {}: {e}", from.display());
+                    task.finish(Some(message.clone()));
+                    let _ = actions.send(Action::Error(message));
+                }
+                }
+            }
+            FsRequest::Copy { from, to } => {
+                // The one thing this worker does that is bounded by the
+                // *user's* disk rather than by what is on screen: a folder
+                // of ten thousand files is ten thousand reads and writes,
+                // and until it is over the only sign the editor is working
+                // is that nothing has appeared in the tree yet. So it says
+                // so — through a reporter that stays quiet unless the copy
+                // outlives `Reporter::DELAY`, which nearly every copy of a
+                // single file does not.
+                //
+                // Bytes rather than files, because that is what the time is
+                // proportional to, and the total is a walk of `metadata`
+                // over the same tree the copy is about to walk anyway. It
+                // is not a recursive walk of anything on screen: it is the
+                // thing the user asked to be copied, and copying it means
+                // visiting all of it.
+                let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let mut task = Reporter::after(&actions, format!("Copying {name}"), 0);
+                task.resize(weigh(&from));
+                match copy_path(&from, &to, &mut task) {
+                    Ok(()) => {
+                        task.finish(None);
+                        notify_parent(&actions, &to);
+                        let _ = actions.send(Action::Status(format!(
+                            "copied to {}",
+                            to.file_name().unwrap_or_default().to_string_lossy()
+                        )));
+                    }
+                    Err(e) => {
+                        let message = format!("copy {}: {e}", from.display());
+                        task.finish(Some(message.clone()));
+                        let _ = actions.send(Action::Error(message));
+                    }
+                }
+            }
+            FsRequest::Remove { paths, permanent } => {
+                // Deleting is the one thing the editor does that its own undo
+                // cannot take back, so it goes to the desktop's trash, where
+                // the file manager can put it back. Whether there *is* a trash
+                // is not asked in advance and not remembered: it is per path
+                // and it changes under us — a file on a stick with no writable
+                // `.Trash-$uid`, a container with no data directory — so the
+                // filesystem is asked by trying, and the ones it refuses come
+                // back as a second question. That is also why nothing here
+                // falls through to `remove_file` on its own: permanent means
+                // the user answered that question.
+                let mut removed: Vec<PathBuf> = Vec::new();
+                let mut refused: Vec<PathBuf> = Vec::new();
+                let mut reason = String::new();
+                // Counted in paths, not in bytes: what a trash takes is a
+                // rename, and what a permanent delete of a folder takes is
+                // its entries — neither is proportional to how big the
+                // files are. Quiet unless the whole thing outlives
+                // `Reporter::DELAY`, which emptying a handful of files
+                // does not.
+                let mut task = Reporter::after(
+                    &actions,
+                    match permanent {
+                        true => "Deleting",
+                        false => "Moving to the trash",
+                    },
+                    paths.len() as u64,
+                );
+                for path in paths {
+                    task.advance(1, || {
+                        path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                    });
+                    // Asked here as well as inside the three operations, which
+                    // all refuse it too: without this a path the filter stops
+                    // would look to the loop below like a path the *trash*
+                    // stopped, and the user would be offered the permanent
+                    // deletion of something nothing here will ever delete.
+                    if let Some(why) = delete::too_dangerous_to_delete(&path) {
+                        let _ = actions.send(Action::Error(why));
+                        continue;
+                    }
+                    if !permanent {
+                        match delete::to_trash(&path) {
+                            Ok(()) => {
+                                notify_parent(&actions, &path);
+                                removed.push(path);
+                            }
+                            Err(e) => {
+                                if reason.is_empty() {
+                                    reason = e.to_string();
+                                }
+                                refused.push(path);
+                            }
+                        }
+                        continue;
+                    }
+                    match delete::any(&path) {
+                        Ok(()) => {
+                            notify_parent(&actions, &path);
+                            removed.push(path);
+                        }
+                        Err(e) => {
+                            let _ = actions
+                                .send(Action::Error(format!("delete {}: {e}", path.display())));
+                        }
+                    }
+                }
+                // The views onto what has just gone: sent before the
+                // status line says so, so the tab is already away when the
+                // message about it appears.
+                if !removed.is_empty() {
+                    let _ = actions.send(Action::PathsDeleted(removed.clone()));
+                }
+                match (removed.as_slice(), permanent) {
+                    ([], _) => {}
+                    ([one], false) => {
+                        let _ = actions
+                            .send(Action::Status(format!("moved {} to the trash", one.display())));
+                    }
+                    (many, false) => {
+                        let _ = actions.send(Action::Status(format!(
+                            "moved {} items to the trash",
+                            many.len()
+                        )));
+                    }
+                    ([one], true) => {
+                        let _ =
+                            actions.send(Action::Status(format!("deleted {}", one.display())));
+                    }
+                    (many, true) => {
+                        let _ =
+                            actions.send(Action::Status(format!("deleted {} items", many.len())));
+                    }
+                }
+                if !refused.is_empty() {
+                    let _ = actions.send(Action::TrashUnavailable {
+                        paths: refused,
+                        reason,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Report a path we just changed ourselves, so the tree refreshes without
 /// waiting out the watcher's debounce. Same shape as a change from outside.
 fn notify_parent(actions: &Sender<Action>, path: &Path) {
@@ -1174,15 +1225,14 @@ fn git_branch(dir: &Path) -> Option<String> {
 /// naming the real directory, and its own `HEAD` is the branch that worktree
 /// is on — which is the answer for a file inside it.
 ///
-/// Public because it is also the directory to *watch*: a branch switched from
-/// a terminal is a write to this one file, and one non-recursive watch on the
-/// folder holding it is how the status line hears about it. Both callers need
-/// the same answer, so there is one place that works it out.
+/// It is also the directory to *watch*: a branch switched from a terminal is a
+/// write to this one file, and one non-recursive watch on the folder holding
+/// it is how the status line hears about it.
 ///
 /// The walk is *up*, so it costs the depth of the path and nothing to do with
 /// the size of the repository. `None` means no repository above it — which is
 /// most of the filesystem, and is not an error.
-pub fn head_dir(dir: &Path) -> Option<PathBuf> {
+fn head_dir(dir: &Path) -> Option<PathBuf> {
     let mut current = Some(dir);
     while let Some(dir) = current {
         let dot = dir.join(".git");
@@ -1611,7 +1661,9 @@ fn weigh(path: &Path) -> u64 {
     entries.flatten().map(|entry| weigh(&entry.path())).sum()
 }
 
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Past this a file is data rather than source, and is left out of a search.
+/// The answer says how many were.
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Matches found between two questions about whether to go on. Not a cap: the
 /// walk asks, and keeps going if told to.
@@ -1654,72 +1706,99 @@ fn search(search: Search, actions: Sender<Action>) {
         asked,
         resume,
     } = search;
-    let send = |files: Vec<FileHits>, done: bool| {
-        actions.send(Action::SearchResults { generation, files, done }).is_ok()
+    let send = |files: Vec<FileHits>, skipped: usize, done: bool| {
+        actions.send(Action::SearchResults { generation, files, skipped, done }).is_ok()
     };
     if query.is_empty() {
-        send(Vec::new(), true);
+        send(Vec::new(), 0, true);
         return;
     }
     // A pattern that will not compile is refused before the walk is asked
     // for (`AppState::run_find_in_files`); this is the belt to those braces.
     let Ok(pattern) = crate::state::needle::Pattern::new(&query, regex, case, whole_word, &separators) else {
-        send(Vec::new(), true);
+        send(Vec::new(), 0, true);
         return;
     };
-    let skip = std::sync::Arc::new(crate::user::find::Find {
-        ignore,
-        ..Default::default()
-    });
     let mut total = 0usize;
+    let mut skipped = 0usize;
     let mut pause_at = PAUSE_EVERY;
     let mut batch: Vec<FileHits> = Vec::new();
     let mut batched = 0usize;
+    // Asked between files: the question this is answering has been superseded
+    // or called off.
+    let current = || asked.load(std::sync::atomic::Ordering::Relaxed) == generation;
 
-    for root in &roots {
-        // Canonical, as the editor names an open file: a hit is linked to the
-        // buffer of that name, and an open buffer is searched as it is.
-        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
-        let walk = WalkBuilder::new(&root)
-            .hidden(false)
-            .filter_entry({
-                let skip = skip.clone();
-                move |entry| !skip.skips(&entry.file_name().to_string_lossy())
-            })
-            .build();
-        for result in walk {
-            // Asked between entries, before the file is read: the question this
-            // walk is answering has been superseded or called off.
-            if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
-                return;
+    // The walk names files, a few threads read them, and this one puts the
+    // answers back in the order of the walk. The channels are short, so a
+    // search waiting to be told to go on holds the disk still too.
+    let readers = std::thread::available_parallelism().map_or(2, usize::from).clamp(1, 8);
+    std::thread::scope(|scope| {
+        let (named, names) = crossbeam_channel::bounded::<(usize, PathBuf)>(readers * 16);
+        let (told, answers) = crossbeam_channel::bounded::<(usize, Looked)>(readers * 16);
+        scope.spawn({
+            let (roots, ignore, current) = (&roots, &ignore, &current);
+            move || {
+                // Canonical, as the editor names an open file: a hit is linked
+                // to the buffer of that name.
+                let files = roots.iter().flat_map(|root| {
+                    files_under(&root.canonicalize().unwrap_or_else(|_| root.clone()), ignore)
+                });
+                for file in files.enumerate() {
+                    if !current() || named.send(file).is_err() {
+                        return;
+                    }
+                }
             }
-            let Ok(entry) = result else { continue };
-            if !entry.file_type().is_some_and(|t| t.is_file()) {
-                continue;
-            }
-            let path = entry.path();
-            let text = match open.get(path) {
-                Some(rope) => rope.clone(),
-                None => match read_text(path) {
-                    Some(rope) => rope,
-                    None => continue,
+        });
+        for _ in 0..readers {
+            let (names, told) = (names.clone(), told.clone());
+            let (pattern, open, current) = (&pattern, &open, &current);
+            scope.spawn(move || {
+                for (at, path) in names {
+                    if !current() || told.send((at, look(&path, open.get(&path), pattern, context))).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        // Only the threads hold their ends now, so each stops with the next.
+        drop((names, told));
+
+        let mut early: std::collections::HashMap<usize, Looked> = Default::default();
+        let mut turn = 0;
+        while current() {
+            let looked = match early.remove(&turn) {
+                Some(looked) => looked,
+                None => match answers.recv() {
+                    Ok((at, looked)) if at == turn => looked,
+                    Ok((at, looked)) => {
+                        early.insert(at, looked);
+                        continue;
+                    }
+                    Err(_) => break,
                 },
             };
-            let Some(hits) = hits_in(path, &text, &pattern, context) else {
-                continue;
+            turn += 1;
+            let hits = match looked {
+                Looked::Found(hits) => hits,
+                Looked::Nothing => continue,
+                Looked::TooLarge => {
+                    skipped += 1;
+                    continue;
+                }
             };
             total += hits.matches;
             batched += hits.lines.len();
             batch.push(hits);
             if batched >= 200 {
                 batched = 0;
-                if !send(std::mem::take(&mut batch), false) {
+                if !send(std::mem::take(&mut batch), 0, false) {
                     return;
                 }
             }
             if total >= pause_at {
                 batched = 0;
-                if !send(std::mem::take(&mut batch), false)
+                if !send(std::mem::take(&mut batch), 0, false)
                     || actions.send(Action::SearchPaused { generation, matches: total }).is_err()
                 {
                     return;
@@ -1732,21 +1811,55 @@ fn search(search: Search, actions: Sender<Action>) {
                 }
             }
         }
-    }
-    send(batch, true);
+        if current() {
+            send(batch, skipped, true);
+        }
+    });
 }
 
-/// A file as text, or `None` for one too big to be source or with a NUL in
-/// its first block — a binary, whose "lines" are nothing anybody reads.
-fn read_text(path: &Path) -> Option<Rope> {
-    if std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
-        return None;
+/// Every file under `root`, past the names `ignore` says to walk past. A
+/// folder named there is not gone into at all.
+pub(super) fn files_under(root: &Path, ignore: &[String]) -> impl Iterator<Item = PathBuf> + use<> {
+    let skip = crate::user::find::Find { ignore: ignore.to_vec(), ..Default::default() };
+    WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(move |entry| !skip.skips(&entry.file_name().to_string_lossy()))
+        .build()
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .map(|entry| entry.into_path())
+}
+
+/// What looking in one file came to.
+enum Looked {
+    Found(FileHits),
+    Nothing,
+    TooLarge,
+}
+
+/// Look for a pattern in one file, or in the buffer it is open in.
+///
+/// Nearly every file of a project does not have it, so the text is asked as it
+/// was read, and a rope is only made of one that does.
+fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Pattern, context: usize) -> Looked {
+    let found = |rope: &Rope| hits_in(path, rope, pattern, context).map_or(Looked::Nothing, Looked::Found);
+    if let Some(rope) = open {
+        return found(rope);
     }
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.iter().take(8192).any(|b| *b == 0) {
-        return None;
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_FILE_BYTES) {
+        return Looked::TooLarge;
     }
-    Some(Rope::from_str(&String::from_utf8_lossy(&bytes)))
+    let Ok(bytes) = std::fs::read(path) else { return Looked::Nothing };
+    // A NUL in the first block is a binary, whose "lines" nobody reads.
+    let head = &bytes[..bytes.len().min(BINARY_SNIFF)];
+    if memchr::memchr(0, head).is_some() && !crate::state::encoding::is_marked_utf16(head) {
+        return Looked::Nothing;
+    }
+    let (text, _) = crate::state::encoding::detect(bytes);
+    match pattern.is_in(&text) {
+        true => found(&Rope::from_str(&text)),
+        false => Looked::Nothing,
+    }
 }
 
 /// The lines of `text` that hold a match, and `context` lines around each.
@@ -1755,29 +1868,28 @@ fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, co
     if at.is_empty() {
         return None;
     }
-    // The first match on each line, which is where opening the line goes.
-    let mut matched: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
-    for (line, col) in &at {
-        matched.entry(*line).or_insert(*col);
-    }
     // The empty line after a final break is not a line of the file.
     let last = text.len_lines().saturating_sub(1);
     let last = match last > 0 && text.line(last).len_chars() == 0 {
         true => last - 1,
         false => last,
     };
-    let mut rows: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-    for line in matched.keys() {
-        rows.extend(line.saturating_sub(context)..=(line + context).min(last));
+    // The matches come in order, so the lines around them do too, and one
+    // cursor keeps two that are close from giving a line twice.
+    let mut lines: Vec<found::Line> = Vec::new();
+    let mut next = 0;
+    let row = |row: usize, col| found::Line { line: row, text: crate::state::needle::row_text(text, row), col };
+    let mut matched = at.iter().peekable();
+    while let Some(&(line, col)) = matched.next() {
+        // The first match on a line is where opening the line goes.
+        while matched.next_if(|(other, _)| *other == line).is_some() {}
+        lines.extend((line.saturating_sub(context).max(next)..line).map(|before| row(before, None)));
+        lines.push(row(line, Some(col)));
+        let until = matched.peek().map_or(usize::MAX, |(other, _)| *other);
+        let after = (line + context).min(last).min(until.saturating_sub(1));
+        lines.extend((line + 1..=after).map(|after| row(after, None)));
+        next = after.max(line) + 1;
     }
-    let lines = rows
-        .into_iter()
-        .map(|row| found::Line {
-            line: row,
-            text: crate::state::needle::row_text(text, row),
-            col: matched.get(&row).copied(),
-        })
-        .collect();
     Some(FileHits { path: path.to_path_buf(), lines, matches: at.len() })
 }
 
@@ -1831,28 +1943,10 @@ fn find_files(
             return;
         }
     };
-    // One list, shared by the walker of each root — `filter_entry` wants
-    // something it can own, and `ignore` walks a directory on threads of its
-    // own.
-    let skip = std::sync::Arc::new(crate::user::find::Find {
-        ignore: ignore.to_vec(),
-        ..Default::default()
-    });
     let mut batch: Vec<String> = Vec::new();
 
     for root in roots {
-        // `filter_entry` prunes rather than filters: a folder refused here is
-        // not descended into at all, which is the whole point of naming
-        // `node_modules` — skipping its files one by one would still have read
-        // every directory in it.
-        let walk = WalkBuilder::new(root)
-            .hidden(false)
-            .filter_entry({
-                let skip = skip.clone();
-                move |entry| !skip.skips(&entry.file_name().to_string_lossy())
-            })
-            .build();
-        for result in walk {
+        for path in files_under(root, ignore) {
             // Between entries, which is where a walk can be stopped without
             // leaving a directory half read: the question has been asked again,
             // or called off. Nothing is sent — the shelf has moved on and would
@@ -1860,12 +1954,7 @@ fn find_files(
             if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
                 return;
             }
-            let Ok(entry) = result else { continue };
-            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                continue;
-            }
-            let path = entry.path();
-            if !matcher.matches(&path.strip_prefix(root).unwrap_or(path).to_string_lossy()) {
+            if !matcher.matches(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy()) {
                 continue;
             }
             batch.push(path.to_string_lossy().into_owned());
@@ -1972,10 +2061,9 @@ impl Matcher {
 /// Apply edits to a file on disk, in the coordinates a language server writes
 /// them in.
 ///
-/// Bottom-up, so each edit's line and column are still true when it lands. The
-/// edits arrive sorted by where they start (`parse_edits`), so walking them
-/// backwards is that order — and two that overlap are a server contradicting
-/// itself, which is refused rather than half applied.
+/// The edits arrive sorted by where they start (`parse_edits`), so one pass
+/// copies what is between them — and two that overlap are a server
+/// contradicting itself, which is refused rather than half applied.
 ///
 /// The whole file is read and written, which is what editing a file that is
 /// not open means: there is nothing in memory to splice. It is bounded by the
@@ -2006,9 +2094,9 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
         }
         Some(text.len())
     };
-    let mut out = text.clone();
-    let mut last = usize::MAX;
-    for (span, replacement) in edits.iter().rev() {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (span, replacement) in edits {
         let (Some(from), Some(to)) = (
             offset(span.line, span.character),
             offset(span.end_line, span.end_character),
@@ -2019,16 +2107,18 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
             )));
             return;
         };
-        if from > to || to > last {
+        if from > to || from < done {
             let _ = actions.send(Action::Error(format!(
                 "{}: the server's edits overlap",
                 path.display()
             )));
             return;
         }
-        last = from;
-        out.replace_range(from..to, replacement);
+        out.push_str(&text[done..from]);
+        out.push_str(replacement);
+        done = to;
     }
+    out.push_str(&text[done..]);
     match crate::disk::replace(path, |to| to.write_all(out.as_bytes())) {
         Ok(()) => notify_parent(actions, path),
         Err(e) => {
@@ -2850,6 +2940,90 @@ fn find(
 #[cfg(test)]
 mod resolve_tests {
     use super::*;
+
+    /// What the walks over a project cost, and the diff after a format.
+    #[test]
+    #[ignore = "a measurement, not an assertion: make bench-search"]
+    fn what_a_search_costs() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let ignore = vec!["target".to_string(), ".git".to_string()];
+        let (workers, rx) = crate::workers::Workers::new();
+        let say = |what: &str, took: Duration, found: usize| {
+            println!("{what:<34} {:>9.1} ms, {found} found", took.as_secs_f64() * 1e3);
+        };
+        for (query, regex) in [("zzqqnotthere", false), ("ParseState", false), ("the", false), ("fn \\w+_costs", true)] {
+            for _ in 0..3 {
+                let (_go, resume) = crossbeam_channel::unbounded();
+                let began = std::time::Instant::now();
+                workers.fs.search(Search {
+                    roots: vec![root.clone()],
+                    query: query.into(),
+                    regex,
+                    case: false,
+                    whole_word: false,
+                    separators: String::new(),
+                    context: 0,
+                    ignore: ignore.clone(),
+                    open: Default::default(),
+                    generation: 1,
+                    asked: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
+                    resume,
+                });
+                let mut found = 0;
+                loop {
+                    match rx.recv_timeout(Duration::from_secs(60)).expect("an answer") {
+                        Action::SearchResults { files, done, .. } => {
+                            found += files.len();
+                            if done { break }
+                        }
+                        Action::SearchPaused { .. } => _go.send(true).unwrap(),
+                        _ => {}
+                    }
+                }
+                say(&format!("find in files {query}"), began.elapsed(), found);
+            }
+        }
+        let asks = crate::workers::anything::spawn(workers.actions.clone(), vec![root], ignore);
+        for (at, name) in ["main.rs", "m", "ma", "mai", "main.rs"].into_iter().enumerate() {
+            let began = std::time::Instant::now();
+            asks.send((at as u64 + 1, name.into())).unwrap();
+            loop {
+                match rx.recv_timeout(Duration::from_secs(60)).expect("an answer") {
+                    Action::FilesNamed { generation, paths, done: true } if generation == at as u64 + 1 => {
+                        say(&format!("go to anything {name}"), began.elapsed(), paths.len());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let text = "    let value = something(argument, other);\n".repeat(400_000);
+        let rope = Rope::from_str(&text);
+        for query in ["zzqq", "other"] {
+            let needle = crate::state::needle::Pattern::new(query, false, false, false, "").unwrap();
+            let began = std::time::Instant::now();
+            let found = needle.find_in(&rope, 0, rope.len_chars(), 100_000).len();
+            say(&format!("find {query} in {} MB", text.len() >> 20), began.elapsed(), found);
+        }
+        for apart in [10, 2] {
+            let before: Vec<String> = (0..20_000).map(|n| format!("  line {n};\n")).collect();
+            let after: String = before
+                .iter()
+                .enumerate()
+                .map(|(n, line)| if n % apart == 1 { line.trim_start() } else { line.as_str() })
+                .collect();
+            let before = before.concat();
+            let began = std::time::Instant::now();
+            let found = crate::workers::format::splices(&before, &after).len();
+            say(&format!("format diff, 20000 lines, 1 in {apart}"), began.elapsed(), found);
+        }
+        if let Some(peak) = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| status.lines().find(|line| line.starts_with("VmHWM:")).map(str::to_string))
+        {
+            println!("{peak}");
+        }
+    }
     use crate::state::paths::Spec;
 
     fn spec(text: &str) -> Spec {

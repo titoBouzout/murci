@@ -202,18 +202,16 @@ impl TreeCache {
     /// One listing scanned, and only when the parent's is in hand: the cost is
     /// the size of one open folder, not of the project.
     pub fn is_dir(&self, path: &Path) -> bool {
+        self.is_listed_dir(path).unwrap_or(false)
+    }
+
+    /// The same, or `None` for a path no listing says anything about.
+    pub fn is_listed_dir(&self, path: &Path) -> Option<bool> {
         if self.listings.contains_key(path) {
-            return true;
+            return Some(true);
         }
-        path.parent()
-            .and_then(|parent| self.listings.get(parent))
-            .map(|listing| {
-                listing
-                    .entries
-                    .iter()
-                    .any(|entry| entry.is_dir && entry.path == path)
-            })
-            .unwrap_or(false)
+        let listing = self.listings.get(path.parent()?)?;
+        listing.entries.iter().find(|entry| entry.path == path).map(|entry| entry.is_dir)
     }
 }
 

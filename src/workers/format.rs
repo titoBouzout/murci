@@ -1029,22 +1029,16 @@ fn reencode(text: &str, ending: &str) -> String {
 /// user is waiting to read.
 const HOVER_BUDGET_MS: u64 = 3_000;
 
-/// How far a line diff may go before it is not worth the walk.
-///
-/// `D` is the number of lines that differ; the work is `O((n + m) * D)`. A
-/// file being laid out for the first time changes nearly every line, and a
-/// diff of it is a whole-file replacement however carefully it is computed —
-/// so past this the answer is one edit and the walk stops. Two thousand is a
-/// long way past any reformatting of a file that was already formatted, which
-/// is the case worth being precise about.
-const MAX_DIVERGENCE: usize = 2_000;
+/// How long the diff of a formatted file may look for the shortest answer.
+/// Past it the rest is one replacement, which is right and only moves carets.
+const DIFF_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The changed runs, as replacements in character offsets into `before`.
 ///
 /// Lines, not characters: a formatter moves lines about, and a character diff
 /// of two thousand lines would find its own imaginative way to say so. The
 /// common start and end come off first — which is most of a file, most of the
-/// time — and what is left goes through Myers.
+/// time — and what is left is diffed.
 ///
 /// Then each replacement has its own common start and end taken off, in
 /// characters. That is what makes a line whose indentation changed into an
@@ -1071,45 +1065,34 @@ pub fn splices(before: &str, after: &str) -> Vec<Splice> {
     let old_mid = &old[head..old.len() - tail];
     let new_mid = &new[head..new.len() - tail];
 
-    let ops = match myers(old_mid, new_mid, MAX_DIVERGENCE) {
-        Some(ops) => ops,
-        // Too far apart to be worth describing in pieces: one replacement of
-        // everything between the parts that did match.
-        None => vec![Op::Del(old_mid.len()), Op::Ins(new_mid.len())],
-    };
+    // Anchored on the lines that are in both once, which is most of a file:
+    // near the length of it, where the shortest answer costs the length times
+    // the lines that changed.
+    let ops = similar::capture_diff_slices_deadline(
+        similar::Algorithm::Patience,
+        old_mid,
+        new_mid,
+        Some(std::time::Instant::now() + DIFF_BUDGET),
+    );
 
     let mut out: Vec<Splice> = Vec::new();
-    let (mut a, mut b, mut offset) = (0usize, 0usize, start);
-    let mut index = 0;
-    while index < ops.len() {
-        match ops[index] {
-            Op::Eq(n) => {
-                offset += at(&old_mid[a..a + n], n);
-                a += n;
-                b += n;
-                index += 1;
-            }
-            // A delete and the insert that follows it are one replacement, so
-            // that the common characters between them can come off.
-            Op::Del(n) => {
-                let inserted = match ops.get(index + 1) {
-                    Some(Op::Ins(m)) => *m,
-                    _ => 0,
-                };
-                let removed: String = old_mid[a..a + n].concat();
-                let text: String = new_mid[b..b + inserted].concat();
-                out.push(trimmed(offset, removed, text));
-                offset += at(&old_mid[a..a + n], n);
-                a += n;
-                b += inserted;
-                index += 1 + usize::from(inserted > 0);
-            }
-            Op::Ins(m) => {
-                let text: String = new_mid[b..b + m].concat();
-                out.push(Splice { start: offset, end: offset, text });
-                b += m;
-                index += 1;
-            }
+    let mut offset = start;
+    for op in ops {
+        let (was, now) = (&old_mid[op.old_range()], &new_mid[op.new_range()]);
+        if op.tag() == similar::DiffTag::Equal {
+            offset += at(was, was.len());
+            continue;
+        }
+        // As many lines as before are those lines, each changed: a caret in one
+        // of them stays in it.
+        let pairs: Vec<(String, String)> = match was.len() == now.len() {
+            true => was.iter().zip(now).map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+            false => vec![(was.concat(), now.concat())],
+        };
+        for (removed, text) in pairs {
+            let width = removed.chars().count();
+            out.push(trimmed(offset, removed, text));
+            offset += width;
         }
     }
     out.retain(|splice| splice.start != splice.end || !splice.text.is_empty());
@@ -1140,181 +1123,6 @@ fn trimmed(start: usize, removed: String, text: String) -> Splice {
         start: start + head,
         end: start + removed_len - tail,
         text: cut(&text, head, text_len - tail),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Op {
-    Eq(usize),
-    Del(usize),
-    Ins(usize),
-}
-
-/// Myers' greedy diff, with a ceiling.
-///
-/// The textbook algorithm, with the one change that the diagonals are kept
-/// inside the rectangle rather than left to run off it: `k` is clamped to
-/// `[-m, n]`, and the two moves out of a clamped edge are forced instead of
-/// compared, because the neighbour a comparison would read is a diagonal no
-/// path can be on. Without that a document whose formatted version is much
-/// shorter than the original walks off the end of `b` and reports a distance
-/// it did not find.
-///
-/// `None` when the two are further apart than `max_d` lines.
-fn myers(a: &[&str], b: &[&str], max_d: usize) -> Option<Vec<Op>> {
-    let (n, m) = (a.len(), b.len());
-    if n == 0 && m == 0 {
-        return Some(Vec::new());
-    }
-    let offset = (n + m) as isize;
-    let mut v = vec![0usize; 2 * (n + m) + 1];
-    let mut trace: Vec<Vec<usize>> = Vec::new();
-    let cap = max_d.min(n + m);
-    for d in 0..=cap {
-        trace.push(v.clone());
-        let (lo, hi) = band(d, n, m);
-        let mut k = lo;
-        while k <= hi {
-            // Nothing has been moved yet at the origin, so there is no
-            // predecessor to have come from.
-            let mut x = match d {
-                0 => 0,
-                _ => step(&v, k, d, n, m, offset).1,
-            };
-            let mut y = (x as isize - k) as usize;
-            while x < n && y < m && a[x] == b[y] {
-                x += 1;
-                y += 1;
-            }
-            v[(k + offset) as usize] = x;
-            if x >= n && y >= m {
-                return Some(backtrack(&trace, n, m, offset, d));
-            }
-            k += 2;
-        }
-    }
-    None
-}
-
-/// The diagonals a path can be on after `d` moves: within `d` of the origin,
-/// inside the rectangle, and on `d`'s own parity.
-///
-/// Both ends are brought back onto the parity — `lo` up and `hi` down — so
-/// that the band is exactly the set of diagonals row `d` of the table holds.
-/// [`step`] tests membership of it, which is what tells a forced move from a
-/// chosen one, so a band that named a diagonal no path is on would read the
-/// table where nothing was written.
-fn band(d: usize, n: usize, m: usize) -> (isize, isize) {
-    let d = d as isize;
-    let mut lo = (-d).max(-(m as isize));
-    let mut hi = d.min(n as isize);
-    if (d - lo).rem_euclid(2) != 0 {
-        lo += 1;
-    }
-    if (d - hi).rem_euclid(2) != 0 {
-        hi -= 1;
-    }
-    (lo, hi)
-}
-
-/// Which diagonal the point on diagonal `k` after `d` moves came from, and the
-/// `x` that move lands on.
-///
-/// One function so that walking forward and walking back cannot disagree about
-/// which neighbour was chosen — they read the same row of the same table and
-/// have to make the same choice from it.
-///
-/// The two numbers are not the same thing, and the difference is the whole of
-/// the backtrack: the `x` here is where the move *ends*, while the
-/// predecessor's own `x` is `v[prev_k]`. Walking back wants the second and
-/// looks it up rather than taking this one.
-///
-/// Down is an insertion — `y` grows, `x` does not — and right is a deletion.
-/// Which of them it was is a comparison only where both were available: at the
-/// edges of the previous row one of the two diagonals does not exist, and
-/// reading it would be reading a cell nothing wrote.
-fn step(v: &[usize], k: isize, d: usize, n: usize, m: usize, offset: isize) -> (isize, usize) {
-    let ki = (k + offset) as usize;
-    let (lo, hi) = band(d - 1, n, m);
-    let down = match (k < hi, k > lo) {
-        (true, false) => true,
-        (false, true) => false,
-        // Both, or — at the very first move away from a degenerate rectangle —
-        // neither, in which case the one that stays inside it is the answer
-        // and the comparison picks it.
-        _ => v[ki - 1] < v[ki + 1],
-    };
-    match down {
-        true => (k + 1, v[ki + 1]),
-        false => (k - 1, v[ki - 1] + 1),
-    }
-}
-
-/// Walk the recorded rows back from the corner, turning each move into an op.
-fn backtrack(trace: &[Vec<usize>], n: usize, m: usize, offset: isize, end: usize) -> Vec<Op> {
-    let mut ops: Vec<Op> = Vec::new();
-    let (mut x, mut y) = (n, m);
-    for d in (0..=end).rev() {
-        let v = &trace[d];
-        let k = x as isize - y as isize;
-        // The predecessor's own corner, not where the move off it landed. At
-        // the origin there is no predecessor and no move — only the run of
-        // lines both texts start with.
-        let (prev_x, prev_y) = match d {
-            0 => (0, 0),
-            _ => {
-                let (prev_k, _) = step(v, k, d, n, m, offset);
-                let prev_x = v[(prev_k + offset) as usize];
-                (prev_x, (prev_x as isize - prev_k).max(0) as usize)
-            }
-        };
-        // Undo the diagonal run first: it is the lines both texts have, and it
-        // ends exactly where the one move that got here started.
-        while x > prev_x && y > prev_y {
-            push(&mut ops, Op::Eq(1));
-            x -= 1;
-            y -= 1;
-        }
-        if d == 0 {
-            break;
-        }
-        // What is left is that one move: `x` unmoved means it came down, which
-        // is a line the new text has and the old one does not.
-        match x == prev_x {
-            true => {
-                push(&mut ops, Op::Ins(1));
-                y -= 1;
-            }
-            false => {
-                push(&mut ops, Op::Del(1));
-                x -= 1;
-            }
-        }
-    }
-    ops.reverse();
-    // Built backwards, so a delete and the insert that replaces it may have
-    // come out the other way round. They are at the same place either way —
-    // there is nothing between them — and `splices` reads a delete followed by
-    // an insert as one replacement, which is what lets the characters they
-    // have in common come off.
-    let mut index = 0;
-    while index + 1 < ops.len() {
-        if let (Op::Ins(inserted), Op::Del(removed)) = (ops[index], ops[index + 1]) {
-            ops[index] = Op::Del(removed);
-            ops[index + 1] = Op::Ins(inserted);
-        }
-        index += 1;
-    }
-    ops
-}
-
-/// Add one move to the run being built, rather than one op per line.
-fn push(ops: &mut Vec<Op>, op: Op) {
-    match (ops.last_mut(), op) {
-        (Some(Op::Eq(n)), Op::Eq(_)) => *n += 1,
-        (Some(Op::Del(n)), Op::Del(_)) => *n += 1,
-        (Some(Op::Ins(n)), Op::Ins(_)) => *n += 1,
-        _ => ops.push(op),
     }
 }
 
@@ -1700,14 +1508,6 @@ mod tests {
     fn too_far_apart_is_one_edit() {
         let before: String = (0..200).map(|n| format!("line {n}\n")).collect();
         let after: String = (0..200).map(|n| format!("{n} enil\n")).collect();
-        // The real ceiling is two thousand lines; this asks the same question
-        // at a size a test can read.
-        assert!(myers(
-            &before.split_inclusive('\n').collect::<Vec<_>>(),
-            &after.split_inclusive('\n').collect::<Vec<_>>(),
-            8
-        )
-        .is_none());
         round_trips(&before, &after);
     }
 

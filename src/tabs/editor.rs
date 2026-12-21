@@ -1828,12 +1828,18 @@ fn draw(
         let alpha = caret::alpha(elapsed, blink_ms, smooth);
         let span = layout.span();
         let mut any = false;
+        // Where an input method is to put its candidates, and what it has
+        // composed so far: at the primary caret, since there is one of it.
+        let mut composing: Option<Rect> = None;
         for caret in carets_touching(carets, span.0, span.1) {
             any = true;
             let Some((index, x)) = layout.caret(&m, caret.cursor.min(doc.len_chars())) else {
                 continue;
             };
             let y = top + index as f32 * row_h - frac * row_h;
+            if caret.primary && x >= rect.left() + gutter_w - 1.0 {
+                composing = Some(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)));
+            }
             if x >= rect.left() + gutter_w - 1.0 {
                 // One character, read straight out of the rope at a caret that
                 // is already on screen: it costs what the carets on screen
@@ -1863,6 +1869,9 @@ fn draw(
         // of zero above — not at all.
         if any {
             caret::keep_blinking(ui, elapsed, blink_ms, smooth);
+        }
+        if let Some(at) = composing.filter(|_| ui.memory(|mem| mem.has_focus(response.id)) && !doc.read_only) {
+            compose(ui, &painter, tab, rect, at, &font, g);
         }
     }
 
@@ -5822,6 +5831,44 @@ fn copied_lines(view: &EditorView, doc: &Document) -> String {
     out
 }
 
+/// Where a view keeps what an input method is composing into it.
+fn composition(tab: TabId) -> egui::Id {
+    egui::Id::unique(("composition", tab))
+}
+
+/// The text an input method is putting together, drawn over the line it will
+/// land in, and the word to the platform that there is somewhere to put it:
+/// without that no composing happens at all, and Chinese, Japanese and Korean
+/// cannot be typed. The buffer is not touched until it is committed (`typed`).
+fn compose(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    tab: TabId,
+    rect: Rect,
+    at: Rect,
+    font: &egui::FontId,
+    g: &crate::user::color_scheme::Globals,
+) {
+    let text = ui.data(|d| d.get_temp::<String>(composition(tab))).unwrap_or_default();
+    let mut end = at;
+    if !text.is_empty() {
+        let galley = painter.layout_no_wrap(text, font.clone(), g.foreground);
+        let over = Rect::from_min_size(at.min, Vec2::new(galley.size().x, at.height()));
+        painter.rect_filled(over, 0.0, g.background);
+        painter.galley(over.min, galley, g.foreground);
+        painter.line_segment([over.left_bottom(), over.right_bottom()], Stroke::new(1.0, g.caret));
+        end = at.translate(Vec2::new(over.width(), 0.0));
+    }
+    ui.output_mut(|out| {
+        out.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Normal,
+            rect,
+            cursor_rect: Rect::from_min_size(end.min, Vec2::new(1.0, end.height())),
+            should_interrupt_composition: false,
+        });
+    });
+}
+
 /// What was typed, pasted, copied or cut into the view. Every other key is a
 /// chord in `keymap.json`.
 fn typed(
@@ -5835,6 +5882,7 @@ fn typed(
     // Let real egui widgets (the search box, a menu) keep the keyboard: the
     // keys are ours only while the text area is what holds the focus.
     if ui.memory(|mem| mem.focused()) != Some(id) {
+        ui.data_mut(|d| d.remove_temp::<String>(composition(tab)));
         return Vec::new();
     }
 
@@ -5853,6 +5901,15 @@ fn typed(
                     tab,
                     op: EditOp::Insert(text),
                 });
+            }
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                ui.data_mut(|d| d.insert_temp(composition(tab), text));
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                ui.data_mut(|d| d.remove_temp::<String>(composition(tab)));
+                if !text.is_empty() {
+                    actions.push(Action::Edit { tab, op: EditOp::Insert(text) });
+                }
             }
             egui::Event::Paste(text) => {
                 actions.push(Action::Edit {

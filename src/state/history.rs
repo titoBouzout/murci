@@ -239,7 +239,7 @@ impl Transaction {
     fn weigh_edits(edits: &[Edit]) -> usize {
         edits
             .iter()
-            .map(|e| e.removed.len() + e.inserted.len())
+            .map(|e| std::mem::size_of::<Edit>() + e.removed.len() + e.inserted.len())
             .sum()
     }
 
@@ -301,6 +301,39 @@ impl Default for History {
             from_the_start: true,
         }
     }
+}
+
+/// Put a run's next edits after the ones it has. One that carries straight on
+/// from the last — the next letter of a word, the next Backspace, the same
+/// colour picked again — becomes part of it: a word typed is one edit of a
+/// word, not an allocation a letter kept until the file is closed.
+fn join(run: &mut Vec<Edit>, mut next: Vec<Edit>) {
+    if let ([new], Some(last)) = (next.as_mut_slice(), run.last_mut()) {
+        let new_removed = new.removed.chars().count();
+        if new.removed.is_empty()
+            && !last.inserted.is_empty()
+            && new.start == last.start + last.inserted.chars().count()
+        {
+            last.inserted.push_str(&new.inserted);
+            return;
+        }
+        if new.start == last.start && !new.removed.is_empty() && new.removed == last.inserted {
+            last.inserted = std::mem::take(&mut new.inserted);
+            return;
+        }
+        if new.inserted.is_empty() && last.inserted.is_empty() {
+            if new.start + new_removed == last.start {
+                last.start = new.start;
+                last.removed.insert_str(0, &new.removed);
+                return;
+            }
+            if new.start == last.start {
+                last.removed.push_str(&new.removed);
+                return;
+            }
+        }
+    }
+    run.append(&mut next);
 }
 
 impl History {
@@ -428,10 +461,12 @@ impl History {
             // held any more. Arithmetic rather than a fresh measure, because
             // measuring walks the edits and a run of typing joins once per
             // keystroke — the walk would grow with the run.
-            let delta = Transaction::weigh_edits(&tx.edits) as isize
+            let tail = last.edits.len().saturating_sub(1);
+            let was = Transaction::weigh_edits(&last.edits[tail..]) as isize;
+            join(&mut last.edits, tx.edits);
+            let delta = Transaction::weigh_edits(&last.edits[tail..]) as isize - was
                 + Transaction::weigh_carets(tx.carets.after()) as isize
                 - Transaction::weigh_carets(last.carets.after()) as isize;
-            last.edits.extend(tx.edits);
             last.carets.set_after(tx.carets.after().to_vec());
             last.bytes = last.bytes.saturating_add_signed(delta);
             // A joined transaction leaves the buffer somewhere it has not been

@@ -32,7 +32,7 @@ impl Edit {
     }
 }
 
-/// Where a character index ends up after a run of edits has been applied.
+/// Where character indices end up after a run of edits has been applied.
 ///
 /// The edits must be in the order they were applied, because each one's `start`
 /// is in the coordinates that existed at the moment it ran — that is exactly
@@ -43,20 +43,33 @@ impl Edit {
 /// the top of the file. A position inside text an edit removed collapses to
 /// where that text began, which is the only answer that cannot end up pointing
 /// into the middle of something that no longer exists.
-pub fn map_position(mut pos: usize, edits: &[Edit]) -> usize {
-    for edit in edits {
-        let removed = edit.removed.chars().count();
-        let inserted = edit.inserted.chars().count();
-        if pos <= edit.start {
-            continue;
-        }
-        if pos >= edit.start + removed {
-            pos = pos + inserted - removed;
-        } else {
-            pos = edit.start;
-        }
+///
+/// Built once for a run of edits and asked about many places, so the text of
+/// an edit — a paste of megabytes — is measured once and not once a place.
+pub struct Moved(Vec<(usize, usize, usize)>);
+
+impl Moved {
+    pub fn by(edits: &[Edit]) -> Moved {
+        Moved(edits.iter().map(|e| (e.start, e.removed.chars().count(), e.inserted.chars().count())).collect())
     }
-    pos
+
+    pub fn map(&self, mut pos: usize) -> usize {
+        for &(start, removed, inserted) in &self.0 {
+            if pos <= start {
+                continue;
+            }
+            pos = match pos >= start + removed {
+                true => pos + inserted - removed,
+                false => start,
+            };
+        }
+        pos
+    }
+}
+
+/// [`Moved`], for one place.
+pub fn map_position(pos: usize, edits: &[Edit]) -> usize {
+    Moved::by(edits).map(pos)
 }
 
 /// What the same place in the text is called after the file changed under it.
@@ -326,11 +339,16 @@ impl Touched {
         }
         // The line it started on, and every line the inserted text spans: text
         // pasted over four lines can leave trailing whitespace on all four.
-        lines.extend(line..=line + added);
-        lines.sort_unstable();
-        lines.dedup();
-        if lines.len() > MAX_TOUCHED {
+        if lines.len() + added > MAX_TOUCHED {
             *self = Touched::All;
+            return;
+        }
+        // Put in where they belong: with a caret on each of a thousand lines
+        // this is asked a thousand times a keystroke.
+        let from = lines.partition_point(|at| *at < line);
+        let to = from + lines[from..].partition_point(|at| *at <= line + added);
+        if to - from != added + 1 {
+            lines.splice(from..to, line..=line + added);
         }
     }
 

@@ -280,9 +280,6 @@ struct PendingAsk {
     asked: Option<popup::Asked>,
 }
 
-/// How many files Go To Anything lists. A name typed is a name narrowed
-/// further; past this the walk stops rather than the list growing.
-const ANYTHING_ROWS: usize = 1000;
 
 /// How many servers' questions may wait for the dialog at once.
 const SERVER_QUESTIONS: usize = 8;
@@ -667,8 +664,6 @@ pub struct AppState {
     /// one question ("what does the checker do here?") and it travels with
     /// every check.
     pub language_tool: std::sync::Arc<crate::user::language_tool::LanguageTool>,
-    /// The walk Go To Anything is waiting on; any other number stops it.
-    anything_asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Where to go in a file Go To Anything opened, once it is in front.
     goto_after: Option<(Option<PathBuf>, anything::Rest)>,
     /// What a Go To Anything `@` typed, for the symbol list to open on.
@@ -1176,7 +1171,6 @@ impl Default for AppState {
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
             log: log::Log::default(),
-            anything_asked: std::sync::Arc::default(),
             goto_after: None,
             symbol_query: None,
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
@@ -1608,27 +1602,24 @@ impl AppState {
                 self.find_generation
             }
         };
-        self.anything_asked.store(generation, std::sync::atomic::Ordering::Relaxed);
         let open = palette::Palette::file_rows(&self.open_paths(), &self.folders());
         let Some(palette) = self.win_mut().palette.as_mut() else { return };
-        palette.kind = palette::Kind::Anything { generation, walked: name.clone(), filled: name.is_empty() };
+        palette.kind = palette::Kind::Anything { generation, walked: name.clone() };
         if name.is_empty() {
             palette.set_rows(open);
             return;
         }
-        w.fs.find_files(
-            self.folders(),
-            name,
-            shelf::Match::Fuzzy,
-            false,
-            self.find_settings.ignore.clone(),
-            generation,
-            std::sync::Arc::clone(&self.anything_asked),
-        );
+        let (folders, ignore) = (self.folders(), self.find_settings.ignore.clone());
+        let Some(palette) = self.win_mut().palette.as_mut() else { return };
+        // One walk for the palette, started by the first name typed into it.
+        let files = palette
+            .files
+            .get_or_insert_with(|| crate::workers::anything::spawn(w.actions.clone(), folders, ignore));
+        let _ = files.send((generation, name));
     }
 
-    /// Paths a walk found, if Go To Anything asked for them; `false` when it
-    /// did not. Rows stop at [`ANYTHING_ROWS`] and the walk with them.
+    /// The best files so far for the name Go To Anything asked about, in place
+    /// of the ones before; `false` when the answer is somebody else's.
     fn anything_named(&mut self, generation: u64, paths: &[String], done: bool) -> bool {
         let folders = self.folders();
         let Some(palette) = self.windows.iter_mut().find_map(|win| {
@@ -1638,20 +1629,12 @@ impl AppState {
         }) else {
             return false;
         };
+        // Until something is found, the answers to the shorter name stay up.
+        if paths.is_empty() && !done {
+            return true;
+        }
         let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-        let rows = palette::Palette::file_rows(&paths, &folders);
-        let fresh = matches!(&palette.kind, palette::Kind::Anything { filled: false, .. });
-        if fresh && (!rows.is_empty() || done) {
-            palette.set_rows(Vec::new());
-            if let palette::Kind::Anything { filled, .. } = &mut palette.kind {
-                *filled = true;
-            }
-        }
-        let room = ANYTHING_ROWS.saturating_sub(palette.rows().len());
-        palette.extend_rows(rows.into_iter().take(room).collect());
-        if palette.rows().len() >= ANYTHING_ROWS {
-            self.anything_asked.store(0, std::sync::atomic::Ordering::Relaxed);
-        }
+        palette.set_rows(palette::Palette::file_rows(&paths, &folders));
         true
     }
 
@@ -2202,29 +2185,10 @@ impl AppState {
             .collect();
         dirs.sort();
         dirs.dedup();
-        self.sync_watches(WatchScope::Docs, dirs.clone(), files, w);
-
-        // And the repositories those files are in, for their `HEAD` — the one
-        // file that says which branch you are on. Switch branches in a terminal
-        // and this is what tells the status line; without it, it goes on naming
-        // the branch you were on until a save happens to ask again.
-        //
-        // One watch per repository, not per file: several files out of one
-        // checkout are one `.git` between them. Bounded by what is open and
-        // dropped as the last file in a repository closes, like every other
-        // watch here — and non-recursive, so a repository with a large object
-        // store costs nothing to watch.
-        let mut repos: Vec<PathBuf> = dirs
-            .iter()
-            .filter_map(|dir| crate::workers::fs::head_dir(dir))
-            .collect();
-        repos.sort();
-        repos.dedup();
-        // One file in each of them is the reason for the watch. Everything else
-        // git writes there — the index on every `git status`, the locks, the
-        // logs — is churn this editor does not read.
-        let heads: Vec<PathBuf> = repos.iter().map(|dir| dir.join("HEAD")).collect();
-        self.sync_watches(WatchScope::Repos, repos, heads, w);
+        // The worker watches the repositories these are in as well, for the one
+        // file that says which branch they are on: finding them is a look up
+        // the path on disk, which is not done here.
+        self.sync_watches(WatchScope::Docs, dirs, files, w);
     }
 
     /// A path that was on its way to becoming a tab and will not be one.
@@ -5507,10 +5471,10 @@ impl AppState {
                 // constantly, and re-reading on every object written would be
                 // a question per file of a fetch.
                 for path in &paths {
-                    if path.file_name().is_some_and(|name| name == "HEAD")
-                        && let Some(git_dir) = path.parent() {
-                            self.git_head_changed(git_dir, w);
-                        }
+                    if path.file_name().is_some_and(|name| name == "HEAD") {
+                        self.git_head_changed(w);
+                        break;
+                    }
                 }
                 // Everything a path here can mean: a buffer showing that file,
                 // and one of the editor's own files. Both are answered the
@@ -5593,8 +5557,8 @@ impl AppState {
                     self.list_dir(dir, w);
                 }
             }
-            Action::SearchResults { generation, files, done } => {
-                self.found_in_files(generation, files, done)
+            Action::SearchResults { generation, files, skipped, done } => {
+                self.found_in_files(generation, files, skipped, done)
             }
             Action::SearchPaused { generation, matches } => self.search_paused(generation, matches),
             Action::FilesNamed {
@@ -8490,30 +8454,11 @@ impl AppState {
         self.git_next_in_line(&run.root, w);
     }
 
-    /// A repository's `HEAD` was written: ask again what branch its open files
-    /// are on.
-    ///
-    /// The event names the `.git` directory, and what has to be asked is the
-    /// *folders of the open files* — the branch is answered by folder, one
-    /// read however many files are in it. So this matches the two up by asking
-    /// each open document's folder which repository it belongs to, which is a
-    /// walk up a path per folder and bounded by what is open.
-    fn git_head_changed(&mut self, git_dir: &Path, w: &Workers) {
-        let dirs: HashSet<PathBuf> = self
-            .docs
-            .values()
-            .filter_map(|doc| doc.path.as_deref()?.parent().map(Path::to_path_buf))
-            .filter(|dir| {
-                crate::workers::fs::head_dir(dir).as_deref() == Some(git_dir)
-            })
-            .collect();
-        for dir in dirs {
-            // Out first: a question already in flight was asked before the
-            // branch moved, and its answer is about where we were.
-            self.git_asks.remove(&dir);
-            self.git_asks.insert(dir.clone());
-            w.fs.git_head(dir);
-        }
+    /// A repository's `HEAD` was written: ask again what branch the open files
+    /// are on. Which of them are in *that* repository is for the disk to say,
+    /// so every folder with a file open is asked about, off this thread.
+    fn git_head_changed(&mut self, w: &Workers) {
+        self.git_reask_branch(Path::new(""), w);
     }
 
     /// The branch on the status line, asked for again after something that can
@@ -11187,11 +11132,12 @@ impl AppState {
         for edit in &edits {
             doc.apply_edit(edit);
         }
+        let moved = document::Moved::by(&edits);
         let after: Vec<Caret> = before
             .iter()
             .map(|caret| Caret {
-                anchor: document::map_position(caret.anchor, &edits),
-                cursor: document::map_position(caret.cursor, &edits),
+                anchor: moved.map(caret.anchor),
+                cursor: moved.map(caret.cursor),
                 ..*caret
             })
             .collect();
@@ -13623,11 +13569,12 @@ impl AppState {
         // placeholder inside it. `map_position` is what moves the carets that
         // an import above them pushed down.
         let inserted = text.chars().count();
+        let moved = document::Moved::by(&edits);
         let after: Vec<Caret> = before
             .iter()
             .zip(&targets)
             .map(|(caret, (start, _))| {
-                let start = document::map_position(*start, &edits);
+                let start = moved.map(*start);
                 let (anchor, cursor) = match select {
                     Some((from, to)) if to <= inserted => (start + from, start + to),
                     _ => (start + inserted, start + inserted),
@@ -13907,11 +13854,12 @@ impl AppState {
         for edit in &edits {
             doc.apply_edit(edit);
         }
+        let moved = document::Moved::by(&edits);
         let after: Vec<Caret> = before
             .iter()
             .map(|caret| Caret {
-                anchor: document::map_position(caret.anchor, &edits),
-                cursor: document::map_position(caret.cursor, &edits),
+                anchor: moved.map(caret.anchor),
+                cursor: moved.map(caret.cursor),
                 ..*caret
             })
             .collect();
@@ -15718,7 +15666,7 @@ impl AppState {
 
     /// Files, appended as they are found — in batches, for the reason
     /// [`AppState::files_named`] appends rather than rebuilds.
-    fn found_in_files(&mut self, generation: u64, files: Vec<found::FileHits>, done: bool) {
+    fn found_in_files(&mut self, generation: u64, files: Vec<found::FileHits>, skipped: usize, done: bool) {
         // The tab asking this question — not "the find tab", of which there may
         // be several, each waiting on a walk of its own.
         let Some(view) = self.find_view(generation) else {
@@ -15779,8 +15727,8 @@ impl AppState {
         self.rebuild_find_shelf(view, !done);
         self.set_status(match (done, matches) {
             (false, matches) => format!("{matches} matches…"),
-            (true, 0) => "nothing found".to_string(),
-            (true, _) => found::foot(matches, count).trim().to_string(),
+            (true, 0) => format!("nothing found{}", left_out(skipped)),
+            (true, _) => format!("{}{}", found::foot(matches, count).trim(), left_out(skipped)),
         });
         if then_replace {
             self.ask_replace_all(view);
@@ -17938,12 +17886,13 @@ impl AppState {
                 // Otherwise this view follows the text, exactly the way
                 // `follow_edits` moves every other view of the document.
                 None => {
+                    let map = document::Moved::by(&edits);
                     let moved = view
                         .carets()
                         .iter()
                         .map(|c| Caret {
-                            cursor: document::map_position(c.cursor, &edits).min(len),
-                            anchor: document::map_position(c.anchor, &edits).min(len),
+                            cursor: map.map(c.cursor).min(len),
+                            anchor: map.map(c.anchor).min(len),
                             goal_col: None,
                             primary: c.primary,
                         })
@@ -18697,11 +18646,12 @@ impl AppState {
         let Some(doc) = self.docs.get_mut(doc_id) else { return };
         doc.apply_edit(&edit);
         let edits = vec![edit];
+        let moved = document::Moved::by(&edits);
         let after: Vec<Caret> = before
             .iter()
             .map(|caret| Caret {
-                anchor: document::map_position(caret.anchor, &edits),
-                cursor: document::map_position(caret.cursor, &edits),
+                anchor: moved.map(caret.anchor),
+                cursor: moved.map(caret.cursor),
                 ..*caret
             })
             .collect();
@@ -18788,12 +18738,9 @@ impl AppState {
         // ours moves. Only the places in a document that is *open* are offsets
         // to move — a place in a file nobody is holding is a line in a file on
         // disk, which this edit is not about.
+        let moved = document::Moved::by(edits);
         for win in self.windows.iter_mut() {
-            win.jumps.remap(|view, pos| {
-                of_doc
-                    .contains(&view)
-                    .then(|| document::map_position(pos, edits).min(len))
-            });
+            win.jumps.remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
         }
         for (id, view) in self.views.iter_mut() {
             if Some(*id) == edited || view.doc != doc {
@@ -18804,8 +18751,8 @@ impl AppState {
                 .iter()
                 .map(|caret| {
                     Caret {
-                        cursor: document::map_position(caret.cursor, edits).min(len),
-                        anchor: document::map_position(caret.anchor, edits).min(len),
+                        cursor: moved.map(caret.cursor).min(len),
+                        anchor: moved.map(caret.anchor).min(len),
                         goal_col: None,
                         primary: caret.primary,
                     }
@@ -19032,6 +18979,15 @@ enum Held {
     Folders(Vec<PathBuf>),
     /// Keymaps and menus: nothing but their files changes them.
     Fixed,
+}
+
+/// What a search did not look in, for the end of what it says.
+fn left_out(files: usize) -> String {
+    match files {
+        0 => String::new(),
+        1 => " (1 file is too large to search)".to_string(),
+        n => format!(" ({n} files are too large to search)"),
+    }
 }
 
 fn wrote_user_file(
@@ -21099,7 +21055,8 @@ fn apply_at_carets(
     // lay out anyway.
     let split: Option<Vec<String>> = match op {
         EditOp::Paste(text) | EditOp::PasteIndented(text) if targets.len() > 1 => {
-            let parts: Vec<String> = text.split('\n').map(str::to_string).collect();
+            let parts: Vec<String> =
+                text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect();
             (parts.len() == targets.len()).then_some(parts)
         }
         // Already one per caret, by construction: this op exists to say so.
@@ -32853,7 +32810,7 @@ fn main(el: DOMElement)
             matches: 1,
         };
         state.apply(
-            Action::SearchResults { generation, files: vec![hits.clone()], done: true },
+            Action::SearchResults { generation, files: vec![hits.clone()], skipped: 0, done: true },
             &w,
         );
         assert_eq!(
@@ -32879,7 +32836,7 @@ fn main(el: DOMElement)
         state.apply(Action::SetShelfQuery { view, text: "thread".into() }, &w);
         state.apply(Action::RunShelf { view }, &w);
         state.apply(
-            Action::SearchResults { generation, files: vec![hits], done: true },
+            Action::SearchResults { generation, files: vec![hits], skipped: 0, done: true },
             &w,
         );
         assert_eq!(state.docs[doc].text.to_string(), "Searching for \"thread\" in p\n");
@@ -32977,7 +32934,7 @@ fn main(el: DOMElement)
             matches: 1,
         };
         state.apply(
-            Action::SearchResults { generation, files: vec![hits(&open, open_text), hits(&closed, closed_text)], done: true },
+            Action::SearchResults { generation, files: vec![hits(&open, open_text), hits(&closed, closed_text)], skipped: 0, done: true },
             &w,
         );
         (state, w, rx, tab, view, open, closed)
@@ -33082,7 +33039,7 @@ fn main(el: DOMElement)
             lines: vec![found::Line { line: 0, text: "a needle here".into(), col: Some(2) }],
             matches: 1,
         };
-        state.apply(Action::SearchResults { generation, files: vec![hit], done: true }, &w);
+        state.apply(Action::SearchResults { generation, files: vec![hit], skipped: 0, done: true }, &w);
         assert_ne!(second, view, "a second tab of results");
         let session = state.window_session(state.win());
         let kept = session.tabs.iter().filter(|t| t.path.as_deref() == Some(closed.as_path())).count();
@@ -33188,7 +33145,7 @@ fn main(el: DOMElement)
             lines: vec![found::Line { line: 0, text: "needle c".into(), col: Some(0) }],
             matches: 1,
         };
-        state.apply(Action::SearchResults { generation, files: vec![hit], done: true }, &w);
+        state.apply(Action::SearchResults { generation, files: vec![hit], skipped: 0, done: true }, &w);
         let second = state.views[&other_view].doc;
         // The first tab opens the file; the second links it as it lands.
         let pos = state.docs[first].text.to_string().find("needle c").unwrap();
@@ -37500,16 +37457,6 @@ fn main(el: DOMElement)
         state.open_doc_tab(doc);
         state.sync_doc_watches(&w);
 
-        // One watch per repository, on the directory `HEAD` is in — not on the
-        // working tree, and not recursively.
-        let watched = state
-            .watching
-            .get(&WatchScope::Repos)
-            .expect("the repository is watched");
-        assert_eq!(watched.0, vec![root.join(".git")]);
-        // And the one file in it that is worth waking anybody for.
-        assert_eq!(watched.1, vec![root.join(".git/HEAD")]);
-
         // The write to it is what asks again, for the folders of the files
         // open under that repository.
         state.git_asks.clear();
@@ -37525,12 +37472,6 @@ fn main(el: DOMElement)
         state.git_asks.clear();
         state.apply(Action::FsChanged(vec![root.join(".git/index")]), &w);
         assert!(state.git_asks.is_empty());
-
-        // And the watch goes when the last file in the repository closes.
-        somewhere_else_to_look(&mut state);
-        state.apply(Action::CloseTab(0), &w);
-        state.sync_doc_watches(&w);
-        assert!(state.watching[&WatchScope::Repos].0.is_empty());
 
         let _ = crate::workers::delete::dir_all(&root);
     }

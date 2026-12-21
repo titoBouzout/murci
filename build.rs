@@ -40,11 +40,11 @@
 //! came from, and a build with a cache and no network uses the cache. A build
 //! with neither says so — one `cargo:warning` — and produces a set with Plain
 //! Text in it and nothing else, which is a working editor that colours
-//! nothing. `MURCI_SYNTAXES_OFFLINE=1` skips both checks outright.
+//! nothing.
 //!
-//! Cargo only re-runs this when this file or the stamp changes, so an ordinary
-//! build never touches the network. `make syntaxes`
-//! removes the stamp, which is what asks for a fresh look.
+//! And no build asks unless it was told to: `.syntaxes/` is committed, so the
+//! same source builds the same set. `make syntaxes` is the one that asks, by
+//! setting `MURCI_SYNTAXES_FETCH`, and what it brings is a diff to read.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -91,7 +91,7 @@ fn main() {
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
     println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
     println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
-    println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_OFFLINE");
+    println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_FETCH");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -568,10 +568,10 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     let source = std::env::var("MURCI_SYNTAXES_SOURCE").unwrap_or_else(|_| SOURCE.into());
     let pinned = source != SOURCE;
 
-    if std::env::var_os("MURCI_SYNTAXES_OFFLINE").is_some() {
+    if std::env::var_os("MURCI_SYNTAXES_FETCH").is_none() {
         return match packages.is_dir() {
-            true => format!("offline, cached {have}"),
-            false => "offline with no cache: the third-party set only".into(),
+            true => format!("not asked to fetch, cached {have}"),
+            false => "not asked to fetch and no cache: the third-party set only".into(),
         };
     }
 
@@ -724,10 +724,10 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     let have = have.trim().to_string();
     let short = |sha: &str| sha[..sha.len().min(12)].to_string();
 
-    if std::env::var_os("MURCI_SYNTAXES_OFFLINE").is_some() {
+    if std::env::var_os("MURCI_SYNTAXES_FETCH").is_none() {
         return match extra.is_dir() {
-            true => format!("third-party: offline, cached {}", short(&have)),
-            false => "third-party: offline with no cache, none of them".into(),
+            true => format!("third-party: not asked to fetch, cached {}", short(&have)),
+            false => "third-party: not asked to fetch and no cache, none of them".into(),
         };
     }
 

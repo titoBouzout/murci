@@ -12,8 +12,8 @@
 //! everything here holds are characters, and a needle typed in one alphabet
 //! must not match half a glyph in another.
 //!
-//! Cost is one pass over the span asked about, holding a window the width of
-//! the needle — nothing is built for the whole document, and `limit` is what a
+//! Cost is one pass over the span asked about, most of it a scan for a byte —
+//! nothing is built for the whole document, and `limit` is what a
 //! caller uses to say it only wants the next one, which is the difference
 //! between a chord costing the distance to the hit and costing the file.
 
@@ -143,9 +143,6 @@ impl Needle {
     /// `take` says whether to keep going, which is what gives a chord the
     /// right to stop at the first hit and cost the distance to it.
     ///
-    /// One pass over `start..end`, holding a window the needle's width — the
-    /// rope is walked once and nothing the size of the span is built.
-    ///
     /// **Matches do not overlap**, which is what every find in every editor
     /// means by a match and what the rest of this program needs to be true:
     /// each one becomes a caret, and carets that *share text* are merged —
@@ -159,45 +156,128 @@ impl Needle {
     /// left alone (`overlapping`, in `state/tab.rs`), which is what lets the two
     /// matches in `aaaa` stay two.)
     fn scan(&self, text: &Rope, start: usize, end: usize, mut take: impl FnMut(usize) -> bool) {
-        let width = self.chars.len();
         let end = end.min(text.len_chars());
-        if width == 0 || end.saturating_sub(start) < width {
+        if self.chars.is_empty() || end.saturating_sub(start) < self.chars.len() {
             return;
         }
-        let mut window: std::collections::VecDeque<char> = std::collections::VecDeque::with_capacity(width);
-        let mut chars = text.chars_at(start);
-        let mut at = start;
-        while at < end {
-            let Some(c) = chars.next() else { break };
-            // Folded the same way the needle was, one character at a time. A
-            // character whose lowering is longer than itself cannot match a
-            // folded needle position-for-position, so it is left as it is and
-            // simply fails to match — which is the truthful answer.
-            let c = match self.case {
-                true => c,
-                false => c.to_lowercase().next().unwrap_or(c),
-            };
-            window.push_back(c);
-            if window.len() > width {
-                window.pop_front();
-            }
-            at += 1;
-            if window.len() == width && window.iter().copied().eq(self.chars.iter().copied()) {
-                let from = at - width;
-                if !self.whole_word || self.bounded(text, from, at) {
-                    if !take(from) {
-                        return;
-                    }
-                    // Past it, not one character into it: emptying the window
-                    // means the next `width` characters have to be read before
-                    // anything can match again, which is "advance by the match"
-                    // said in the one pass this walk gets. Only on a hit that
-                    // was *taken* — a window that matched but failed the
-                    // whole-word test is not a match, and a real one may still
-                    // start inside it.
-                    window.clear();
+        let (chunks, _, first, _) = text.chunks_at_char(start);
+        let mut chunks = chunks.peekable();
+        let skipped = chunks.peek().map_or(0, |chunk| byte_of(chunk, start - first));
+        self.scan_chunks(chunks, skipped, start, end, |at| {
+            let taken = !self.whole_word || self.bounded(text, at, at + self.chars.len());
+            taken.then(|| take(at))
+        });
+    }
+
+    /// Whether this occurs in a text at all, with no rope made of it: what a
+    /// search asks of every file, and nearly every answer is no.
+    pub fn is_in(&self, text: &str) -> bool {
+        let mut found = false;
+        // A match that may not be a whole word is worth making a rope for.
+        self.scan_chunks(std::iter::once(text), 0, 0, usize::MAX, |_| {
+            found = true;
+            Some(false)
+        });
+        found
+    }
+
+    /// The walk itself, over text in pieces: `skipped` bytes into the first of
+    /// them is character `at`. `take` answers `None` for a place that is not a
+    /// match after all, and otherwise whether to go on.
+    ///
+    /// The bytes a match can start with are looked for many at a time, and
+    /// only what stands there is compared a character at a time.
+    fn scan_chunks<'t>(
+        &self,
+        mut chunks: impl Iterator<Item = &'t str> + Clone,
+        skipped: usize,
+        mut at: usize,
+        end: usize,
+        mut take: impl FnMut(usize) -> Option<bool>,
+    ) {
+        let width = self.chars.len();
+        let Some(&first) = self.chars.first() else { return };
+        let starts = self.starts(first);
+        // Where the last match taken ends: nothing starts before it.
+        let mut free = at;
+        let mut from = skipped;
+        while let Some(chunk) = chunks.next() {
+            let bytes = chunk.as_bytes();
+            // `at` is the character at byte `counted`.
+            let mut counted = from;
+            while from < bytes.len() {
+                let found = match starts {
+                    Starts::Bytes(a, b, c) => memchr::memchr3(a, b, c, &bytes[from..]),
+                    Starts::Anywhere => Some(0),
+                };
+                let Some(found) = found else { break };
+                let here = from + found;
+                let rest = &chunk[here..];
+                let Some(c) = rest.chars().next() else { break };
+                from = here + c.len_utf8();
+                if self.fold(c) != first {
+                    continue;
+                }
+                at += chunk[counted..here].chars().count();
+                counted = here;
+                if at.saturating_add(width) > end {
+                    return;
+                }
+                if at < free || !self.starts_at(rest, &chunks) {
+                    continue;
+                }
+                match take(at) {
+                    None => {}
+                    Some(true) => free = at + width,
+                    Some(false) => return,
                 }
             }
+            at += chunk[counted..].chars().count();
+            if at >= end {
+                return;
+            }
+            from = 0;
+        }
+    }
+
+    /// Whether the needle is what `rest` and the pieces after it start with.
+    fn starts_at<'t>(&self, rest: &str, after: &(impl Iterator<Item = &'t str> + Clone)) -> bool {
+        let mut wanted = self.chars.iter();
+        for c in rest.chars() {
+            match wanted.next() {
+                Some(w) if self.fold(c) == *w => {}
+                Some(_) => return false,
+                None => return true,
+            }
+        }
+        if wanted.as_slice().is_empty() {
+            return true;
+        }
+        let mut more = after.clone().flat_map(str::chars);
+        wanted.all(|w| more.next().is_some_and(|c| self.fold(c) == *w))
+    }
+
+    /// Folded the same way the needle was, one character at a time.
+    fn fold(&self, c: char) -> char {
+        match self.case {
+            true => c,
+            false if c.is_ascii() => c.to_ascii_lowercase(),
+            false => c.to_lowercase().next().unwrap_or(c),
+        }
+    }
+
+    /// The bytes a character folding to `first` can begin with.
+    fn starts(&self, first: char) -> Starts {
+        let mut buffer = [0; 4];
+        let lead = first.encode_utf8(&mut buffer).as_bytes()[0];
+        match (self.case, first) {
+            (true, _) => Starts::Bytes(lead, lead, lead),
+            // The two letters beyond ASCII that fold into it: `İ` and `K`.
+            (false, 'i') => Starts::Bytes(b'i', b'I', 0xC4),
+            (false, 'k') => Starts::Bytes(b'k', b'K', 0xE2),
+            (false, _) if first.is_ascii() => Starts::Bytes(lead, lead.to_ascii_uppercase(), lead),
+            // Which characters fold to one of these is a table of its own.
+            _ => Starts::Anywhere,
         }
     }
 
@@ -234,6 +314,18 @@ impl Needle {
         self.last_in(text, 0, from.min(len))
             .or_else(|| self.last_in(text, 0, len))
     }
+}
+
+/// Where a match may start, by its first byte.
+#[derive(Clone, Copy)]
+enum Starts {
+    Bytes(u8, u8, u8),
+    Anywhere,
+}
+
+/// The byte that character `at` of `text` starts at, or its end.
+fn byte_of(text: &str, at: usize) -> usize {
+    text.char_indices().nth(at).map_or(text.len(), |(byte, _)| byte)
 }
 
 /// The replacement, wearing the capitals of the text it is replacing.
@@ -373,6 +465,14 @@ impl Pattern {
         }
     }
 
+    /// Whether any line of a text may match, before anything is built of it.
+    pub fn is_in(&self, text: &str) -> bool {
+        match self {
+            Pattern::Plain(needle) => needle.is_in(text),
+            Pattern::Regex { .. } => text.lines().any(|line| !self.hits(line).is_empty()),
+        }
+    }
+
     /// Every match in `line`, in characters, in order.
     pub fn spans(&self, line: &str) -> Vec<(usize, usize)> {
         let hits = self.hits(line);
@@ -467,7 +567,7 @@ pub fn content_range(text: &Rope, row: usize) -> (usize, usize) {
     while end > start
         && matches!(
             text.char(end - 1),
-            '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            '\n' | '\r'
         )
     {
         end -= 1;
@@ -617,6 +717,46 @@ impl Pattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fast walk against the plain meaning of a match, over texts long
+    /// enough to be in many pieces and letters chosen to collide.
+    #[test]
+    fn the_walk_finds_what_reading_every_character_finds() {
+        let mut seed = 7u64;
+        let mut roll = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let letters: Vec<char> = "aAbKk\u{212a}iI\u{130}\u{e9}\u{c9}\u{df}\u{1e9e} \n_\u{1f600}".chars().collect();
+        for round in 0..400 {
+            let long = if round % 8 == 0 { 6000 } else { 40 };
+            let text: String = (0..long).map(|_| letters[roll(letters.len())]).collect();
+            let rope = Rope::from_str(&text);
+            let chars: Vec<char> = text.chars().collect();
+            let from = roll(long);
+            let query: String = chars[from..(from + 1 + roll(3)).min(long)].iter().collect();
+            let (case, whole) = (roll(2) == 0, roll(3) == 0);
+            let needle = Needle::new(&query, case, whole, " _");
+            let (start, end) = (roll(long / 2), long - roll(long / 2));
+            let mut slow = Vec::new();
+            let mut at = start;
+            while at + needle.width() <= end.min(long) {
+                let matches = needle.chars.iter().zip(&chars[at..]).all(|(w, c)| {
+                    *w == if case { *c } else { c.to_lowercase().next().unwrap() }
+                });
+                if matches && (!whole || needle.bounded(&rope, at, at + needle.width())) {
+                    slow.push(at);
+                    at += needle.width();
+                } else {
+                    at += 1;
+                }
+            }
+            assert_eq!(needle.find_in(&rope, start, end, usize::MAX), slow, "{query:?} in {text:?} {start}..{end}");
+            if !slow.is_empty() {
+                assert!(needle.is_in(&text));
+            }
+        }
+    }
 
     fn pattern(query: &str, regex: bool) -> Pattern {
         Query { text: query.into(), case: true, whole_word: false, regex }.pattern(" \n").unwrap()

@@ -1981,6 +1981,7 @@ dependencies = [
  "flate2",
  "getrandom",
  "ignore",
+ "memchr",
  "notify",
  "notify-debouncer-full",
  "percent-encoding",

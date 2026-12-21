@@ -6,4 +6,4 @@ set -eu
 src=$(mktemp -d)
 trap 'rm -rf "$src"' EXIT
 git clone --depth 1 https://github.com/titoBouzout/murci.git "$src"
-MURCI_SYNTAXES_OFFLINE=1 make -C "$src" install "$@"
+make -C "$src" install "$@"

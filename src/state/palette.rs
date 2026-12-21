@@ -92,9 +92,8 @@ pub enum Kind {
     /// The user's tools, to run on these files.
     Tools { paths: Vec<std::path::PathBuf> },
     /// A file by name, and where in it (`anything::split`). `generation` is the
-    /// walk the rows come from, `walked` the name it walks for, and `filled`
-    /// whether that walk has answered yet: until it has, the rows before it stay.
-    Anything { generation: u64, walked: String, filled: bool },
+    /// number the answers for `walked`, the name asked about, come under.
+    Anything { generation: u64, walked: String },
     /// An encoding to read this view's file again in, or to save it in.
     Encoding { view: crate::state::tab::TabId, reopen: bool },
 }
@@ -300,6 +299,9 @@ impl Row {
 }
 
 pub struct Palette {
+    /// The listing Go To Anything asks about names, which lives as long as the
+    /// palette does.
+    pub files: Option<crossbeam_channel::Sender<crate::workers::anything::Ask>>,
     pub kind: Kind,
     /// Everything it can offer, built when it was opened. Bounded by the
     /// catalogue or by one folder listing — never by the project.
@@ -353,51 +355,77 @@ fn shown<'a>(path: &'a std::path::Path, folders: &[std::path::PathBuf]) -> &'a s
 /// A subsequence match, case-insensitively: the letters of the query in order,
 /// not necessarily together. Runs of adjacent characters and matches at the
 /// start of a word score higher, which is what makes "sav as" find "Save As…"
-/// ahead of "Show Search Panel". Cost is the length of one caption, and there
-/// is a fixed number of captions.
+/// ahead of "Show Search Panel"; in a path, so does the name over the folders.
+///
+/// The best way to lay the letters out, not the first: "main" is the file in
+/// `m/a/i/main.rs`. Cost is the length of the query times that of the text,
+/// and only for a text that has the letters at all.
 pub fn score(query: &str, text: &str) -> Option<i32> {
-    if query.trim().is_empty() {
+    let wanted: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(folded).collect();
+    if wanted.is_empty() {
         return Some(0);
     }
-    let mut score = 0;
-    let mut chars = text.chars().enumerate().peekable();
-    let mut previous_end: Option<usize> = None;
-    for wanted in query.chars().filter(|c| !c.is_whitespace()) {
-        let wanted = wanted.to_ascii_lowercase();
-        loop {
-            let (at, ch) = chars.next()?;
-            if ch.to_ascii_lowercase() != wanted {
-                continue;
+    let mut left = wanted.iter().peekable();
+    for c in text.chars() {
+        left.next_if(|w| **w == folded(c));
+    }
+    if left.peek().is_some() {
+        return None;
+    }
+
+    const NEVER: i32 = i32::MIN / 2;
+    let letters: Vec<char> = text.chars().collect();
+    // Of a path, where its name starts.
+    let name = letters.iter().rposition(|c| matches!(c, '/' | '\\')).map_or(usize::MAX, |at| at + 1);
+    let worth = |at: usize| {
+        let c = letters[at];
+        let starts_word = match at.checked_sub(1).map(|before| letters[before]) {
+            None => true,
+            Some(before) => {
+                matches!(before, ' ' | '_' | ':' | '/' | '\\' | '-' | '.' | '(')
+                    || before.is_lowercase() && c.is_uppercase()
             }
-            // Adjacent to the last match, or at the start of a word: both mean
-            // the query is tracking the name rather than picking letters out
-            // of it.
-            if previous_end == Some(at) {
-                score += 8;
-            }
-            let starts_word = at == 0
-                || text
-                    .chars()
-                    .nth(at - 1)
-                    .is_some_and(|p| p == ' ' || p == '_' || p == ':');
-            if starts_word {
-                score += 6;
-            }
-            score += 1;
-            previous_end = Some(at + 1);
-            break;
+        };
+        1 + if starts_word { 6 } else { 0 } + if at >= name { 2 } else { 0 }
+    };
+    // The best score with the letters so far laid out and the last of them at
+    // each place.
+    let mut ending: Vec<i32> = letters
+        .iter()
+        .enumerate()
+        .map(|(at, c)| if folded(*c) == wanted[0] { worth(at) } else { NEVER })
+        .collect();
+    for want in &wanted[1..] {
+        // The best that ended before `at`, and what ended right before it.
+        let (mut best, mut beside) = (NEVER, NEVER);
+        for (at, slot) in ending.iter_mut().enumerate() {
+            let was = *slot;
+            *slot = match folded(letters[at]) == *want {
+                true => (best.max(beside + 8) + worth(at)).max(NEVER),
+                false => NEVER,
+            };
+            best = best.max(was);
+            beside = was;
         }
     }
+    let score = ending.into_iter().max().filter(|score| *score > NEVER / 2)?;
     // A short name matched by the same query is the better answer: "Cut" over
     // "Close Other Tabs" for "cut".
-    Some(score - (text.chars().count() as i32) / 8)
+    Some(score - (letters.len() as i32) / 8)
+}
+
+fn folded(c: char) -> char {
+    match c.is_ascii() {
+        true => c.to_ascii_lowercase(),
+        false => c.to_lowercase().next().unwrap_or(c),
+    }
 }
 
 impl Palette {
     /// The one door: whatever a palette is made of, its matches are worked out
     /// here, so a palette that exists has a list that agrees with it.
     fn new(kind: Kind, rows: Vec<Row>, query: String, selected: usize, preview: Option<String>) -> Palette {
-        let mut palette = Palette { kind, rows, query, selected, preview, matches: Vec::new() };
+        let mut palette = Palette { files: None, kind, rows, query, selected, preview, matches: Vec::new() };
         palette.rescore();
         palette
     }
@@ -711,7 +739,7 @@ impl Palette {
 
     /// Go To Anything, opened on `query` and listing `rows` until a walk answers.
     pub fn anything(query: String, rows: Vec<Row>) -> Palette {
-        Palette::new(Kind::Anything { generation: 0, walked: String::new(), filled: true }, rows, query, 0, None)
+        Palette::new(Kind::Anything { generation: 0, walked: String::new() }, rows, query, 0, None)
     }
 
     /// A row per file, shortened against the folder it is in.
@@ -720,13 +748,6 @@ impl Palette {
             .iter()
             .map(|path| Row::plain(shown(path, folders).display().to_string(), Value::File(path.clone())))
             .collect()
-    }
-
-    /// More rows on the end of the ones there are.
-    pub fn extend_rows(&mut self, rows: Vec<Row>) {
-        let mut all = std::mem::take(&mut self.rows);
-        all.extend(rows);
-        self.set_rows(all);
     }
 
     /// The user's tools by name, each to run on `paths`.
@@ -894,6 +915,19 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The letters are laid out where they score best, and the name of a file
+    /// beats the folders it is in.
+    #[test]
+    fn the_best_reading_of_a_path_is_the_one_scored() {
+        let of = |query: &str, text: &str| score(query, text).unwrap_or(i32::MIN);
+        assert!(of("main", "m/a/i/main.rs") > of("main", "m/a/i/none.rs/x"));
+        assert!(of("editor", "src/tabs/editor.rs") > of("editor", "editor/tabs/src.rs"));
+        assert!(of("sb", "src/side_bar.rs") > of("sb", "src/absorb.rs"));
+        assert!(of("ap", "openAnyPath") > of("ap", "wrapper"));
+        assert_eq!(score("ba", "ab"), None);
+        assert_eq!(score("", "ab"), Some(0));
+    }
 
     /// The list a palette draws is worked out where its rows and its query are
     /// set, not where it is drawn: the widget used to score every caption and

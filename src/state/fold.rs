@@ -505,7 +505,8 @@ impl Folds {
             self.version = version;
             return;
         }
-        let shift = |pos: usize| super::document::map_position(pos, edits);
+        let moved = super::document::Moved::by(edits);
+        let shift = |pos: usize| moved.map(pos);
         let same_lines = edits
             .iter()
             .all(|e| !e.removed.contains('\n') && !e.inserted.contains('\n'));
@@ -528,11 +529,9 @@ impl Folds {
     /// Move the anchors under a splice, and nothing else. The one thing every
     /// path through [`Folds::edited`] agrees on.
     fn shift_anchors(&mut self, edits: &[Edit]) {
+        let moved = super::document::Moved::by(edits);
         for span in self.spans.iter_mut() {
-            span.at = (
-                super::document::map_position(span.at.0, edits),
-                super::document::map_position(span.at.1, edits),
-            );
+            span.at = (moved.map(span.at.0), moved.map(span.at.1));
         }
     }
 

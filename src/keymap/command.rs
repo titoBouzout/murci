@@ -2087,9 +2087,14 @@ impl Command {
         };
         // Where a "new file here" lands: the folder itself, or the folder the
         // clicked file is in.
+        // A row on screen was listed by its folder; the disk is only asked about
+        // a path nothing here has listed, since a menu asks on every frame.
+        let is_folder = |path: &std::path::Path| {
+            state.tree_cache.is_listed_dir(path).unwrap_or_else(|| path.is_dir())
+        };
         let dir = || -> Option<PathBuf> {
             let path = path()?;
-            if path.is_dir() {
+            if is_folder(&path) {
                 Some(path)
             } else {
                 path.parent().map(|p| p.to_path_buf())
@@ -2193,7 +2198,7 @@ impl Command {
             // so the pair reads as the state of the row it was opened on.
             Command::Promote => {
                 let path = path()?;
-                if state.tree().is_root(&path) || !path.is_dir() {
+                if state.tree().is_root(&path) || !is_folder(&path) {
                     return None;
                 }
                 Action::AddTreeRoot(path)

@@ -518,7 +518,7 @@ fn pointer(ctx: &egui::Context, state: &AppState) {
         // binds, Backspace and the arrows included, before this runs.
         for event in &i.raw.events {
             match event {
-                egui::Event::Text(_) => typed = true,
+                egui::Event::Text(_) | egui::Event::Ime(_) => typed = true,
                 // A key going down, not coming up: a chord released after the
                 // pointer was moved back would otherwise hide it again.
                 egui::Event::Key { pressed: true, .. } => typed = true,

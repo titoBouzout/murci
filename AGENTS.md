@@ -283,7 +283,7 @@ holder.
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
 tools/          budget.sh (timeouts for long targets), sublime-oracle/, syntect-drift.sh
-build.rs        fetches Sublime's syntaxes, rewrites patterns a backtracking engine
+build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
 src/
@@ -408,7 +408,7 @@ answers, and every colour function, are measured from Sublime
 
 - **Every test that loads the compiled syntax set is `#[ignore]`d**, with the
   reason in the attribute. `make syntax-tests` runs them (minus those with
-  their own targets: `conformance`, `bench`, `bench-frame`, `clipboard`).
+  their own targets: `conformance`, `bench`, `bench-frame`, `bench-search`, `clipboard`).
   `make check` runs them when `git status` shows changes under the Makefile's
   `SYNTAX_SOURCES`. Tests that build a tiny set from inline YAML are not
   ignored.
@@ -430,7 +430,7 @@ answers, and every colour function, are measured from Sublime
 3. Dump scope stacks per operation in a temporary `#[cfg(test)]` module, with
    each level's `meta_scope`/`meta_content_scope`/`clear_scopes`.
 4. Check which definition answered (`Syntaxes::tier_of`/`index_of`).
-5. Bisect the pipeline: `MURCI_SYNTAXES_OFFLINE=1` pins definitions; read the
+5. Bisect the pipeline: definitions only move with `make syntaxes`; read the
    staged files under `target/*/build/murci/*/out/packages/`. `touch build.rs`
    after changing `vendor/syntect` before measuring how the set is built.
 6. Count with temporary atomics when the question is "how often".
