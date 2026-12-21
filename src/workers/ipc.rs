@@ -195,15 +195,16 @@ pub fn handoff(args: &[PathBuf]) -> bool {
     let mut messages: Vec<String> = args
         .iter()
         .filter(|path| path.is_dir())
-        .map(|path| format!("folder\t{}\n", path.display()))
+        .map(|path| format!("folder\t{}\n", written(path)))
         .collect();
-    if messages.is_empty() && !args.iter().any(|path| path.is_file()) {
+    if messages.is_empty() && args.iter().all(|path| path.is_dir()) {
         messages.push("new\n".into());
     }
     messages.extend(
         args.iter()
-            .filter(|path| path.is_file())
-            .map(|path| format!("show\t{}\n", path.display())),
+            .filter(|path| !path.is_dir())
+            // One that is not there yet is a file to make.
+            .map(|path| format!("{}\t{}\n", if path.exists() { "show" } else { "make" }, written(path))),
     );
 
     // One connection per message, and the first one is the commitment: once
@@ -220,6 +221,21 @@ pub fn handoff(args: &[PathBuf]) -> bool {
         }
     }
     handed
+}
+
+/// A path on one line, whatever is in its name: a newline or a byte that is
+/// not text would otherwise end the message or arrive as another file.
+fn written(path: &Path) -> String {
+    const HELD: percent_encoding::AsciiSet = percent_encoding::CONTROLS.add(b'%');
+    percent_encoding::percent_encode(path.as_os_str().as_encoded_bytes(), &HELD).to_string()
+}
+
+fn read_back(text: &str) -> PathBuf {
+    let bytes: Vec<u8> = percent_encoding::percent_decode_str(text).collect();
+    #[cfg(unix)]
+    return PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes));
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// A process of this install that answers. The first one found — there is
@@ -304,7 +320,7 @@ fn claim(dir: &Path, me: &Path, path: &Path) -> Claim {
             .open(&entry)
         {
             Ok(mut file) => {
-                let record = format!("{}\n{}\n", me.display(), path.display());
+                let record = format!("{}\n{}\n", written(me), written(path));
                 let published = file.write_all(record.as_bytes()).is_ok();
                 if !published {
                     let _ = crate::workers::delete::file(&entry);
@@ -355,8 +371,8 @@ fn retract(dir: &Path, me: &Path, path: &Path) {
 fn read_entry(entry: &Path) -> Option<(PathBuf, PathBuf)> {
     let text = std::fs::read_to_string(entry).ok()?;
     let mut lines = text.lines();
-    let owner = PathBuf::from(lines.next()?);
-    let path = PathBuf::from(lines.next()?);
+    let owner = read_back(lines.next()?);
+    let path = read_back(lines.next()?);
     Some((owner, path))
 }
 
@@ -367,7 +383,7 @@ fn read_entry(entry: &Path) -> Option<(PathBuf, PathBuf)> {
 /// Tell the window listening on `socket` to show `path`. False means it did
 /// not answer, which is how a claim left behind by a dead window is found.
 fn show(socket: &Path, path: &Path) -> bool {
-    say(socket, &format!("show\t{}\n", path.display()))
+    say(socket, &format!("show\t{}\n", written(path)))
 }
 
 /// Every socket that answers nothing is a window that is gone.
@@ -434,8 +450,11 @@ fn listen(socket: &Path, actions: Sender<Action>) -> bool {
             // acts in. `show` is also what a claim sends when the file being
             // asked for is one of ours.
             let line = line.trim_end_matches('\n');
-            if let Some(path) = line.strip_prefix("show\t") {
-                let _ = actions.send(Action::OpenPath(PathBuf::from(path)));
+            if let Some(path) = line.strip_prefix("make\t") {
+                let _ = actions.send(crate::app::open_named(read_back(path)));
+                let _ = actions.send(Action::RaiseWindow);
+            } else if let Some(path) = line.strip_prefix("show\t") {
+                let _ = actions.send(Action::OpenPath(read_back(path)));
                 let _ = actions.send(Action::RaiseWindow);
             } else if let Some(path) = line.strip_prefix("folder\t") {
                 // A folder is a place to work, so it gets a window of its
@@ -447,7 +466,7 @@ fn listen(socket: &Path, actions: Sender<Action>) -> bool {
                 // by name, which would arrive with somebody else's projects
                 // beside it.
                 let _ = actions.send(Action::NewWindow);
-                let _ = actions.send(Action::OpenFolder(PathBuf::from(path)));
+                let _ = actions.send(Action::OpenFolder(read_back(path)));
                 let _ = actions.send(Action::RaiseWindow);
             } else if line == "new" {
                 let _ = actions.send(Action::NewWindow);

@@ -616,12 +616,32 @@ pub fn scratch_dir_made() -> Option<PathBuf> {
 /// the directory the editor happened to be launched from, and never a folder
 /// of the user's — not their home, not their project, and not the scratch
 /// folder above, which holds their files and sits beside their settings.
+///
+/// And one nobody else can put anything in: `/tmp` is everybody's, so a folder
+/// of ours by name that belongs to another account is not used.
 pub fn subprocess_dir() -> Option<PathBuf> {
     let path = std::env::temp_dir().join(format!(
         "murci-{}",
         std::env::var("USER").unwrap_or_else(|_| "anon".into())
     ));
-    std::fs::create_dir_all(&path).ok()?;
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    match make.create(&path) {
+        Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return None,
+        _ => {}
+    }
+    let held = std::fs::symlink_metadata(&path).ok().filter(|held| held.is_dir())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if held.uid() != rustix::process::getuid().as_raw() {
+            return None;
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).ok()?;
+    }
+    #[cfg(not(unix))]
+    let _ = held;
     Some(path)
 }
 

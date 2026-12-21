@@ -2431,7 +2431,7 @@ mod tests {
         );
         assert!(read_file(&root.join("latin.txt"), false, None)
             .unwrap()
-            .is_some_and(|t| t.rope.to_string() == "café crème\n" && t.found.is_some()));
+            .is_some_and(|t| t.rope == "café crème\n" && t.found.is_some()));
         // Asked for anyway — `binary_files: "open"` — there is no such thing
         // as a file this cannot hand back, only one not worth looking at.
         assert!(read_file(&root.join("image.png"), true, None)

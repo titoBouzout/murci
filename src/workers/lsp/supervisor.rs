@@ -890,15 +890,24 @@ pub(super) fn run(
         }
     }
 
-    for (_, mut server) in servers.drain() {
+    // Asked all at once and waited for together, so a server that writes its
+    // index on the way out gets to, and ten of them cost no more than one.
+    let mut leaving: Vec<Server> = servers.drain().map(|(_, server)| server).collect();
+    for server in &mut leaving {
         let _ = server.writer.send(json!({
             "jsonrpc": "2.0", "id": 9999, "method": "shutdown", "params": null
         }));
         let _ = server
             .writer
             .send(json!({ "jsonrpc": "2.0", "method": "exit", "params": null }));
-        std::thread::sleep(Duration::from_millis(50));
+    }
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until && leaving.iter_mut().any(|server| matches!(server.child.try_wait(), Ok(None))) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for server in &mut leaving {
         let _ = server.child.kill();
+        let _ = server.child.wait();
     }
 }
 

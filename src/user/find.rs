@@ -61,36 +61,25 @@ impl Find {
 /// entry of a walk, and a regex per entry — or a regex cache keyed by a string
 /// — costs more than this does.
 pub(super) fn matches(pattern: &str, name: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let Some(first) = parts.next() else {
-        return true;
+    let Some((head, rest)) = pattern.split_once('*') else {
+        return pattern == name;
     };
-    let Some(mut rest) = name.strip_prefix(first) else {
+    // The two ends are where they say they are; what is between them may be
+    // found at its first place, since that leaves the most for the rest.
+    let (middle, tail) = rest.rsplit_once('*').unwrap_or(("", rest));
+    let Some(mut left) = name.strip_prefix(head).and_then(|left| left.strip_suffix(tail)) else {
         return false;
     };
-    let mut last: Option<&str> = None;
-    for part in parts {
-        // The tail of the pattern has to be the tail of the name, or `dist*`
-        // would match `distant` at the wrong end of it.
-        last = Some(part);
-        if part.is_empty() {
-            continue;
+    middle.split('*').all(|part| match left.find(part) {
+        Some(at) => {
+            left = &left[at + part.len()..];
+            true
         }
-        match rest.find(part) {
-            Some(at) => rest = &rest[at + part.len()..],
-            None => return false,
-        }
-    }
-    match last {
-        // No `*` at all: the whole name had to be the pattern.
-        None => rest.is_empty(),
-        // A `*` at the end takes whatever is left.
-        Some(part) => part.is_empty() || rest.is_empty(),
-    }
+        None => false,
+    })
 }
 
 impl Find {
-
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
         super::save_answers(FIND, super::find_settings_path(), self, &Find::default(), DOCS, |text| {
@@ -121,6 +110,18 @@ pub const SECTIONS: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_ends_where_the_name_does() {
+        for (pattern, name) in [
+            ("*.log", "app.log.log"), ("*s", "tests"), ("*.o", "x.orig.o"), ("a*b*c", "a-b-b-c"), ("*", ""), ("a*", "a"),
+        ] {
+            assert!(matches(pattern, name), "{pattern} {name}");
+        }
+        for (pattern, name) in [("*.log", "app.log.txt"), ("a*a", "a"), ("a*b*c", "acb"), ("dist", "distant")] {
+            assert!(!matches(pattern, name), "{pattern} {name}");
+        }
+    }
 
     #[test]
     fn every_heading_names_an_entry() {

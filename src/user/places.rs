@@ -245,11 +245,12 @@ fn unpack(flags: u32) -> ViewPrefs {
     take(&mut prefs.show_gutter);
     take(&mut prefs.show_line_numbers);
     take(&mut prefs.folding);
+    take(&mut prefs.sticky_headers);
     prefs
 }
 
 /// The order the two halves agree on, and the only place it is written down.
-fn fields(prefs: &ViewPrefs) -> [Option<bool>; 8] {
+fn fields(prefs: &ViewPrefs) -> [Option<bool>; 9] {
     [
         prefs.word_wrap,
         prefs.minimap,
@@ -259,6 +260,7 @@ fn fields(prefs: &ViewPrefs) -> [Option<bool>; 8] {
         prefs.show_gutter,
         prefs.show_line_numbers,
         prefs.folding,
+        prefs.sticky_headers,
     ]
 }
 

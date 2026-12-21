@@ -189,7 +189,7 @@ fn spec(raw: &str) -> Option<Spec> {
                 "file://" => rest.to_string(),
                 _ => format!("/{rest}"),
             };
-            text = unescape(&text);
+            text = unescape(&text).unwrap_or(text);
             break;
         }
     }
@@ -242,26 +242,20 @@ fn spec(raw: &str) -> Option<Spec> {
     Some(Spec { text, line, col })
 }
 
-/// Percent-decoding, over bytes, because a path is bytes. Anything that does
-/// not come back as text this platform can name a file with is left as it was.
-fn unescape(text: &str) -> String {
-    if !text.contains('%') {
-        return text.to_string();
-    }
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len()
-            && let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+/// Percent-decoding. `None` when what comes out is not text this platform can
+/// name a file with. The one decoder: every URI the editor reads comes here.
+pub fn unescape(text: &str) -> Option<String> {
+    percent_encoding::percent_decode_str(text).decode_utf8().ok().map(|text| text.into_owned())
+}
+
+/// The file a `file://` URI names on this machine.
+pub fn of_uri(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let path = unescape(rest.strip_prefix("localhost").unwrap_or(rest))?;
+    // file:///C:/… on Windows.
+    #[cfg(windows)]
+    let path = path.trim_start_matches('/').to_string();
+    Some(PathBuf::from(path))
 }
 
 impl Spec {
@@ -312,19 +306,20 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// A path as a `file://` URI, percent-encoded: file managers and browsers
-/// decode what they are given, so a space or an accent arrives encoded.
+/// A path as a `file://` URI, percent-encoded: file managers, browsers and
+/// language servers decode what they are given, so a space arrives encoded.
 pub fn file_url(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for &byte in path.display().to_string().as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                uri.push(byte as char)
-            }
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri
+    const KEPT: percent_encoding::AsciiSet = percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~')
+        .remove(b'/')
+        .remove(b':');
+    let path = path.to_string_lossy();
+    // Windows paths need a leading slash: file:///C:/…
+    let path = if cfg!(windows) { format!("/{}", path.replace('\\', "/")) } else { path.into_owned() };
+    format!("file://{}", percent_encoding::utf8_percent_encode(&path, &KEPT))
 }
 
 /// Extensions that are parts of one thing, each group a ring of parts: a

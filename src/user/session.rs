@@ -206,6 +206,11 @@ pub struct TabSession {
     /// What the file is read and written in, when it is not UTF-8.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// The syntax and the indentation, when they were chosen by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub syntax: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indent_tabs: Option<bool>,
     #[serde(with = "rope_text")]
     pub text: Option<ropey::Rope>,
     /// A tab that was git output: the command that filled it, not what it

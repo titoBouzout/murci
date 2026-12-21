@@ -54,7 +54,12 @@ fn detached(command: &mut Command) -> &mut Command {
 fn spawn(actions: &Sender<Action>, mut command: Command, what: &str) -> bool {
     let result = detached(&mut command).spawn();
     match result {
-        Ok(_) => true,
+        Ok(mut child) => {
+            // Reaped when it ends, or each one leaves an entry in the process
+            // table for as long as the editor runs.
+            std::thread::spawn(move || child.wait());
+            true
+        }
         Err(err) => {
             let _ = actions.send(Action::Error(format!("{what}: {err}")));
             false
@@ -66,24 +71,27 @@ fn spawn(actions: &Sender<Action>, mut command: Command, what: &str) -> bool {
 /// terminal, which opener and which clipboard tool exist.
 fn spawn_first(actions: &Sender<Action>, candidates: Vec<Command>, what: &str) {
     for mut command in candidates {
-        if detached(&mut command).spawn().is_ok() {
+        if let Ok(mut child) = detached(&mut command).spawn() {
+            std::thread::spawn(move || child.wait());
             return;
         }
     }
     let _ = actions.send(Action::Error(format!("{what}: nothing to run it with")));
 }
 
-fn opener(path: &Path) -> Command {
+fn opener(what: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", ""]);
+        // Never `cmd /C start`: `cmd` reads an `&` in an address as the start
+        // of another command, and the address came out of a document.
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
         c
     } else {
         Command::new("xdg-open")
     };
-    command.arg(path);
+    command.arg(what);
     command
 }
 
@@ -137,7 +145,7 @@ pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
         // fall back to simply opening the folder when no one answers.
         let uris = paths
             .iter()
-            .map(|p| format!("file://{}", p.display()))
+            .map(|p| crate::state::paths::file_url(p))
             .collect::<Vec<_>>()
             .join(",");
         let mut show = Command::new("dbus-send");
@@ -443,17 +451,7 @@ fn chooser(path: &Path) -> bool {
 pub fn open_url(actions: &Sender<Action>, url: String) {
     let actions = actions.clone();
     std::thread::spawn(move || {
-        let mut command = if cfg!(target_os = "macos") {
-            Command::new("open")
-        } else if cfg!(windows) {
-            let mut c = Command::new("cmd");
-            c.args(["/C", "start", ""]);
-            c
-        } else {
-            Command::new("xdg-open")
-        };
-        command.arg(&url);
-        spawn(&actions, command, "open link");
+        spawn(&actions, opener(&url), "open link");
     });
 }
 
@@ -863,27 +861,10 @@ fn parse_copied_files(text: &str) -> Option<(bool, Vec<PathBuf>)> {
 }
 
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://").unwrap_or(uri);
-    if !rest.starts_with('/') {
-        return None;
+    match uri.starts_with('/') {
+        true => crate::state::paths::unescape(uri).map(PathBuf::from),
+        false => crate::state::paths::of_uri(uri),
     }
-    // Percent-decoding, for the spaces and accents in real file names.
-    let bytes = rest.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
 }
 
 /// Paste into a folder: the clipboard says copy or move, we ask the fs worker

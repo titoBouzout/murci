@@ -158,6 +158,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // and the height depends on where the text wraps, which the rail moves. The
     // second pass moves nothing unless the rail appeared or vanished between
     // them, which is the same two-step the editor's own layout does.
+    // The least it may be is a setting, and may be wider than the window is.
+    let floor = floor.min(screen.width());
     let width_for = |rail_w: f32| match popup.width {
         // The width is the one thing a drag decides, because it is the one
         // thing the content cannot: how wide prose wants to be is a matter of

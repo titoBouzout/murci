@@ -270,3 +270,76 @@ fn a_file_of_answers_with_a_mistake_in_it_is_never_written_over() {
     assert!(text.starts_with("{\n  // mine\n  \"push\": [\"push\", \"origin\"], // why\n  \"odd\": 1,"), "{text}");
     assert!(text.contains("\"status\": [\"status\",\"-s\"]"), "{text}");
 }
+
+#[test]
+fn a_paste_ends_its_lines_the_way_the_file_does() {
+    let (mut state, w, _rx, paths) = opened(&[("crlf", b"a\r\nlast")]);
+    let tab = view_of(&state, &paths[0]);
+    state.apply(Action::Edit { tab, op: EditOp::Paste("x\ny\n".into()) }, &w);
+    assert_eq!(state.doc_of(tab).unwrap().text.to_string(), "x\r\ny\r\na\r\nlast");
+    state.apply(Action::MoveCursor { tab, motion: Motion::DocEnd, extend: false }, &w);
+    state.apply(Action::Edit { tab, op: EditOp::DuplicateLines }, &w);
+    assert_eq!(state.doc_of(tab).unwrap().text.to_string(), "x\r\ny\r\na\r\nlast\r\nlast");
+}
+
+/// A line is what a language server calls one.
+#[test]
+fn only_a_line_break_ends_a_line() {
+    let doc = Document::new(None, Rope::from_str("a\n\u{c}\u{b}\u{85}b\u{2028}c\nd\n"));
+    let at = doc.text.chars().position(|c| c == 'd').unwrap();
+    assert_eq!(doc.lsp_position(at), (2, 0));
+}
+
+#[test]
+fn a_file_named_and_not_there_is_a_buffer_that_makes_it() {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let path = temp_path("not-there-yet");
+    state.apply(crate::app::open_named(path.clone()), &w);
+    let tab = view_of(&state, &path);
+    type_in(&mut state, &w, tab, "made");
+    save(&mut state, &w);
+    until(&mut state, &w, &rx, "the save", |state| state.saving.is_empty());
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("made"));
+}
+
+#[test]
+fn a_syntax_and_an_indent_chosen_by_hand_come_back() {
+    let (mut state, w, _rx, paths) = opened(&[("chosen", b"x\n")]);
+    let view = view_of(&state, &paths[0]);
+    assert!(state.session().tabs[0].syntax.is_none(), "found out, not chosen");
+    state.apply(Action::SetSyntax(Some("Python".into())), &w);
+    state.apply(Action::SetIndentTabs { view, tabs: true }, &w);
+    let session = state.session();
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::RestoreSession(Box::new(session)), &w);
+    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&paths[0]).is_some());
+    let doc = &state.docs[state.doc_by_path(&paths[0]).unwrap()];
+    assert_eq!((doc.syntax_choice.as_deref(), doc.indent_tabs), (Some("Python"), Some(true)));
+}
+
+#[test]
+fn edits_that_overlap_change_nothing() {
+    let (mut state, w, _rx, paths) = opened(&[("overlap", b"abcdef\n")]);
+    let doc = state.doc_by_path(&paths[0]).unwrap();
+    let edit = |from, to, text: &str| {
+        (crate::workers::lsp::Span { line: 0, character: from, end_line: 0, end_character: to }, text.to_string())
+    };
+    assert!(!state.apply_lsp_edits(doc, &[edit(0, 1, "x"), edit(2, 4, "y"), edit(3, 5, "z")], &w));
+    assert_eq!(state.docs[doc].text, "abcdef\n");
+    assert!(state.apply_lsp_edits(doc, &[edit(2, 4, "y"), edit(0, 1, "x"), edit(4, 4, "!")], &w));
+    assert_eq!(state.docs[doc].text, "xby!ef\n");
+}
+
+/// Hovering a name must not be able to end the process.
+#[test]
+fn an_escape_cut_off_inside_a_character_is_only_text() {
+    for line in ["see file:///%a\u{20ac} now", "file:///%\u{20ac}", "a%2", "file:///%"] {
+        for column in 0..line.chars().count() {
+            let _ = paths::spec_at(line, column);
+        }
+    }
+    let odd = PathBuf::from("/tmp/a b/é%20,:#.txt");
+    assert_eq!(paths::of_uri(&paths::file_url(&odd)), Some(odd));
+}

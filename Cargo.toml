@@ -83,6 +83,7 @@ egui_system_font_provider = "0.38.0"
 # offers that font. The version epaint resolves, so it is one copy.
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 ignore = "0.4.35"
+percent-encoding = "2.3.2"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
 # A uuid's randomness. Already in the tree, under eframe.
@@ -157,8 +158,6 @@ chardetng = "1.0.0"
 # where the compositor draws none, and a font rasterizer for its caption.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
-# What a file carries besides its bytes: see `disk::has_attributes`.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 wl-clipboard-rs = "0.9.5"
 # The D-Bus layer accesskit already runs on — nothing new is linked in by naming
 # it here. It is named for one thing: the desktop's "open this with…" chooser,
@@ -190,6 +189,11 @@ zbus = "5.19.0"
 # other backend already sends. `vendor/PATCH.md` says what it changes.
 # And `plist`, which read a `<![CDATA[…]]>` section as nothing, so a
 # `.tmPreferences` or `.tmTheme` written with one answered with empty strings.
+[target.'cfg(unix)'.dependencies]
+# What a file carries besides its bytes (`disk::has_attributes`), and whose
+# folder one is (`user::subprocess_dir`).
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
+
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 plist = { path = "vendor/plist" }

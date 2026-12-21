@@ -935,7 +935,7 @@ impl Command {
             ),
             ("Duplicate Line".into(), Command::DuplicateLine),
             ("Delete Line".into(), Command::DeleteLine),
-            ("Sort Lines".into(), Command::SortLines),
+            ("Sort Lines and Remove Duplicates".into(), Command::SortLines),
             ("Swap Quotes".into(), Command::SwapQuotes),
             ("Close Tag".into(), Command::CloseTag),
             ("Move Line Up".into(), Command::MoveLines { down: false }),

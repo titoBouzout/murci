@@ -1983,6 +1983,7 @@ dependencies = [
  "ignore",
  "notify",
  "notify-debouncer-full",
+ "percent-encoding",
  "rfd",
  "ropey",
  "rustc-hash 2.1.4",

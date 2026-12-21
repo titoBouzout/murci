@@ -852,12 +852,10 @@ fn draw(
     // view's answer: it is about what a *value* is worth showing, which is the
     // same question wherever that rope is open (see the eighth rule).
     let swatches = state.settings().color_preview;
-    let diagnostics = doc.diagnostics.get();
     // What the prose checker made of the text on screen. The same shape as a
     // diagnostic and drawn the same way — a squiggle under the run it is
     // about — in its own colour, because a misspelling is not a compile error
     // and should not read as one.
-    let corrections = doc.corrections.get();
     // The symbol a jump out of the symbol list landed on, while it is still
     // about this text: a range in this view, resolved when the jump landed, and
     // only drawn while the buffer is the one it was resolved against. An edit
@@ -1366,9 +1364,12 @@ fn draw(
         }
 
         // Diagnostic underlines, for the part of the range on this row.
-        if let Some(items) = diagnostics {
-            for item in items.iter().filter(|d| d.line == line.line) {
-                let s = doc.char_of_lsp(item.line, item.start_u16) - line.start;
+        {
+            for item in doc.diagnostics_over(line.line) {
+                let s = match item.line == line.line {
+                    true => doc.char_of_lsp(item.line, item.start_u16) - line.start,
+                    false => 0,
+                };
                 let e = if item.end_line == line.line {
                     doc.char_of_lsp(item.end_line, item.end_u16) - line.start
                 } else {
@@ -1414,8 +1415,8 @@ fn draw(
         // The prose checker's own marks, under the same rows. Bounded by the
         // corrections of the window on screen, which is what the checker was
         // given in the first place.
-        if let Some(items) = corrections {
-            for item in items.iter().filter(|c| c.line == line.line) {
+        {
+            for item in doc.corrections_on(line.line) {
                 let s = doc.char_of_lsp(item.line, item.start_u16) - line.start;
                 let e = if item.end_line == line.line {
                     doc.char_of_lsp(item.end_line, item.end_u16) - line.start

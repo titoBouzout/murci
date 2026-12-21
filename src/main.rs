@@ -36,14 +36,20 @@ fn main() -> eframe::Result<()> {
     // directory of its own.
     // Read once, and handed to `App::new` as they were typed: the sidebar shows
     // a folder by the name it was given, symlink and all.
-    let args: Vec<std::path::PathBuf> = std::env::args()
+    let args: Vec<std::path::PathBuf> = std::env::args_os()
         .skip(1)
-        .map(|arg| app::path_arg(&arg))
-        .filter(|path| path.exists())
+        .map(|arg| match arg.into_string() {
+            Ok(arg) => app::path_arg(&arg),
+            // A name that is not text is still a file's name.
+            Err(arg) => arg.into(),
+        })
+        // A name with nothing at it is a file to make, in a folder that is
+        // there. Anything else that is not a path is not for us.
+        .filter(|path| path.exists() || (!path.as_os_str().as_encoded_bytes().starts_with(b"-") && makeable(path)))
         .collect();
     let absolute: Vec<std::path::PathBuf> = args
         .iter()
-        .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .map(|path| std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.clone()))
         .collect();
     if workers::ipc::handoff(&absolute) {
         return Ok(());
@@ -130,6 +136,12 @@ fn main() -> eframe::Result<()> {
         restart();
     }
     result
+}
+
+/// Whether a file could be made here: it has a name, in a folder that exists.
+fn makeable(path: &std::path::Path) -> bool {
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty());
+    path.file_name().is_some() && folder.is_none_or(|folder| folder.is_dir())
 }
 
 /// Become the editor again, with the arguments this one was given.

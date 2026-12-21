@@ -100,12 +100,8 @@ fn staged(path: &std::path::Path) -> Result<String, String> {
     let root = crate::git::root_of(path).ok_or("not in a git repository")?;
     let rel = path.strip_prefix(&root).map_err(|_| "not in its repository")?;
     let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    let out = Command::new("git")
+    let out = command(&root)
         .args(["show", &format!(":{}", rel.join("/"))])
-        .current_dir(&root)
-        .stdin(Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => "git is not installed, or not on the PATH".to_string(),
@@ -131,12 +127,8 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
             if remotes {
                 argv.push("--all".into());
             }
-            let out = Command::new("git")
+            let out = command(&root)
                 .args(&argv)
-                .current_dir(&root)
-                .stdin(Stdio::null())
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_OPTIONAL_LOCKS", "0")
                 .output();
             let (ok, text) = match out {
                 Ok(out) => {
@@ -165,6 +157,20 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
         .expect("spawn git-branches thread");
 }
 
+/// `git`, as it is always run: nothing here may wait on a person, take a lock
+/// it does not need, or write a name with an accent in it as a string of
+/// escapes, which is a name nothing could be opened by.
+fn command(root: &std::path::Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "core.quotePath=false"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    command
+}
+
 /// One `git` invocation in a directory, streaming what it says.
 fn invoke(
     root: &std::path::Path,
@@ -175,15 +181,15 @@ fn invoke(
     cancel: &Arc<AtomicBool>,
     budget: &Arc<AtomicUsize>,
 ) -> Outcome {
-    let mut child = match Command::new("git")
+    let mut git = command(root);
+    // What was picked is a file, not a pattern: one named `*.rs` must not
+    // revert the others. Unless the user's own words in `git.json` say
+    // otherwise, with the magic that starts a pathspec with a colon.
+    if !argv.iter().any(|arg| arg.starts_with(':')) {
+        git.env("GIT_LITERAL_PATHSPECS", "1");
+    }
+    let mut child = match git
         .args(argv)
-        .current_dir(root)
-        // Nothing here may ever wait on a person: a git that wants a password
-        // or an editor would otherwise sit there forever with no window to
-        // type into. It fails instead, and says so.
-        .stdin(Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -215,12 +221,13 @@ fn invoke(
     .collect();
 
     let status = wait(&mut child, cancel);
-    for reader in readers {
-        let _ = reader.join();
-    }
-
+    // Not waited for: something git started may still hold the pipes, and
+    // would hold up the answer to Cancel for as long as it runs.
     if cancel.load(Ordering::Relaxed) {
         return Outcome::Cancelled;
+    }
+    for reader in readers {
+        let _ = reader.join();
     }
     // A non-zero exit is a failure for everything except the one command whose
     // answer *is* its exit status: `diff --no-index` says "they differ" with a
@@ -274,22 +281,39 @@ fn stream_out(
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        pending.extend_from_slice(&chunk[..read]);
-        let valid = match std::str::from_utf8(&pending) {
-            Ok(text) => text.len(),
-            Err(err) => err.valid_up_to(),
-        };
-        if valid == 0 {
+        // Read, and dropped: see `say`.
+        if budget.load(Ordering::Relaxed) == 0 {
             continue;
         }
-        let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
-        pending.drain(..valid);
+        pending.extend_from_slice(&chunk[..read]);
+        let end = pending.len() - unfinished(&pending);
+        if end == 0 {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&pending[..end]).into_owned();
+        pending.drain(..end);
         say(actions, req, budget, &text);
     }
     if !pending.is_empty() {
         let text = String::from_utf8_lossy(&pending).into_owned();
         say(actions, req, budget, &text);
     }
+}
+
+/// How many bytes at the end are the start of a character whose rest has not
+/// arrived. Bytes that are no character at all are not waited for: a patch of
+/// a Latin-1 file is full of them.
+fn unfinished(bytes: &[u8]) -> usize {
+    let tail = &bytes[bytes.len().saturating_sub(3)..];
+    let Some(lead) = tail.iter().rposition(|byte| byte & 0xC0 != 0x80) else { return 0 };
+    let have = tail.len() - lead;
+    let want = match tail[lead] {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => 1,
+    };
+    if have < want { have } else { 0 }
 }
 
 /// Send some output on, while there is any budget left for it.
@@ -336,14 +360,11 @@ fn say(actions: &Sender<Action>, req: u64, budget: &Arc<AtomicUsize>, text: &str
 /// changes nothing. `None` when git could not be run at all, which is not a
 /// "no".
 fn git_says(root: &std::path::Path, argv: &[&str]) -> Option<bool> {
-    Command::new("git")
+    command(root)
         .args(argv)
-        .current_dir(root)
-        .stdin(Stdio::null())
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
         .status()
         .ok()
         .map(|status| status.success())
@@ -463,6 +484,31 @@ fn join(paths: &[&String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Output with bytes that are no text arrives as it is said, and a
+    /// character cut by the end of a read arrives whole.
+    #[test]
+    fn output_that_is_not_text_does_not_stop_the_stream() {
+        struct Bits(Vec<Vec<u8>>);
+        impl Read for Bits {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                let Some(next) = (!self.0.is_empty()).then(|| self.0.remove(0)) else { return Ok(0) };
+                into[..next.len()].copy_from_slice(&next);
+                Ok(next.len())
+            }
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let bits = [b"\xe9 one".as_slice(), b"\xc3", b"\xa9 two", b"\xe2\x82"].map(<[u8]>::to_vec).to_vec();
+        stream_out(&mut Bits(bits), &tx, 1, &Arc::new(AtomicUsize::new(1000)));
+        let said: Vec<String> = rx
+            .try_iter()
+            .map(|action| match action {
+                Action::GitOutput { chunk, .. } => chunk,
+                _ => panic!("not output"),
+            })
+            .collect();
+        assert_eq!(said, ["\u{fffd} one", "é two", "\u{fffd}"]);
+    }
 
     /// Ignoring appends, never duplicates, and never rewrites what was already
     /// in the file — it is the user's file, and we are adding a line to it.

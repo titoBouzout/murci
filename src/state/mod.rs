@@ -873,6 +873,8 @@ pub struct AppState {
     restoring: HashMap<PathBuf, String>,
     /// The encoding a session's file is to be read in, by path, until it is.
     encodings_wanted: HashMap<PathBuf, encoding::Enc>,
+    /// And the syntax and indentation chosen for it by hand.
+    choices_wanted: HashMap<PathBuf, (Option<String>, Option<bool>)>,
     /// The scroll and carets a tab is coming back to, by the path it belongs
     /// to, waiting for that path to become a view. Filled by the session and
     /// by "reopen closed tab", and emptied by the view being made either way —
@@ -1218,6 +1220,7 @@ impl Default for AppState {
             journal: Journal::default(),
             restoring: HashMap::new(),
             encodings_wanted: HashMap::new(),
+            choices_wanted: HashMap::new(),
             reopening: HashMap::new(),
             pending_drop: None,
             carrying: None,
@@ -2232,6 +2235,7 @@ impl AppState {
         self.linking.remove(path);
         self.restoring.remove(path);
         self.encodings_wanted.remove(path);
+        self.choices_wanted.remove(path);
         self.reopening.remove(path);
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
             self.pending_goto = None;
@@ -3344,6 +3348,20 @@ impl AppState {
                 self.open_doc_tab(id);
                 self.request_highlight(id, w);
             }
+            Action::OpenNew(path) => {
+                if let Some(doc) = self.doc_by_path(&path) {
+                    self.focus_doc(doc);
+                    return;
+                }
+                let mut document = Document::new(Some(path.clone()), Rope::new());
+                // Nothing on disk yet: the buffer is the only copy.
+                document.gone = true;
+                w.ipc.claim(path);
+                let doc = self.docs.insert(document);
+                self.open_doc_tab(doc);
+                self.request_highlight(doc, w);
+                self.sync_doc_watches(w);
+            }
             Action::RestoreBuffer { path, text } => match path {
                 // Its file is the wrong text — the session file has the newer
                 // one — so the claim still happens and the read does not: the
@@ -3633,6 +3651,7 @@ impl AppState {
                 if let Some(id) = self.reported_doc_id() {
                     if let Some(doc) = self.docs.get_mut(id) {
                         doc.syntax_choice = name;
+                        doc.chosen.syntax = true;
                         doc.highlights.stale();
                         doc.dirty.everything_from(0);
                     }
@@ -4879,6 +4898,9 @@ impl AppState {
                     None => {
                         let mut document = Document::new(Some(path.clone()), text);
                         document.encoding = encoding;
+                        if let Some((syntax, tabs)) = self.choices_wanted.remove(&path) {
+                            document.choose(syntax.as_deref(), tabs);
+                        }
                         self.docs.insert(document)
                     }
                 };
@@ -5665,6 +5687,7 @@ impl AppState {
                 if let Some(doc) = self.views.get(&view).map(|v| v.doc)
                     && let Some(doc) = self.docs.get_mut(doc) {
                         doc.indent_tabs = Some(tabs);
+                        doc.chosen.indent = true;
                     }
             }
             Action::SetTabWidth(width) => self.settings_mut().tab_width = width.clamp(1, 16),
@@ -7244,6 +7267,8 @@ impl AppState {
                     session::TabSession {
                         path: doc.path.clone(),
                         encoding: doc.encoding.map(|e| e.name().to_string()),
+                        syntax: doc.syntax_choice.as_ref().filter(|_| doc.chosen.syntax).map(|s| s.to_string()),
+                        indent_tabs: doc.indent_tabs.filter(|_| doc.chosen.indent),
                         text,
                         // Where it was looking and how it was reading —
                         // a tab that comes back at the top of the file is a
@@ -7286,6 +7311,8 @@ impl AppState {
                     session::TabSession {
                         path: document.path.clone(),
                         encoding: document.encoding.map(|e| e.name().to_string()),
+                        syntax: None,
+                        indent_tabs: None,
                         text: Some(text),
                         view: self.views.get(&hidden).map(|v| v.session()).unwrap_or_default(),
                         git: None,
@@ -7660,6 +7687,9 @@ impl AppState {
                     if let Some(encoding) = tab.encoding.as_deref().and_then(encoding::named) {
                         self.encodings_wanted.insert(path.clone(), encoding);
                     }
+                    if tab.syntax.is_some() || tab.indent_tabs.is_some() {
+                        self.choices_wanted.insert(path.clone(), (tab.syntax.clone(), tab.indent_tabs));
+                    }
                     self.reopening.insert(path, tab.view.clone());
                 }
                 let pending = tab.path.is_none().then(|| tab.view.clone());
@@ -7680,6 +7710,9 @@ impl AppState {
                     let doc = id
                         .and_then(|id| self.views.get(&id))
                         .map(|view| view.doc);
+                    if let Some(doc) = doc.and_then(|doc| self.docs.get_mut(doc)) {
+                        doc.choose(tab.syntax.as_deref(), tab.indent_tabs);
+                    }
                     let tab_width = doc
                         .and_then(|doc| self.docs.get(doc))
                         .map_or_else(|| self.settings().tab_width, |doc| self.tab_width(doc));
@@ -13042,14 +13075,20 @@ impl AppState {
         if document.read_only {
             return false;
         }
-        let mut ranges: Vec<(usize, usize, String)> = Vec::new();
-        for (span, text) in edits {
-            let start = document.char_of_lsp(span.line, span.character);
-            let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
-            if ranges.iter().any(|(a, b, _)| start < *b && *a < end) {
-                continue;
-            }
-            ranges.push((start, end, text.clone()));
+        let mut ranges: Vec<(usize, usize, String)> = edits
+            .iter()
+            .map(|(span, text)| {
+                let start = document.char_of_lsp(span.line, span.character);
+                let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
+                (start, end, text.clone())
+            })
+            .collect();
+        ranges.sort_by_key(|(start, end, _)| (*start, *end));
+        // All of it or none: a rename that took in half the places is worse
+        // than one that did not happen.
+        if ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+            self.set_status("error: the language server's edits overlap: nothing was changed");
+            return false;
         }
         self.replace_runs(doc_id, ranges, w)
     }
@@ -18300,6 +18339,15 @@ impl AppState {
             Some((view, indent)) if view == tab => Some(indent),
             _ => None,
         };
+        // The clipboard comes with `\n` whatever it was copied from, and a line
+        // pasted into a file ends the way that file's lines do.
+        let ending = self.doc_of(tab).map_or(document::LineEnding::Lf, |doc| doc.line_ending);
+        let op = match op {
+            EditOp::Paste(text) if ending != document::LineEnding::Lf => {
+                EditOp::Paste(text.replace("\r\n", "\n").replace('\n', ending.as_str()))
+            }
+            op => op,
+        };
         let op = match &op {
             EditOp::Paste(text) if asked.unwrap_or(self.settings().paste_indents) => {
                 EditOp::PasteIndented(text.clone())
@@ -18815,6 +18863,7 @@ impl AppState {
                     motion,
                     wrap,
                     tab_width,
+                    &self.settings.word_separators,
                 );
                 Caret {
                     cursor: pos,
@@ -19177,8 +19226,10 @@ fn recase_identifier(line: &str, case: Case) -> String {
     format!("{lead}{joined}{tail}")
 }
 
-fn char_class(c: char) -> u8 {
-    if c.is_alphanumeric() || c == '_' {
+/// What a word motion stops between: words as `word_separators` means them, the
+/// same as a double click takes, the separators themselves, and blanks.
+fn char_class(c: char, separators: &str) -> u8 {
+    if is_word_char(c, separators) {
         2
     } else if c.is_whitespace() {
         0
@@ -19217,7 +19268,7 @@ fn grapheme_step(text: &Rope, pos: usize, forward: bool) -> usize {
     }
 }
 
-fn word_left(text: &Rope, mut pos: usize) -> usize {
+fn word_left(text: &Rope, mut pos: usize, separators: &str) -> usize {
     if pos == 0 {
         return 0;
     }
@@ -19231,9 +19282,9 @@ fn word_left(text: &Rope, mut pos: usize) -> usize {
         prev = chars.prev();
     }
     let Some(c) = prev else { return pos };
-    let class = char_class(c);
+    let class = char_class(c, separators);
     while let Some(c) = prev {
-        if char_class(c) != class {
+        if char_class(c, separators) != class {
             break;
         }
         pos -= 1;
@@ -19244,7 +19295,7 @@ fn word_left(text: &Rope, mut pos: usize) -> usize {
 
 /// `word_left` the other way: past the blanks after `pos`, then the run of one
 /// class after them — what deleting a word forward takes.
-fn word_end(text: &Rope, mut pos: usize) -> usize {
+fn word_end(text: &Rope, mut pos: usize, separators: &str) -> usize {
     let mut chars = text.chars_at(pos.min(text.len_chars()));
     let mut next = chars.next();
     while next.is_some_and(char::is_whitespace) {
@@ -19252,15 +19303,15 @@ fn word_end(text: &Rope, mut pos: usize) -> usize {
         next = chars.next();
     }
     let Some(c) = next else { return pos };
-    let class = char_class(c);
-    while next.is_some_and(|c| char_class(c) == class) {
+    let class = char_class(c, separators);
+    while next.is_some_and(|c| char_class(c, separators) == class) {
         pos += 1;
         next = chars.next();
     }
     pos
 }
 
-fn word_right(text: &Rope, mut pos: usize) -> usize {
+fn word_right(text: &Rope, mut pos: usize, separators: &str) -> usize {
     let len = text.len_chars();
     if pos >= len {
         return len;
@@ -19268,9 +19319,9 @@ fn word_right(text: &Rope, mut pos: usize) -> usize {
     let mut chars = text.chars_at(pos);
     let mut next = chars.next();
     let Some(c) = next else { return len };
-    let class = char_class(c);
+    let class = char_class(c, separators);
     while let Some(c) = next {
-        if char_class(c) != class {
+        if char_class(c, separators) != class {
             break;
         }
         pos += 1;
@@ -20014,6 +20065,7 @@ fn resolve_motion(
     motion: Motion,
     wrap: Option<usize>,
     tab_width: usize,
+    separators: &str,
 ) -> (usize, Option<usize>) {
     let text = &doc.text;
     let len = text.len_chars();
@@ -20144,8 +20196,8 @@ fn resolve_motion(
         Motion::Down => vertical(1, caret.goal_col),
         Motion::PageUp(rows) => vertical(-(rows as isize), caret.goal_col),
         Motion::PageDown(rows) => vertical(rows as isize, caret.goal_col),
-        Motion::WordLeft => (word_left(text, pos), None),
-        Motion::WordRight => (word_right(text, pos), None),
+        Motion::WordLeft => (word_left(text, pos, separators), None),
+        Motion::WordRight => (word_right(text, pos, separators), None),
         Motion::LineStart => {
             let (start, end) = doc.line_range(line);
             // Home toggles between the first non-blank and column zero.
@@ -21604,8 +21656,8 @@ fn build_edits(
             } else {
                 let line = text.char_to_line(cursor_before);
                 match op {
-                    EditOp::DeleteWord { forward: false } => (word_left(text, cursor_before), cursor_before),
-                    EditOp::DeleteWord { forward: true } => (cursor_before, word_end(text, cursor_before)),
+                    EditOp::DeleteWord { forward: false } => (word_left(text, cursor_before, separators), cursor_before),
+                    EditOp::DeleteWord { forward: true } => (cursor_before, word_end(text, cursor_before, separators)),
                     EditOp::DeleteToLine { end: false } => (text.line_to_char(line), cursor_before),
                     _ => (cursor_before, doc.line_range(line).1.max(cursor_before)),
                 }
@@ -21921,7 +21973,7 @@ fn build_edits(
                     // needs one anyway, or the two lines would run together.
                     let (core, term) = split_terminator(&body);
                     let inserted = if term.is_empty() {
-                        format!("\n{core}")
+                        format!("{}{core}", doc.line_ending.as_str())
                     } else {
                         body.clone()
                     };

@@ -415,6 +415,9 @@ pub enum Action {
     /// claimed like any other open, but never read, because the session file
     /// holds the newer text.
     RestoreBuffer { path: Option<PathBuf>, text: String },
+    /// An empty buffer for a file that is not there yet: a name given on the
+    /// command line. Saving it makes the file.
+    OpenNew(PathBuf),
     OpenPath(PathBuf),
     /// Open several at once — what the sidebar's selection resolves to.
     OpenPaths(Vec<PathBuf>),

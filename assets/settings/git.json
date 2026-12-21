@@ -41,8 +41,8 @@
   // Revert, second half: delete what is not tracked. This is the half that deletes files.
   "revert_clean": ["clean","-f","-d"],
 
-  // Branch: Delete…, with the branch appended. `-D` deletes a branch that was never merged; `-d` refuses to.
-  "branch_delete": ["branch","-D"],
+  // Branch: Delete…, with the branch appended. `-d` refuses to delete a branch that was never merged; `-D` deletes it anyway.
+  "branch_delete": ["branch","-d"],
 
   // Init, in the folder that was picked.
   "init": ["init"],
@@ -50,8 +50,8 @@
   // Clone…, with the URL appended.
   "clone": ["clone","--recursive"],
 
-  // Push.
-  "push": ["push","--all"],
+  // Push: the branch you are on, to where it is set to go. `--all` pushes every branch there is.
+  "push": ["push"],
 
   // Pull.
   "pull": ["pull"],

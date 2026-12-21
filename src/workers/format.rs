@@ -653,25 +653,9 @@ fn unsemicolon(before: &str, after: String) -> String {
 fn attempt(language: Language, code: &str, width: usize) -> Option<String> {
     for argv in formatters(language, width) {
         let (program, args) = argv.split_first()?;
-        let child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
         // Not installed: the next way of reaching it, if there is one.
-        let Ok(mut child) = child else { continue };
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(code.as_bytes());
-        }
-        drop(child.stdin.take());
-        let Ok(output) = child.wait_with_output() else {
-            continue;
-        };
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8(output.stdout).ok()?;
+        let Some(program) = on_path(program) else { continue };
+        let text = pipe(&program, args, std::path::Path::new("."), code, HOVER_BUDGET_MS).ok()?;
         return (!text.trim().is_empty()).then_some(text);
     }
     None
@@ -966,28 +950,27 @@ fn pipe(
         .spawn()
         .map_err(|e| e.to_string())?;
 
-    let writer = child.stdin.take().map(|mut stdin| {
+    if let Some(mut stdin) = child.stdin.take() {
         let text = input.to_string();
         std::thread::spawn(move || {
             // A formatter that refuses the input closes its stdin and exits;
             // the broken pipe that causes is its answer, not an error of ours.
             let _ = stdin.write_all(text.as_bytes());
-        })
-    });
-    let reader = child.stdout.take().map(|mut stdout| {
+        });
+    }
+    let drained = |stream: Option<Box<dyn std::io::Read + Send>>| {
+        let (tx, rx) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
             let mut out = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
-            out
-        })
-    });
-    let complaint = child.stderr.take().map(|mut stderr| {
-        std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut stderr, &mut out);
-            out
-        })
-    });
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut out);
+            }
+            let _ = tx.send(out);
+        });
+        rx
+    };
+    let reader = drained(child.stdout.take().map(|s| Box::new(s) as _));
+    let complaint = drained(child.stderr.take().map(|s| Box::new(s) as _));
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
     let status = loop {
@@ -1005,14 +988,11 @@ fn pipe(
         }
     };
 
-    let joined = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
-        handle.and_then(|h| h.join().ok()).unwrap_or_default()
-    };
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
-    let out = joined(reader);
-    let err = joined(complaint);
+    // Under the same budget: a program it left running in the background may
+    // hold these open for as long as it lives. What had arrived by then may be
+    // half of the answer, so it is not one.
+    let out = reader.recv_deadline(deadline);
+    let err = complaint.recv_deadline(deadline).unwrap_or_default();
     if !status.success() {
         let said = String::from_utf8_lossy(&err);
         let first = said.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
@@ -1024,6 +1004,7 @@ fn pipe(
     // Not lossy: a formatter that hands back bytes that are not text has not
     // laid the file out, and writing the replacement characters into the
     // user's file would be the worst possible way to say so.
+    let out = out.map_err(|_| format!("something it started still held its output after {budget_ms}ms"))?;
     String::from_utf8(out).map_err(|_| "answered with something that is not text".to_string())
 }
 
@@ -1043,6 +1024,10 @@ fn reencode(text: &str, ending: &str) -> String {
     let flat = text.replace("\r\n", "\n").replace('\r', "\n");
     flat.replace('\n', ending)
 }
+
+/// How long a formatter may take over a popup's code, which is a signature the
+/// user is waiting to read.
+const HOVER_BUDGET_MS: u64 = 3_000;
 
 /// How far a line diff may go before it is not worth the walk.
 ///
@@ -1336,6 +1321,20 @@ fn push(ops: &mut Vec<Op>, op: Op) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program left running behind the formatter holds its output open. The
+    /// budget is over that as well.
+    #[cfg(unix)]
+    #[test]
+    fn the_budget_covers_what_a_formatter_leaves_behind() {
+        let began = std::time::Instant::now();
+        let sh = on_path("sh").unwrap();
+        let args = ["-c".to_string(), "cat; sleep 20 &".to_string()];
+        assert!(pipe(&sh, &args, std::path::Path::new("/"), "x", 300).is_err());
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
+        let args = ["-c".to_string(), "cat".to_string()];
+        assert_eq!(pipe(&sh, &args, std::path::Path::new("/"), "x", 10_000).as_deref(), Ok("x"));
+    }
 
     /// Everything outside a fence is left exactly as it was, whether or not a
     /// formatter for the fence exists on this machine.

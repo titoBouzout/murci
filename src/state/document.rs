@@ -375,6 +375,9 @@ pub struct Diagnostics {
     items: Vec<Diagnostic>,
     pub errors: usize,
     pub warnings: usize,
+    /// How many lines the longest of them runs on past its first: how far up
+    /// one reaching a line may start.
+    longest: usize,
 }
 
 impl From<Vec<Diagnostic>> for Diagnostics {
@@ -382,6 +385,7 @@ impl From<Vec<Diagnostic>> for Diagnostics {
         Diagnostics {
             errors: items.iter().filter(|d| d.severity == Severity::Error).count(),
             warnings: items.iter().filter(|d| d.severity == Severity::Warning).count(),
+            longest: items.iter().map(|d| d.end_line.saturating_sub(d.line)).max().unwrap_or(0),
             items,
         }
     }
@@ -512,6 +516,13 @@ impl Outline {
             .map(|s| format!("{}{} {}\n", "  ".repeat(s.depth), crate::workers::lsp::kind_name(s.kind), s.name))
             .collect()
     }
+}
+
+/// See `Document::chosen`.
+#[derive(Default)]
+pub struct Chosen {
+    pub syntax: bool,
+    pub indent: bool,
 }
 
 pub struct Document {
@@ -690,6 +701,9 @@ pub struct Document {
     /// [`crate::state::AppState::indent_tabs`], which is the only place the two
     /// are put together; never read this expecting an answer.
     pub indent_tabs: Option<bool>,
+    /// Which of the answers above the user gave by hand, rather than the file.
+    /// Those come back with the session; the rest are found out again.
+    pub chosen: Chosen,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -763,6 +777,7 @@ impl Document {
             syntax_rules: None,
             syntax: None,
             syntax_choice: None,
+            chosen: Chosen::default(),
             lsp_open: false,
             lsp_root: None,
             lsp_dirty: false,
@@ -828,6 +843,18 @@ impl Document {
         self.syntax.is_some()
             || !self.segments.is_empty()
             || (self.linked.is_some() && self.highlights.get().is_some())
+    }
+
+    /// Put back what was chosen for it by hand.
+    pub fn choose(&mut self, syntax: Option<&str>, indent_tabs: Option<bool>) {
+        if let Some(syntax) = syntax {
+            self.syntax_choice = Some(syntax.into());
+            self.chosen.syntax = true;
+        }
+        if indent_tabs.is_some() {
+            self.indent_tabs = indent_tabs;
+            self.chosen.indent = true;
+        }
     }
 
     /// Whether closing this would lose anything: work typed here, or a file
@@ -956,6 +983,22 @@ impl Document {
         let first = items.partition_point(|d| d.line < lines.start);
         let last = items.partition_point(|d| d.line < lines.end);
         &items[first..last]
+    }
+
+    /// The diagnostics with any of `line` in them, wherever they start.
+    pub fn diagnostics_over(&self, line: usize) -> impl Iterator<Item = &Diagnostic> {
+        let longest = self.diagnostics.get().map_or(0, |items| items.longest);
+        self.diagnostics_in(line.saturating_sub(longest)..line + 1)
+            .iter()
+            .filter(move |d| d.end_line >= line)
+    }
+
+    /// The prose checker's marks that start on `line`. In the order of the
+    /// text, like the diagnostics.
+    pub fn corrections_on(&self, line: usize) -> &[Correction] {
+        let items = self.corrections.get().map(Vec::as_slice).unwrap_or_default();
+        let first = items.partition_point(|c| c.line < line);
+        &items[first..first + items[first..].partition_point(|c| c.line == line)]
     }
 
     /// The problem to go to from `at`: the next one along, or the previous one

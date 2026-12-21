@@ -635,54 +635,10 @@ pub(super) fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Option<u64>,
     Some((path, version, out))
 }
 
-pub(super) fn encode_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let mut out = String::with_capacity(raw.len() + 8);
-    // Windows paths need a leading slash: file:///C:/…
-    if !raw.starts_with('/') {
-        out.push('/');
-    }
-    for byte in raw.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
-                out.push(byte as char)
-            }
-            b'\\' => out.push('/'),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
-pub fn file_uri(path: &Path) -> String {
-    format!("file://{}", encode_path(path))
-}
+pub use crate::state::paths::file_url as file_uri;
 
 pub(super) fn dir_uri(path: &Path) -> String {
     file_uri(path)
 }
 
-pub(super) fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    let decoded = String::from_utf8(out).ok()?;
-    // file:///C:/… on Windows.
-    #[cfg(windows)]
-    let decoded = decoded.trim_start_matches('/').to_string();
-    Some(PathBuf::from(decoded))
-}
+pub(super) use crate::state::paths::of_uri as uri_to_path;

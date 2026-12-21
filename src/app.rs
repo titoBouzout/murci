@@ -164,7 +164,7 @@ impl App {
             }
         });
 
-        let files: Vec<_> = args.iter().filter(|p| p.is_file()).cloned().collect();
+        let files: Vec<_> = args.iter().filter(|p| !p.is_dir()).cloned().collect();
         let named_folder = args.iter().any(|p| p.is_dir());
 
         // Arguments beat the session: asking for something specific should not
@@ -236,11 +236,20 @@ impl App {
             app.state.open_blank();
         } else {
             for path in files {
-                app.state.apply(Action::OpenPath(path), &app.workers);
+                app.state.apply(open_named(path), &app.workers);
             }
         }
 
         app
+    }
+}
+
+/// Open a file somebody named, making the buffer for it when there is none.
+/// Looks at the disk, so not from the frame loop.
+pub fn open_named(path: std::path::PathBuf) -> Action {
+    match path.exists() {
+        true => Action::OpenPath(path),
+        false => Action::OpenNew(std::path::absolute(&path).unwrap_or(path)),
     }
 }
 
@@ -271,34 +280,12 @@ pub fn path_arg(arg: &str) -> std::path::PathBuf {
     if !rest.starts_with('/') {
         return std::path::PathBuf::from(arg);
     }
-    match unescape(rest) {
+    match crate::state::paths::unescape(rest) {
         Some(path) => std::path::PathBuf::from(path),
         None => std::path::PathBuf::from(arg),
     }
 }
 
-/// Percent-decoding, over bytes, because a path is bytes. `None` when what
-/// comes out is not a string this platform can name a file with.
-fn unescape(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        // Bounded by the length of one argument, which is the length of one
-        // path — nothing here grows with anything the editor holds.
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).ok()
-}
 
 /// What a window calls itself: what it is showing, and the folder it is in.
 /// Every window says what *it* holds, or two of them are the same row in the
