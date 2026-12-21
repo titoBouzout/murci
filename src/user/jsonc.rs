@@ -99,38 +99,44 @@ struct Member {
     value: std::ops::Range<usize>,
 }
 
+/// The next thing in stripped text that is not space or a comma.
+fn past_gap(bytes: &[u8], mut at: usize) -> usize {
+    while bytes.get(at).is_some_and(|b| b.is_ascii_whitespace() || *b == b',') {
+        at += 1;
+    }
+    at
+}
+
+/// Where the value, or the name, that starts at `at` stops: at what ends one at
+/// this depth, with the space before that still in it.
+fn value_end(bytes: &[u8], mut at: usize) -> usize {
+    let mut depth = 0usize;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'"' => {
+                at += 1;
+                while bytes.get(at).is_some_and(|b| *b != b'"') {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' if depth == 0 => break,
+            b']' | b'}' => depth -= 1,
+            b',' | b':' if depth == 0 => break,
+            _ => {}
+        }
+        at += 1;
+    }
+    at
+}
+
 /// The entries of the object `text` is, and where its closing brace stands.
 /// `text` has parsed as an object: this only finds where things are.
 fn members(text: &str) -> Option<(Vec<Member>, usize)> {
     let plain = strip(text);
     let bytes = plain.as_bytes();
-    let skip = |mut at: usize| {
-        while bytes.get(at).is_some_and(|b| b.is_ascii_whitespace() || *b == b',') {
-            at += 1;
-        }
-        at
-    };
-    // One string, or one run up to what ends a value at this depth.
-    let value_end = |mut at: usize| {
-        let mut depth = 0usize;
-        while let Some(&byte) = bytes.get(at) {
-            match byte {
-                b'"' => {
-                    at += 1;
-                    while bytes.get(at).is_some_and(|b| *b != b'"') {
-                        at += if bytes[at] == b'\\' { 2 } else { 1 };
-                    }
-                }
-                b'[' | b'{' => depth += 1,
-                b']' | b'}' if depth == 0 => break,
-                b']' | b'}' => depth -= 1,
-                b',' | b':' if depth == 0 => break,
-                _ => {}
-            }
-            at += 1;
-        }
-        at
-    };
+    let skip = |at: usize| past_gap(bytes, at);
+    let value_end = |at: usize| value_end(bytes, at);
     let mut at = skip(plain.find('{')? + 1);
     let mut out = Vec::new();
     while *bytes.get(at)? != b'}' {
@@ -195,6 +201,85 @@ pub fn put(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<Str
         }
     }
     Some(out)
+}
+
+/// The strings of the array `text` is and where each stands, with where its
+/// brackets open and close. `text` has parsed as an array of strings.
+fn items(text: &str) -> Option<(Vec<(String, std::ops::Range<usize>)>, usize, usize)> {
+    let plain = strip(text);
+    let bytes = plain.as_bytes();
+    let open = plain.find('[')?;
+    let mut at = past_gap(bytes, open + 1);
+    let mut out = Vec::new();
+    while *bytes.get(at)? != b']' {
+        let to = value_end(bytes, at);
+        let to = at + plain.get(at..to)?.trim_end().len();
+        out.push((serde_json::from_str(plain.get(at..to)?).ok()?, at..to));
+        at = past_gap(bytes, to);
+    }
+    Some((out, open, at))
+}
+
+/// The end of the line `at` is on, when nothing but a `//` comment is left on it.
+fn line_done(text: &str, at: usize) -> Option<usize> {
+    let end = text[at..].find('\n').map(|end| at + end)?;
+    let rest = text[at..end].trim();
+    (rest.is_empty() || rest.starts_with("//")).then_some(end)
+}
+
+/// An array of strings brought to hold `wanted`: what is gone is taken out,
+/// what is new goes in after what comes before it in `wanted`, and every other
+/// byte is the user's own. `None` when it could not be done that way.
+pub fn put_list(text: &str, wanted: &[String]) -> Option<String> {
+    let mut out = text.to_string();
+    let mut seen = std::collections::HashSet::new();
+    let (held, _, close) = items(text)?;
+    let gone: Vec<_> = held.iter().filter(|(item, _)| !wanted.contains(item) || !seen.insert(item)).collect();
+    for (_, at) in gone.into_iter().rev() {
+        let mut to = comma_after(text, at.end, close).map_or(at.end, |comma| comma + 1);
+        let line = text[..at.start].rfind('\n').map_or(0, |at| at + 1);
+        let mut from = at.start;
+        // A line of its own goes whole, with what was said about it there.
+        if text[line..from].trim().is_empty()
+            && let Some(end) = line_done(text, to)
+        {
+            (from, to) = (line, end + 1);
+        }
+        out.replace_range(from..to, "");
+    }
+    for (index, item) in wanted.iter().enumerate() {
+        let (held, open, close) = items(&out)?;
+        if held.iter().any(|(there, _)| there == item) {
+            continue;
+        }
+        let item = serde_json::to_string(item).ok()?;
+        let before = index.checked_sub(1).and_then(|at| held.iter().find(|(there, _)| *there == wanted[at]));
+        let last = held.is_empty() || before.is_some_and(|(_, at)| held.last().is_some_and(|(_, end)| end == at));
+        // Straight after the comma of the one before, or the bracket.
+        let after = match before {
+            Some((_, at)) => comma_after(&out, at.end, close).map_or(Err(at.end), |comma| Ok(comma + 1)),
+            None => Ok(open + 1),
+        };
+        let comma = if last { "" } else { "," };
+        match after {
+            Ok(at) => match line_done(&out, at) {
+                Some(end) => out.insert_str(end, &format!("\n  {item}{comma}")),
+                None if held.is_empty() && out[at..close].trim().is_empty() => {
+                    out.replace_range(at..close, &format!("\n  {item}\n"))
+                }
+                None => out.insert_str(at, &format!(" {item}{comma}")),
+            },
+            Err(at) => {
+                match line_done(&out, at) {
+                    Some(end) => out.insert_str(end, &format!("\n  {item}")),
+                    None => out.insert_str(at, &format!(" {item}")),
+                }
+                out.insert(at, ',');
+            }
+        }
+    }
+    let back: Vec<String> = from_str(&out).ok()?;
+    (back.iter().all(|item| wanted.contains(item)) && wanted.iter().all(|item| back.contains(item))).then_some(out)
 }
 
 /// Where the comma after the value ending at `at` is, past any comment, in an
@@ -317,6 +402,40 @@ mod tests {
         }
         let twice = put("{\"a\": 1, \"a\": 2}", "a", None, "").unwrap();
         assert_eq!(from_str::<serde_json::Value>(&twice).unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn a_list_keeps_what_is_said_about_its_entries() {
+        let put = |text: &str, wanted: &[&str]| {
+            put_list(text, &wanted.iter().map(|w| w.to_string()).collect::<Vec<_>>()).unwrap()
+        };
+        let text = "// my words\n[\n  // from work\n  \"b\", // why b\n  \"d\" // why d\n]\n";
+        assert_eq!(put(text, &["b", "d"]), text);
+        assert_eq!(put(text, &["b", "c", "d"]), text.replace("why b\n", "why b\n  \"c\",\n"));
+        assert_eq!(put(text, &["a", "b", "d"]), text.replace("[\n", "[\n  \"a\",\n"));
+        assert_eq!(put(text, &["b", "d", "e"]), text.replace("\"d\" // why d\n", "\"d\", // why d\n  \"e\"\n"));
+        assert_eq!(put(text, &["d"]), text.replace("  \"b\", // why b\n", ""));
+        assert_eq!(put("// none\n[]\n", &["a"]), "// none\n[\n  \"a\"\n]\n");
+        assert_eq!(put("[\"a\", \"c\"]", &["a", "b", "c", "d"]), "[\"a\", \"b\", \"c\", \"d\"]");
+
+        let mut seed = 9u64;
+        let mut roll = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let gaps = ["", " ", "\n", " /* x, ] */ ", " // z, ] \n", "/*,*/"];
+        for _ in 0..3000 {
+            let mut text = format!("{}[", gaps[roll(gaps.len())]);
+            let count = roll(5);
+            for at in 0..count {
+                text += &format!("{}\"{}\"{}", gaps[roll(gaps.len())], ["a", "b]", "c", "//d"][roll(4)], gaps[roll(gaps.len())]);
+                text += if at + 1 < count || roll(2) == 0 { "," } else { "" };
+            }
+            text += &format!("{}]", gaps[roll(gaps.len())]);
+            let wanted: Vec<&str> = ["a", "aa", "b]", "c", "//d", "é"].into_iter().filter(|_| roll(2) == 0).collect();
+            let out = put_list(&text, &wanted.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+            assert!(out.is_some(), "{wanted:?} {text}");
+        }
     }
 
     #[test]

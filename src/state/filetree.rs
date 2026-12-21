@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FsEntry {
@@ -18,7 +19,7 @@ pub struct FsEntry {
 pub struct DirListing {
     /// Shared with the rows drawn from them, which are laid out again whenever
     /// a folder opens or one of them changes.
-    pub entries: Vec<std::sync::Arc<FsEntry>>,
+    pub entries: Vec<Arc<FsEntry>>,
     pub error: Option<String>,
 }
 
@@ -50,7 +51,7 @@ const MAX_KEPT: usize = 20_000;
 /// open, what is selected — and that is `FileTree`, which lives in `Window`.
 #[derive(Default)]
 pub struct TreeCache {
-    listings: HashMap<PathBuf, DirListing>,
+    listings: HashMap<PathBuf, Arc<DirListing>>,
     /// Directories the *user* is waiting on: a folder opened with nothing to
     /// show yet, which is what puts a spinner on the row. Not the same
     /// question as whether a listing is in flight — a relist behind rows that
@@ -79,7 +80,7 @@ pub struct TreeCache {
 impl TreeCache {
     /// What the disk said about one directory, or nothing if it has never been
     /// listed.
-    pub fn listing(&self, dir: &Path) -> Option<&DirListing> {
+    pub fn listing(&self, dir: &Path) -> Option<&Arc<DirListing>> {
         self.listings.get(dir)
     }
 
@@ -118,9 +119,9 @@ impl TreeCache {
         // exactly as it already was — one pass over the entries of one folder
         // says so, and saves flattening every row of every window that shows
         // it.
-        let moved = self.loading.remove(&dir) || self.listings.get(&dir) != Some(&listing);
+        let moved = self.loading.remove(&dir) || self.listings.get(&dir).is_none_or(|was| **was != listing);
         self.inflight.remove(&dir);
-        self.listings.insert(dir, listing);
+        self.listings.insert(dir, Arc::new(listing));
         self.rev += moved as u64;
     }
 
@@ -292,7 +293,7 @@ pub struct FileTree {
     /// It is rebuilt when one of the two revisions moves and read the rest of
     /// the time, which is [`AppState::sync_tree_rows`]'s job — before a pass,
     /// so what is drawn is never a version behind what is open.
-    rows: Vec<Row>,
+    rows: Rows,
     flattened: Option<(u64, u64)>,
 }
 
@@ -342,18 +343,11 @@ impl Place {
     }
 }
 
-/// One flattened, visible row. Built each frame from `expanded`, so it costs
-/// only what the user has actually opened.
-///
-/// The entry is *borrowed* from the listing it came from: a row is a place in a
-/// list, not a copy of a file, and copying the path and the name of everything
-/// expanded was two allocations a row on every frame of every window — a
-/// quarter of a millisecond at a couple of thousand rows, spent to arrive back
-/// at what the cache already held. Only a root's own row is synthesised, and
-/// only roots pay for one.
+/// One row of the list, made when it is asked for (`Rows::get`). The entry is
+/// shared with the listing it came from, so a row copies no name and no path.
 #[derive(Clone, Debug)]
 pub struct Row {
-    pub entry: std::sync::Arc<FsEntry>,
+    pub entry: Arc<FsEntry>,
     pub depth: usize,
     pub expanded: bool,
     pub loading: bool,
@@ -724,17 +718,15 @@ impl FileTree {
                 };
                 let rows = self.rows(cache);
                 let index = |wanted: &Place| {
-                    rows.iter().position(|row| {
-                        row.entry.path == wanted.path
-                            && self.roots.get(row.root) == Some(&wanted.root)
-                    })
+                    let root = self.roots.iter().position(|root| *root == wanted.root)?;
+                    rows.position(&wanted.path, Some(root))
                 };
                 let (Some(from), Some(to)) = (index(&anchor), index(&place)) else {
                     return self.select(place, SelectMode::Replace, cache);
                 };
                 let (first, last) = (from.min(to), from.max(to));
-                let run: Vec<Place> = rows[first..=last]
-                    .iter()
+                let run: Vec<Place> = (first..=last)
+                    .filter_map(|index| rows.get(index))
                     .filter_map(|row| {
                         Some(Place::new(self.roots.get(row.root)?.clone(), &row.entry.path))
                     })
@@ -916,7 +908,7 @@ impl FileTree {
 
     /// The rows the sidebar draws, flattened when the shape they are of last
     /// moved rather than per frame. Kept fresh by [`FileTree::sync_rows`].
-    pub fn visible_rows(&self) -> &[Row] {
+    pub fn visible_rows(&self) -> &Rows {
         &self.rows
     }
 
@@ -1051,67 +1043,144 @@ impl FileTree {
         root.display().to_string()
     }
 
-    /// Flatten the open subtree into display order, reading the shared cache
-    /// for what each open directory contains.
-    pub fn rows(&self, cache: &TreeCache) -> Vec<Row> {
-        let mut out = Vec::new();
+    /// The open subtree in display order, out of the shared cache.
+    pub fn rows(&self, cache: &TreeCache) -> Rows {
+        let mut out = Rows { parts: Vec::new(), len: 0, loading: cache.loading.clone() };
         // Every root carries a row of its own. It is a
         // folder like any other: it can be collapsed, selected, right-clicked
         // and acted on, which a title bar above the list could never be.
         for (index, root) in self.roots.iter().enumerate() {
-            // This root's open folders, found once: every row under it asks
-            // whether it is open, and that is now one hash of a path rather
-            // than a `Place` built to be thrown away.
             let open = self.expanded.get(root);
             let expanded = open.is_some_and(|open| open.contains(root));
-            out.push(Row {
-                entry: std::sync::Arc::new(FsEntry {
-                    path: root.clone(),
-                    name: self.root_label(root),
-                    is_dir: true,
-                    // A root's own row is synthesised here rather than read
-                    // from a listing, and answering this would be a stat per
-                    // root per frame on the UI thread. Its children carry the
-                    // mark; the root itself is where you pointed the editor.
-                    is_link: false,
-                }),
-                depth: 0,
-                expanded,
-                loading: cache.is_loading(root),
-                root: index,
-            });
-            if expanded {
-                self.push_rows(root, 1, index, open, cache, &mut out);
+            let entry = FsEntry {
+                path: root.clone(),
+                name: self.root_label(root),
+                is_dir: true,
+                // A root's own row is synthesised here rather than read from a
+                // listing, and answering this would be a stat on the UI thread.
+                is_link: false,
+            };
+            let own = Arc::new(DirListing { entries: vec![Arc::new(entry)], error: None });
+            out.push(own, 0..1, 0, index, expanded);
+            if let Some(open) = open.filter(|_| expanded) {
+                out.push_folder(root, 1, index, open, cache);
             }
         }
         out
     }
+}
 
-    fn push_rows(
-        &self,
-        dir: &Path,
-        depth: usize,
-        root: usize,
-        open: Option<&HashSet<PathBuf>>,
-        cache: &TreeCache,
-        out: &mut Vec<Row>,
-    ) {
-        let Some(listing) = cache.listing(dir) else {
-            return;
-        };
-        for entry in &listing.entries {
-            let expanded = entry.is_dir && open.is_some_and(|open| open.contains(&entry.path));
-            out.push(Row {
-                entry: entry.clone(),
-                depth,
-                expanded,
-                loading: cache.is_loading(&entry.path),
-                root,
-            });
-            if expanded {
-                self.push_rows(&entry.path, depth + 1, root, open, cache, out);
+/// The list the sidebar shows, as the runs of listings it is made of. A run
+/// ends at a folder that is open, since what is in it comes next — so this
+/// costs the folders on show, and a row is only made when it is drawn.
+#[derive(Clone, Default)]
+pub struct Rows {
+    parts: Vec<Part>,
+    len: usize,
+    /// The folders being waited on.
+    loading: HashSet<PathBuf>,
+}
+
+/// Entries of one listing that follow one another in the list.
+#[derive(Clone)]
+struct Part {
+    /// The row the first of them is.
+    start: usize,
+    listing: Arc<DirListing>,
+    entries: std::ops::Range<usize>,
+    depth: usize,
+    root: usize,
+    /// Whether the last of them is an open folder. No other is.
+    open: bool,
+}
+
+impl Rows {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, index: usize) -> Option<Row> {
+        let part = self.parts.get(self.part_of(index))?;
+        let at = part.entries.start + (index - part.start);
+        let entry = part.listing.entries[..part.entries.end].get(at)?.clone();
+        Some(Row {
+            depth: part.depth,
+            expanded: part.open && at + 1 == part.entries.end,
+            loading: entry.is_dir && self.loading.contains(&entry.path),
+            root: part.root,
+            entry,
+        })
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Row> {
+        (0..self.len).filter_map(|index| self.get(index))
+    }
+
+    /// Where a path is in the list: its first row, or the one under `root`.
+    pub fn position(&self, path: &Path, root: Option<usize>) -> Option<usize> {
+        self.parts
+            .iter()
+            .filter(|part| root.is_none_or(|root| part.root == root))
+            // The entries of a listing are all of one folder.
+            .filter(|part| part.depth == 0 || part.listing.entries[part.entries.start].path.parent() == path.parent())
+            .find_map(|part| {
+                let entries = &part.listing.entries[part.entries.clone()];
+                Some(part.start + entries.iter().position(|entry| entry.path == path)?)
+            })
+    }
+
+    /// The rows of the folders a row is inside, outermost first.
+    pub fn above(&self, index: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let at = self.part_of(index);
+        let Some(mut depth) = self.parts.get(at).map(|part| part.depth) else { return out };
+        for part in self.parts[..at].iter().rev() {
+            if depth == 0 {
+                break;
+            }
+            if part.depth < depth {
+                depth = part.depth;
+                out.push(part.start + part.entries.len() - 1);
             }
         }
+        out.reverse();
+        out
+    }
+
+    /// Where each root's own row is.
+    pub fn roots(&self) -> impl Iterator<Item = usize> {
+        self.parts.iter().filter(|part| part.depth == 0).map(|part| part.start)
+    }
+
+    fn part_of(&self, index: usize) -> usize {
+        self.parts.partition_point(|part| part.start <= index).saturating_sub(1)
+    }
+
+    fn push(&mut self, listing: Arc<DirListing>, entries: std::ops::Range<usize>, depth: usize, root: usize, open: bool) {
+        if entries.is_empty() {
+            return;
+        }
+        let start = self.len;
+        self.len += entries.len();
+        self.parts.push(Part { start, listing, entries, depth, root, open });
+    }
+
+    fn push_folder(&mut self, dir: &Path, depth: usize, root: usize, open: &HashSet<PathBuf>, cache: &TreeCache) {
+        let Some(listing) = cache.listing(dir) else { return };
+        let mut from = 0;
+        // Folders come first in a listing, and only a folder can be open.
+        for (at, entry) in listing.entries.iter().enumerate().take_while(|(_, entry)| entry.is_dir) {
+            if open.contains(&entry.path) {
+                self.push(listing.clone(), from..at + 1, depth, root, true);
+                self.push_folder(&entry.path, depth + 1, root, open, cache);
+                from = at + 1;
+            }
+        }
+        self.push(listing.clone(), from..listing.entries.len(), depth, root, false);
     }
 }
 
@@ -1305,7 +1374,7 @@ mod tests {
         assert_ne!(tree.flattened, flattened, "the disk said what is in it");
         assert_eq!(tree.visible_rows().len(), 4);
         let built = tree.rows(&cache);
-        let names = |rows: &[Row]| rows.iter().map(|r| r.entry.path.clone()).collect::<Vec<_>>();
+        let names = |rows: &Rows| rows.iter().map(|r| r.entry.path.clone()).collect::<Vec<_>>();
         assert_eq!(names(tree.visible_rows()), names(&built), "and it says the same thing");
 
         // A watcher fires for every file a build writes, and the listing that
@@ -1377,12 +1446,89 @@ mod tests {
             tree.rows(&cache).iter().map(|r| r.entry.name.clone()).collect();
         // A root is a row too, with its contents indented under it.
         assert_eq!(names, ["project", "src", "main.rs", "user"]);
-        assert_eq!(tree.rows(&cache)[1].depth, 1);
+        assert_eq!(tree.rows(&cache).get(1).unwrap().depth, 1);
 
         tree.expand(&Place::root(user));
         let rows = tree.rows(&cache);
-        assert_eq!(rows.last().unwrap().entry.name, "keymap.json");
-        assert_eq!(rows.last().unwrap().depth, 1);
+        assert_eq!(rows.iter().last().unwrap().entry.name, "keymap.json");
+        assert_eq!(rows.iter().last().unwrap().depth, 1);
+    }
+
+    /// Any shape of tree reads as every open folder written out in full does.
+    #[test]
+    fn the_rows_are_the_open_folders_written_out() {
+        fn flat(tree: &FileTree, cache: &TreeCache, dir: &Path, root: usize, depth: usize, out: &mut Vec<(PathBuf, usize, usize, bool)>) {
+            let Some(listing) = cache.listing(dir) else { return };
+            for entry in &listing.entries {
+                let open = entry.is_dir && tree.is_expanded(&tree.roots()[root], &entry.path);
+                out.push((entry.path.clone(), depth, root, open));
+                if open {
+                    flat(tree, cache, &entry.path, root, depth + 1, out);
+                }
+            }
+        }
+        let mut seed = 13u64;
+        let mut roll = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..200 {
+            let (mut tree, mut cache) = (FileTree::default(), TreeCache::default());
+            let mut dirs = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+            dirs.truncate(1 + roll(2));
+            let mut at = 0;
+            while at < dirs.len() && at < 12 {
+                let dir = dirs[at].clone();
+                at += 1;
+                let entries: Vec<(String, bool)> =
+                    (0..roll(4)).map(|n| (format!("d{n}"), true)).chain((0..roll(4)).map(|n| (format!("f{n}"), false))).collect();
+                dirs.extend(entries.iter().filter(|e| e.1).map(|e| dir.join(&e.0)));
+                if roll(5) > 0 {
+                    let entries: Vec<(&str, bool)> = entries.iter().map(|e| (e.0.as_str(), e.1)).collect();
+                    cache.listed(dir.clone(), listing(dir.to_str().unwrap(), &entries).1);
+                }
+            }
+            for root in dirs.iter().filter(|dir| dir.components().count() == 2) {
+                tree.add_root(root.clone(), false);
+            }
+            // A folder of the first root shown as a root of its own as well.
+            if let Some(inner) = dirs.iter().find(|dir| dir.components().count() == 3) {
+                tree.add_root(inner.clone(), false);
+            }
+            for root in tree.roots().to_vec() {
+                for dir in dirs.iter().filter(|dir| dir.starts_with(&root)) {
+                    if roll(3) > 0 {
+                        tree.expand(&Place::new(root.clone(), dir.clone()));
+                    }
+                }
+            }
+            let mut wanted = Vec::new();
+            for (index, root) in tree.roots().iter().enumerate() {
+                let open = tree.is_expanded(root, root);
+                wanted.push((root.clone(), 0, index, open));
+                if open {
+                    flat(&tree, &cache, root, index, 1, &mut wanted);
+                }
+            }
+            let rows = tree.rows(&cache);
+            let got: Vec<_> = rows.iter().map(|r| (r.entry.path.clone(), r.depth, r.root, r.expanded)).collect();
+            assert_eq!(got, wanted);
+            assert_eq!(rows.len(), wanted.len());
+            assert!(rows.get(rows.len()).is_none());
+            for (at, (path, depth, root, _)) in wanted.iter().enumerate() {
+                assert_eq!(rows.position(path, Some(*root)), Some(at));
+                assert_eq!(rows.position(path, None), wanted.iter().position(|row| row.0 == *path));
+                let mut above = Vec::new();
+                let mut want = *depth;
+                for up in (0..at).rev() {
+                    if wanted[up].1 < want {
+                        want = wanted[up].1;
+                        above.insert(0, up);
+                    }
+                }
+                assert_eq!(rows.above(at), above);
+            }
+        }
     }
 
     /// Collapsing the root hides its contents without touching the extra roots.
@@ -1726,6 +1872,7 @@ mod tests {
         tree.expand(&Place::new(root.clone(), user.clone()));
 
         let rows = tree.rows(&cache);
+        let rows: Vec<Row> = rows.iter().collect();
         let places: Vec<(usize, &Path, usize)> = rows
             .iter()
             .map(|row| (row.root, row.entry.path.as_path(), row.depth))
@@ -1852,7 +1999,7 @@ mod tests {
     fn roots_that_share_a_name_say_where_they_are() {
         let name_of = |tree: &FileTree, path: &str| {
             tree.rows(&TreeCache::default())
-                .into_iter()
+                .iter()
                 .find(|row| row.entry.path == *path)
                 .map(|row| row.entry.name.clone())
                 .expect("no row for that root")

@@ -211,7 +211,7 @@ fn list_json(doc: &str, list: &[String]) -> Result<String, String> {
 }
 
 fn save_list(name: &str, doc: &str, list: &[String]) -> Result<String, String> {
-    super::save_list(super::dir().map(|d| d.join(name)), &list_json(doc, list)?)
+    super::save_list(super::dir().map(|d| d.join(name)), list, &list_json(doc, list)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

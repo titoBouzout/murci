@@ -254,10 +254,10 @@ impl Panel for FileTreePanel {
         // free to be scrolled away from meanwhile.
         let mut followed = false;
         if let Some((ask, wanted)) = state.tree().asked() {
-            let found = rows.iter().position(|row| row.entry.path == wanted);
+            let found = rows.position(&wanted, None);
             let mut scroll_to = |area: egui::ScrollArea, index: usize| {
                 followed = true;
-                area.vertical_scroll_offset(view.offset_for(ask, was, index, rows[index].depth))
+                area.vertical_scroll_offset(view.offset_for(ask, was, index, rows.get(index).map_or(0, |row| row.depth)))
             };
             match (ask, found) {
                 // The keyboard's: move the list and be done with it, on the
@@ -474,7 +474,8 @@ impl Panel for FileTreePanel {
                 ui.scroll_with_delta(Vec2::new(0.0, -settle));
             }
             for index in range {
-                let row = &rows[index];
+                let Some(row) = rows.get(index) else { break };
+                let row = &row;
 
                 // Every row can be dragged. A root dragged up and down the list
                 // reorders it; any row dragged out of the window goes to
@@ -653,17 +654,7 @@ impl Panel for FileTreePanel {
                 .min(rows.len().saturating_sub(1));
             // Which folder holds each place, one per level: `chain[d]` is the
             // row pinned at depth `d`.
-            let mut chain: Vec<usize> = Vec::new();
-            let mut want = rows[first].depth;
-            let mut index = first;
-            while want > 0 && index > 0 {
-                index -= 1;
-                if rows[index].depth < want {
-                    want = rows[index].depth;
-                    chain.push(index);
-                }
-            }
-            chain.reverse();
+            let mut chain: Vec<usize> = rows.above(first);
 
             // Then down from there, taking in the folders whose own place has
             // reached the one they are pinned at. A row shallower than the
@@ -676,8 +667,7 @@ impl Panel for FileTreePanel {
             // stack the rest of the way out.
             let mut coming = None;
             let mut index = first;
-            while index < rows.len() {
-                let row = &rows[index];
+            while let Some(row) = rows.get(index) {
                 if top_of(index) > slot(row.depth) {
                     coming = Some(index);
                     break;
@@ -709,8 +699,8 @@ impl Panel for FileTreePanel {
             // not displaced by something arriving inside them.
             let deepest = chain.len().saturating_sub(1);
             let coming = coming
-                .filter(|&index| rows[index].depth <= deepest)
-                .map(|index| (rows[index].depth, top_of(index)));
+                .and_then(|index| Some((rows.get(index)?.depth, top_of(index))))
+                .filter(|(depth, _)| *depth <= deepest);
             let stack: Vec<(usize, f32)> = chain
                 .iter()
                 .enumerate()
@@ -736,7 +726,7 @@ impl Panel for FileTreePanel {
                 // is a stack, so the fallback is for a list that has none.
                 let lane = lane.unwrap_or(visible.x_range());
                 let draw = |index: usize, y: f32| {
-                    let row = &rows[index];
+                    let row = rows.get(index)?;
                     let rect = egui::Rect::from_min_size(
                         egui::pos2(lane.min, y),
                         Vec2::new(lane.span(), row_h),
@@ -749,10 +739,11 @@ impl Panel for FileTreePanel {
                         0.0,
                         theme.sidebar,
                     );
-                    (row, rect)
+                    Some((row, rect))
                 };
                 for &(index, y) in leaving.iter().rev() {
-                    let (row, rect) = draw(index, y);
+                    let Some((row, rect)) = draw(index, y) else { continue };
+                    let row = &row;
                     let root = state.tree().roots().get(row.root).cloned();
                     let selected = root
                         .as_deref()
@@ -771,7 +762,8 @@ impl Panel for FileTreePanel {
                     );
                 }
                 for &(index, y) in stack.iter().rev() {
-                    let (row, rect) = draw(index, y);
+                    let Some((row, rect)) = draw(index, y) else { continue };
+                    let row = &row;
                     let root = state.tree().roots().get(row.root).cloned();
                     let selected = root
                         .as_deref()
@@ -1009,15 +1001,8 @@ impl Panel for FileTreePanel {
             }
 
             // Where each root's own row sits in the flattened list, and so
-            // where one root's block ends and the next begins. One pass over
-            // the rows, and only while a drag is in progress — the rest of the
-            // time nothing here asks the question.
-            let mut root_rows: Vec<usize> = Vec::new();
-            for (index, row) in rows.iter().enumerate() {
-                if row.depth == 0 {
-                    root_rows.push(index);
-                }
-            }
+            // where one root's block ends and the next begins.
+            let root_rows: Vec<usize> = rows.roots().collect();
 
             let visible = out.inner_rect;
             let top_of = |index: f32| visible.top() - ended + index * pitch;
@@ -1303,7 +1288,7 @@ struct Carry {
 /// the two cannot pick up different things.
 fn take(
     state: &crate::state::AppState,
-    rows: &[crate::state::filetree::Row],
+    rows: &crate::state::filetree::Rows,
     row: &crate::state::filetree::Row,
     selected: bool,
     at: egui::Pos2,
@@ -1345,11 +1330,11 @@ const HELD_ROWS: usize = 3;
 /// cost is the same whether one row was taken or the whole project. A path the
 /// list does not have — inside a folder that has since closed — is simply not
 /// drawn; the count still knows it is there.
-fn held_rows(rows: &[crate::state::filetree::Row], paths: &[std::path::PathBuf]) -> Vec<Held> {
+fn held_rows(rows: &crate::state::filetree::Rows, paths: &[std::path::PathBuf]) -> Vec<Held> {
     let mut wanted: std::collections::HashSet<&std::path::Path> =
         paths.iter().map(|p| p.as_path()).collect();
     let mut held = Vec::new();
-    for row in rows {
+    for row in rows.iter() {
         if held.len() == HELD_ROWS {
             break;
         }

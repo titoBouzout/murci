@@ -65,7 +65,7 @@ pub fn save(folders: &[PathBuf]) -> Result<(), String> {
     super::ensure()?;
     let lines: Vec<String> = folders.iter().map(|p| p.display().to_string()).collect();
     let text = serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())?;
-    super::save_list(path(), &format!("{text}\n")).map(|_| ())
+    super::save_list(path(), &lines, &format!("{text}\n")).map(|_| ())
 }
 
 /// Add a folder and hand back the list as it now stands. Already there means

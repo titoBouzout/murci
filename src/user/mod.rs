@@ -440,15 +440,17 @@ fn changed_answers<T: serde::Serialize>(
 }
 
 /// Write one of the lists that are files of their own, unless what is there
-/// is something else or does not parse: then it is the user's to mend.
-pub fn save_list(path: Option<PathBuf>, text: &str) -> Result<String, String> {
+/// is something else or does not parse: then it is the user's to mend. What is
+/// said about the entries that stay is kept; `fresh` is the file made new.
+pub fn save_list(path: Option<PathBuf>, list: &[String], fresh: &str) -> Result<String, String> {
     if let Some(Ok(held)) = path.as_ref().map(std::fs::read_to_string)
         && !jsonc::strip(&held).trim().is_empty()
-        && let Err(err) = jsonc::from_str::<Vec<String>>(&held)
     {
-        return Err(format!("not written: {err}"));
+        jsonc::from_str::<Vec<String>>(&held).map_err(|err| format!("not written: {err}"))?;
+        let text = jsonc::put_list(&held, list).ok_or("not written: its entries could not be found")?;
+        return write_user(path, &text);
     }
-    write_user(path, text)
+    write_user(path, fresh)
 }
 
 /// Write one of our files, making the folder it lives in if it is not there
