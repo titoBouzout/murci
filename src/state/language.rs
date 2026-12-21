@@ -1,0 +1,1731 @@
+//! Asking the language server, and what its answers do.
+
+use super::*;
+
+impl AppState {
+    /// Ask a server about a view's caret.
+    ///
+    /// One caret, deliberately, and it is the primary one: a query is about a
+    /// single position and its answer is a single window pointing at a single
+    /// place. Running it at every caret would open a popup per caret on top of
+    /// each other, which is not a more multi-caret feature, only an unusable
+    /// one. `primary()` is defined as what the view follows and what gets
+    /// reported, and that is exactly what this is.
+    ///
+    /// The document queried about is not always the one under the pointer:
+    /// see [`linked_place`], which is what makes a word inside an answer
+    /// something that can be asked about in its turn.
+    pub(super) fn lsp_query(&mut self, view: TabId, ask: Question, w: &Workers) {
+        let Question { kind, at, auto, detail, save, chase } = ask;
+        // A save waiting on this question has to happen whatever becomes of
+        // the question: there is no server, the file is not one, the answer
+        // never comes. So every way out of here goes through this.
+        let give_up = |state: &mut AppState, w: &Workers| {
+            if save {
+                state.write_now(view, w);
+            }
+        };
+        let Some(editor) = self.views.get(&view) else {
+            give_up(self, w);
+            return;
+        };
+        let doc_id = editor.doc;
+        let cursor = at.unwrap_or_else(|| editor.cursor());
+        let Some(doc) = self.docs.get(doc_id) else {
+            give_up(self, w);
+            return;
+        };
+        let pos = cursor.min(doc.len_chars());
+        let version = doc.version;
+        // Which file, and where in it, the question is about. A document with
+        // a file of its own answers for itself.
+        //
+        // A composed one — a hover reply — has none, and used to answer "no
+        // file" to a word in it. But a server names the things it talks about
+        // by linking them, so the word under the pointer usually carries the
+        // declaration it came from: a real position in a real file, which is
+        // exactly what a query needs. A word in composed text that links
+        // nowhere still has nothing to ask about, and says so.
+        let place = match doc.path.clone() {
+            Some(path) => {
+                let (line, character) = doc.lsp_position(pos);
+                Some((path, doc.language, line, character))
+            }
+            None => linked_place(doc, pos),
+        };
+        let (path, language, line, character, root) = match self.askable(doc_id, place) {
+            Ok(askable) => askable,
+            Err(why) => {
+                give_up(self, w);
+                return self.refuse(why, kind, view, doc_id, pos, auto, save, w);
+            }
+        };
+
+        // A question about a file the server was never told about is a
+        // question about whatever is on disk, or an error. It normally is
+        // announced already and this does nothing; after a server crashed it
+        // is how the file gets back onto its replacement.
+        self.notify_lsp_open(doc_id, w);
+
+        // The same question, asked again about somewhere else: the pointer has
+        // moved off the word, or the caret has. Its answer would be dropped on
+        // arrival — but the server is still working on it, and for the servers
+        // that hurt, the work *is* the memory. So it is called off rather than
+        // merely ignored.
+        let superseded: Vec<u64> = self
+            .asks
+            .iter()
+            .filter(|(_, ask)| ask.kind == kind && ask.view == view)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in superseded {
+            // A question let go of may have had a save waiting on it. The
+            // second one is answered and its own save happens then; this one
+            // has to be written now, or a Ctrl+S has quietly done nothing.
+            let dropped = self.asks.remove(&id);
+            if dropped.is_some_and(|ask| ask.save) {
+                self.write_now(view, w);
+            }
+            w.lsp.cancel(id);
+        }
+
+        let request = self.next_ask;
+        self.next_ask += 1;
+        // The root goes with the question, because the answer keeps it: a popup
+        // remembers the question it answered, down to which server was asked
+        // (see [`popup::Asked`]).
+        let sent = popup::Asked {
+            path: path.clone(),
+            line,
+            character,
+            language,
+            root: root.clone(),
+        };
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind,
+                view,
+                anchor: pos,
+                doc: doc_id,
+                version,
+                auto,
+                formatted: false,
+                save,
+                chase,
+                asked: Some(sent),
+            },
+        );
+        // A server that never answers must not leave a growing map behind.
+        // Only the newest few can still be interesting — and the ones let go
+        // of here are let go of at the server too.
+        let stale: Vec<u64> = self
+            .asks
+            .keys()
+            .copied()
+            .filter(|id| id + 32 <= request)
+            .collect();
+        for id in stale {
+            let dropped = self.asks.remove(&id);
+            if let Some(dropped) = dropped.filter(|ask| ask.save) {
+                self.write_now(dropped.view, w);
+            }
+            w.lsp.cancel(id);
+        }
+        w.lsp.query(request, kind, path, language, root, line, character, detail);
+        if !auto {
+            self.set_status(format!("{}…", kind.label()));
+        }
+    }
+
+    /// Where a question goes — the file, the position, and the project whose
+    /// server is asked — or why it cannot go anywhere.
+    pub(super) fn askable(
+        &self,
+        doc: DocId,
+        place: Option<(PathBuf, Language, usize, usize)>,
+    ) -> Result<(PathBuf, Language, usize, usize, Root), Refusal> {
+        let Some((path, language, line, character)) = place else {
+            return Err(Refusal::NoFile);
+        };
+        if !crate::workers::lsp::serves(language) {
+            return Err(Refusal::NoServer(language));
+        }
+        let own_file = self.docs.get(doc).filter(|d| d.path.is_some());
+        if own_file.is_some_and(|d| self.lsp_settings.is_generated(&d.text)) {
+            return Err(Refusal::Generated);
+        }
+        let root = self.query_root(doc, &path);
+        match self.lsp_status(language, &root) {
+            LspStatus::NotInstalled(_) => return Err(Refusal::NotInstalled),
+            LspStatus::Stopped => return Err(Refusal::Stopped),
+            _ => {}
+        }
+        Ok((path, language, line, character, root))
+    }
+
+    /// Answer a question no server can be asked, as [`Refusal::response`] says.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn refuse(
+        &mut self,
+        why: Refusal,
+        kind: Ask,
+        view: TabId,
+        doc: DocId,
+        pos: usize,
+        auto: bool,
+        save: bool,
+        w: &Workers,
+    ) {
+        match why.response(kind, auto, save) {
+            // The caret is in a word nobody can be asked about, and saying so
+            // with nothing is what stops the clock asking again about the same
+            // word for as long as it rests there. A signature and a formatting
+            // question leave nothing on the screen to take back.
+            Response::Clear => match kind {
+                Ask::Complete => self.close_completions_of(view),
+                Ask::Occurrences => self.mark_occurrences(view, doc, pos, Vec::new()),
+                _ => {}
+            },
+            Response::Install => self.offer_install(view, w),
+            Response::Redirect => {
+                // A word in an answer that links nowhere is not nothing to ask
+                // about: the answer was composed out of a declaration in a real
+                // file, and `chase_word` goes and finds out where.
+                if kind == Ask::Hover && self.chase_word(view, pos, auto, w) {
+                    return;
+                }
+                // A question asked *of an answer* about the thing the answer is
+                // about: the row of asks under a hover. Only the questions about
+                // a symbol — completing or renaming in a read-only popup is not one.
+                let about_a_symbol = matches!(
+                    kind,
+                    Ask::Definition
+                        | Ask::TypeDefinition
+                        | Ask::Implementation
+                        | Ask::Declaration
+                        | Ask::References
+                );
+                if about_a_symbol && let Some(at) = self.popup_asked(view) {
+                    let about = Asking { view, anchor: pos, doc, chase: None };
+                    self.ask_at(kind, at, about, auto, w);
+                    return;
+                }
+                self.explain_refusal(&why, view, pos, auto, w);
+            }
+            Response::Explain => self.explain_refusal(&why, view, pos, auto, w),
+        }
+    }
+
+    /// What the pointer is on says what it says whether or not a server exists
+    /// to add to it, so a squiggle is explained first; only a question asked
+    /// out loud gets a sentence on the status line.
+    pub(super) fn explain_refusal(&mut self, why: &Refusal, view: TabId, pos: usize, auto: bool, w: &Workers) {
+        if !self.complain_at(view, pos, auto, w) && !auto {
+            self.set_status(why.sentence());
+        }
+    }
+
+    /// Chase the word under the pointer in an answer to a position in a real
+    /// file. `true` when a question is on its way and the caller is done.
+    ///
+    /// See [`Chase`] for why this exists at all. It is started here — where a
+    /// query has just found that the document it was asked about is composed
+    /// text with no file behind it — and only for a hover, which is the one
+    /// question a pointer asks.
+    pub(super) fn chase_word(&mut self, view: TabId, at: usize, auto: bool, w: &Workers) -> bool {
+        // Only in a server's own answer, and only where the answer remembers
+        // the question it answered. A scope name and an install report are
+        // text this editor wrote: there is no declaration behind a word in one
+        // of those and nothing under it to ask about.
+        let Some(from) = self.popup_asked(view) else {
+            return false;
+        };
+        let separators = self.settings().word_separators.clone();
+        let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
+            return false;
+        };
+        let Some(doc) = self.docs.get(doc_id) else {
+            return false;
+        };
+        let (start, end) = word_at(&doc.text, at.min(doc.len_chars()), &separators);
+        let word = doc.text.slice(start..end).to_string();
+        let version = doc.version;
+        // A name, not a number and not the punctuation between two of them.
+        if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            return false;
+        }
+        // The same popup asked about a second word: whatever was in flight
+        // about the first is an answer nobody is waiting for now, and one that
+        // arrived would open a box pointing at the word before it.
+        //
+        // Only what the *pointer* started — the steps of a chase, and the
+        // hover at the end of one. A question somebody asked out loud from
+        // this popup (the row of asks under it) is still theirs, and moving
+        // the pointer afterwards must not call it off.
+        let stale: Vec<u64> = self
+            .asks
+            .iter()
+            .filter(|(_, a)| {
+                a.chase.as_ref().is_some_and(|c| c.view == view)
+                    || (a.view == view && a.kind == Ask::Hover)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            self.asks.remove(&id);
+            w.lsp.cancel(id);
+        }
+        self.chases.retain(|_, c| c.view != view);
+        let chase = Chase {
+            word,
+            view,
+            anchor: start,
+            doc: doc_id,
+            version,
+            from: from.clone(),
+            auto,
+        };
+        // Where the answer came from: the same question the popup is an answer
+        // to, asked again as a `Definition` — never the word under the
+        // pointer, which is a position in text this editor composed.
+        self.ask_at(Ask::Definition, from, Asking::step(chase), true, w);
+        true
+    }
+
+    /// The question a popup is the answer to, if it is an answer at all.
+    ///
+    /// The one place that reads it, so the rule about which popups have one
+    /// lives here: a server's answer does, and what this editor composed
+    /// itself does not.
+    pub(super) fn popup_asked(&self, view: TabId) -> Option<popup::Asked> {
+        self.all_popups()
+            .find(|p| p.id == view)
+            .filter(|p| matches!(p.kind, PopupKind::Hover))
+            .and_then(|p| p.asked.clone())
+    }
+
+    /// One step of a chase came back. Nothing here is shown: each answer says
+    /// where to ask the next question, and the popup is made by the hover at
+    /// the end of it.
+    pub(super) fn chased(&mut self, ask: PendingAsk, reply: LspReply, w: &Workers) {
+        let Some(chase) = ask.chase else { return };
+        // The popup this would hang off has gone — the pointer moved on while
+        // the server was thinking — or it is showing a different answer now.
+        // Either way there is nowhere to put this and nobody waiting for it.
+        if !self.views.contains_key(&chase.view) {
+            return;
+        }
+        if self.docs.get(chase.doc).map(|d| d.version) != Some(chase.version) {
+            return;
+        }
+        match (ask.kind, reply) {
+            // Where the answer was composed from. The name is written in that
+            // declaration, and which column it is in is a read of the file.
+            (Ask::Definition, LspReply::Locations(locations)) => {
+                match locations.into_iter().next() {
+                    Some(loc) => self.locate_word(loc, chase, w),
+                    None => self.chase_by_name(chase, w),
+                }
+            }
+            // A word whose own declaration says nothing about it — or a server
+            // that would not say where the answer came from. The name may
+            // still be something the project declares, which is another
+            // question entirely and the last one asked.
+            (Ask::Definition, _) => self.chase_by_name(chase, w),
+            (Ask::Named, LspReply::Named(named)) => {
+                // A query matches loosely: `Element` answers for `DOMElement`
+                // too. The one that *is* the word is the answer, and where
+                // there is none the chase is simply over.
+                let found = named.into_iter().find(|declared| declared.name == chase.word);
+                if let Some(crate::workers::lsp::Declared { loc, .. }) = found {
+                    self.chase_hover(chase, loc.path, loc.line, loc.character, w);
+                }
+            }
+            // Nothing under that name anywhere. The pointer asked, so nothing
+            // is said about it — not on the status line, not in a box.
+            _ => {}
+        }
+    }
+
+    /// Ask what the project declares under what is typed in this window's
+    /// project-symbol palette, if that is what is up. One question in flight:
+    /// what is typed meanwhile is asked when its answer lands.
+    pub(super) fn ask_project_symbols(&mut self, auto: bool, w: &Workers) {
+        let Some(palette) = self.win().palette.as_ref() else { return };
+        let palette::Kind::ProjectSymbol { view, sent } = &palette.kind else { return };
+        let (view, query) = (*view, palette.query().to_string());
+        let in_flight = self
+            .asks
+            .values()
+            .any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none());
+        if in_flight || sent.as_deref() == Some(query.as_str()) {
+            return;
+        }
+        if let Some(palette::Kind::ProjectSymbol { sent, .. }) =
+            self.win_mut().palette.as_mut().map(|p| &mut p.kind)
+        {
+            *sent = Some(query.clone());
+        }
+        let question = Question { auto, detail: Detail::Name(query), ..Question::about(Ask::Named) };
+        self.lsp_query(view, question, w);
+    }
+
+    /// The project's answer for the palette that asked, in whichever window
+    /// it is up; then the query typed since, if any.
+    pub(super) fn project_symbols_answered(&mut self, ask: &PendingAsk, reply: LspReply, w: &Workers) {
+        let declared = match reply {
+            LspReply::Named(declared) => declared,
+            LspReply::Failed(err) => {
+                self.set_status(format!("{}: {err}", Ask::Named.label()));
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        let showing = |win: &Window| {
+            matches!(
+                win.palette.as_ref().map(|p| &p.kind),
+                Some(palette::Kind::ProjectSymbol { view, .. }) if *view == ask.view
+            )
+        };
+        let Some(window) = self.windows.iter().find(|win| showing(win)).map(|win| win.id) else {
+            return;
+        };
+        let folders = self.folders();
+        let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
+        let rows = palette::Palette::declared_rows(&declared, &folders, from.as_deref());
+        if let Some(palette) = self.win_by_mut(window).and_then(|win| win.palette.as_mut()) {
+            palette.set_rows(rows);
+        }
+        if !ask.auto {
+            self.set_status(String::new());
+        }
+        let was = self.window;
+        self.window = window;
+        self.ask_project_symbols(true, w);
+        self.window = was;
+    }
+
+    /// Find the word in the declaration the answer came from, and hover there.
+    ///
+    /// The file may be one this editor has open, and then the buffer is what
+    /// the server was told about and the disk may be a keystroke behind it —
+    /// so the rope answers when there is one, and the filesystem worker reads
+    /// the window of lines when there is not.
+    pub(super) fn locate_word(&mut self, loc: crate::workers::lsp::Loc, chase: Chase, w: &Workers) {
+        let open = self.doc_by_path(&loc.path).and_then(|id| self.docs.get(id));
+        if let Some(doc) = open {
+            let lines = doc.text.len_lines();
+            let from = loc.line.min(lines);
+            let to = (from + crate::workers::fs::LOCATE_LINES).min(lines);
+            let window = doc.text.slice(doc.text.line_to_char(from)..doc.text.line_to_char(to));
+            let place = crate::workers::fs::word_place(&window.to_string(), &chase.word);
+            match place {
+                Some((down, character)) => {
+                    self.chase_hover(chase, loc.path, from + down, character, w)
+                }
+                None => self.chase_by_name(chase, w),
+            }
+            return;
+        }
+        let request = self.next_ask;
+        self.next_ask += 1;
+        // A read that never comes back must not leave a growing map behind,
+        // and only the newest few can still be about a popup that is up.
+        self.chases.retain(|id, _| id + 32 > request);
+        let word = chase.word.clone();
+        self.chases.insert(request, chase);
+        w.fs.locate(request, loc.path, loc.line, word);
+    }
+
+    /// What the project declares under this name, when the declaration the
+    /// answer came from did not mention it.
+    ///
+    /// Asked in the project the answer came out of, and of the server that
+    /// answered it: a name in a TypeScript answer is looked for in the
+    /// TypeScript project the file belongs to.
+    pub(super) fn chase_by_name(&mut self, chase: Chase, w: &Workers) {
+        let word = chase.word.clone();
+        let from = chase.from.clone();
+        if !crate::workers::lsp::serves(from.language) {
+            return;
+        }
+        let request = self.file_ask(Ask::Named, &from, Asking::step(chase), true);
+        // No position: the question is about a word, and the file is only
+        // there to say whose server is being asked.
+        w.lsp.query(
+            request,
+            Ask::Named,
+            from.path,
+            from.language,
+            from.root,
+            0,
+            0,
+            Detail::Name(word),
+        );
+    }
+
+    /// The end of a chase: hover where the word turned out to be written, and
+    /// hang the answer off the word in the popup that was pointed at.
+    ///
+    /// The server is the one the answer came from unless this editor has the
+    /// file open, which [`AppState::ask_at`] decides; the position is the
+    /// one just found, and the popup it opens remembers it — which is what
+    /// makes the popup after *that* one possible.
+    pub(super) fn chase_hover(
+        &mut self,
+        chase: Chase,
+        path: PathBuf,
+        line: usize,
+        character: usize,
+        w: &Workers,
+    ) {
+        let at = popup::Asked {
+            path,
+            line,
+            character,
+            language: chase.from.language,
+            root: chase.from.root.clone(),
+        };
+        // Not a step: its answer is the popup, and sending it round the chase
+        // again would be an answer nothing recognises.
+        self.ask_at(Ask::Hover, at, Asking::last(&chase), chase.auto, w);
+    }
+
+    /// Ask about a position in a file with no view at it.
+    ///
+    /// The one road to a server that does not go through
+    /// [`AppState::lsp_query`], and it exists because that one starts from a
+    /// view: this starts from a *place*, found by asking rather than by
+    /// pointing. It is how a chase takes its steps, and how the row of asks
+    /// under an answer works when the answer hangs off another answer.
+    ///
+    /// Which server it goes to is not a question about the file's name. A
+    /// `.d.ts` named by a JavaScript project's server belongs to that server:
+    /// keying the question off the extension instead started a second server,
+    /// which had never been told the file exists and answered nothing at all —
+    /// silently, because the pointer asked. So it is the document's own server
+    /// where this editor has the file open, since that is the conversation the
+    /// file is already part of, and the asking server's where it does not.
+    pub(super) fn ask_at(
+        &mut self,
+        kind: Ask,
+        at: popup::Asked,
+        about: Asking,
+        auto: bool,
+        w: &Workers,
+    ) {
+        let target = self.doc_by_path(&at.path);
+        if let Some(doc) = target {
+            self.notify_lsp_open(doc, w);
+        }
+        let announced = target
+            .and_then(|doc| self.docs.get(doc))
+            .filter(|doc| doc.lsp_open)
+            .map(|doc| (doc.language, doc.lsp_root.clone()));
+        let (language, root) = announced.unwrap_or((at.language, at.root));
+        if !crate::workers::lsp::serves(language) {
+            return;
+        }
+        // What actually went out, which is what an answer to it remembers: the
+        // server that answered is part of the question, not something to be
+        // worked out again from the path a level further down.
+        let sent = popup::Asked { language, root, ..at };
+        let (path, line, character) = (sent.path.clone(), sent.line, sent.character);
+
+        let request = self.file_ask(kind, &sent, about, auto);
+        w.lsp.query(request, kind, path, language, sent.root.clone(), line, character, Detail::None);
+    }
+
+    /// File a question about a place rather than about a view, and say which
+    /// id it went out under.
+    ///
+    /// The version guard is the *answer's* — composed text, which nothing
+    /// edits — because the file this is about may not be open at all and there
+    /// is no rope to have a version of. What it really guards is the popup:
+    /// one that has been replaced is one this answer is no longer about.
+    pub(super) fn file_ask(&mut self, kind: Ask, sent: &popup::Asked, about: Asking, auto: bool) -> u64 {
+        let Asking { view, anchor, doc, chase } = about;
+        let version = self.docs.get(doc).map(|d| d.version).unwrap_or_default();
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind,
+                view,
+                anchor,
+                doc,
+                version,
+                auto,
+                formatted: false,
+                save: false,
+                chase,
+                asked: Some(sent.clone()),
+            },
+        );
+        request
+    }
+
+    /// What a server said, if it is still about the text that was asked about.
+    pub(super) fn lsp_reply(&mut self, request: u64, reply: LspReply, w: &Workers) {
+        let Some(ask) = self.asks.remove(&request) else {
+            return;
+        };
+        // Lazy, never stale: an answer describing text that has since been
+        // edited is dropped rather than shown against the text that is there.
+        // A save waiting behind it still happens — the point of the save is
+        // the text, and the formatting was the part that could be missed.
+        if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
+            if ask.save {
+                self.write_now(ask.view, w);
+            }
+            return;
+        }
+        if !self.views.contains_key(&ask.view) {
+            return;
+        }
+        // A step of a chase is not an answer to show: it says where to ask the
+        // next question, and only the hover at the end of it becomes a popup.
+        if ask.chase.is_some() {
+            return self.chased(ask, reply, w);
+        }
+        // An outline's own question: its rows, not a palette.
+        let outline = self.docs.iter().find(|(_, d)| d.outline.as_ref().is_some_and(|o| o.asked == Some(request)));
+        if let Some(outline) = outline.map(|(id, _)| id) {
+            let symbols = match reply {
+                LspReply::Symbols(symbols) => symbols,
+                _ => Vec::new(),
+            };
+            return self.fill_outline(outline, ask.version, symbols);
+        }
+        // Outside a chase, only the project-symbol palette asks for names.
+        if ask.kind == Ask::Named {
+            return self.project_symbols_answered(&ask, reply, w);
+        }
+        match reply {
+            LspReply::Hover(markdown) => self.answer(request, ask, markdown, w),
+            LspReply::Locations(locations) => match locations.as_slice() {
+                // One place is not a list to choose from; go there.
+                [loc] => self.apply(
+                    Action::RevealLocation {
+                        path: loc.path.clone(),
+                        line: loc.line,
+                        col: loc.character,
+                        utf16: true,
+                        // The server that answered. Where it sent us may be a
+                        // dependency under no folder on the sidebar, and this
+                        // is the only thing that knows about that file.
+                        from: ask.asked.as_ref().and_then(|asked| asked.root.clone()),
+                    },
+                    w,
+                ),
+                // Several places is a list to pick from, and a list to pick
+                // from is the palette — whichever question was asked. Where a
+                // name is used, what implements it and what its type is are
+                // the same answer in different words: rows carrying a path and
+                // a line, which the query narrows and Enter goes to. A second
+                // widget listing them would be a second way to read one kind
+                // of answer, with the query missing from it.
+                _ => {
+                    // Shortened against the folder each one is actually in,
+                    // which is the deepest of the ones on show that holds it —
+                    // not the window's own, which for a file in another folder
+                    // in the sidebar shortened nothing at all.
+                    let folders = self.folders();
+                    let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
+                    self.win_mut().palette =
+                        Some(palette::Palette::locations(&locations, &folders, from.as_deref()));
+                }
+            },
+            // The list of what this file declares, which is a list to pick from
+            // and therefore the palette — never a second widget that looks like
+            // it. It opens on the symbol the caret is inside, so the chord
+            // alone already says where you are.
+            LspReply::Symbols(symbols) => {
+                let path = self.docs.get(ask.doc).and_then(|d| d.path.clone());
+                let caret = self
+                    .docs
+                    .get(ask.doc)
+                    .map(|d| d.lsp_position(ask.anchor.min(d.len_chars())));
+                if let (Some(path), Some(caret)) = (path, caret) {
+                    let mut palette = palette::Palette::symbols(path, &symbols, caret);
+                    if let Some(query) = self.symbol_query.take() {
+                        palette.set_query(query);
+                    }
+                    self.win_mut().palette = Some(palette);
+                }
+            }
+            // Nothing but a chase ever asks the project for a name, and a
+            // chase is answered above. One that lands here belongs to a
+            // question that has since been let go of.
+            LspReply::Named(_) => {}
+            LspReply::Completions { items, incomplete } => {
+                self.open_completions(&ask, items, incomplete)
+            }
+            // What the server says is the name here: the field opens on it,
+            // over the run the server named rather than over this editor's
+            // idea of a word.
+            LspReply::Naming { span, placeholder } => self.open_rename(&ask, span, placeholder),
+            LspReply::Actions(offers) => {
+                let palette = palette::Palette::actions(ask.view, request, &offers);
+                if let Some(window) = self.window_of_view(ask.view) {
+                    self.window = window;
+                }
+                self.win_mut().palette = Some(palette);
+            }
+            LspReply::Signature(signature) => {
+                let markdown = self.signature_markdown(&ask, signature);
+                self.answer(request, ask, markdown, w)
+            }
+            // A rename's answer, a formatter's, or a fix's: all three are a
+            // list of changes to make, and there is one place that makes them.
+            LspReply::Edits(fixes) => {
+                self.apply_fixes(fixes, w);
+                if ask.save {
+                    self.write_now(ask.view, w);
+                }
+            }
+            // The server did it on its own side. What it changed, if anything,
+            // arrives separately as an edit to apply.
+            LspReply::Done => self.set_status("done"),
+            // Nothing to type: the list simply does not open, and the
+            // keystroke that asked for it stays what it was. Never the status
+            // line — a message every time a word has no completions is the
+            // status line reporting on typing.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Complete => {
+                self.close_completions_of(ask.view)
+            }
+            // Where else this name is used, under the name. Not a popup, not a
+            // list, not the status line: it is drawn, and the only thing that
+            // happens here is that the view is told where.
+            LspReply::Ranges(spans) => self.mark_occurrences(ask.view, ask.doc, ask.anchor, spans),
+            // Nothing to underline — the caret is in a word the server does not
+            // think is a symbol, or in one it will not answer about. Kept as an
+            // empty answer rather than no answer, or the same word would be
+            // asked about again every time the clock came round.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Occurrences => {
+                self.mark_occurrences(ask.view, ask.doc, ask.anchor, Vec::new())
+            }
+            // A server that will not say what the name here is — because it
+            // does not answer that question at all, or because it thinks this
+            // is not a name — is not the end of the rename: the field opens on
+            // this editor's own idea of the word under the caret, which is
+            // what a client without the question would always have done.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Naming => {
+                self.open_rename_on_word(&ask)
+            }
+            // A file with nothing to lay out differently is a file already
+            // laid out, and saying so on every save would be the status line
+            // reporting on Ctrl+S.
+            LspReply::Empty if ask.kind == Ask::Format => match ask.save {
+                true => self.write_now(ask.view, w),
+                false => self.set_status("already laid out that way"),
+            },
+            // The one question nobody asked out loud that opens a box: there
+            // is nothing to say about the call the caret is in, so nothing is
+            // said — never the status line, which would report on typing.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Signature && ask.auto => {}
+            // A server with nothing to say about a word is not the end of it:
+            // the word may be under a squiggle, and that complaint is the
+            // answer. `open_hover` falls back to the status line when there is
+            // no complaint either, which is what this used to do always.
+            LspReply::Empty if ask.kind == Ask::Hover => self.open_hover(ask, String::new(), w),
+            LspReply::Empty => self.set_status(format!("no {} found", ask.kind.label())),
+            LspReply::Failed(err) => {
+                if ask.kind == Ask::Hover && self.complain_at(ask.view, ask.anchor, ask.auto, w) {
+                    return;
+                }
+                if ask.save {
+                    self.write_now(ask.view, w);
+                }
+                // The pointer asked, so nobody is waiting to be told it failed:
+                // a server restarted under a resting pointer must not leave
+                // the status line saying so.
+                if !ask.auto {
+                    self.set_status(format!("{}: {err}", ask.kind.label()))
+                }
+            }
+        }
+    }
+
+    /// Run one of the offers a server made.
+    ///
+    /// Not a question about a position, so it does not go through
+    /// [`AppState::lsp_query`] — but it comes back as a reply like any other,
+    /// so it is written in the book the same way: the answer is a set of
+    /// changes, and a set of changes computed against text that has moved on
+    /// is dropped rather than applied, which is what the version in there is
+    /// for.
+    pub(super) fn lsp_invoke(&mut self, view: TabId, answer: u64, index: usize, w: &Workers) {
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let doc_id = editor.doc;
+        let anchor = editor.cursor();
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        let (Some(path), version, language) = (doc.path.clone(), doc.version, doc.language) else {
+            return;
+        };
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Actions,
+                view,
+                anchor: anchor.min(doc.len_chars()),
+                doc: doc_id,
+                version,
+                auto: false,
+                formatted: false,
+                save: false,
+                chase: None,
+                asked: None,
+            },
+        );
+        let root = self.query_root(doc_id, &path);
+        w.lsp.invoke(request, answer, index, path, language, root);
+    }
+
+    /// Ask what call the caret is in, if the typing is the kind that changes
+    /// the answer.
+    ///
+    /// The bracket that opens a call and the comma that moves to the next
+    /// argument, and nothing else: those are the two characters after which
+    /// the answer is different from the one before, and asking on every letter
+    /// would be a round trip per keystroke for a box that says the same thing.
+    /// The closing bracket is the call being finished, and takes the box down.
+    ///
+    /// While one is up, a letter typed inside it keeps it: the popup follows
+    /// the caret's line, and it is the arguments being typed that it is about.
+    pub(super) fn refresh_signature(&mut self, view: TabId, op: &EditOp, w: &Workers) {
+        if !self.lsp_settings.signature_while_typing {
+            return;
+        }
+        let typed = match op {
+            EditOp::Insert(text) => {
+                let mut chars = text.chars();
+                chars.next().filter(|_| chars.next().is_none())
+            }
+            _ => None,
+        };
+        let Some(typed) = typed else { return };
+        // A signature box that is up is one this typing opened: it is
+        // transient, so it belongs to the pointer or to the typing and is
+        // nobody's to keep.
+        let showing = self
+            .win()
+            .popups
+            .last()
+            .is_some_and(|popup| popup.origin == view && popup.transient);
+        match typed {
+            '(' | ',' => self.lsp_query(
+                view,
+                Question { auto: true, ..Question::about(Ask::Signature) },
+                w,
+            ),
+            ')' if showing => self.close_popup(w),
+            _ => {}
+        }
+    }
+
+    /// What a question needs beyond the position, worked out from the view.
+    ///
+    /// Two of them need something: a code action is about a *run* of text —
+    /// what is selected, or the character the caret is on when nothing is —
+    /// and a formatter has to be told what this file indents with or it will
+    /// lay it out with whatever it prefers. Everything else is the position
+    /// and nothing more.
+    pub(super) fn ask_detail(&self, view: TabId, kind: Ask, at: Option<usize>) -> Detail {
+        if !matches!(kind, Ask::Actions | Ask::Format) {
+            return Detail::None;
+        }
+        let Some(editor) = self.views.get(&view) else {
+            return Detail::None;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return Detail::None;
+        };
+        // The primary caret's, which is the third rule's one exception said
+        // out loud: a question is about one run and its answer is one list or
+        // one layout, and asking it at every caret would be one popup per
+        // caret over the top of each other.
+        let caret = editor.primary();
+        let (start, end) = match at {
+            Some(at) => (at.min(doc.len_chars()), at.min(doc.len_chars())),
+            None => caret.range(),
+        };
+        let run = || {
+            let (line, character) = doc.lsp_position(start);
+            let (end_line, end_character) = doc.lsp_position(end);
+            crate::workers::lsp::Span { line, character, end_line, end_character }
+        };
+        match kind {
+            Ask::Actions => Detail::Run(run()),
+            _ => Detail::Layout {
+                width: self.tab_width(doc),
+                spaces: !self.indent_tabs(doc),
+                // A selection is "lay these lines out"; no selection is the
+                // whole file. A save never has one — see `save_tab`.
+                run: (start != end).then(run),
+            },
+        }
+    }
+
+    /// Write the file behind a view, with no formatter in front of it.
+    ///
+    /// The second half of [`AppState::save_tab`], split out because a save can
+    /// now be waiting on a round trip: every way that round trip can end —
+    /// answered, superseded, dropped, refused, about text that has moved on —
+    /// comes here, so a Ctrl+S is a file written whatever the server does.
+    pub(super) fn write_now(&mut self, tab: TabId, w: &Workers) {
+        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+            return;
+        };
+        let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
+            return;
+        };
+        self.tidy_for_save(tab, doc_id, w);
+        let Some(doc) = self.docs.get(doc_id) else { return };
+        // `saving` is what says the write is in flight; the reply says what
+        // the file holds when it lands. Between the two, a notification about
+        // this path is about a file we are in the middle of writing.
+        let state = doc.history.state();
+        self.next_save += 1;
+        self.saving.insert(self.next_save, Saving { path: path.clone(), state });
+        w.fs.write_file(self.next_save, path, doc.text.clone(), doc.encoding);
+        // And the run of typing ends here, whatever the clock says. A save
+        // names a state — this one — and the next character would otherwise
+        // join the transaction that state is the end of, mint it a new name,
+        // and leave the text that was written unreachable: undo would step
+        // straight past it to before the run began. Saving is as deliberate as
+        // a pause, and it is the state the user is most likely to want back.
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.history.end_run();
+        }
+    }
+
+    /// Open the field a new name is typed into, over the run the server named.
+    pub(super) fn open_rename(&mut self, ask: &PendingAsk, span: crate::workers::lsp::Span, placeholder: String) {
+        let Some(doc) = self.docs.get(ask.doc) else { return };
+        let start = doc.char_of_lsp(span.line, span.character);
+        let end = doc.char_of_lsp(span.end_line, span.end_character).max(start);
+        // What it opens on: what the server said it reads, else the text of
+        // the run it pointed at. The two agree for every server that answers
+        // both, and the second is the answer for the ones that send a range
+        // and no placeholder.
+        let name = match placeholder.trim().is_empty() {
+            true => doc.text.slice(start..end.min(doc.len_chars())).to_string(),
+            false => placeholder,
+        };
+        // Asked about the start of the run, not about wherever the caret was:
+        // a caret at the end of `foo` is inside the name, and a caret one
+        // character further on is not.
+        self.open_rename_field(ask.view, start, name);
+    }
+
+    /// The same field, opened on this editor's own idea of the word — for a
+    /// server that does not answer what a name is here, which is most of the
+    /// older ones.
+    pub(super) fn open_rename_on_word(&mut self, ask: &PendingAsk) {
+        let separators = self.settings().word_separators.clone();
+        let Some(doc) = self.docs.get(ask.doc) else { return };
+        let at = ask.anchor.min(doc.len_chars());
+        let (start, end) = word_at(&doc.text, at, &separators);
+        let name = doc.text.slice(start..end).to_string();
+        if name.trim().is_empty() {
+            self.set_status("nothing to rename here");
+            return;
+        }
+        self.open_rename_field(ask.view, start, name);
+    }
+
+    pub(super) fn open_rename_field(&mut self, view: TabId, at: usize, name: String) {
+        if let Some(window) = self.window_of_view(view) {
+            self.window = window;
+        }
+        self.win_mut().palette = Some(palette::Palette::rename(view, at, name));
+    }
+
+    /// What the popup for the call the caret is inside says, as markdown.
+    ///
+    /// Markdown because a hover is markdown, and this is the same kind of
+    /// thing said about the same place: it goes through the same formatter and
+    /// is composed into the same kind of popup. The signature goes in a fenced
+    /// block so it is coloured by its own grammar, the active argument on the
+    /// line under it so that it can be marked at all (nothing inside a fence
+    /// can be), and whatever is said about that argument below that.
+    pub(super) fn signature_markdown(&self, ask: &PendingAsk, signature: crate::workers::lsp::Signature) -> String {
+        let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
+        let mut markdown = String::new();
+        if signature.count > 1 {
+            markdown.push_str(&format!("{} of {}\n\n", signature.index + 1, signature.count));
+        }
+        markdown.push_str(&format!("```{}\n{}\n```\n", language.lsp_id(), signature.label));
+        // The argument is cut out of the label here, before the formatter is
+        // handed the block: the offsets the server sent are about the line it
+        // sent, and that line is about to be broken across several.
+        if let Some((from, to)) = signature.active {
+            let argument: String = signature.label.chars().take(to).skip(from).collect();
+            if !argument.trim().is_empty() {
+                markdown.push_str(&format!("\n**{}**\n", argument.trim()));
+            }
+        }
+        if !signature.doc.trim().is_empty() {
+            markdown.push_str(&format!("\n{}\n", signature.doc.trim()));
+        }
+        markdown
+    }
+
+    /// The popup a signature is shown in, once there is nothing left to do to
+    /// the markdown.
+    pub(super) fn open_signature(&mut self, ask: &PendingAsk, markdown: String, w: &Workers) {
+        let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
+        let rendered = crate::syntax::markdown::render(
+            &markdown,
+            language,
+            Some(self.lsp_settings.popup_code_width),
+        );
+        if rendered.text.trim().is_empty() {
+            return;
+        }
+        let mut composed = Document::composed(
+            ask.kind.label().to_string(),
+            Rope::from_str(&rendered.text),
+            language,
+            rendered.segments,
+        );
+        composed.emphasis = rendered.emphasis;
+        composed.links = rendered.links;
+        composed.rules = rendered.rules;
+        let doc = self.docs.insert(composed);
+        let mut view = self.new_view(doc);
+        view.prefs.word_wrap = Some(true);
+        view.prefs.minimap = Some(false);
+        // Transient whenever the typing asked for it: it must not take the
+        // keyboard from the arguments being typed into, and it goes when the
+        // caret leaves the call.
+        let opening = Opening {
+            origin: ask.view,
+            anchor: ask.anchor,
+            kind: PopupKind::Hover,
+            transient: ask.auto,
+            asked: ask.asked.clone(),
+        };
+        self.open_popup(view, opening, w);
+    }
+
+    /// Make the changes a server asked for.
+    ///
+    /// The split is the point: a file that is *open* is edited in its buffer,
+    /// so the change is one Ctrl+Z and every view of it follows; a file nobody
+    /// has open is rewritten on disk by the fs worker, because there is no
+    /// buffer to undo into and opening thirty tabs to rename a symbol is not a
+    /// rename. One undo step per buffer, which is what a history per document
+    /// means — a rename across four open files is four presses to take back,
+    /// and saying so on the status line is the honest thing to do.
+    ///
+    /// Creating and deleting files is refused. A server may ask for both, and
+    /// this editor does not create or delete the user's files because
+    /// something it talked to said so — but the refusal is *said*, because an
+    /// answer that quietly lost half of itself is worse than one that names
+    /// the half it lost.
+    pub(super) fn apply_fixes(&mut self, fixes: Vec<Fix>, w: &Workers) {
+        let (mut buffers, mut files, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize);
+        for fix in fixes {
+            match fix {
+                Fix::Edit { path, edits } => match self.doc_by_path(&path) {
+                    Some(doc) => {
+                        if self.apply_lsp_edits(doc, &edits, w) {
+                            buffers += 1;
+                        }
+                    }
+                    None => {
+                        w.fs.splice(path, edits);
+                        files += 1;
+                    }
+                },
+                // Through the fs worker, whose reply is a `PathMoved` — the
+                // one thing allowed to retarget a buffer (the fifth rule).
+                Fix::Moved { from, to } => {
+                    w.fs.rename(from, to);
+                    moved += 1;
+                }
+                Fix::Create(_) | Fix::Delete(_) => refused += 1,
+            }
+        }
+        let mut said = Vec::new();
+        if buffers > 0 {
+            said.push(format!("{buffers} buffer(s)"));
+        }
+        if files > 0 {
+            said.push(format!("{files} file(s) on disk"));
+        }
+        if moved > 0 {
+            said.push(format!("{moved} file(s) moved"));
+        }
+        match (said.is_empty(), refused) {
+            (true, 0) => {}
+            (true, _) => self.set_status("that would create or delete files, which is not done here"),
+            (false, 0) => self.set_status(format!("changed {}", said.join(", "))),
+            (false, _) => self.set_status(format!(
+                "changed {}; {refused} file(s) it asked to create or delete were left alone",
+                said.join(", ")
+            )),
+        }
+    }
+
+    /// Splice a server's edits into one open document, as one undo step.
+    ///
+    /// Nobody's carets: this is not something the user typed, and the text may
+    /// have moved under a view in another window that is not looking at it. So
+    /// every view of the document follows the text, which is what
+    /// [`Carets::Nobodys`] means and what a reload already does.
+    ///
+    /// Bottom-up, which is the order they are applied in and the order
+    /// `map_position` wants. Two edits over the same run is a server
+    /// contradicting itself and the later one is dropped rather than mangling
+    /// the buffer.
+    pub(super) fn apply_lsp_edits(
+        &mut self,
+        doc_id: DocId,
+        edits: &[(crate::workers::lsp::Span, String)],
+        w: &Workers,
+    ) -> bool {
+        let Some(document) = self.docs.get(doc_id) else {
+            return false;
+        };
+        // Composed text — a hover, a list of places — has no file behind it.
+        if document.read_only {
+            return false;
+        }
+        let mut ranges: Vec<(usize, usize, String)> = edits
+            .iter()
+            .map(|(span, text)| {
+                let start = document.char_of_lsp(span.line, span.character);
+                let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
+                (start, end, text.clone())
+            })
+            .collect();
+        ranges.sort_by_key(|(start, end, _)| (*start, *end));
+        // All of it or none: a rename that took in half the places is worse
+        // than one that did not happen.
+        if ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+            self.set_status("error: the language server's edits overlap: nothing was changed");
+            return false;
+        }
+        self.replace_runs(doc_id, ranges, w)
+    }
+
+    /// Replace runs of a document's characters, as one undo step, carets of
+    /// every view following. Runs must not overlap.
+    pub(super) fn replace_runs(&mut self, doc_id: DocId, mut ranges: Vec<(usize, usize, String)>, w: &Workers) -> bool {
+        let Some(document) = self.docs.get(doc_id) else {
+            return false;
+        };
+        ranges.sort_by_key(|(start, _, _)| *start);
+        let mut edits: Vec<Edit> = ranges
+            .iter()
+            .map(|(start, end, text)| Edit {
+                start: *start,
+                removed: document.text.slice(*start..*end).to_string(),
+                inserted: text.clone(),
+            })
+            .filter(|edit| edit.removed != edit.inserted)
+            .collect();
+        edits.reverse();
+        if edits.is_empty() {
+            return false;
+        }
+        let Some(document) = self.docs.get_mut(doc_id) else {
+            return false;
+        };
+        for edit in &edits {
+            document.apply_edit(edit);
+        }
+        self.follow_edits(None, doc_id, &edits);
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Nobodys, edits),
+            history::Grouping::Alone,
+        );
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
+        true
+    }
+
+    /// `lsp.json`, kept here and passed on to the worker.
+    ///
+    /// Two of the things in it are not questions about a popup or a pointer:
+    /// how long to wait for an answer, and everything the file says about the
+    /// servers themselves. Those are the worker's, and it is told rather than
+    /// made to ask — it has no `AppState` to read, which is what keeps it a
+    /// worker.
+    ///
+    /// The servers go over as an `Arc` of the map the file was read into: it
+    /// is handed to every server that starts and answered to every one that
+    /// asks, and copying it per question would be copying the user's JSON
+    /// around for the life of the process.
+    pub(super) fn set_lsp_settings(&mut self, config: crate::user::lsp::Lsp, w: &Workers) {
+        let config = std::sync::Arc::new(config);
+        w.lsp.settings(
+            config.answer_timeout_ms,
+            std::sync::Arc::new(config.servers.clone()),
+        );
+        self.lsp_settings = config;
+    }
+
+    /// Which server a question about `path` goes to.
+    ///
+    /// The one this document was *announced* to, which is the only one that
+    /// has been told what is in it. A document's root is decided once, when it
+    /// is announced, and every message about it since — every `didChange` —
+    /// has gone there.
+    ///
+    /// Working it out again from the windows is what broke: `root_for` answers
+    /// with the focused window's project for a file that is inside no project,
+    /// so opening and closing a second window changed the answer for a file
+    /// nobody had touched. The question then went to a server that had never
+    /// heard of the file — spawning an empty one — while the buffer carried on
+    /// talking to the one that had. That is the fourth rule from the server's
+    /// side: one file, one buffer, one server.
+    ///
+    /// A path that is *not* this document — a place linked from an answer, in
+    /// a file that need not be open at all — has no announcement to go by, so
+    /// it is asked of whichever project contains it.
+    pub(super) fn query_root(&self, doc: DocId, path: &Path) -> Option<PathBuf> {
+        match self.docs.get(doc).filter(|d| d.path.as_deref() == Some(path)) {
+            Some(document) => self.served_root(document),
+            None => self.root_for(path),
+        }
+    }
+
+    /// File the server's answer about where a name is used, in the view that
+    /// asked, in this document's own coordinates.
+    ///
+    /// The ranges are turned into offsets here, once, rather than at every
+    /// frame that draws them: `char_of_lsp` is a walk along a line, and paying
+    /// for it per range per frame is paying for the same answer sixty times a
+    /// second. They are already sorted by where they start (`parse_ranges`),
+    /// which is what lets the painter find the ones on screen by binary search.
+    pub(super) fn mark_occurrences(
+        &mut self,
+        view: TabId,
+        doc: DocId,
+        anchor: usize,
+        spans: Vec<crate::workers::lsp::Span>,
+    ) {
+        let Some(document) = self.docs.get(doc) else {
+            return;
+        };
+        let doc = document;
+        let word = word_at(&doc.text, anchor, &self.settings().word_separators);
+        let ranges = spans
+            .iter()
+            .map(|span| {
+                let start = doc.char_of_lsp(span.line, span.character);
+                (start, doc.char_of_lsp(span.end_line, span.end_character).max(start))
+            })
+            .filter(|(start, end)| end > start)
+            .collect();
+        let version = doc.version;
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.occurrences = Some(Occurrences { word, version, ranges });
+        }
+    }
+
+    /// The run of word characters the primary caret of `view` is standing in,
+    /// or `None` when it is not standing in one.
+    ///
+    /// The primary caret, and only it — the exception the third rule asks to
+    /// be argued at the site. This asks a server one question about one
+    /// position; one per caret would be one round trip per caret, unbounded by
+    /// anything on screen, to underline several different names at once in the
+    /// same dim colour. Which name is the one being read is exactly what
+    /// `primary()` means.
+    pub fn caret_word(&self, view: TabId) -> Option<(usize, usize)> {
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let at = editor.cursor().min(doc.len_chars());
+        let word = word_at(&doc.text, at, &self.settings().word_separators);
+        (word.1 > word.0).then_some(word)
+    }
+
+    /// What to underline in `view` *now*: the answer the server gave, if it is
+    /// still about the word the caret is in and the text that is there.
+    ///
+    /// Checked at the read rather than thrown away at the write, so there is no
+    /// frame in which the caret has moved on and the underlines have not: the
+    /// same frame that moves the caret out of the word stops drawing them, and
+    /// the answer is still there if it moves back before anything is asked
+    /// again.
+    /// Every match of the row's search in this view, when the answer on hand
+    /// is about the text on screen and the question in the box.
+    ///
+    /// Both guards, and nothing is drawn while either fails: an edit moves
+    /// every offset after it, and a band left over the character it used to be
+    /// under is the screen disagreeing with the state — which is the one thing
+    /// laziness is never allowed to become. It comes back the frame the worker
+    /// answers, a frame or two later.
+    pub fn find_matches(&self, view: TabId) -> Option<&tab::Matches> {
+        let shelf = self.shelves.get(&view)?;
+        let buffer = shelf.buffer()?;
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let found = editor.matches.get()?;
+        let asking = !shelf.query().is_empty()
+            && found.asks(&buffer.query(shelf.query()))
+            && !editor.matches.is_stale(doc.version);
+        asking.then_some(found)
+    }
+
+    pub fn caret_occurrences(&self, view: TabId) -> Option<&Occurrences> {
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let found = editor.occurrences.as_ref()?;
+        (found.version == doc.version && Some(found.word) == self.caret_word(view)).then_some(found)
+    }
+
+    /// The list of what could be typed here, as it stands *now*.
+    ///
+    /// The one way to reach it, and checked at the read rather than thrown
+    /// away at the write, for the reason `caret_occurrences` gives: there is
+    /// then no frame in which the caret has moved and the list has not. An
+    /// arrow key, a click, an undo, a reload — none of them has to know this
+    /// exists, and all of them take it down on the frame they happen.
+    ///
+    /// The caret it is about is the primary one — the exception the third rule
+    /// asks to be argued at the site, and the same argument `caret_word`
+    /// makes: this is one question asked of a server about one position, and
+    /// which position is "where you are typing" is exactly what `primary()`
+    /// means. What is *typed* when a row is accepted goes in at every caret.
+    pub fn completions(&self) -> Option<&completion::Session> {
+        let session = self.win().completion.as_ref()?;
+        // A list belongs to the view it is being typed into, and only answers
+        // while the keyboard is there. A popup in front, the file tree, a
+        // palette, a dialog: each is its own keyboard, and a list left over
+        // behind one of them must not be what Enter means — least of all a
+        // dialog's, where Enter is answering a question (the tenth rule).
+        if self.focus() != Some(session.view)
+            || self.win().pane != Pane::Editor
+            || self.win().palette.is_some()
+            || self.win().dialog.is_some()
+        {
+            return None;
+        }
+        let view = self.views.get(&session.view)?;
+        let doc = self.docs.get(view.doc)?;
+        let live = doc.version == session.version
+            && view.cursor() == session.at
+            && !session.shown.is_empty();
+        live.then_some(session)
+    }
+
+    /// Where the list hangs from: the first character of the run it would
+    /// replace, so the names line up under what has been typed towards them.
+    pub fn completion_anchor(&self) -> Option<(TabId, usize)> {
+        let session = self.completions()?;
+        Some((session.view, session.start))
+    }
+
+    /// What a server said could be typed here, turned into the list.
+    ///
+    /// The reply has already been checked against the version it was asked
+    /// about (`lsp_reply`); what is checked here is the *caret*, which can
+    /// move without the text changing. A list of names for a word the caret
+    /// has walked out of is an answer to a question nobody is asking any more.
+    pub(super) fn open_completions(
+        &mut self,
+        ask: &PendingAsk,
+        items: Vec<crate::workers::lsp::Completion>,
+        incomplete: bool,
+    ) {
+        let Some(view) = self.views.get(&ask.view) else {
+            return;
+        };
+        let doc_id = view.doc;
+        if view.cursor() != ask.anchor {
+            return;
+        }
+        let separators = self.settings().word_separators.clone();
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        let caret = ask.anchor.min(doc.len_chars());
+        // Where the run being replaced starts. The server's own answer when it
+        // gave one, and the word the caret is in when it did not.
+        //
+        // The *first* item's range stands for all of them: the protocol lets
+        // every row name its own, and no server has ever sent a list where
+        // they disagree — while asking each of two thousand rows would be two
+        // thousand walks along a line to convert a column that is the same
+        // column every time. A row that did disagree would replace one
+        // character too many or too few, which is a wrong completion and not a
+        // broken buffer.
+        let start = items
+            .iter()
+            .find_map(|item| item.start)
+            .map(|(line, character)| doc.char_of_lsp(line, character))
+            .unwrap_or_else(|| word_at(&doc.text, caret, &separators).0)
+            .min(caret);
+        let prefix = doc.text.slice(start..caret).to_string();
+        let mut session = completion::Session {
+            view: ask.view,
+            doc: doc_id,
+            start,
+            items,
+            shown: Vec::new(),
+            selected: 0,
+            incomplete,
+            version: doc.version,
+            at: caret,
+        };
+        session.refilter(&prefix);
+        // A list with nothing in it is not a list. It is also not a message:
+        // the user is typing, and the answer to "nothing matches what you have
+        // typed" is the text they are typing.
+        self.win_mut().completion = match session.shown.is_empty() {
+            true => None,
+            false => Some(session),
+        };
+    }
+
+    /// Take down whatever list this view has up.
+    pub(super) fn close_completions_of(&mut self, view: TabId) {
+        if self.win().completion.as_ref().is_some_and(|c| c.view == view) {
+            self.win_mut().completion = None;
+        }
+    }
+
+    /// What an edit means for the list: narrow it, ask again, or open one.
+    ///
+    /// Called from `edit` for every edit that changed text, which is the only
+    /// thing that can change what could be typed here. Three answers, and the
+    /// cheapest of them is the common one:
+    ///
+    /// - **A letter, with a list up:** the rows are scored against the longer
+    ///   prefix here. No round trip — that is what makes typing through a list
+    ///   cost nothing, and it is why the answer is kept whole rather than as
+    ///   the rows that matched when it arrived.
+    /// - **A trigger character, or a letter with no list up:** ask. The
+    ///   question supersedes any question already out (`lsp_query` cancels
+    ///   it), so a fast typist has one in flight, never a queue.
+    /// - **Anything else:** the list goes. A space, a bracket, a newline, a
+    ///   paste, an undo — none of them is a longer name being typed.
+    pub(super) fn refresh_completions(&mut self, view: TabId, op: &EditOp, w: &Workers) {
+        // Exactly one character, and typed rather than pasted: a paste is not
+        // somebody working towards a name, and text arriving from anywhere but
+        // the keyboard has no reason to open a list over the top of it.
+        let typed = match op {
+            EditOp::Insert(text) => {
+                let mut chars = text.chars();
+                chars.next().filter(|_| chars.next().is_none())
+            }
+            _ => None,
+        };
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let doc_id = editor.doc;
+        let caret = editor.cursor();
+        let separators = self.settings().word_separators.clone();
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        // The rope, so the borrow of `self` ends here: what follows both reads
+        // the text and takes the list down. A clone of a rope is an `Arc`
+        // bump, not a copy of the file.
+        let served = (doc.language, doc.lsp_root.clone());
+        let (version, caret) = (doc.version, caret.min(doc.len_chars()));
+        let text = doc.text.clone();
+        let word = |c: char| is_word_char(c, &separators);
+        let trigger = typed.is_some_and(|c| {
+            self.lsp_triggers.get(&served).is_some_and(|chars| chars.contains(&c))
+        });
+        // The list that is up, if it is still about this view and this word.
+        // Deleting back past where it started is leaving the word it is about.
+        let open = self
+            .win()
+            .completion
+            .as_ref()
+            .is_some_and(|c| c.view == view && c.doc == doc_id && caret >= c.start);
+        if open && !trigger {
+            let start = self.win().completion.as_ref().map(|c| c.start).unwrap_or(0);
+            let prefix = text.slice(start..caret).to_string();
+            // A separator inside the prefix is the word having ended: the
+            // caret is past a bracket or a space that the list was never about.
+            if prefix.chars().any(|c| !word(c)) {
+                return self.close_completions_of(view);
+            }
+            // The server said its list was partial, so a longer prefix is a
+            // different list and only it knows what is in it.
+            if self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
+                return self.lsp_query(
+                    view,
+                    Question { auto: true, ..Question::about(Ask::Complete) },
+                    w,
+                );
+            }
+            if let Some(session) = self.win_mut().completion.as_mut() {
+                session.refilter(&prefix);
+                session.version = version;
+                session.at = caret;
+            }
+            // Narrowed to nothing: the word being typed is not one the server
+            // offered, and a list of no rows would hang there saying so.
+            if self.win().completion.as_ref().is_some_and(|c| c.shown.is_empty()) {
+                self.close_completions_of(view);
+            }
+            return;
+        }
+        self.close_completions_of(view);
+        if !self.lsp_settings.complete_while_typing {
+            return;
+        }
+        // A character the server asked to hear about (`.`, `::`), or a letter
+        // being typed into a word. Not the first letter of every word in a
+        // comment: the run has to reach the minimum, which is what stops a
+        // list opening on every `a` and `I`.
+        let letters = match typed.is_some_and(word) {
+            true => caret - word_at(&text, caret, &separators).0,
+            false => 0,
+        };
+        let letters = letters >= self.lsp_settings.complete_after_chars.max(1);
+        let ours = typed.is_some_and(|c| self.lsp_settings.complete_triggers.iter().any(|t| t.characters.contains(c)));
+        let selective = letters && !self.lsp_settings.complete_selector.trim().is_empty();
+        if trigger || (letters && !selective) {
+            return self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
+        }
+        // What the text is here decides, and only the colourer knows that.
+        if ours || selective {
+            let ask = crate::state::action::ScopeAsk::Complete { typed: typed.filter(|_| ours), letters };
+            self.ask_scope(view, Some(caret), ask, w);
+        }
+    }
+
+    /// The scope a keystroke was typed into is known: ask for the list if the
+    /// selector it is held to names it, and the caret has not moved on.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn complete_in_scope(
+        &mut self,
+        doc: DocId,
+        version: u64,
+        view: TabId,
+        at: usize,
+        scopes: &[String],
+        typed: Option<char>,
+        letters: bool,
+        w: &Workers,
+    ) {
+        let current = self.docs.get(doc).map(|d| d.version) == Some(version);
+        if !current || self.views.get(&view).map(|v| v.cursor()) != Some(at) {
+            return;
+        }
+        let settings = &self.lsp_settings;
+        let by_letters = letters && crate::user::lsp::scope_matches(&settings.complete_selector, scopes);
+        let by_trigger = typed.is_some_and(|c| {
+            settings
+                .complete_triggers
+                .iter()
+                .any(|t| t.characters.contains(c) && crate::user::lsp::scope_matches(&t.selector, scopes))
+        });
+        if by_letters || by_trigger {
+            self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
+        }
+    }
+
+    /// Type the row in force, at every caret.
+    ///
+    /// The third rule, and the reason this is not `set_carets` followed by an
+    /// insert: a completion is a thing being typed, and everything being typed
+    /// goes in everywhere something is being typed. What the list was *asked*
+    /// about is the primary caret — one question, one round trip — and what it
+    /// answers with lands at all of them.
+    ///
+    /// It is one undo step, whatever it took: the name, the run it replaced at
+    /// each caret, and the `use` line an auto-import brought with it. Ctrl+Z
+    /// after accepting a completion has to be the completion, not the import
+    /// with the name left behind.
+    pub(super) fn accept_completion(&mut self, index: Option<usize>, w: &Workers) {
+        let Some(session) = self.completions() else {
+            return;
+        };
+        let view = session.view;
+        let doc_id = session.doc;
+        let at = session.at;
+        let back = at.saturating_sub(session.start);
+        let item = match index {
+            Some(row) => session.shown.get(row).and_then(|i| session.items.get(*i as usize)),
+            None => session.item(),
+        };
+        let Some(item) = item else {
+            return;
+        };
+        // A snippet is flattened to its shape, with the first placeholder left
+        // selected so the next thing typed replaces it: there are no tab stops
+        // here, and `state::completion::flatten` says why.
+        let (text, select) = match item.snippet {
+            true => completion::flatten(&item.insert),
+            false => (item.insert.clone(), None),
+        };
+        let extra = item.extra.clone();
+        let separators = self.settings().word_separators.clone();
+        let Some(document) = self.docs.get(doc_id) else {
+            return;
+        };
+        if document.read_only {
+            return;
+        }
+        let before: Vec<Caret> = match self.views.get(&view) {
+            Some(editor) => editor.carets().to_vec(),
+            None => return,
+        };
+        // What each caret replaces: the run it has typed towards the name.
+        //
+        // The primary caret takes the server at its word — `back` is the range
+        // it named. Every other caret takes the shorter of that and the word
+        // it is actually standing in, so a completion accepted at ten carets
+        // can only ever replace less than it was asked to, never eat text at
+        // nine of them that nobody was typing over.
+        let targets: Vec<(usize, usize)> = before
+            .iter()
+            .map(|caret| {
+                let (start, end) = caret.range();
+                let run = start - word_at(&document.text, start, &separators).0;
+                let back = match start == at {
+                    true => back,
+                    false => back.min(run),
+                };
+                (start - back, end)
+            })
+            .collect();
+        // The edits the server wants elsewhere in the file — the `use` line an
+        // auto-import needs. In its own coordinates, resolved against the text
+        // as it stands now rather than against the version they were computed
+        // for: the only thing typed since is the word at the caret, which
+        // cannot move a line or a column above it, and a line and a column is
+        // what these are written in. One that would land inside what a caret
+        // is replacing is dropped — two edits over the same run is a mangled
+        // buffer, and this side is the one the user is looking at.
+        let mut ranges: Vec<(usize, usize, String)> = extra
+            .iter()
+            .map(|(span, text)| {
+                let start = document.char_of_lsp(span.line, span.character);
+                let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
+                (start, end, text.clone())
+            })
+            .filter(|(start, end, _)| !targets.iter().any(|(a, b)| start < b && a < end))
+            .collect();
+        ranges.extend(targets.iter().map(|(a, b)| (*a, *b, text.clone())));
+        ranges.sort_by_key(|(start, _, _)| *start);
+        let mut edits: Vec<Edit> = ranges
+            .iter()
+            .map(|(start, end, text)| Edit {
+                start: *start,
+                removed: document.text.slice(*start..*end).to_string(),
+                inserted: text.clone(),
+            })
+            .filter(|edit| edit.removed != edit.inserted)
+            .collect();
+        // Bottom-up from here on, which is the order they are applied in and
+        // therefore the order they are recorded in — an undo runs the inverses
+        // backwards. It is also the order `map_position` wants: it walks the
+        // list applying each edit's shift, so a position must meet the edits
+        // *below* it before the ones above have moved it.
+        edits.reverse();
+        self.win_mut().completion = None;
+        if edits.is_empty() {
+            return;
+        }
+        let Some(document) = self.docs.get_mut(doc_id) else {
+            return;
+        };
+        for edit in &edits {
+            document.apply_edit(edit);
+        }
+        // Where each caret ends up: after what it just typed, or around the
+        // placeholder inside it. `map_position` is what moves the carets that
+        // an import above them pushed down.
+        let inserted = text.chars().count();
+        let moved = document::Moved::by(&edits);
+        let after: Vec<Caret> = before
+            .iter()
+            .zip(&targets)
+            .map(|(caret, (start, _))| {
+                let start = moved.map(*start);
+                let (anchor, cursor) = match select {
+                    Some((from, to)) if to <= inserted => (start + from, start + to),
+                    _ => (start + inserted, start + inserted),
+                };
+                Caret { anchor, cursor, goal_col: None, primary: caret.primary }
+            })
+            .collect();
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.set_carets(after.clone());
+        }
+        self.follow_edits(Some(view), doc_id, &edits);
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Of(view, before, after), edits),
+            history::Grouping::Alone,
+        );
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
+    }
+
+    /// The complaint at a position on its own, as the popup a hover is.
+    ///
+    /// A squiggle is a thing said about a word, and it is said in the popup —
+    /// never in a tooltip beside it. So every way a hover can come back with
+    /// nothing ends here: no server for this language, none installed, a
+    /// server that answered `null`, one that failed, a word in an answer that
+    /// links nowhere. The mark the user is pointing at has something to say
+    /// even when the server does not.
+    ///
+    /// Whether there was anything to say, so a caller can fall back to the
+    /// status line for the case where there is not.
+    pub(super) fn complain_at(&mut self, view: TabId, at: usize, auto: bool, w: &Workers) -> bool {
+        let Some(doc) = self.views.get(&view).map(|v| v.doc) else {
+            return false;
+        };
+        let Some(document) = self.docs.get(doc) else {
+            return false;
+        };
+        let anchor = at.min(document.len_chars());
+        let version = document.version;
+        if diagnostics_markdown(document, anchor).0.is_empty() {
+            return false;
+        }
+        // `formatted`, because there is no fenced code in a complaint and
+        // nothing for the formatter to be asked about.
+        let ask = PendingAsk {
+            kind: Ask::Hover,
+            view,
+            anchor,
+            doc,
+            version,
+            auto,
+            formatted: true,
+            save: false,
+            chase: None,
+            asked: None,
+        };
+        self.open_hover(ask, String::new(), w);
+        true
+    }
+
+    /// Nothing came back about the word under the pointer.
+    ///
+    /// Said only when the user asked. A hover the *pointer* asked for is one
+    /// the user did not: the answer is usually nothing at all, and reporting it
+    /// throws away whatever the status line was actually saying — a save, a
+    /// search count — every time the pointer comes to rest anywhere.
+    pub(super) fn nothing_to_say(&mut self, ask: &PendingAsk) {
+        if !ask.auto {
+            self.set_status(format!("no {}", ask.kind.label()));
+        }
+    }
+}

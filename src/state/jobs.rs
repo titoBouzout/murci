@@ -1,0 +1,671 @@
+//! Work that reports into a tab: installing a server, fetching syntaxes.
+
+use super::*;
+
+impl AppState {
+    /// The tab a job is reporting into, if it still has one.
+    ///
+    /// By the shelf, which is what says what a tab is *about*: the document
+    /// under it is only output. Bounded by the shelves there are, which is at
+    /// most one per open tab and in practice none.
+    pub(super) fn job_view(&self, job: shelf::Job) -> Option<TabId> {
+        self.shelves
+            .iter()
+            .find(|(_, s)| s.job() == Some(job))
+            .map(|(id, _)| *id)
+    }
+
+    /// The shelf of the tab in front, when it has one. What a command aimed at
+    /// "the shelf" means, and the one lookup the frame does to find out whether
+    /// there is a row to draw at all.
+    pub fn active_shelf(&self) -> Option<TabId> {
+        let view = self
+            .win()
+            .active_tab
+            .and_then(|i| self.win().tabs.get(i))
+            .map(|tab| tab.id)?;
+        self.shelves.contains_key(&view).then_some(view)
+    }
+
+    /// Open a tab holding a job's output, with the row that says what can be
+    /// done about it — or, when that job already has a tab, put the new output
+    /// in the one that exists and bring it to the front.
+    ///
+    /// One tab per job, for the reason there is one buffer per file: two tabs
+    /// reporting the same install would be two accounts of one thing, and a
+    /// reply would have to pick between them. A find-files search is the other
+    /// case and does not come through here — see `find_files_named` for why a
+    /// question asked twice is two tabs. Asking again refills the buffer
+    /// exactly as re-running a git command does — the answer is new, the place
+    /// you read it is not.
+    pub(super) fn open_job_tab(&mut self, document: Document, shelf: shelf::Shelf, w: &Workers) {
+        let doc = match shelf.job().and_then(|job| self.job_view(job)).and_then(|view| {
+            self.views.get(&view).map(|v| v.doc).map(|doc| (view, doc))
+        }) {
+            Some((view, doc)) => {
+                if let Some(existing) = self.docs.get_mut(doc) {
+                    existing.text = document.text;
+                    existing.segments = document.segments;
+                    existing.label = document.label;
+                    existing.version += 1;
+                    existing.dirty.everything_from(0);
+                    // The output that was there described the last run. There
+                    // is nothing in here anybody typed, so there is nothing to
+                    // undo back to.
+                    existing.history.forget();
+                    existing.highlights.stale();
+                }
+                // Back to the top, not merely clamped. A git re-run keeps
+                // where you were reading because the answer is the same
+                // question asked again; this buffer is a *different* text —
+                // the offer, twenty lines of it, where three hundred lines of
+                // the last run's output used to be — and a view left scrolled
+                // past the end of it shows a blank tab that nothing arrives to
+                // correct.
+                for view in self.views.values_mut().filter(|v| v.doc == doc) {
+                    view.clamp(0);
+                    view.scroll_y = 0.0;
+                    view.scroll_row = 0;
+                }
+                self.focus_view(view);
+                doc
+            }
+            None => {
+                let doc = self.docs.insert(document);
+                self.open_doc_tab(doc);
+                doc
+            }
+        };
+        // Whichever tab it landed in — the one just opened is the active one,
+        // and so is the one just brought to the front.
+        if let Some(view) = self.win().active_tab.and_then(|i| self.win().tabs.get(i)).map(|t| t.id)
+        {
+            self.shelves.insert(view, shelf);
+        }
+        self.request_highlight(doc, w);
+    }
+
+    /// Bring the tab showing a view to the front, in whichever window has it.
+    ///
+    /// And raise that window when it is not this one: a job answered in the
+    /// window that already had the tab, with nothing said in the window that
+    /// asked, is a command that looks like it did nothing — its output *and*
+    /// its status line are over there.
+    pub(super) fn focus_view(&mut self, view: TabId) {
+        let found = self.windows.iter().find_map(|win| {
+            win.tabs
+                .iter()
+                .position(|tab| tab.id == view)
+                .map(|index| (win.id, index))
+        });
+        if let Some((window, index)) = found {
+            if window != self.window {
+                self.should_raise = Some(window);
+            }
+            self.window = window;
+            self.win_mut().active_tab = Some(index);
+        }
+    }
+
+    // ---- offering to install a missing server ------------------------------
+
+    /// Restart, stop or read the log of the server a view's file talks to.
+    pub(super) fn lsp_server(&mut self, view: TabId, op: ServerOp, w: &Workers) {
+        let Some((language, root)) = self.served(view) else {
+            self.set_status("no language server reads this");
+            return;
+        };
+        w.lsp.server(op, language, root);
+        if op == ServerOp::Restart {
+            self.set_status(format!("restarting the {} language server", language.name()));
+        }
+        if op == ServerOp::Stop {
+            self.set_status(format!("stopped the {} language server, until it is restarted", language.name()));
+        }
+    }
+
+    /// A server's question, as a dialog whose buttons are its answers and a
+    /// Dismiss, which starts with the keyboard: what a server offers may
+    /// be a reload or a download, and Enter must not be how it was agreed to.
+    pub(super) fn ask_for_server(
+        &mut self,
+        asked: ServerQuestion,
+        message: String,
+        choices: Vec<String>,
+        w: &Workers,
+    ) {
+        // One dialog at a time: a question arriving while another is up waits
+        // its turn, and a server asking faster than anyone answers is told no
+        // about its oldest rather than queueing forever.
+        self.server_questions.push_back((asked, message, choices));
+        while self.server_questions.len() > SERVER_QUESTIONS {
+            if let Some((oldest, _, _)) = self.server_questions.pop_front() {
+                w.lsp.answer(oldest, None);
+            }
+        }
+        self.ask_server_questions();
+    }
+
+    /// Take back what a process that has gone asked: waiting, or up in a
+    /// window, where answering it would answer nobody.
+    pub(super) fn forget_server_questions(&mut self, pid: u32) {
+        self.server_questions.retain(|(asked, _, _)| !asked.asked_by(pid));
+        for win in &mut self.windows {
+            if win.dialog.as_ref().and_then(|d| d.server_question()).is_some_and(|asked| asked.asked_by(pid)) {
+                win.dialog = win.questions.pop_front();
+            }
+        }
+        self.ask_server_questions();
+    }
+
+    /// Put the oldest waiting server question up, if the dialog is free.
+    pub(super) fn ask_server_questions(&mut self) {
+        if self.win().dialog.is_some() {
+            return;
+        }
+        let Some((asked, message, choices)) = self.server_questions.pop_front() else {
+            return;
+        };
+        let answer = |choice: Option<String>| Action::LspAnswer { asked: asked.clone(), choice };
+        let mut buttons: Vec<dialog::Button> = choices
+            .iter()
+            .map(|title| dialog::Button::new(title.clone(), answer(Some(title.clone()))))
+            .collect();
+        buttons.push(dialog::Button::new("Dismiss", answer(None)));
+        let dismiss = buttons.len() - 1;
+        let title = crate::workers::lsp::label_of(&asked.server).to_string();
+        self.ask(dialog::Dialog {
+            title,
+            message,
+            buttons,
+            paths: Vec::new(),
+            default: dismiss,
+            cancel: dismiss,
+        });
+    }
+
+    /// A server's stderr, in a tab of its own.
+    /// Asking again refreshes the tab already showing it rather than opening
+    /// another.
+    pub(super) fn show_lsp_log(&mut self, server: String, language: Language, root: Root, log: Option<String>, w: &Workers) {
+        let Some(log) = log else {
+            self.set_status(format!("{server} has not run here"));
+            return;
+        };
+        let text = match log.trim().is_empty() {
+            true => Rope::from_str("It has written nothing to stderr.\n"),
+            false => Rope::from_str(&log),
+        };
+        // Named by the server, which several languages may share, and by its
+        // project: two projects run two servers, and one's log is not the other's.
+        let title = match root.as_deref().and_then(|r| r.file_name()) {
+            Some(project) => format!("{server} log: {}", project.to_string_lossy()),
+            None => format!("{server} log"),
+        };
+        let showing = self
+            .docs
+            .iter()
+            .find(|(_, d)| d.server_log.as_ref().is_some_and(|(s, _, r)| *s == server && *r == root))
+            .map(|(id, _)| id);
+        let id = match showing {
+            Some(id) => {
+                self.docs[id].refill(text);
+                self.focus_doc(id);
+                id
+            }
+            None => {
+                let mut document = Document::composed(title, text, Language::PlainText, Vec::new());
+                document.server_log = Some((server, language, root));
+                let id = self.docs.insert(document);
+                self.open_doc_tab(id);
+                id
+            }
+        };
+        self.request_highlight(id, w);
+    }
+
+    /// A tab saying which servers were looked for, and the exact command that
+    /// would install one, with the offer to run it on the shelf above.
+    /// Nothing is run by opening this — the command is there to be read first,
+    /// which is the whole point of showing it.
+    pub(super) fn offer_install(&mut self, view: TabId, w: &Workers) {
+        // The language of the *file*, which is not always the view the
+        // keyboard is in: an offer already on screen is a composed document
+        // with no file behind it, and "install a Markdown server" is a sentence
+        // about the offer rather than about anything anybody is editing. The
+        // same fallback the status line reports through, and for the same
+        // reason — see `reported_doc_id`.
+        let Some(language) = self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.language) else {
+            return;
+        };
+        let servers = crate::workers::lsp::candidates(language);
+        if servers.is_empty() {
+            self.set_status(format!("no language server exists for {}", language.name()));
+            return;
+        }
+        // Every candidate that can be installed is offered, the first picked;
+        // each one's commands are written out, so whichever is picked, what
+        // runs is what was shown.
+        let plans = crate::workers::lsp::install_plans(language);
+
+        let mut text = format!("# No language server for {}\n\n", language.name());
+        text.push_str("Tried, in order:\n\n");
+        for server in servers {
+            text.push_str(&format!("- {} — {}\n", server.command, server.hint));
+        }
+        let mut segments = vec![Segment {
+            start_line: 0,
+            end_line: text.lines().count(),
+            language: Language::Markdown,
+            ..Default::default()
+        }];
+        let prose = |text: &mut String, segments: &mut Vec<Segment>, words: &str| {
+            let start = text.lines().count();
+            text.push_str(words);
+            segments.push(Segment {
+                start_line: start,
+                end_line: text.lines().count(),
+                language: Language::Markdown,
+                ..Default::default()
+            });
+        };
+        match plans.first() {
+            Some(plan) => {
+                prose(
+                    &mut text,
+                    &mut segments,
+                    &format!("\nAn install goes into the editor's own folder\n{}\n", plan.root.display()),
+                );
+                for plan in &plans {
+                    prose(
+                        &mut text,
+                        &mut segments,
+                        &format!("\nInstalling {} runs exactly this, and nothing else:\n\n", plan.command),
+                    );
+                    // The commands are shell, and read as shell.
+                    let start = text.lines().count();
+                    for step in &plan.steps {
+                        for (key, value) in &step.env {
+                            text.push_str(&format!("{key}={value} "));
+                        }
+                        text.push_str(&format!("{}\n", step.argv.join(" ")));
+                    }
+                    segments.push(Segment {
+                        start_line: start,
+                        end_line: text.lines().count(),
+                        language: Language::Bash,
+                        ..Default::default()
+                    });
+                }
+                prose(
+                    &mut text,
+                    &mut segments,
+                    match plans.len() {
+                        1 => "\nPress Install above to run it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                        _ => "\nPick one above and press Install. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                    },
+                );
+            }
+            None => prose(
+                &mut text,
+                &mut segments,
+                &format!(
+                    "\nNone of these can be installed from here: get one by hand, or point `MURCI_LSP_{}` at a server you already have.\n",
+                    language.lsp_id().to_uppercase()
+                ),
+            ),
+        }
+
+        let document = Document::composed(
+            format!("{}: no language server", language.name()),
+            Rope::from_str(&text),
+            Language::Markdown,
+            segments,
+        );
+        let shelf = self.install_shelf(language, plans.into_iter().next(), None);
+        self.open_job_tab(document, shelf, w);
+    }
+
+    /// What the install shelf says, at each of the three moments it has: the
+    /// offer, the run, and how it ended. One place, so the three cannot drift
+    /// into three different sentences about the same thing.
+    ///
+    /// `outcome` is `None` while nothing has been tried. The plan travels
+    /// through all three because it is what the run button runs, and it is the
+    /// one the document is showing.
+    pub(super) fn install_shelf(
+        &self,
+        language: Language,
+        plan: Option<crate::workers::lsp::Plan>,
+        outcome: Option<bool>,
+    ) -> shelf::Shelf {
+        let running = plan.is_some() && outcome.is_none() && self.installing(language);
+        let message = match (outcome, &plan) {
+            (Some(true), _) => format!("installed the {} language server", language.name()),
+            (Some(false), _) => format!("the {} install failed", language.name()),
+            (None, _) if running => format!("installing the {} language server…", language.name()),
+            (None, Some(plan)) => format!("nothing runs until you say so: {}", plan.command),
+            (None, None) => format!("no {} server can be installed from here", language.name()),
+        };
+        // A run offered while one is going would be the same install twice
+        // into the same folder; a run offered after one succeeded would be it
+        // for a third time. What is left after a failure is the retry, which
+        // is the one case where pressing it again is the point.
+        let offer = plan.is_some() && !running && outcome != Some(true);
+        let mut buttons = Vec::new();
+        // Which server to install, when there is more than one to pick from.
+        let choices = crate::workers::lsp::install_plans(language);
+        if offer && choices.len() > 1 {
+            for (index, choice) in choices.iter().enumerate() {
+                let picked = plan.as_ref().is_some_and(|plan| plan.command == choice.command);
+                buttons.push(
+                    shelf::Button::new(choice.command.clone(), Command::PickServer(index))
+                        .on(picked)
+                        .hinted(choice.needs),
+                );
+            }
+        }
+        if offer {
+            let caption = match outcome {
+                Some(false) => "Try Again",
+                _ => "Install",
+            };
+            let mut button = shelf::Button::new(caption, Command::RunShelf);
+            if let Some(plan) = &plan {
+                button = button.hinted(format!("into {}", plan.root.display()));
+            }
+            buttons.push(button);
+        }
+        shelf::Shelf {
+            kind: shelf::Kind::Job {
+                job: shelf::Job::Server(language),
+                plan,
+            },
+            field: None,
+            replace: None,
+            message,
+            buttons,
+            busy: running,
+            history: None,
+        }
+    }
+
+    /// Make the server at `index` of the install offer the one Install runs.
+    pub(super) fn pick_server(&mut self, view: TabId, index: usize) {
+        let Some(shelf::Job::Server(language)) = self.shelves.get(&view).and_then(|s| s.job()) else {
+            return;
+        };
+        if self.installing(language) {
+            return;
+        }
+        let Some(plan) = crate::workers::lsp::install_plans(language).into_iter().nth(index) else {
+            return;
+        };
+        let shelf = self.install_shelf(language, Some(plan), None);
+        self.shelves.insert(view, shelf);
+    }
+
+    /// Whether an install of this language is running: the shelf that would
+    /// know is the one being rebuilt, so the answer comes from the job list.
+    ///
+    /// Any install of a server this language could use counts: one server may
+    /// answer several languages, and installing it from a JavaScript file is
+    /// installing TypeScript's too — a second run into the same folder at once
+    /// is two package managers writing over each other.
+    pub(super) fn installing(&self, language: Language) -> bool {
+        let installable = |l: Language| {
+            crate::workers::lsp::candidates(l).iter().filter(|known| !known.install.is_empty())
+        };
+        self.running_jobs.iter().any(|job| match job {
+            shelf::Job::Server(other) => {
+                installable(*other).any(|a| installable(language).any(|b| a.command == b.command))
+            }
+            _ => false,
+        })
+    }
+
+    /// Run what the shelf on this view is offering.
+    ///
+    /// The plan comes from the shelf, so what runs is what the tab under it
+    /// showed. Pressing it twice runs it once: the shelf that offered it is
+    /// replaced by the one that says it is running, and that one has no button.
+    pub(super) fn run_shelf(&mut self, view: TabId, w: &Workers) {
+        let Some(shelf) = self.shelves.get(&view) else {
+            return;
+        };
+        // The buttons *are* the offer, so a shelf with none is offering
+        // nothing — one that is already running, and one whose install
+        // succeeded. This is the guard for both, and it is what makes the
+        // command mean exactly what the row on screen says: reached from the
+        // palette rather than by pressing a button, it still cannot do
+        // something the shelf is not offering.
+        if shelf.buttons.is_empty() {
+            return;
+        }
+        match shelf.job() {
+            // Enter in the query box. On the two rows that ask a *walk*, that
+            // is the walk; on the row about this file the search has already
+            // happened as it was typed, so what is left to mean is "the next
+            // one".
+            None if shelf.buffer().is_some() => self.find_step(view, true, w),
+            None => match shelf.find().is_some() {
+                true => self.run_find_in_files(view, w),
+                false => self.run_find_files(view, w),
+            },
+            Some(shelf::Job::Server(language)) => {
+                // Enter on an offer whose server is already being installed —
+                // from here, or from another language it serves.
+                let Some(plan) = shelf.plan().cloned().filter(|_| !self.installing(language)) else {
+                    return;
+                };
+                self.running_jobs.insert(shelf::Job::Server(language));
+                let shelf = self.install_shelf(language, Some(plan.clone()), None);
+                self.shelves.insert(view, shelf);
+                self.set_status(format!("installing {}", plan.command));
+                crate::workers::install::run(&w.actions, language, plan);
+            }
+            Some(shelf::Job::Syntaxes) => self.update_syntaxes(w),
+        }
+    }
+
+    /// The install ended. On success the server is retried straight away —
+    /// the whole point was to make it work now, not after a restart.
+    pub(super) fn install_finished(&mut self, language: Language, ok: bool, detail: &str, w: &Workers) {
+        self.running_jobs.remove(&shelf::Job::Server(language));
+        let note = if ok {
+            "\ndone — starting the server".to_string()
+        } else {
+            format!("\nfailed: {detail}")
+        };
+        self.append_to_job(shelf::Job::Server(language), &note, w);
+        let view = self.job_view(shelf::Job::Server(language));
+        let plan = view.and_then(|view| self.shelves.get(&view)).and_then(|s| s.plan().cloned());
+        let languages = plan.as_ref().map_or_else(|| vec![language], |plan| plan.languages());
+        // Every offer this install answered: the one it was run from, and any
+        // for a language the same server serves, which waited on it.
+        for served in &languages {
+            if let Some(view) = self.job_view(shelf::Job::Server(*served)) {
+                let plan = self.shelves.get(&view).and_then(|s| s.plan().cloned());
+                let shelf = self.install_shelf(*served, plan, Some(ok));
+                self.shelves.insert(view, shelf);
+            }
+        }
+        self.set_status(if ok {
+            format!("installed the {} language server", language.name())
+        } else {
+            format!("install failed: {detail}")
+        });
+        if !ok {
+            return;
+        }
+        // Announce every open document the new server answers for again —
+        // every language it serves, not only the one it was installed from:
+        // the previous `didOpen` went to a server that could not be spawned.
+        self.lsp.retain(|(served, _), _| !languages.contains(served));
+        let docs: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|(_, d)| languages.contains(&d.language) && d.path.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        for id in docs {
+            if let Some(doc) = self.docs.get_mut(id) {
+                // Closed where it was announced first: a server already running
+                // for it — another candidate — must not hear `didOpen` twice.
+                if doc.lsp_open
+                    && let Some(path) = doc.path.clone()
+                {
+                    w.lsp.did_close(path, doc.language, doc.lsp_root.clone());
+                }
+                doc.lsp_open = false;
+                doc.lsp_root = None;
+            }
+            self.announce_if_shown(id, w);
+        }
+    }
+
+    /// Fetch the current Sublime syntax definitions into the user's folder.
+    ///
+    /// No offer to confirm, unlike the language-server install: that one
+    /// appears unprompted from a diagnostic or the status bar, so it has to
+    /// show what it would run first. This one exists only because somebody
+    /// asked for it by name, and it writes nowhere but the folder they own.
+    pub(super) fn update_syntaxes(&mut self, w: &Workers) {
+        let Some(dir) = crate::syntax::sublime::user_syntaxes_dir() else {
+            self.set_status("no config directory");
+            return;
+        };
+        if self.running_jobs.contains(&shelf::Job::Syntaxes) {
+            self.set_status("already updating syntaxes");
+            return;
+        }
+        let text = format!(
+            "# Updating syntax definitions\n\nInto {}\nLayered over the built-in set, so what lands here wins.\n",
+            dir.display(),
+        );
+        let segments = vec![Segment {
+            start_line: 0,
+            end_line: text.lines().count(),
+            language: Language::Markdown,
+                    ..Default::default()
+        }];
+        let document = Document::composed(
+            "Sublime syntaxes".to_string(),
+            Rope::from_str(&text),
+            Language::Markdown,
+            segments,
+        );
+        self.running_jobs.insert(shelf::Job::Syntaxes);
+        let shelf = self.syntaxes_shelf(None);
+        self.open_job_tab(document, shelf, w);
+        self.set_status("updating syntax definitions");
+        crate::workers::syntaxes::run(&w.actions, dir, self.settings().syntax_source.clone());
+    }
+
+    /// What the syntax shelf says while it runs, and after it has.
+    pub(super) fn syntaxes_shelf(&self, outcome: Option<bool>) -> shelf::Shelf {
+        let running = self.running_jobs.contains(&shelf::Job::Syntaxes);
+        let message = match outcome {
+            None if running => "fetching — a restart is not needed".to_string(),
+            None => "nothing is being fetched".to_string(),
+            Some(true) => "updated — every open file has been coloured again".to_string(),
+            Some(false) => "the update failed".to_string(),
+        };
+        shelf::Shelf {
+            kind: shelf::Kind::Job {
+                job: shelf::Job::Syntaxes,
+                plan: None,
+            },
+            field: None,
+            replace: None,
+            message,
+            // Only once it has stopped: asking again mid-fetch is the same
+            // fetch into the same folder.
+            buttons: match running {
+                true => Vec::new(),
+                false => vec![shelf::Button::new("Fetch Again", Command::RunShelf)],
+            },
+            busy: running,
+            history: None,
+        }
+    }
+
+    /// The fetch ended. On success the colourer re-reads the folder and every
+    /// open document is coloured again — the point was to see the new
+    /// definitions now, not after a restart.
+    pub(super) fn syntaxes_finished(&mut self, ok: bool, detail: &str, w: &Workers) {
+        self.running_jobs.remove(&shelf::Job::Syntaxes);
+        let note = if ok {
+            format!("\ndone — {detail}")
+        } else {
+            format!("\nfailed: {detail}")
+        };
+        self.append_to_job(shelf::Job::Syntaxes, &note, w);
+        if let Some(view) = self.job_view(shelf::Job::Syntaxes) {
+            let shelf = self.syntaxes_shelf(Some(ok));
+            self.shelves.insert(view, shelf);
+        }
+        self.set_status(if ok {
+            format!("syntax definitions updated — {detail}")
+        } else {
+            format!("syntax update failed: {detail}")
+        });
+        if !ok {
+            return;
+        }
+        // The worker rebuilds its set and drops every checkpoint; the colours
+        // in hand were produced by the old definitions, so they go too.
+        w.highlight.reload();
+        let docs: Vec<DocId> = self.docs.keys().collect();
+        for id in docs {
+            if let Some(doc) = self.docs.get_mut(id) {
+                doc.highlights.clear();
+                doc.syntax = None;
+                doc.dirty.everything_from(0);
+            }
+            self.request_highlight(id, w);
+        }
+    }
+
+    /// Append a line to the tab a job is reporting into, if it is still open.
+    ///
+    /// The document is read-only to the *user*; this is the program writing
+    /// what it is doing into it, which is the only reason it exists.
+    pub(super) fn append_to_job(&mut self, job: shelf::Job, line: &str, w: &Workers) {
+        let Some(id) = self.job_view(job) else {
+            return;
+        };
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let doc_id = view.doc;
+        let Some(doc) = self.docs.get_mut(doc_id) else {
+            return;
+        };
+        let at = doc.len_chars();
+        doc.apply_edit(&Edit {
+            start: at,
+            removed: String::new(),
+            inserted: format!("\n{line}"),
+        });
+        // Output is output: plain, and not pretending to be markdown.
+        let from = doc.text.char_to_line(at);
+        doc.segments.retain_mut(|s| {
+            s.end_line = s.end_line.min(from);
+            s.start_line < s.end_line
+        });
+        doc.segments.push(Segment {
+            start_line: from,
+            end_line: doc.len_lines(),
+            language: Language::PlainText,
+                    ..Default::default()
+        });
+        // Follow the output the way a console does — through the caret, which
+        // is what the editor already knows how to scroll to.
+        let end = doc.len_chars();
+        if let Some(view) = self.views.get_mut(&id) {
+            view.set_cursor(end, false);
+        }
+        self.request_highlight(doc_id, w);
+    }
+}

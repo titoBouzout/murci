@@ -1,0 +1,866 @@
+//! Windows, the tabs that move between them, and the settings page.
+
+use super::*;
+
+impl AppState {
+    /// A view onto a document, with nothing yet to say about how it draws.
+    ///
+    /// A new view follows the settings for everything — that is what `None`
+    /// in `ViewPrefs` means — so there is nothing to copy into it here. The
+    /// few views that are *pinned* (a hover always wraps, a scope name never
+    /// does) say so themselves, right after asking for one.
+    pub(super) fn new_view(&self, doc: DocId) -> EditorView {
+        EditorView::new(doc)
+    }
+
+    pub(super) fn open_doc_tab(&mut self, doc: DocId) {
+        let id = self.next_tab();
+        let mut view = self.new_view(doc);
+        // A tab coming back — from the session, or from "reopen closed tab" —
+        // is put back where it was looking. Taken, not read: the next tab onto
+        // the same file is a new view and starts where a new view starts.
+        if let Some(path) = self.docs.get(doc).and_then(|d| d.path.clone()) {
+            // A second tab onto a file that is already open is a second view,
+            // and a second view starts where a new view starts: the remembered
+            // place is where *this file* was left, and it has not been left —
+            // it is on screen. Only the tab that brings a file back consults
+            // it, and the session's own answer beats it either way.
+            let remembered = (!self.views.values().any(|v| v.doc == doc))
+                .then(|| self.places.get(&path).cloned())
+                .flatten();
+            if let Some(session) = self.reopening.remove(&path).or(remembered)
+                && let Some(document) = self.docs.get(doc)
+            {
+                let tab_width = self.tab_width(document);
+                view.restore(&session, document, tab_width);
+            }
+        }
+        self.views.insert(id, view);
+        // Beside what it came from, not at the far end of the strip: a file
+        // opened while reading another one belongs next to it, and a tab that
+        // appears past the edge of a full bar is a tab nobody saw open.
+        // A restored session still lands in order — each tab arrives active,
+        // so the next one goes after it.
+        let at = match self.win().active_tab {
+            Some(index) => (index + 1).min(self.win().tabs.len()),
+            None => self.win().tabs.len(),
+        };
+        self.win_mut().tabs.insert(
+            at,
+            Tab {
+                id,
+                content: Box::new(EditorTab::new(doc)),
+            },
+        );
+        self.win_mut().active_tab = Some(at);
+    }
+
+    /// Move a tab into a window of its own.
+    ///
+    /// The view is not rebuilt, it is carried: `views` is one map for the whole
+    /// program, so the entry the tab points at is already where the new window
+    /// will look for it, and the carets, selection and scroll come along
+    /// without anyone copying them. Nothing is read from disk, and the document
+    /// is the same rope it always was.
+    pub(super) fn tab_to_new_window(&mut self, index: usize, w: &Workers) {
+        if index >= self.win().tabs.len() {
+            return;
+        }
+        // What the tab opened hangs off a view in *this* window's chain, and
+        // the view is leaving. Take it down rather than strand it.
+        let id = self.win().tabs[index].id;
+        self.apply(Action::ClosePopupsOf { view: id }, w);
+
+        let tab = self.win_mut().tabs.remove(index);
+        let active = self.win().active_tab;
+        let left = self.win().tabs.len();
+        self.win_mut().active_tab = match active {
+            Some(at) if at > index => Some(at - 1),
+            Some(at) if at == index => (left > 0).then(|| at.min(left - 1)),
+            other => other,
+        };
+
+        let to = self.open_window();
+        self.window = to;
+        self.win_mut().tabs.push(tab);
+        self.win_mut().active_tab = Some(0);
+    }
+
+    /// Has this window's active tab anywhere to go if it is let go of outside?
+    ///
+    /// The only tab of the only window has not: wherever it lands it would be
+    /// the only tab of the only window again. Asked by `DropTab`, which refuses
+    /// the drop, and by the tab bar, which says so with the cursor while the
+    /// tab is still in the air — the two must not disagree, or the pointer
+    /// would promise something the drop then does not do.
+    pub fn tab_can_leave(&self) -> bool {
+        self.win().tabs.len() > 1 || self.windows.len() > 1
+    }
+
+    /// Is a tab being carried right now, and towards this window?
+    ///
+    /// `mine` is the asking window's own rectangle on the desktop, as the
+    /// display server last gave it — `None` where that cannot be known, which
+    /// is the Wayland case `Carried` describes: then no window can be picked
+    /// out and every window but the one it came from says it will take it.
+    pub fn carrying_here(&self, mine: Option<egui::Rect>) -> bool {
+        let Some(carried) = self.carrying else {
+            return false;
+        };
+        if carried.from == self.win().id {
+            return false;
+        }
+        match (carried.at, mine) {
+            (Some(at), Some(mine)) => mine.contains(at),
+            _ => true,
+        }
+    }
+
+    /// A tab in the air, if there is one. The frame loop asks, because a window
+    /// that is not being drawn cannot light up.
+    pub fn carrying(&self) -> Option<Carried> {
+        self.carrying
+    }
+
+    /// Is a drop still looking for the window it was let go over? The
+    /// frame loop asks, because only it can keep the windows repainting while
+    /// the answer is on its way.
+    pub fn dropped_waiting(&self) -> bool {
+        self.pending_drop.is_some()
+    }
+
+    /// Has it waited long enough to conclude that it was dropped on nothing?
+    pub fn dropped_gave_up(&self) -> bool {
+        self.pending_drop
+            .as_ref()
+            .is_some_and(|drop| drop.at.elapsed() > DROP_WAIT)
+    }
+
+    /// Move a tab into another window that already exists.
+    ///
+    /// The view is carried, not rebuilt — `views` is one map for the whole
+    /// program, so the carets, the selection and the scroll arrive with it and
+    /// nothing is read from disk. The same thing `tab_to_new_window` does, with
+    /// the window already there.
+    /// Rows out of a file tree, let go of over another window.
+    ///
+    /// Each path means there what it already means anywhere: a folder joins
+    /// that window's sidebar as a root of its own, and a file is opened in it.
+    /// Nothing is moved on disk and nothing leaves the window they came from —
+    /// dragging a file somewhere is asking to *see* it there, and a tree that
+    /// emptied itself as rows were dragged out of it would be a file manager
+    /// moving files, which this is not.
+    ///
+    /// The window is named first because both of those act on "this window":
+    /// `add_tree_root` on its sidebar, and `open_path` on the window recorded
+    /// against the claim, which is answered later.
+    pub(super) fn take_paths(&mut self, paths: Vec<PathBuf>, to: WindowId, w: &Workers) {
+        if self.win_by(to).is_none() {
+            return;
+        }
+        self.window = to;
+        for path in paths {
+            // The metadata call the desktop's own drop makes, on a path the
+            // user is pointing at — never a walk.
+            match path.is_dir() {
+                true => self.apply(Action::AddTreeRoot(path), w),
+                false => self.apply(Action::OpenPath(path), w),
+            }
+        }
+        // It was dropped there on purpose: that is the window to be looking at.
+        self.window = to;
+        self.should_raise = Some(to);
+    }
+
+    pub(super) fn move_view_to_window(&mut self, view: TabId, to: WindowId, w: &Workers) {
+        let Some((from, index)) = self.locate_view(view) else {
+            return;
+        };
+        if from == to || self.win_by(to).is_none() {
+            return;
+        }
+        self.window = from;
+        // What the tab opened hangs off a view in *this* window's chain, and
+        // the view is leaving. Take it down rather than strand it.
+        self.apply(Action::ClosePopupsOf { view }, w);
+        let tab = self.win_mut().tabs.remove(index);
+        let active = self.win().active_tab;
+        let left = self.win().tabs.len();
+        self.win_mut().active_tab = match active {
+            Some(at) if at > index => Some(at - 1),
+            Some(at) if at == index => (left > 0).then(|| at.min(left - 1)),
+            other => other,
+        };
+        // A window left with nothing is one more window to close by hand —
+        // unless it is the only one, where closing it would be quitting, which
+        // is not what dragging a tab somewhere else meant.
+        let empty = left == 0 && self.windows.len() > 1;
+
+        self.window = to;
+        self.win_mut().tabs.push(tab);
+        self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
+        if empty {
+            self.close_window(from, w);
+        }
+        // It was dropped there on purpose: that is the window to be looking at.
+        self.window = to;
+        self.should_raise = Some(to);
+    }
+
+    /// A new shell, empty. It shares `docs` and `views` with every other
+    /// window, which is the whole reason windows are viewports of one process:
+    /// a file shown in two of them is one rope with two sets of carets.
+    pub(super) fn open_window(&mut self) -> WindowId {
+        let id = WindowId(self.next_window_id);
+        self.next_window_id += 1;
+        // Nothing about how the editor looks or behaves is copied, because
+        // there is nothing to copy: preferences are the program's, and a
+        // window is a place you are working rather than an opinion about the
+        // editor. What a *view* draws is the view's, and a new window has no
+        // views yet.
+        let mut window = Window::new(id);
+        // And showing the same folders, opened the same way: a second window
+        // onto the project you are in is the common case, and one that came up
+        // with an empty sidebar would be a folder to find again. The selection
+        // is not carried — what is picked is a gesture, not a place, and the
+        // new window has had no gestures. Nothing is read: the listings are
+        // shared, so this is two windows over one set of watches.
+        window.tree = self.win().tree.clone();
+        window.tree.set_selection(Vec::new());
+        window.tree.set_anchor(None);
+        window.tree.set_cursor(None);
+        window.tree.ask_done();
+        self.windows.push(window);
+        id
+    }
+
+    // ---- the settings window ---------------------------------------------
+
+    /// Which window is the settings window, if one is up. One of it: it is a
+    /// page about the program, and the program has one set of answers.
+    pub fn settings_window(&self) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|win| win.settings.is_some())
+            .map(|win| win.id)
+    }
+
+    /// A window a file can go in: the one worked in most recently that is not
+    /// the settings window. `None` only while the settings window is the only
+    /// one there is, which `close_window` does not allow to happen.
+    pub(super) fn work_window(&self) -> Option<WindowId> {
+        self.focus_order
+            .iter()
+            .copied()
+            .find(|id| self.win_by(*id).is_some_and(|win| win.settings.is_none()))
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .find(|win| win.settings.is_none())
+                    .map(|win| win.id)
+            })
+    }
+
+    /// Show the settings window, or raise the one that is already up.
+    ///
+    /// A window rather than a tab: what is in it is not a document — there is
+    /// no rope, no carets and nothing to save — and it is read with two hands
+    /// while the editor it is changing stays on the screen beside it. It opens
+    /// with the four files as they are *now*, which is what Cancel puts back.
+    pub(super) fn open_settings(&mut self) {
+        if let Some(id) = self.settings_window() {
+            self.should_raise = Some(id);
+            self.window = id;
+            return;
+        }
+        let id = self.open_window();
+        let page = crate::state::settings_page::SettingsPage::new(
+            crate::state::settings_page::Was {
+                settings: self.settings.clone(),
+                metrics: self.theme.metrics.clone(),
+                colors: self.theme.colors.clone(),
+                lsp: (*self.lsp_settings).clone(),
+                language_tool: (*self.language_tool).clone(),
+                git: (*self.git_settings).clone(),
+                find: (*self.find_settings).clone(),
+                format: (*self.format_settings).clone(),
+                scheme: (self.scheme.custom_name().to_string(), self.scheme.custom.globals.clone()),
+            },
+        );
+        if let Some(win) = self.win_by_mut(id) {
+            win.settings = Some(page);
+            // It is not a place you are working: no folders, no project, no
+            // sidebar. `open_window` copies both because the common case is a
+            // second window onto the same work, and this is the case that is
+            // not.
+            win.tree = FileTree::default();
+        }
+        self.window = id;
+        self.should_raise = Some(id);
+    }
+
+    /// Note that the settings window moved this answer, so Cancel knows to put
+    /// it back. Nothing else is recorded: the value itself is in the file's
+    /// struct, where every window reads it from.
+    pub(super) fn touch_setting(&mut self, group: SettingsGroup, name: String) {
+        if let Some(id) = self.settings_window()
+            && let Some(page) = self.win_by_mut(id).and_then(|win| win.settings.as_mut())
+        {
+            page.touched.insert((group, name));
+        }
+    }
+
+    /// Note that one of the four files the settings window also edits has
+    /// moved, so `sync_settings` writes it once the hand stops. The value is
+    /// already in force — this is only the file catching up (the sixth rule:
+    /// state and file agree, always).
+    pub(super) fn user_file_touched(&mut self, file: crate::user::UserFile) {
+        self.user_files_touched.insert(file);
+        self.user_files_at = Some(std::time::Instant::now());
+    }
+
+    /// One setting, from the settings window: applied to the editor now, which
+    /// is the preview, and written back to its file by `sync_settings` like
+    /// every other preference the editor changes at runtime.
+    ///
+    /// Through `serde_json` rather than a field per setting: the page is built
+    /// from the same `DOCS` tables the files are written from, so a preference
+    /// added tomorrow is a line in a table and nothing here.
+    pub(super) fn set_setting(
+        &mut self,
+        group: SettingsGroup,
+        name: String,
+        value: serde_json::Value,
+        w: &Workers,
+    ) {
+        match group {
+            SettingsGroup::Settings => {
+                // The two that are decided when a window is made are not
+                // applied at all until Save: applying one restarts the editor,
+                // and a restart in the middle of a preview would take the
+                // window doing the previewing with it.
+                if crate::user::settings::restart_field(&name) {
+                    if let Some(id) = self.settings_window()
+                        && let Some(page) =
+                            self.win_by_mut(id).and_then(|win| win.settings.as_mut())
+                    {
+                        page.pending.insert(name, value);
+                    }
+                    return;
+                }
+                let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(&self.settings)
+                else {
+                    return;
+                };
+                map.insert(name.clone(), value);
+                let Ok(next) =
+                    serde_json::from_value::<Settings>(serde_json::Value::Object(map))
+                else {
+                    // A value the struct will not take — a colour name where a
+                    // number goes. The widget that produced it is the bug, and
+                    // the answer is to change nothing.
+                    return;
+                };
+                let scheme = next.color_scheme != self.settings.color_scheme;
+                let colourer = |s: &Settings| (s.embeds(), s.color_preview, s.color_scopes.clone());
+                let recolour = colourer(&next) != colourer(&self.settings);
+                self.settings = next.clamped();
+                // What the colourer is asked changed, and nothing about the
+                // text did: without this the map on screen stays the old
+                // answer until the next edit.
+                if recolour {
+                    self.recolour_all(w);
+                }
+                // Which scheme the code is coloured with is a preference like
+                // any other, and it is the one that has something behind it to
+                // re-read.
+                if scheme {
+                    self.show_own_colors();
+                }
+            }
+            SettingsGroup::Theme => {
+                let Ok(serde_json::Value::Object(mut map)) =
+                    serde_json::to_value(&self.theme.metrics)
+                else {
+                    return;
+                };
+                map.insert(name.clone(), value);
+                let Ok(next) = serde_json::from_value::<crate::user::theme::Metrics>(
+                    serde_json::Value::Object(map),
+                ) else {
+                    return;
+                };
+                self.theme.metrics = next;
+                // The parts egui draws for itself are dressed from this, and
+                // only when the number says it moved.
+                self.theme_rev += 1;
+            }
+            SettingsGroup::Colors => {
+                let Some(color) = value.as_str().and_then(crate::user::colors::parse) else {
+                    return;
+                };
+                if !self.theme.colors.set(&name, color) {
+                    return;
+                }
+                self.theme_rev += 1;
+            }
+            // The four files that are not the editor's own behaviour but are
+            // still a list of answers: what the language server is asked, how
+            // prose is checked, what the Git menu runs, what a walk goes past.
+            // Each is merged the same way — the struct out to JSON, the one
+            // name replaced, and back — and then applied through whatever
+            // already applies it when the file is read, so the settings window
+            // is not a second way to put one of them in force.
+            SettingsGroup::Lsp => {
+                let Some(next) = merged(&*self.lsp_settings, &name, value) else {
+                    return;
+                };
+                self.set_lsp_settings(next, w);
+                self.user_file_touched(crate::user::UserFile::Lsp);
+            }
+            SettingsGroup::LanguageTool => {
+                let Some(next) = merged(&*self.language_tool, &name, value) else {
+                    return;
+                };
+                self.set_language_tool(next, w);
+                self.user_file_touched(crate::user::UserFile::LanguageTool);
+            }
+            SettingsGroup::Git => {
+                let Some(next) = merged(&*self.git_settings, &name, value) else {
+                    return;
+                };
+                self.git_settings = std::sync::Arc::new(next);
+                self.user_file_touched(crate::user::UserFile::Git);
+            }
+            SettingsGroup::Find => {
+                let Some(next) = merged(&*self.find_settings, &name, value) else {
+                    return;
+                };
+                self.find_settings = std::sync::Arc::new(next);
+                self.user_file_touched(crate::user::UserFile::Find);
+            }
+            SettingsGroup::Format => {
+                let Some(next) = merged(&*self.format_settings, &name, value) else {
+                    return;
+                };
+                self.format_settings = std::sync::Arc::new(next.clamped());
+                self.user_file_touched(crate::user::UserFile::Format);
+            }
+            // Into the customization of the scheme in force, as Sublime's
+            // "Customize Color Scheme" would have it; `null` leaves it to the
+            // scheme again.
+            SettingsGroup::ColorScheme => {
+                self.scheme_rev += 1;
+                let changed = self.scheme.with_global(&name, Some(value).filter(|v| !v.is_null()), self.scheme_rev);
+                self.scheme_changed(changed);
+            }
+        }
+        self.touch_setting(group, name);
+    }
+
+    /// Everything in one file — or in all four — back to what the editor
+    /// ships with. Every answer that actually moves is marked as this window's
+    /// doing, so Cancel takes the whole thing back in one press.
+    ///
+    /// Bounded by the tables, which are the editor's own and a fixed size.
+    pub(super) fn reset_settings(&mut self, group: Option<SettingsGroup>, w: &Workers) {
+        let wanted = |g: SettingsGroup| group.is_none_or(|only| only == g);
+        if wanted(SettingsGroup::Settings) {
+            let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
+            let now = serde_json::to_value(&self.settings).unwrap_or_default();
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                // How big things are drawn is set by eye, for this screen, and
+                // is not what a reset is asking about. Their own rows still
+                // put them back.
+                if KEPT_ON_RESET.contains(&name.as_str()) {
+                    continue;
+                }
+                if now.get(name) != Some(value) {
+                    self.set_setting(SettingsGroup::Settings, name.clone(), value.clone(), w);
+                }
+            }
+        }
+        if wanted(SettingsGroup::Theme) {
+            let defaults =
+                serde_json::to_value(crate::user::theme::Metrics::default()).unwrap_or_default();
+            let now = serde_json::to_value(&self.theme.metrics).unwrap_or_default();
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                if now.get(name) != Some(value) {
+                    self.set_setting(SettingsGroup::Theme, name.clone(), value.clone(), w);
+                }
+            }
+        }
+        // The scheme's globals go back to what the scheme says, each one that
+        // says something else.
+        if wanted(SettingsGroup::ColorScheme) {
+            let moved: Vec<String> = crate::user::color_scheme::Globals::DOCS
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| self.scheme.globals_written().get(name) != self.scheme.own_globals().get(name))
+                .map(str::to_string)
+                .collect();
+            for name in moved {
+                self.set_setting(SettingsGroup::ColorScheme, name, serde_json::Value::Null, w);
+            }
+        }
+        if wanted(SettingsGroup::Colors) {
+            let defaults =
+                serde_json::to_value(crate::user::colors::Colors::default()).unwrap_or_default();
+            let now = serde_json::to_value(&self.theme.colors).unwrap_or_default();
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                if now.get(name) != Some(value) {
+                    self.set_setting(SettingsGroup::Colors, name.clone(), value.clone(), w);
+                }
+            }
+        }
+        // And the four beside them, each compared against its own defaults the
+        // same way: an entry that already says what the editor ships with is
+        // not set, so it is not marked as this window's doing either and
+        // Cancel has nothing to put back for it.
+        for (group, defaults, now) in [
+            (
+                SettingsGroup::Lsp,
+                serde_json::to_value(crate::user::lsp::Lsp::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.lsp_settings).unwrap_or_default(),
+            ),
+            (
+                SettingsGroup::LanguageTool,
+                serde_json::to_value(crate::user::language_tool::LanguageTool::default())
+                    .unwrap_or_default(),
+                serde_json::to_value(&*self.language_tool).unwrap_or_default(),
+            ),
+            (
+                SettingsGroup::Git,
+                serde_json::to_value(crate::user::git::Git::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.git_settings).unwrap_or_default(),
+            ),
+            (
+                SettingsGroup::Find,
+                serde_json::to_value(crate::user::find::Find::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.find_settings).unwrap_or_default(),
+            ),
+            (
+                SettingsGroup::Format,
+                serde_json::to_value(crate::user::format::Format::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.format_settings).unwrap_or_default(),
+            ),
+        ] {
+            if !wanted(group) {
+                continue;
+            }
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                if now.get(name) != Some(value) {
+                    self.set_setting(group, name.clone(), value.clone(), w);
+                }
+            }
+        }
+    }
+
+    /// Save or Cancel, and the window goes either way.
+    ///
+    /// Save is nearly nothing, because the editing already happened: the file
+    /// is already what the screen says (`sync_settings` wrote it a moment
+    /// after each change), so all that is left is the two settings that could
+    /// not be previewed — and applying one of those is what asks for the
+    /// restart.
+    ///
+    /// Cancel walks what this window moved, and only that: a preference some
+    /// other window changed while this one was open is not this window's to
+    /// take back.
+    pub(super) fn close_settings(&mut self, keep: bool, w: &Workers) {
+        let Some(id) = self.settings_window() else {
+            return;
+        };
+        let Some(page) = self.win_by_mut(id).and_then(|win| win.settings.take()) else {
+            return;
+        };
+        match keep {
+            true => {
+                let was = self.settings.clone();
+                for (name, value) in page.pending {
+                    let Ok(serde_json::Value::Object(mut map)) =
+                        serde_json::to_value(&self.settings)
+                    else {
+                        continue;
+                    };
+                    map.insert(name, value);
+                    if let Ok(next) =
+                        serde_json::from_value::<Settings>(serde_json::Value::Object(map))
+                    {
+                        self.settings = next.clamped();
+                    }
+                }
+                // The same judgement `apply_settings` makes when the file is
+                // read: what a window is made of is decided when it is made,
+                // so the editor comes back rather than leaving the file saying
+                // one thing and the window doing another. Everything is on
+                // disk before the process goes — see `App::on_exit`.
+                if crate::user::settings::needs_restart(&was, &self.settings) {
+                    self.set_status("restarting: that setting is decided when a window is made");
+                    self.quit(true);
+                }
+            }
+            false => {
+                let settings = serde_json::to_value(&page.was.settings).unwrap_or_default();
+                let metrics = serde_json::to_value(&page.was.metrics).unwrap_or_default();
+                let colors = serde_json::to_value(&page.was.colors).unwrap_or_default();
+                let lsp = serde_json::to_value(&page.was.lsp).unwrap_or_default();
+                let prose = serde_json::to_value(&page.was.language_tool).unwrap_or_default();
+                let git = serde_json::to_value(&page.was.git).unwrap_or_default();
+                let find = serde_json::to_value(&page.was.find).unwrap_or_default();
+                let format = serde_json::to_value(&page.was.format).unwrap_or_default();
+                // Only while the scheme is the one the window opened on: the
+                // globals it held belong to that scheme's file.
+                let scheme = (page.was.scheme.0 == self.scheme.custom_name()).then_some(&page.was.scheme.1);
+                for (group, name) in &page.touched {
+                    if *group == SettingsGroup::ColorScheme {
+                        if let Some(said) = scheme {
+                            let was = said.get(name).cloned().unwrap_or(serde_json::Value::Null);
+                            self.set_setting(*group, name.clone(), was, w);
+                        }
+                        continue;
+                    }
+                    let was = match group {
+                        SettingsGroup::Settings => settings.get(name),
+                        SettingsGroup::Theme => metrics.get(name),
+                        SettingsGroup::Colors => colors.get(name),
+                        SettingsGroup::Lsp => lsp.get(name),
+                        SettingsGroup::LanguageTool => prose.get(name),
+                        SettingsGroup::Git => git.get(name),
+                        SettingsGroup::Find => find.get(name),
+                        SettingsGroup::Format => format.get(name),
+                        SettingsGroup::ColorScheme => None,
+                    };
+                    if let Some(was) = was.cloned() {
+                        self.set_setting(*group, name.clone(), was, w);
+                    }
+                }
+            }
+        }
+        self.close_window(id, w);
+    }
+
+    /// Close a window and everything in it. Its documents survive exactly as
+    /// long as some other window is still looking at them.
+    pub(super) fn close_window(&mut self, id: WindowId, w: &Workers) {
+        if self.win_by(id).is_none() {
+            return;
+        }
+        // The settings window with changes in it is not closed by its corner
+        // cross without a word: the preview is already in force everywhere, so
+        // "close" has to say whether it is keeping that or putting it back.
+        // Keep first because it is the answer that loses nothing (the tenth
+        // rule), and Escape leaves the window where it is.
+        if self
+            .win_by(id)
+            .is_some_and(|win| win.settings.as_ref().is_some_and(|page| page.dirty()))
+        {
+            self.window = id;
+            self.ask(dialog::Dialog {
+                title: "Settings".into(),
+                paths: Vec::new(),
+                message: "Keep the settings you changed?".into(),
+                buttons: vec![
+                    dialog::Button::new("Keep", Action::CloseSettings { keep: true }),
+                    dialog::Button::new("Discard", Action::CloseSettings { keep: false }),
+                    dialog::Button::cancel("Cancel"),
+                ],
+                default: 0,
+                cancel: 2,
+            });
+            return;
+        }
+        // The last window is the editor: there is nowhere for its tabs to go
+        // and nothing left to look at, so closing it is quitting. Every other
+        // window closes on its own terms, whichever it is and whichever one
+        // opened it — a window is a place you are working, not a child.
+        //
+        // The settings window does not count as somewhere left to look: it is
+        // a page about the editor, with no tabs, no sidebar and nowhere for a
+        // buffer to go. So closing the last window you work in is quitting
+        // even with it up, and it goes with everything else.
+        let elsewhere = |state: &AppState, other: WindowId| {
+            other != id && state.win_by(other).is_some_and(|win| win.settings.is_none())
+        };
+        if !self.windows.iter().any(|win| elsewhere(self, win.id)) {
+            self.quit(false);
+            return;
+        }
+        // Where its work goes: the window worked in most recently of the ones
+        // that are staying — never the settings window, which has no tab bar
+        // to put a rescued buffer in.
+        let to = self
+            .focus_order
+            .iter()
+            .copied()
+            .find(|other| elsewhere(self, *other))
+            .or_else(|| self.windows.iter().map(|win| win.id).find(|w| elsewhere(self, *w)))
+            .expect("a window that is worked in");
+        // A buffer with unsaved work in it is not this window's to throw away.
+        // It moves next door, keeping its carets, its scroll and its undo,
+        // and the user is asked about it whenever *that* window closes — so
+        // unsaved work walks from window to window as they close, and the last
+        // one to go is the one that asks.
+        //
+        // Only where this is the *last* view of that document, which is the
+        // whole reason to move it. A rope some other window is also showing is
+        // not at risk from this window going, and moving a second view of it
+        // next door would leave the same file open twice there for nothing.
+        // Bounded by this window's tabs, and the check by the views of one
+        // document.
+        // Every view this window is about to drop, popups included: a popup
+        // onto the same file is one of *this* window's views, and counting it
+        // as somebody else's would leave the work behind.
+        let leaving: Vec<TabId> = self
+            .win_by(id)
+            .into_iter()
+            .flat_map(|win| {
+                win.tabs
+                    .iter()
+                    .map(|tab| tab.id)
+                    .chain(win.popups.iter().map(|popup| popup.id))
+            })
+            .collect();
+        let rescue: Vec<TabId> = self
+            .win_by(id)
+            .into_iter()
+            .flat_map(|win| win.tabs.iter().map(|tab| tab.id))
+            .filter(|tab| {
+                let Some(doc) = self.views.get(tab).map(|view| view.doc) else {
+                    return false;
+                };
+                // A tab of results carries the files changed through it.
+                let at_risk = match self.docs.get(doc) {
+                    Some(d) if d.linked.is_some() => !self.results_unsaved(doc).is_empty(),
+                    Some(d) => d.is_dirty(),
+                    None => false,
+                };
+                if !at_risk {
+                    return false;
+                }
+                // Every other view of it is in this window too — a clone, a
+                // popup — so the work goes with them or goes nowhere.
+                !self
+                    .views
+                    .iter()
+                    .any(|(other, view)| view.doc == doc && !leaving.contains(other))
+            })
+            .collect();
+        for tab in rescue {
+            self.move_view_to_window(tab, to, w);
+        }
+        // Moving the last tab out closes the window by itself, which is this
+        // function, one level down: it has already done everything below.
+        let Some(index) = self.windows.iter().position(|win| win.id == id) else {
+            return;
+        };
+        // Through `release_view` so a document is dropped, told to the server
+        // and given back to the other windows on exactly the same terms as
+        // closing its last tab by hand.
+        let views: Vec<TabId> = self.windows[index]
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .chain(self.windows[index].popups.iter().map(|p| p.id))
+            .collect();
+        // Where each of this window's tabs was looking, before they go: a
+        // window closing closes every file in it, and the one route that
+        // remembers a file's place — `close_tab` — is not the route taken
+        // here. Tabs only: a popup is a view too, and a look taken through one
+        // is not where you were in the file.
+        let remember: Vec<(PathBuf, session::ViewSession)> = self.windows[index]
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let view = self.views.get(&tab.id)?;
+                let doc = self.docs.get(view.doc)?;
+                (!doc.read_only)
+                    .then(|| doc.path.clone())
+                    .flatten()
+                    .map(|path| (path, view.session()))
+            })
+            .collect();
+        for (path, view) in remember {
+            self.places.record(path, view);
+        }
+        let closing = self.window;
+        self.window = id;
+        for view in views {
+            self.release_view(view, w);
+        }
+        // A server's question up in this window is still owed an answer: it
+        // goes back to the front of the queue, for a window that stays.
+        let standing = self.windows[index].dialog.take();
+        let owed = standing.as_ref().and_then(|dialog| {
+            let asked = dialog.server_question()?;
+            let choices = dialog
+                .buttons
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != dialog.cancel)
+                .map(|(_, b)| b.caption.clone())
+                .collect();
+            Some((asked.clone(), dialog.message.clone(), choices))
+        });
+        if let Some(owed) = owed {
+            self.server_questions.push_front(owed);
+        }
+        // A question about a file goes where the file went.
+        let about_files: Vec<dialog::Dialog> = standing
+            .into_iter()
+            .chain(self.windows[index].questions.drain(..))
+            .filter(|dialog| dialog.about_a_change_on_disk())
+            .collect();
+        self.window = to;
+        for question in about_files {
+            self.ask(question);
+        }
+        self.window = id;
+        self.windows.remove(index);
+        self.focus_order.retain(|other| *other != id);
+        // The one asymmetry between windows, and it is the platform's, not
+        // ours: egui's root viewport is the window winit made at startup. It
+        // cannot be hidden — the Wayland backend says so in as many words —
+        // and closing it ends the process, so when it is the window that has
+        // just gone, another one has to be drawn in it. The frame loop sends
+        // it that window's size and title on the frame it takes over.
+        if self.root == id {
+            self.root = to;
+            // And it is that window's shape, not the one the root window
+            // happens to be wearing: the survivor is about to be drawn in a
+            // frame the user sized for the window that has gone. The frame
+            // loop is the only place that can say so to the window manager,
+            // and it is the shape read back from the window it is living in
+            // this very frame — the one the user made it.
+            self.should_place = self.win_by(to).map(|win| Placing {
+                window: to,
+                geometry: win.geometry,
+                asked: false,
+                until: std::time::Instant::now() + std::time::Duration::from_secs(2),
+            });
+        }
+        // The project this window was working in may be nobody's now: a server
+        // rooted where no window is and no open file came from is a subprocess
+        // indexing a folder for nothing.
+        self.sync_lsp_roots(w);
+        self.window = match closing == id {
+            true => to,
+            false => closing,
+        };
+        self.ask_server_questions();
+        // A file was open in this window and nowhere else: nobody watches its
+        // folder for it any more.
+        self.sync_doc_watches(w);
+        // And the folders its sidebar was showing are nobody's either. The
+        // watch set is the union of every window's, so a window that has gone
+        // leaves its folders in it — watched, and letting everything written in
+        // them through — until something else happens to redeclare the set.
+        self.sync_tree_watches(w);
+    }
+
+    /// Which window egui's root viewport is drawing. See `close_window` for
+    /// why one window is special and nothing else about it is.
+    pub fn root_window(&self) -> WindowId {
+        self.root
+    }
+}
