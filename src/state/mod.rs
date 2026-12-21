@@ -9,6 +9,8 @@ mod project_search;
 mod repositories;
 mod results;
 mod sessions;
+mod carets;
+mod sidebar;
 mod windows;
 pub mod action;
 pub mod anything;
@@ -2448,35 +2450,7 @@ impl AppState {
                 let on = self.settings().tree_sticky_parents;
                 self.set_status(format!("sticky folders {}", if on { "on" } else { "off" }));
             }
-            Action::ToggleSmoothScrolling => {
-                self.settings_mut().smooth_scrolling = !self.settings().smooth_scrolling;
-                let on = self.settings().smooth_scrolling;
-                self.set_status(format!(
-                    "smooth scrolling {}",
-                    if on { "on" } else { "off" }
-                ));
-                // Off, a view parked between two rows by the last glide would
-                // stay there: every scroll from here rounds, so the one it is
-                // sitting at has to be rounded too.
-                // Rounded as rows: wrapped, rounding the line would land on
-                // the next line rather than the next row.
-                if !on {
-                    let tabs: Vec<TabId> = self.views.keys().copied().collect();
-                    for tab in tabs {
-                        let Some(view) = self.views.get_mut(&tab) else { continue };
-                        let up = view.scroll_y.max(0.0).fract() >= 0.5;
-                        view.scroll_y = view.scroll_y.max(0.0).floor();
-                        view.scroll_x = view.scroll_x.round();
-                        if up {
-                            let (y, row) = self.stepped(tab, 1.0);
-                            if let Some(view) = self.views.get_mut(&tab) {
-                                (view.scroll_y, view.scroll_row) = (y, row);
-                            }
-                        }
-                        self.clamp_scroll(tab);
-                    }
-                }
-            }
+            Action::ToggleSmoothScrolling => self.toggle_smooth_scrolling(),
             Action::SetCaretStyle(style) => {
                 self.settings_mut().caret_style = style;
                 self.set_status(format!("caret {style:?}").to_lowercase());
@@ -2502,16 +2476,7 @@ impl AppState {
                 self.settings_mut().zoom = (self.settings().zoom + delta).clamp(0.4, 4.0);
                 self.set_status(format!("zoom {:.0}%", self.settings().zoom * 100.0));
             }
-            Action::ToggleWordWrap => {
-                if let Some((id, true)) =
-                    self.toggle_pref(|p| &mut p.word_wrap, crate::user::session::ViewPrefs::word_wrap, "word wrap")
-                {
-                    // Nothing is left scrolled sideways under a wrapped layout.
-                    if let Some(view) = self.views.get_mut(&id) {
-                        view.scroll_x = 0.0;
-                    }
-                }
-            }
+            Action::ToggleWordWrap => self.toggle_word_wrap(),
             // Every file, each read off this thread; `user_file_read` says
             // what came of it once the last one is in.
             Action::ReloadSettings => self.reload_settings(None, w),
@@ -2522,17 +2487,7 @@ impl AppState {
             Action::ResetSettings { group } => self.reset_settings(group, w),
             Action::CloseSettings { keep } => self.close_settings(keep, w),
             Action::FoldersChanged(folders) => self.folders = folders,
-            Action::RememberFolder(folder) => {
-                // Already in the list is the common case — every folder opened
-                // twice — and `remember` writes nothing then. Off the UI thread
-                // either way, because it reads and may write a file.
-                let tx = w.actions.clone();
-                std::thread::spawn(move || {
-                    if let Ok(folders) = crate::user::folders::remember(folder) {
-                        let _ = tx.send(Action::FoldersChanged(folders));
-                    }
-                });
-            }
+            Action::RememberFolder(folder) => self.remember_folder(folder, w),
             Action::ClearMissingFolders => {
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
@@ -2542,22 +2497,7 @@ impl AppState {
                     });
                 });
             }
-            Action::AddFolderDialog => {
-                // Adds a root beside the ones already there: this is the
-                // "and this one too" door, so what is already in the sidebar
-                // stays where it is.
-                let tx = w.actions.clone();
-                let start = self.cwd();
-                ask_the_desktop(move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(path) = dialog.pick_folder() {
-                        let _ = tx.send(Action::AddTreeRoot(path));
-                    }
-                });
-            }
+            Action::AddFolderDialog => self.add_folder_dialog(w),
             // The user's folder is listed off this thread, and the palette
             // opens when the list arrives.
             Action::OpenPalette(palette::Kind::ColorScheme) => {
@@ -2576,136 +2516,10 @@ impl AppState {
                     win.palette = Some(palette);
                 }
             }
-            Action::OpenPalette(kind) => {
-                self.schemes_asked = None;
-                // The rows are built here, once, rather than on every frame
-                // the palette is up.
-                let palette = match kind {
-                    // Opened on what it last ran, so a command used twice
-                    // running is the chord and Enter.
-                    palette::Kind::Command => {
-                        palette::Palette::commands(self.win().last_command.as_ref())
-                    }
-                    // Listed off the UI thread, above.
-                    palette::Kind::ColorScheme => return,
-                    // The definitions the highlight worker actually loaded,
-                    // the user's own included: the enum knows twenty names and
-                    // the set knows three hundred.
-                    palette::Kind::Syntax => palette::Palette::syntax(
-                        &self.syntax_names,
-                        self.active_doc().and_then(|doc| doc.syntax_choice.as_deref()),
-                    ),
-                    palette::Kind::SyntaxPin(ref key) => palette::Palette::syntax_pin(
-                        &self.syntax_names,
-                        key,
-                        self.settings().syntax_by_extension.get(key).map(String::as_str),
-                    ),
-                    palette::Kind::Folder => palette::Palette::folders(&self.folders),
-                    palette::Kind::Line => palette::Palette::line(),
-                    // The symbols are a server's answer, so this palette is
-                    // opened by the reply and not by a chord — the chord asks
-                    // the question. Opening it directly is opening it before
-                    // there is anything in it, which is an empty list.
-                    palette::Kind::Symbol => {
-                        palette::Palette::symbols(std::path::PathBuf::new(), &[], (0, 0))
-                    }
-                    // A server's answer too, and opened by it for the same
-                    // reason: there is nothing to list until one arrives.
-                    palette::Kind::Locations => palette::Palette::locations(&[], &[], None),
-                    // The git kinds are the middle of an operation rather than
-                    // a question anyone opens: `git_run` puts the field up with
-                    // what it is waiting for, and the branch list is a worker's
-                    // answer. Opening either from nothing is a field belonging
-                    // to no operation, which can only sit there.
-                    palette::Kind::GitText { op, paths } => {
-                        palette::Palette::git_text(op, paths, String::new())
-                    }
-                    palette::Kind::GitBranch => palette::Palette::git_branches(
-                        crate::git::Op::Status,
-                        Vec::new(),
-                        &[],
-                    ),
-                    // A server's answer as well, both of them: the list of
-                    // what can be done here is one, and the rename field opens
-                    // on what the server said the name is. The command asks
-                    // the question; nothing opens these from nothing.
-                    palette::Kind::Actions => palette::Palette::actions(
-                        self.active_tab_id().unwrap_or(crate::state::tab::TabId(0)),
-                        0,
-                        &[],
-                    ),
-                    palette::Kind::Rename { view, at } => {
-                        palette::Palette::rename(view, at, String::new())
-                    }
-                    palette::Kind::Tools { .. } if self.settings().tools.is_empty() => {
-                        self.set_status("no tools yet: they are listed under tools in settings.json");
-                        return;
-                    }
-                    palette::Kind::Tools { paths } => palette::Palette::tools(&self.settings().tools, paths),
-                    palette::Kind::Encoding { view, reopen } => {
-                        let current = self.doc_of(view).and_then(|d| d.encoding).unwrap_or(encoding_rs::UTF_8);
-                        palette::Palette::encodings(view, reopen, current)
-                    }
-                    // Through `OpenAnything`, which knows what is typed.
-                    palette::Kind::Anything { .. } => {
-                        return self.apply(Action::OpenAnything(String::new()), w);
-                    }
-                    // Opened before any answer: the query is typed into it.
-                    palette::Kind::ProjectSymbol { view, .. } => {
-                        palette::Palette::project_symbols(view)
-                    }
-                };
-                self.win_mut().palette = Some(palette);
-                self.ask_project_symbols(false, w);
-            }
-            Action::SetColorScheme(name) => {
-                self.schemes_asked = None;
-                // Through the settings, not around them: the scheme in force
-                // *is* `editor.json`'s answer, and writing it anywhere else
-                // would leave the file disagreeing with the window.
-                self.win_mut().palette = None;
-                self.settings_mut().color_scheme = name.clone();
-                // Said once it is read, by `SchemeLoaded`.
-                self.scheme_wanted = Some((name, true));
-            }
-            Action::ClosePalette => {
-                self.schemes_asked = None;
-                // A palette that was showing you an answer rather than telling
-                // you about one puts the scheme back to what the settings
-                // name: dismissing it is saying no, and a no that left the
-                // twentieth scheme walked past in force would be the palette
-                // answering for you. Nothing was written, so the settings are
-                // still the truth to go back to.
-                let previewed = self
-                    .win_mut()
-                    .palette
-                    .take()
-                    .and_then(|palette| palette.preview)
-                    .is_some();
-                if previewed {
-                    self.show_own_colors();
-                }
-            }
-            Action::PreviewColorScheme(name) => {
-                // A look, not an answer: nothing is written, so `editor.json`
-                // never hears about the schemes passed on the way to the one
-                // that is kept, and the scheme goes back to what the settings
-                // name the moment this palette is answered or dismissed.
-                //
-                // What is showing is remembered on the palette, so a frame that
-                // lands on the row already on screen asks for nothing — a
-                // scheme is a file read and seventy selectors run over every
-                // window of highlights.
-                let showing = self.win().palette.as_ref().and_then(|p| p.preview.clone());
-                if showing.as_deref() != Some(name.as_str()) {
-                    if let Some(preview) =
-                        self.win_mut().palette.as_mut().and_then(|p| p.preview.as_mut())
-                    {
-                        *preview = name.clone();
-                    }
-                    self.show_scheme(&name);
-                }
-            }
+            Action::OpenPalette(kind) => self.open_palette(kind, w),
+            Action::SetColorScheme(name) => self.set_color_scheme(name),
+            Action::ClosePalette => self.close_palette(),
+            Action::PreviewColorScheme(name) => self.preview_color_scheme(name),
             Action::SetPaletteQuery(query) => {
                 if let Some(palette) = self.win_mut().palette.as_mut() {
                     palette.set_query(query);
@@ -2713,31 +2527,8 @@ impl AppState {
                 self.ask_project_symbols(true, w);
                 self.walk_anything(w);
             }
-            Action::AcceptPalette => {
-                // Taken down *before* the answer runs: an answer that puts
-                // another palette up (an operation asking for a message, a
-                // rename field) would otherwise be taken down by the close.
-                // Nothing typed yet leaves it up rather than closing on a
-                // half-typed line number.
-                if let Some(answer) = self.win().palette.as_ref().and_then(|p| p.answer()) {
-                    self.apply(Action::ClosePalette, w);
-                    self.apply(answer, w);
-                }
-            }
-            Action::MovePaletteSelection { by } => {
-                if let Some(palette) = self.win_mut().palette.as_mut() {
-                    let count = palette.matches().len();
-                    if count == 0 {
-                        palette.selected = 0;
-                    } else {
-                        // Wrapping, because a list you can walk off the end of
-                        // is a list you have to look at to use.
-                        let count = count as isize;
-                        let at = palette.selected.min(count as usize - 1) as isize;
-                        palette.selected = (at + by).rem_euclid(count) as usize;
-                    }
-                }
-            }
+            Action::AcceptPalette => self.accept_palette(w),
+            Action::MovePaletteSelection { by } => self.move_palette_selection(by),
             Action::SetModifiers(modifiers) => self.modifiers = modifiers,
             Action::RunCommand(command) => {
                 self.win_mut().palette = None;
@@ -2748,148 +2539,25 @@ impl AppState {
                     self.apply(action, w);
                 }
             }
-            Action::OpenUserFile(name) => {
-                // Creating the folder is filesystem work; not on this thread.
-                let tx = w.actions.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(match crate::user::ensure_file(name) {
-                        Ok(path) => Action::OpenPath(path),
-                        Err(err) => Action::Error(err),
-                    });
-                });
-            }
-            Action::OpenUserFolder => {
-                // Show the tree straight away; the folder arrives as an action.
-                self.settings_mut().sidebar_visible = true;
-                let tx = w.actions.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(match crate::user::ensure() {
-                        Ok(dir) => Action::AddTreeRoot(dir),
-                        Err(err) => Action::Error(err),
-                    });
-                });
-            }
-            Action::AnswerDialog(index) => {
-                // Taken first, so the dialog is already gone by the time the
-                // answer runs — an answer that raises another question must
-                // find the window free to ask it.
-                let answer = self
-                    .win_mut()
-                    .dialog
-                    .take()
-                    .and_then(|mut d| {
-                        (index < d.buttons.len()).then(|| d.buttons.swap_remove(index).action)
-                    })
-                    .flatten();
-                if let Some(action) = answer {
-                    self.apply(action, w);
-                }
-                self.next_question();
-            }
-            Action::RestoreDefaultConfig => {
-                // The confirmation names the folder, because "restore
-                // defaults" is only reassuring when you can see which folder
-                // is about to be rewritten.
-                let what = match crate::user::dir() {
-                    Some(dir) => format!(
-                        "Remove your settings, shortcuts and menus from {}, so the \
-                         built-in defaults apply?\n\nYour edits to them are lost. \
-                         Everything else there — your schemes, your syntaxes, your \
-                         session — is left alone.",
-                        dir.display()
-                    ),
-                    None => "Restore the built-in defaults?".to_string(),
-                };
-                self.ask(dialog::Dialog::confirm(
-                    "Restore Default Config",
-                    what,
-                    dialog::Button::new("Restore", Action::RestoreDefaultConfigNow),
-                ));
-            }
-            Action::RestoreDefaultConfigNow => {
-                // Nothing is marked as ours here, and nothing needs to be: a
-                // restore is the user asking for every one of these answers to
-                // be read again, which is what the reload below does and what the
-                // watcher would do anyway. The mark is for the writes the user
-                // did *not* ask to have read back — a zoom step, a word
-                // ignored — and this is the opposite of one.
-                //
-                // The removals touch disk, so they happen off this thread.
-                let tx = w.actions.clone();
-                std::thread::spawn(move || {
-                    match crate::user::restore_defaults() {
-                        // Reloading is what makes it visible without a restart:
-                        // the maps in memory came from the files just removed.
-                        Ok(dir) => {
-                            let _ = tx.send(Action::DefaultsRestored(dir));
-                        }
-                        Err(err) => {
-                            let _ = tx.send(Action::Error(err));
-                        }
-                    }
-                });
-            }
+            Action::OpenUserFile(name) => self.open_user_file(name, w),
+            Action::OpenUserFolder => self.open_user_folder(w),
+            Action::AnswerDialog(index) => self.answer_dialog(index, w),
+            Action::RestoreDefaultConfig => self.restore_default_config(),
+            Action::RestoreDefaultConfigNow => self.restore_default_config_now(w),
             // Said once the reload is in, or the reload's own message would be
             // the last word about something else.
             Action::DefaultsRestored(dir) => {
                 self.reload_settings(Some(format!("restored defaults in {}", dir.display())), w)
             }
-            Action::AddTreeRoot(path) => {
-                // Into a window that has a sidebar to show it in: the settings
-                // window has none, and the user folder is reachable from the
-                // page in it.
-                if self.win().settings.is_some()
-                    && let Some(to) = self.work_window()
-                {
-                    self.window = to;
-                    self.should_raise = Some(to);
-                }
-                self.add_tree_root(path, true, true, w)
-            }
-            Action::RemoveTreeRoot(path) => {
-                if !self.tree_mut().remove_root(&path) {
-                    return;
-                }
-                self.set_status(format!("closed {}", path.display()));
-                // A project that is no longer on show: the files still open
-                // under it belong to whatever contains them now, which may be
-                // a folder above it, or no folder at all. The server
-                // rooted here goes with the last file that leaves it.
-                self.resync_lsp_roots(w);
-                // Still under a root that stays — here or in another window?
-                // Then nothing left the screen and its listings and watches are
-                // as live as they were.
-                if self.covered_anywhere(&path) {
-                    self.sync_tree_watches(w);
-                    return;
-                }
-                // Otherwise drop what that root was keeping alive here too. What
-                // the window itself remembered — which folders were open, what
-                // was picked — went with the root, in `remove_root`; the
-                // listings and the pending ones are the shared cache of the
-                // disk, and this is the last window that was looking at them.
-                // Bounded by what has been listed, never by what is on disk.
-                self.tree_cache.forget_under(&path);
-                self.sync_tree_watches(w);
-            }
+            Action::AddTreeRoot(path) => self.on_add_tree_root(path, w),
+            Action::RemoveTreeRoot(path) => self.remove_tree_root(path, w),
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::RestorePlaces(places) => self.places = *places,
             Action::RestoreHighlights(store) => {
                 self.saved_highlights = *store;
                 self.adopt_saved_highlights();
             }
-            Action::UndoHistoryLoaded(store) => {
-                self.undo_read = true;
-                // Under what this session already knows: a tab closed an hour
-                // ago left a history for a path the file may also have an
-                // entry for, and the newer one is the one in hand.
-                self.undo_store.absorb(*store);
-                // And the keystroke that asked for it, now that there is
-                // something for it to walk back through.
-                for (tab, undo) in std::mem::take(&mut self.undo_pending) {
-                    self.undo_redo(tab, undo, w);
-                }
-            }
+            Action::UndoHistoryLoaded(store) => self.undo_history_loaded(store, w),
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
             // The clipboard is asked what it *holds* before it is asked for
             // text. A file manager's copy offers a list of files and, on this
@@ -2906,25 +2574,7 @@ impl AppState {
                 self.set_status(format!("copied {text}"));
                 self.clipboard.push(ClipboardJob::Text(text));
             }
-            Action::FileClipboard { op, paths } => {
-                // What the rows are to be drawn as, taken here rather than
-                // from the reply: the worker talks to the desktop, which may
-                // have no clipboard tool at all, and the editor's own idea of
-                // what was cut is what the fallback pastes either way.
-                match op {
-                    ClipOp::Cut => {
-                        self.cut = paths.clone();
-                        self.cut.sort();
-                    }
-                    // A copy is not a move, and it replaces whatever the last
-                    // cut was: the clipboard holds one thing.
-                    ClipOp::Copy => self.cut.clear(),
-                    // Not spent yet: the paste asks first, and a cancelled one
-                    // leaves the cut where it was (`PastePaths`).
-                    ClipOp::Paste => {}
-                }
-                crate::workers::os::clipboard(&w.actions, op, paths)
-            }
+            Action::FileClipboard { op, paths } => self.file_clipboard(op, paths, w),
             Action::Status(msg) => self.set_status(msg),
             Action::Task { id, step } => self.tasks.apply(id, step),
             Action::SweepTasks => {
@@ -2939,16 +2589,7 @@ impl AppState {
             Action::Error(msg) => self.set_status(format!("error: {msg}")),
 
             // ---- tabs ----------------------------------------------------
-            Action::SelectTab(index) => {
-                if index < self.win().tabs.len() {
-                    // A popup hangs off a view in the tab being left; it would
-                    // still hold the keyboard while being nowhere on screen.
-                    if self.win().active_tab != Some(index) {
-                        self.close_popups_from(0, w);
-                    }
-                    self.win_mut().active_tab = Some(index);
-                }
-            }
+            Action::SelectTab(index) => self.select_tab(index, w),
             Action::CloseTab(index) => self.close_tab_asking(index, w),
             Action::CloseView(view) => {
                 let Some((window, index)) = self.locate_view(view) else {
@@ -2957,166 +2598,16 @@ impl AppState {
                 self.window = window;
                 self.close_last_tab(index, w);
             }
-            Action::SaveAndCloseView(view) => {
-                let Some((window, index)) = self.locate_view(view) else {
-                    return;
-                };
-                self.window = window;
-                match self.doc_of(view).and_then(|d| d.path.clone()) {
-                    // A file: the write goes to the worker and the close waits
-                    // for its reply, so a save that fails leaves the tab — and
-                    // the work in it — exactly where it was.
-                    Some(path) => {
-                        self.close_after_save.entry(path).or_default().push(view);
-                        self.save_tab(index, w, false, true);
-                    }
-                    // A tab of find results: saving it saves the files changed
-                    // through it, and it closes once every one of them is on
-                    // disk (`FileSaved` asks `would_lose_work` again).
-                    None if self.results_doc(view).is_some() => {
-                        let Some(results) = self.results_doc(view) else { return };
-                        let saved = self.save_links(results, w);
-                        for path in &saved {
-                            self.close_after_save.entry(path.clone()).or_default().push(view);
-                        }
-                        if saved.is_empty() {
-                            self.apply(Action::CloseView(view), w);
-                        }
-                    }
-                    // Untitled: it has nowhere to go until the user says where,
-                    // and cancelling that dialog cancels the close with it.
-                    None => {
-                        let Some(doc) = self.views.get(&view).map(|v| v.doc) else {
-                            return;
-                        };
-                        self.save_as_dialog(w, doc, Some(view));
-                    }
-                }
-            }
-            Action::CloseOtherTabs { keep, force } => {
-                // Back to front: closing shifts every later index. Without
-                // `force` a tab whose work would be lost stays — "close others"
-                // is a tidying gesture, not a way to lose work.
-                //
-                // Which is `would_lose_work`, the same question closing one tab
-                // asks, and not merely "is it dirty": a scratch buffer someone
-                // typed in and emptied again is dirty and holds nothing, and a
-                // second view of a rope another tab still shows loses nothing
-                // either. Both used to survive a tidy-up that was asked to take
-                // them, and the second one left the thing being tidied behind.
-                let keep_id = self.win().tabs.get(keep).map(|t| t.id);
-                for index in (0..self.win().tabs.len()).rev() {
-                    let id = self.win().tabs[index].id;
-                    if Some(id) == keep_id {
-                        continue;
-                    }
-                    if !force && self.would_lose_work(id) {
-                        continue;
-                    }
-                    self.close_tab(index, w);
-                }
-                self.win_mut().active_tab = keep_id.and_then(|id| self.win().tabs.iter().position(|t| t.id == id));
-            }
-            Action::CloseAllTabs => {
-                let at_risk: Vec<String> = self
-                    .win()
-                    .tabs
-                    .iter()
-                    .filter(|tab| self.would_lose_work(tab.id))
-                    .filter_map(|tab| self.doc_of(tab.id).map(|doc| doc.title()))
-                    .collect();
-                if at_risk.is_empty() {
-                    self.apply(Action::CloseAllTabsNow { save: false }, w);
-                    return;
-                }
-                let mut question = dialog::Dialog::confirm(
-                    "Unsaved changes",
-                    "Save the changes to these before closing them?",
-                    dialog::Button::new("Save", Action::CloseAllTabsNow { save: true }),
-                )
-                .about(at_risk);
-                question.buttons.insert(1, dialog::Button::new("Don't Save", Action::CloseAllTabsNow { save: false }));
-                question.default = 0;
-                question.cancel = 2;
-                self.ask(question);
-            }
-            Action::CloseAllTabsNow { save } => {
-                let views: Vec<TabId> = self.win().tabs.iter().map(|tab| tab.id).collect();
-                for view in views {
-                    // The last of its views: closing the clones before it is
-                    // what makes it the last, so it is asked as each goes.
-                    match save && self.would_lose_work(view) {
-                        true => self.apply(Action::SaveAndCloseView(view), w),
-                        false => {
-                            if let Some((_, index)) = self.locate_view(view) {
-                                self.close_tab(index, w);
-                            }
-                        }
-                    }
-                }
-            }
+            Action::SaveAndCloseView(view) => self.save_and_close_view(view, w),
+            Action::CloseOtherTabs { keep, force } => self.close_other_tabs(keep, force, w),
+            Action::CloseAllTabs => self.close_all_tabs(w),
+            Action::CloseAllTabsNow { save } => self.close_all_tabs_now(save, w),
             Action::SaveTab { index, format } => self.save_tab(index, w, false, format),
-            Action::SaveAllTabs => {
-                // Only tabs that have a file and something to write: an
-                // untitled buffer would pop a dialog per tab. A tab of results
-                // writes the files it changed.
-                for index in 0..self.win().tabs.len() {
-                    let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else { continue };
-                    if let Some(results) = self.results_doc(tab) {
-                        self.save_links(results, w);
-                        continue;
-                    }
-                    let has_file = self
-                        .doc_of(tab)
-                        .map(|d| d.path.is_some() && d.is_dirty())
-                        .unwrap_or(false);
-                    if has_file {
-                        self.save_tab(index, w, false, true);
-                    }
-                }
-            }
-            Action::CloneTab(index) => {
-                let Some(view) = self.win()
-                    .tabs
-                    .get(index)
-                    .map(|t| t.id)
-                    .and_then(|t| self.views.get(&t))
-                    .cloned()
-                else {
-                    return;
-                };
-                let doc = view.doc;
-                self.open_doc_tab(doc);
-                // Same place in the same document: a clone is a second view
-                // onto it, not a fresh open.
-                if let Some(id) = self.active_tab_id() {
-                    self.views.insert(id, view);
-                }
-            }
+            Action::SaveAllTabs => self.save_all_tabs(w),
+            Action::CloneTab(index) => self.clone_tab(index),
             Action::TabToNewWindow(index) => self.tab_to_new_window(index, w),
-            Action::DropTab(index) => {
-                let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
-                    return;
-                };
-                if !self.tab_can_leave() {
-                    return;
-                }
-                self.pending_drop = Some(PendingDrop {
-                    what: Dropped::Tab(view),
-                    from: self.win().id,
-                    at: std::time::Instant::now(),
-                });
-            }
-            Action::DropPaths(paths) => {
-                if paths.is_empty() {
-                    return;
-                }
-                self.pending_drop = Some(PendingDrop {
-                    what: Dropped::Paths(paths),
-                    from: self.win().id,
-                    at: std::time::Instant::now(),
-                });
-            }
+            Action::DropTab(index) => self.drop_tab(index),
+            Action::DropPaths(paths) => self.drop_paths(paths),
             Action::PathsToNewWindow(paths) => {
                 if paths.is_empty() {
                     return;
@@ -3132,59 +2623,13 @@ impl AppState {
                 self.take_paths(paths, here, w);
             }
             Action::Carrying(carried) => self.carrying = carried,
-            Action::TakeDropped(to) => {
-                let Some(drop) = self.pending_drop.take() else { return };
-                // Back over the window it came from: it never left.
-                if drop.from == to {
-                    return;
-                }
-                match drop.what {
-                    Dropped::Tab(view) => self.move_view_to_window(view, to, w),
-                    Dropped::Paths(paths) => self.take_paths(paths, to, w),
-                }
-            }
-            Action::DropGaveUp => {
-                let Some(drop) = self.pending_drop.take() else { return };
-                match drop.what {
-                    Dropped::Tab(view) => {
-                        let Some((window, index)) = self.locate_view(view) else {
-                            return;
-                        };
-                        // A window whose only tab was dropped on the desktop
-                        // would be an empty shell and a new window saying the
-                        // same thing.
-                        if self.win_by(window).map(|w| w.tabs.len()).unwrap_or(0) < 2 {
-                            return;
-                        }
-                        self.window = window;
-                        self.tab_to_new_window(index, w);
-                    }
-                    // Rows dropped where no window is: a window is what they
-                    // were dropped *into*, so one is opened for them. The same
-                    // answer a tab gets, and the same one the desktop gives when
-                    // a folder is dropped on a program that is not running —
-                    // and the same one rows let go of over the window they came
-                    // from get, which is why it is one arm and not two.
-                    Dropped::Paths(paths) => self.apply(Action::PathsToNewWindow(paths), w),
-                }
-            }
+            Action::TakeDropped(to) => self.take_dropped(to, w),
+            Action::DropGaveUp => self.drop_gave_up(w),
             Action::NewWindow => {
                 let id = self.open_window();
                 self.window = id;
             }
-            Action::FocusWindow(id) => {
-                if self.win_by(id).is_some() {
-                    self.window = id;
-                    // And it is the most recent, which is what says where the
-                    // tabs of a window that closes go. Sent by the frame loop
-                    // once per window per frame, so this must stay a walk of a
-                    // handful of ids and nothing more.
-                    if self.focus_order.first() != Some(&id) {
-                        self.focus_order.retain(|other| *other != id);
-                        self.focus_order.insert(0, id);
-                    }
-                }
-            }
+            Action::FocusWindow(id) => self.focus_window(id),
             Action::CloseWindow(id) => self.close_window(id, w),
             Action::WindowGeometry(id, geometry) => {
                 if let Some(win) = self.windows.iter_mut().find(|win| win.id == id) {
@@ -3261,18 +2706,7 @@ impl AppState {
                 self.set_encoding(view, encoding, reopen, confirmed, w)
             }
             Action::BaseHunks { view, version, hunks } => self.revert_hunks(view, version, hunks, w),
-            Action::ReloadPath(path) => {
-                self.conflicts.remove(&path);
-                if self.doc_by_path(&path).is_some() {
-                    // The buffer differs from the disk on purpose here — that
-                    // is what was asked about — so the answer is wanted
-                    // whatever the file holds, and worth complaining about if
-                    // it cannot be read.
-                    let encoding = self.encoding_of(&path);
-                    let was = self.text_of(&path);
-                    w.fs.revert_file(path, self.reads_binaries(), encoding, was);
-                }
-            }
+            Action::ReloadPath(path) => self.reload_path(path, w),
             Action::MoveTab { from, to } => {
                 if from < self.win().tabs.len() && to < self.win().tabs.len() && from != to {
                     let tab = self.win_mut().tabs.remove(from);
@@ -3295,53 +2729,9 @@ impl AppState {
             Action::GoAnywhere { path, rest } => self.go_anywhere(path, rest, w),
             Action::ExpandSelection(view) => self.expand_selection(view),
             Action::ShrinkSelection(view) => self.shrink_selection(view),
-            Action::Acknowledgements => {
-                let tx = w.actions.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(Action::ShowText {
-                        label: "Acknowledgements".to_string(),
-                        text: crate::user::color_scheme::acknowledgements(),
-                        syntax: Some(std::sync::Arc::from("Markdown")),
-                    });
-                });
-            }
-            Action::ShowText { label, text, syntax } => {
-                // Asked for twice is the same answer twice, and a second tab
-                // saying it is a second tab to close. The fourth rule has
-                // nothing to say about a buffer with no file under it, but the
-                // habit it describes is the right one here too: go to the one
-                // that is already open.
-                if let Some(open) = self
-                    .docs
-                    .iter()
-                    .find(|(_, doc)| doc.path.is_none() && doc.label.as_deref() == Some(&label))
-                    .map(|(id, _)| id)
-                {
-                    self.focus_doc(open);
-                    return;
-                }
-                let mut document = Document::new(None, Rope::from_str(&text));
-                document.label = Some(label);
-                document.syntax_choice = syntax;
-                document.read_only = true;
-                let id = self.docs.insert(document);
-                self.open_doc_tab(id);
-                self.request_highlight(id, w);
-            }
-            Action::OpenNew(path) => {
-                if let Some(doc) = self.doc_by_path(&path) {
-                    self.focus_doc(doc);
-                    return;
-                }
-                let mut document = Document::new(Some(path.clone()), Rope::new());
-                // Nothing on disk yet: the buffer is the only copy.
-                document.gone = true;
-                w.ipc.claim(path);
-                let doc = self.docs.insert(document);
-                self.open_doc_tab(doc);
-                self.request_highlight(doc, w);
-                self.sync_doc_watches(w);
-            }
+            Action::Acknowledgements => self.acknowledgements(w),
+            Action::ShowText { label, text, syntax } => self.show_text(label, text, syntax, w),
+            Action::OpenNew(path) => self.open_new(path, w),
             Action::RestoreBuffer { path, text } => match path {
                 // Its file is the wrong text — the session file has the newer
                 // one — so the claim still happens and the read does not: the
@@ -3371,18 +2761,7 @@ impl AppState {
                 }
             },
             Action::OpenPath(path) => self.open_path(path, w),
-            Action::OpenPaths(paths) => {
-                for path in paths {
-                    // Folders have no tab to open; opening one means showing
-                    // what is in it. The listing that put the row there says
-                    // which it is; anything else is a path somebody clicked.
-                    if self.tree_cache.is_listed_dir(&path).unwrap_or_else(|| path.is_dir()) {
-                        self.apply(Action::ToggleDir { root: None, path }, w);
-                    } else {
-                        self.open_path(path, w);
-                    }
-                }
-            }
+            Action::OpenPaths(paths) => self.on_open_paths(paths, w),
             // What the carets are standing on. Two halves: the names come out
             // of the text here, because only this thread has the rope, and
             // where they *are* is asked of the fs worker, because that is the
@@ -3399,108 +2778,15 @@ impl AppState {
                         probe.found = Some(found);
                     }
             }
-            Action::WordLocated { request, path, at } => {
-                let Some(chase) = self.chases.remove(&request) else {
-                    return;
-                };
-                match at {
-                    Some((line, character)) => self.chase_hover(chase, path, line, character, w),
-                    // The declaration does not mention the word after all, so
-                    // it came from somewhere else in the project — which is
-                    // the other question.
-                    None => self.chase_by_name(chase, w),
-                }
-            }
-            Action::PathsResolved { found, missed } => {
-                // Say what did not resolve rather than letting a typo look
-                // like the key did nothing — and say it first, so that a
-                // status the opening below sets is the one left standing.
-                self.set_status(match (found.is_empty(), missed.is_empty()) {
-                    (true, true) => "nothing under the cursor to open".to_string(),
-                    (_, false) => format!("no such file: {}", missed.join(", ")),
-                    _ => String::new(),
-                });
-                for item in found {
-                    // A folder is not a tab: showing it means showing what is
-                    // in it, which is the tree. A file with a place named in
-                    // it opens at that place; without one it simply opens.
-                    if item.dir {
-                        self.apply(Action::RevealInTree(item.path), w);
-                    } else if let Some(line) = item.line {
-                        self.apply(
-                            Action::RevealLocation {
-                                path: item.path,
-                                line: line.saturating_sub(1),
-                                col: item.col.unwrap_or(1).saturating_sub(1),
-                                utf16: false,
-                                from: None,
-                            },
-                            w,
-                        );
-                    } else {
-                        self.open_path(item.path, w);
-                    }
-                }
-            }
-            Action::OpenInNewWindow(path) => {
-                // A second shell in this process, not a second process — so a
-                // file this window already holds opens in the new one as a
-                // *clone*: the same rope, its own carets and scroll, editable
-                // on whichever screen the window is dragged to.
-                //
-                // Taken before the window exists: a clone of something on
-                // screen opens where you were reading it, exactly as cloning
-                // into a tab does.
-                let carried = path
-                    .as_deref()
-                    .map(|p| self.real_path(p.to_path_buf()))
-                    .and_then(|p| self.doc_by_path(&p))
-                    .and_then(|doc| self.tab_of_doc(doc))
-                    .and_then(|index| self.win().tabs.get(index))
-                    .and_then(|tab| self.views.get(&tab.id))
-                    .cloned();
-                self.window = self.open_window();
-                if let Some(path) = path {
-                    self.open_path(path, w);
-                }
-                if let (Some(view), Some(id)) = (carried, self.active_tab_id())
-                    && self.views.get(&id).map(|v| v.doc) == Some(view.doc) {
-                        self.views.insert(id, view);
-                    }
-            }
+            Action::WordLocated { request, path, at } => self.word_located(request, path, at, w),
+            Action::PathsResolved { found, missed } => self.paths_resolved(found, missed, w),
+            Action::OpenInNewWindow(path) => self.open_in_new_window(path, w),
             Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
             Action::OsOpenWith(paths) => crate::workers::os::open_with(&w.actions, paths),
-            Action::OpenInBrowser(paths) => {
-                let browser = self.settings().browser.trim().to_string();
-                for path in paths {
-                    let url = paths::file_url(&path);
-                    match browser.is_empty() {
-                        true => crate::workers::os::open_url(&w.actions, url),
-                        false => crate::workers::os::run_tool(&w.actions, vec![browser.clone(), url], browser.clone()),
-                    }
-                }
-            }
-            Action::RunTool { name, paths } => {
-                let Some(tool) = self.settings().tools.iter().find(|t| t.name == name).cloned() else {
-                    self.set_status(format!("no tool named {name} in settings.json"));
-                    return;
-                };
-                for path in paths {
-                    let argv = tool.argv_for(&path);
-                    if argv.is_empty() {
-                        self.set_status(format!("{name}: its argv is empty"));
-                        return;
-                    }
-                    crate::workers::os::run_tool(&w.actions, argv, name.clone());
-                }
-            }
+            Action::OpenInBrowser(paths) => self.open_in_browser(paths, w),
+            Action::RunTool { name, paths } => self.run_tool(name, paths, w),
             Action::RevealInFileManager(paths) => crate::workers::os::reveal(&w.actions, paths),
-            // A symbol out of the list: go there, then mark the name that was
-            // landed on. The jump is `RevealLocation` — the one way a place in
-            // a file is reached — and the mark is what is left behind once the
-            // list has gone, so the answer to "where is it" is still on screen
-            // when the thing that asked has closed.
             Action::GotoSymbol {
                 path,
                 line,
@@ -3508,208 +2794,20 @@ impl AppState {
                 end_line,
                 end_character,
                 from,
-            } => {
-                self.apply(
-                    Action::RevealLocation {
-                        path: path.clone(),
-                        line,
-                        col: character,
-                        utf16: true,
-                        // A symbol out of the list came from the server the
-                        // list was asked of, and the file it is in belongs to
-                        // that server — the same as a definition.
-                        from: from.clone(),
-                    },
-                    w,
-                );
-                let path = self.real_path(path);
-                let found = self
-                    .doc_by_path(&path)
-                    .and_then(|doc| Some((doc, self.tab_of_doc(doc)?)))
-                    .and_then(|(doc, index)| Some((doc, self.win().tabs.get(index)?.id)));
-                if let Some((doc, view)) = found
-                    && let Some(document) = self.docs.get(doc) {
-                        let start = document.char_of_lsp(line, character);
-                        let end = document.char_of_lsp(end_line, end_character).max(start);
-                        let version = document.version;
-                        self.win_mut().marked_symbol = Some(crate::state::popup::SymbolMark {
-                            view,
-                            start,
-                            end,
-                            version,
-                        });
-                    }
-            }
+            } => self.goto_symbol(path, line, character, end_line, end_character, from, w),
             Action::ClearSymbolMark => self.win_mut().marked_symbol = None,
-            Action::RevealLocation { path, line, col, utf16, from } => {
-                // The same spelling `open_path` will use, or the jump would
-                // look for a document filed under the canonical name and find
-                // nothing.
-                let path = self.real_path(path);
-                // Before the open, because a file already read is announced
-                // inside it and the announcement is what this is for.
-                self.referred = from.map(|root| (path.clone(), root));
-                self.pending_goto = Some((path.clone(), line, col, utf16));
-                self.open_path(path, w);
-                self.resolve_pending_goto();
-            }
-            Action::OpenFileDialog => {
-                // Dialogs block; never on the UI thread.
-                let tx = w.actions.clone();
-                let start = self.cwd();
-                ask_the_desktop(move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(path) = dialog.pick_file() {
-                        let _ = tx.send(Action::OpenPath(path));
-                    }
-                });
-            }
-            Action::AskForFolder(then) => {
-                let tx = w.actions.clone();
-                let start = self.cwd();
-                ask_the_desktop(move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    // Cancelled is cancelled: no folder, and `then` goes out of
-                    // scope with the thread rather than waiting somewhere for a
-                    // folder it was never told about.
-                    if let Some(path) = dialog.pick_folder() {
-                        let _ = tx.send(Action::AddTreeRoot(path));
-                        let _ = tx.send(*then);
-                    }
-                });
-            }
-            Action::OpenFolderDialog => {
-                let tx = w.actions.clone();
-                let start = self.cwd();
-                ask_the_desktop(move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(path) = dialog.pick_folder() {
-                        let _ = tx.send(Action::OpenFolder(path));
-                    }
-                });
-            }
-            Action::OpenFolder(root) => {
-                // Reset *and* add, in that order, and the adding is the same
-                // `AddTreeRoot` every other route uses — there is no second
-                // way to put a folder on the sidebar. Only this one closes
-                // what was there, and only because the user asked for it by
-                // name: "work on this instead" is a thing to be able to say,
-                // and it is the one thing adding cannot express.
-                //
-                // Through `RemoveTreeRoot` per root rather than
-                // `FileTree::reset`, so each one unwinds the way closing a
-                // folder always does: its watches come down, and the servers
-                // rooted at it go with the last file that leaves them.
-                for root in self.tree().roots().to_vec() {
-                    self.apply(Action::RemoveTreeRoot(root), w);
-                }
-                self.apply(Action::AddTreeRoot(root), w);
-            }
+            Action::RevealLocation { path, line, col, utf16, from } => self.reveal_location(path, line, col, utf16, from, w),
+            Action::OpenFileDialog => self.open_file_dialog(w),
+            Action::AskForFolder(then) => self.ask_for_folder(then, w),
+            Action::OpenFolderDialog => self.open_folder_dialog(w),
+            Action::OpenFolder(root) => self.open_folder(root, w),
             Action::Save { format } => self.save_active(w, false, format),
             Action::SaveAs => self.save_active(w, true, true),
-            Action::SetLanguage(language) => {
-                if let Some(id) = self.active_tab_id().and_then(|t| self.views.get(&t)).map(|v| v.doc)
-                {
-                    if let Some(doc) = self.docs.get_mut(id) {
-                        doc.language = language;
-                        doc.highlights.stale();
-                        doc.dirty.everything_from(0);
-                    }
-                    self.request_highlight(id, w);
-                }
-            }
-            Action::SetSyntax(name) => {
-                if let Some(id) = self.reported_doc_id() {
-                    if let Some(doc) = self.docs.get_mut(id) {
-                        doc.syntax_choice = name;
-                        doc.chosen.syntax = true;
-                        doc.highlights.stale();
-                        doc.dirty.everything_from(0);
-                    }
-                    self.request_highlight(id, w);
-                    // Its lines in a tab of results are coloured as it is.
-                    for results in self.linking_docs(id) {
-                        if let Some(doc) = self.docs.get_mut(results) {
-                            doc.highlights.stale();
-                        }
-                        self.request_highlight(results, w);
-                    }
-                }
-            }
-            Action::PinSyntax(name) => {
-                let Some(key) = self.reported_doc_id().and_then(|id| {
-                    self.docs.get(id).and_then(|d| pin_key(d.path.as_deref()))
-                }) else {
-                    self.set_status("nothing to pin: this buffer has no file");
-                    return;
-                };
-                match &name {
-                    Some(name) => {
-                        let name = name.to_string();
-                        self.settings_mut().syntax_by_extension.insert(key.clone(), name.clone());
-                        self.set_status(format!("{key} opens as {name}"));
-                    }
-                    None => {
-                        self.settings_mut().syntax_by_extension.remove(&key);
-                        self.set_status(format!("{key} opens as whatever it looks like"));
-                    }
-                }
-                // A pin is about an extension, so it is about every file that
-                // has it — including, very often, the one that is open in
-                // another tab. Bounded by the documents open, and only when
-                // somebody sets a pin.
-                self.recolour_all(w);
-            }
-            Action::ToggleSyntaxWrap(syntax) => {
-                // The resolved answer flipped, and written only where it
-                // differs from the settings; an entry left saying nothing goes.
-                let settings = self.settings();
-                let on = !crate::user::session::ViewPrefs::default().word_wrap(settings, Some(&syntax));
-                let said = crate::user::session::opinion(on, settings.word_wrap);
-                let entries = &mut self.settings_mut().view_by_syntax;
-                entries.entry(syntax.clone()).or_default().word_wrap = said;
-                if entries.get(&syntax).is_some_and(|prefs| prefs.is_empty()) {
-                    entries.remove(&syntax);
-                }
-                self.set_status(format!("{syntax} files {} wrap", if on { "now" } else { "no longer" }));
-            }
-            Action::ToggleAutoEdit { syntax, setting } => {
-                // A flip of the *resolved* answer, like every other toggle: the
-                // language is listed when it should stop doing this and taken
-                // out again when it should. Nothing is written down to say a
-                // language agrees with the switch — that is the switch's job,
-                // and a language that agreed in writing would stop following it
-                // the day it moved.
-                let on = self.settings().auto_edits(Some(&syntax));
-                let Some(currently) = on.get(&setting) else {
-                    self.set_status(format!("no such setting: {setting}"));
-                    return;
-                };
-                let off = self.settings_mut().auto_edits_off.entry(syntax.clone()).or_default();
-                match currently {
-                    true => off.push(setting.clone()),
-                    false => off.retain(|entry| entry != &setting),
-                }
-                // A language with nothing to say about any of them is not an
-                // entry: an empty list in the file is a line that says nothing.
-                if off.is_empty() {
-                    self.settings_mut().auto_edits_off.remove(&syntax);
-                }
-                let now = match currently {
-                    true => "off",
-                    false => "on",
-                };
-                self.set_status(format!("{setting} is {now} in {syntax}"));
-            }
+            Action::SetLanguage(language) => self.set_language(language, w),
+            Action::SetSyntax(name) => self.set_syntax(name, w),
+            Action::PinSyntax(name) => self.pin_syntax(name, w),
+            Action::ToggleSyntaxWrap(syntax) => self.toggle_syntax_wrap(syntax),
+            Action::ToggleAutoEdit { syntax, setting } => self.toggle_auto_edit(syntax, setting),
             Action::SetSyntaxIndent { syntax, tabs } => {
                 self.settings_mut().indent_by_syntax.entry(syntax.clone()).or_default().tabs = tabs;
                 self.forget_empty_indent(&syntax);
@@ -3741,30 +2839,8 @@ impl AppState {
                 motion,
                 extend,
             } => self.move_cursor(tab, motion, extend),
-            Action::PlaceCursor { tab, pos, extend } => {
-                let len = self
-                    .views
-                    .get(&tab)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .map(|d| d.len_chars())
-                    .unwrap_or(0);
-                if let Some(view) = self.views.get_mut(&tab) {
-                    view.set_cursor(pos.min(len), extend);
-                }
-            }
-            // A modified click: another caret where it landed, or one fewer
-            // when it landed on a caret that is already there.
-            Action::AddCaret { tab, pos } => {
-                let len = self
-                    .views
-                    .get(&tab)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .map(|d| d.len_chars())
-                    .unwrap_or(0);
-                if let Some(view) = self.views.get_mut(&tab) {
-                    view.toggle_caret(pos.min(len));
-                }
-            }
+            Action::PlaceCursor { tab, pos, extend } => self.place_cursor(tab, pos, extend),
+            Action::AddCaret { tab, pos } => self.add_caret(tab, pos),
             Action::AddCaretVertical { tab, down } => self.add_caret_vertical(tab, down),
             Action::Navigate {
                 back,
@@ -3777,190 +2853,11 @@ impl AppState {
                     view.collapse();
                 }
             }
-            Action::SelectAll { tab } => {
-                let len = self
-                    .views
-                    .get(&tab)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .map(|d| d.len_chars())
-                    .unwrap_or(0);
-                if let Some(view) = self.views.get_mut(&tab) {
-                    // One selection over everything: extra carets have nothing
-                    // left to point at once the whole document is selected.
-                    view.set_carets(vec![Caret {
-                        cursor: len,
-                        anchor: 0,
-                        goal_col: None,
-                        primary: true,
-                    }]);
-                }
-            }
-            // From the start of the first line touched to the start of the one
-            // after the last, so a pressed-again chord grows the selection by a
-            // line and Cut takes the terminator with it.
-            Action::ExtendCursor { tab, pos } => {
-                let len = self
-                    .views
-                    .get(&tab)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .map(|d| d.len_chars())
-                    .unwrap_or(0);
-                if let Some(view) = self.views.get_mut(&tab) {
-                    // Only the primary end moves: a drag that began as a new
-                    // caret must not swallow the carets already placed.
-                    let carets = view
-                        .carets()
-                        .iter()
-                        .map(|c| {
-                            if c.primary {
-                                Caret {
-                                    cursor: pos.min(len),
-                                    ..*c
-                                }
-                            } else {
-                                *c
-                            }
-                        })
-                        .collect();
-                    view.set_carets(carets);
-                }
-            }
-            // A drag down the line numbers. Which line the press was on is read
-            // back out of the caret rather than remembered anywhere: a downward
-            // selection anchors at the start of that line, an upward one at the
-            // start of the line after it, so the origin survives the drag
-            // crossing back over where it began.
-            Action::ExtendCursorLines { tab, pos } => {
-                let carets = self.views.get(&tab).and_then(|view| {
-                    let doc = self.docs.get(view.doc)?;
-                    let text = &doc.text;
-                    let len = doc.len_chars();
-                    let last = text.len_lines().saturating_sub(1);
-                    let start_of = |line: usize| text.line_to_char(line.min(last));
-                    // The start of the line after, which is what takes the
-                    // terminator with the line — or the end of the document,
-                    // which is where the last line stops.
-                    // Through the fold a line heads, for the same reason
-                    // `SelectLine` goes through it: the gutter is a column of
-                    // rows, and a folded block is one row.
-                    let after = |line: usize| {
-                        let line = view.folds.fold_at(line).unwrap_or(line);
-                        if line < last {
-                            text.line_to_char(line + 1)
-                        } else {
-                            len
-                        }
-                    };
-                    let at = text.char_to_line(pos.min(len));
-                    Some(
-                        view.carets()
-                            .iter()
-                            .map(|caret| {
-                                // Only the primary end moves: the carets a
-                                // modified click placed stay where they are.
-                                if !caret.primary {
-                                    return *caret;
-                                }
-                                let anchored = text.char_to_line(caret.anchor.min(len));
-                                let origin = if caret.cursor >= caret.anchor {
-                                    anchored
-                                } else {
-                                    anchored.saturating_sub(1)
-                                };
-                                let (anchor, cursor) = if at >= origin {
-                                    (start_of(origin), after(at))
-                                } else {
-                                    (after(origin), start_of(at))
-                                };
-                                Caret {
-                                    anchor,
-                                    cursor,
-                                    goal_col: None,
-                                    primary: true,
-                                }
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                });
-                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
-                    view.set_carets(carets);
-                }
-            }
-            // Exactly `ExtendCursorLines`, in words instead of lines: the same
-            // "origin, then wherever the pointer is now, whole units, either
-            // direction" shape, because it is the same gesture at a different
-            // grain. What a drag out of a double click means.
-            Action::ExtendCursorWords { tab, pos } => {
-                let separators = self.settings().word_separators.clone();
-                let carets = self.views.get(&tab).and_then(|view| {
-                    let doc = self.docs.get(view.doc)?;
-                    let text = &doc.text;
-                    let len = doc.len_chars();
-                    let (at_start, at_end) = word_or_blank_at(text, pos.min(len), &separators);
-                    Some(
-                        view.carets()
-                            .iter()
-                            .map(|caret| {
-                                // Only the primary end moves: the carets a
-                                // modified click placed stay where they are.
-                                if !caret.primary {
-                                    return *caret;
-                                }
-                                // Where the double click landed. Dragging left,
-                                // the anchor sits at the *end* of that word, so
-                                // the character before it is the one inside it.
-                                let anchored = if caret.cursor >= caret.anchor {
-                                    caret.anchor.min(len)
-                                } else {
-                                    caret.anchor.min(len).saturating_sub(1)
-                                };
-                                let (from, to) = word_or_blank_at(text, anchored, &separators);
-                                let (anchor, cursor) = if at_end >= to {
-                                    (from, at_end)
-                                } else {
-                                    (to, at_start)
-                                };
-                                Caret {
-                                    anchor,
-                                    cursor,
-                                    goal_col: None,
-                                    primary: true,
-                                }
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                });
-                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
-                    view.set_carets(carets);
-                }
-            }
-            // Pointed at a character, the word there and only there; otherwise
-            // every caret takes the word it sits in.
-            Action::SelectWord { tab, pos, add } => {
-                let carets = self.views.get(&tab).and_then(|view| {
-                    let doc = self.docs.get(view.doc)?;
-                    let pick = |pos: usize, primary: bool| {
-                        let (start, end) = word_or_blank_at(&doc.text, pos, &self.settings().word_separators);
-                        Caret {
-                            anchor: start,
-                            cursor: end,
-                            goal_col: None,
-                            primary,
-                        }
-                    };
-                    Some(match pos {
-                        Some(pos) => added(view, add, pick(pos, true)),
-                        None => view
-                            .carets()
-                            .iter()
-                            .map(|c| pick(c.cursor, c.primary))
-                            .collect(),
-                    })
-                });
-                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
-                    view.set_carets(carets);
-                }
-            }
+            Action::SelectAll { tab } => self.select_all(tab),
+            Action::ExtendCursor { tab, pos } => self.extend_cursor(tab, pos),
+            Action::ExtendCursorLines { tab, pos } => self.extend_cursor_lines(tab, pos),
+            Action::ExtendCursorWords { tab, pos } => self.extend_cursor_words(tab, pos),
+            Action::SelectWord { tab, pos, add } => self.select_word(tab, pos, add),
             // Find what is selected somewhere else and select that too. The
             // work is in `occurrences`; this only hands it the rope.
             Action::SelectOccurrence { tab, mode } => {
@@ -3972,71 +2869,14 @@ impl AppState {
                     view.set_carets(carets);
                 }
             }
-            Action::SelectLine { tab, pos, add } => {
-                let carets = self.views.get(&tab).and_then(|view| {
-                    let doc = self.docs.get(view.doc)?;
-                    let len = doc.len_chars();
-                    // A pointed-at character means that one line; otherwise
-                    // every caret grows over the lines it touches.
-                    let picked = pos.map(|pos| Caret::at(pos.min(len)));
-                    let carets: &[Caret] = match &picked {
-                        Some(caret) => std::slice::from_ref(caret),
-                        None => view.carets(),
-                    };
-                    let grown: Vec<Caret> = carets
-                        .iter()
-                        .map(|caret| {
-                            let (start, end) = caret.range();
-                            let first = doc.text.char_to_line(start.min(len));
-                            let last = doc.text.char_to_line(end.min(len));
-                            // A folded block is one row, and a row is what the
-                            // user is selecting: taking its head line alone
-                            // would select a signature and leave the body
-                            // behind, which is the thing that goes wrong the
-                            // moment the selection is cut.
-                            let last = view.folds.fold_at(last).unwrap_or(last);
-                            let from = doc.text.line_to_char(first);
-                            // Ending at the next line's start is what makes
-                            // a repeated chord take one more line each time.
-                            let to = if last + 1 < doc.text.len_lines() {
-                                doc.text.line_to_char(last + 1)
-                            } else {
-                                len
-                            };
-                            Caret {
-                                anchor: from,
-                                cursor: to,
-                                goal_col: None,
-                                primary: caret.primary,
-                            }
-                        })
-                        .collect();
-                    Some(match (pos, grown.first()) {
-                        (Some(_), Some(one)) => added(view, add, *one),
-                        _ => grown,
-                    })
-                });
-                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
-                    view.set_carets(carets);
-                }
-            }
+            Action::SelectLine { tab, pos, add } => self.select_line(tab, pos, add),
             Action::Fold { tab, at, how } => self.fold(tab, at, how),
             Action::UnfoldAll { tab } => self.refold(tab, |folds, _, _, _| folds.clear()),
             Action::NextDiagnostic { tab, severity, back } => {
                 self.go_to_diagnostic(tab, severity, back)
             }
             Action::NextMisspelling { tab, back } => self.go_to_misspelling(tab, back),
-            Action::SwitchCompanion(view) => {
-                let Some(path) = self.doc_of(view).and_then(|d| d.path.clone()) else {
-                    self.set_status("no file: nothing goes with it");
-                    return;
-                };
-                let candidates = paths::companions(&path);
-                match candidates.is_empty() {
-                    true => self.set_status("no companion file for this kind of file"),
-                    false => w.fs.companion(path, candidates),
-                }
-            }
+            Action::SwitchCompanion(view) => self.switch_companion(view, w),
             Action::CompanionFound { from, found } => match found {
                 Some(path) => self.open_path(path, w),
                 None => {
@@ -4046,18 +2886,7 @@ impl AppState {
             },
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
-            Action::LspQuery { view, kind, at, auto } => {
-                // What this kind of question needs beyond the position, worked
-                // out from the view it is about: what is selected, and how the
-                // file is indented. The command that resolved to this knows
-                // none of that, and should not have to.
-                let detail = self.ask_detail(view, kind, at);
-                self.lsp_query(
-                    view,
-                    Question { kind, at, auto, detail, save: false, chase: None },
-                    w,
-                )
-            }
+            Action::LspQuery { view, kind, at, auto } => self.on_lsp_query(view, kind, at, auto, w),
             // The formatter has had its say; the popup that was waiting for it
             // can be built now, out of one document instead of two.
             Action::Formatted { request, markdown } => {
@@ -4104,101 +2933,14 @@ impl AppState {
             Action::UpdateSyntaxes => self.update_syntaxes(w),
             Action::RunShelf { view } => self.run_shelf(view, w),
             Action::StopShelf { view } => self.stop_shelf(view),
-            Action::DismissShelf { view } => {
-                // Escape on a find that has not been accepted is *put it
-                // back*: the row moved the view while it was being typed in,
-                // and the key pressed to close it is the key pressed to mean
-                // "I did not mean this". Once something has been accepted —
-                // Enter, Next, a replacement — the origin is gone and closing
-                // the row leaves the reader wherever the search took them.
-                let origin = self
-                    .shelves
-                    .get(&view)
-                    .and_then(|s| s.buffer())
-                    .and_then(|b| b.origin.clone());
-                if let Some(origin) = origin {
-                    self.restore(view, origin);
-                }
-                self.shelves.remove(&view);
-                // Nothing is looking for anything here any more, so nothing is
-                // banded, marked or counted. The answer goes with the row that
-                // asked for it rather than being left to be drawn over the
-                // next search.
-                if let Some(editor) = self.views.get_mut(&view) {
-                    editor.matches.clear();
-                }
-            }
+            Action::DismissShelf { view } => self.dismiss_shelf(view),
             Action::InstallOutput { job, line } => self.append_to_job(job, &line, w),
             Action::InstallFinished { job, ok, detail } => match job {
                 Job::Server(language) => self.install_finished(language, ok, &detail, w),
                 Job::Syntaxes => self.syntaxes_finished(ok, &detail, w),
             },
-            // Scroll offsets are whole lines and whole columns, wherever they
-            // come from: a fractional offset is a half-drawn row, and the
-            // caret ends up a line off from where the pointer is.
-            Action::Scroll { tab, dx, dy } => {
-                let max = self.max_scroll_line(tab);
-                let max_row = self.max_scroll_row(tab, max);
-                let whole = self.whole_rows();
-                // Where `dy` rows from here lands. Wrapped, that is a walk of
-                // the lines it passes — the same walk the widget did to work
-                // out what to ask for — and unwrapped it is the addition it
-                // has always been.
-                let stepped = self.stepped(tab, whole(dy));
-                let mut moved = false;
-                if let Some(view) = self.views.get_mut(&tab) {
-                    // Where it stops is a *pair*: past the last line is the
-                    // furthest row of the line it stops on, not the row the
-                    // walk had reached in the line after it. The two clamped
-                    // apart is a view showing rows a different line has.
-                    let (mut y, row) = crate::tabs::editor::clamp_scroll(stepped, (max, max_row));
-                    y = y.max(0.0);
-                    let x = whole(view.scroll_x + dx).max(0.0);
-                    moved = y != view.scroll_y || row != view.scroll_row || x != view.scroll_x;
-                    view.scroll_y = y;
-                    view.scroll_row = row;
-                    view.scroll_x = x;
-                    view.follow_cursor = false;
-                    view.center_cursor = false;
-                }
-                self.scrolled(tab, moved, w);
-            }
-            Action::ScrollTo { tab, y, x, follow } => {
-                let max = self.max_scroll_line(tab);
-                let max_row = self.max_scroll_row(tab, max);
-                let whole = self.whole_rows();
-                let at = self.at_line_position(tab, y);
-                let smooth = self.settings().smooth_scrolling;
-                let mut moved = false;
-                if let Some(view) = self.views.get_mut(&tab) {
-                    // Wrapped, `y` can be part way through a line — the rail
-                    // moving through one worth a screenful — and where that
-                    // lands is a row of it, clamped as a pair the way `Scroll`
-                    // clamps.
-                    let (y, row) = crate::tabs::editor::clamp_scroll(
-                        match at {
-                            // Whole rows drop the part of one, rather than round
-                            // it up into a row the line may not have.
-                            Some((y, row)) => (if smooth { y } else { y.floor() }, row),
-                            None => (whole(y), 0),
-                        },
-                        (max, max_row),
-                    );
-                    let y = y.max(0.0);
-                    let x = whole(x).max(0.0);
-                    moved = y != view.scroll_y || x != view.scroll_x || row != view.scroll_row;
-                    view.scroll_y = y;
-                    view.scroll_row = row;
-                    view.scroll_x = x;
-                    // A scroll the user asked for is the one thing allowed to
-                    // leave the caret behind; the editor's own follow keeps
-                    // following. Arriving is answered either way — it happens
-                    // once, and this is the scroll that did it.
-                    view.follow_cursor = follow;
-                    view.center_cursor = false;
-                }
-                self.scrolled(tab, moved, w);
-            }
+            Action::Scroll { tab, dx, dy } => self.scroll(tab, dx, dy, w),
+            Action::ScrollTo { tab, y, x, follow } => self.scroll_to(tab, y, x, follow, w),
             // The same request an arrival makes, answered by the frame that
             // knows how many rows the view holds.
             Action::CenterCaret { tab } => {
@@ -4218,139 +2960,19 @@ impl AppState {
                         view.follow_cursor = true;
                     }
             }
-            // The window changed shape: the end of the file may now be closer
-            // than the view is scrolled, so the clamp runs again.
-            Action::ViewportRows { tab, rows, tail, cols } => {
-                if let Some(view) = self.views.get_mut(&tab) {
-                    view.rows = rows;
-                    view.tail = tail;
-                    view.cols = cols;
-                }
-                // The window is a different shape, so a view parked inside a
-                // wrapped line may now be past the end of the file.
-                self.clamp_scroll(tab);
-            }
+            Action::ViewportRows { tab, rows, tail, cols } => self.viewport_rows(tab, rows, tail, cols),
             Action::HighlightWindow { doc, first, last, reach } => {
                 self.highlight_window(doc, first, last, reach, w);
             }
-            Action::GotoLine { tab, line } => {
-                let pos = self
-                    .views
-                    .get(&tab)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .map(|d| d.line_range(line).0);
-                if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
-                    view.set_cursor(pos, false);
-                    // Arriving somewhere, rather than walking there: the line
-                    // asked for goes in the middle of the view, so what is
-                    // around it is on screen with it. Only where there is room
-                    // — the top and the bottom of a file cannot be centred, and
-                    // the clamp in `ScrollTo` sees to that.
-                    view.center_cursor = true;
-                }
-            }
+            Action::GotoLine { tab, line } => self.goto_line(tab, line),
 
             // ---- file tree -----------------------------------------------
-            // Watches follow what is on screen: one per visible directory,
-            // dropped again on collapse. Nothing here walks the tree.
-            Action::ToggleDir { root, path } => {
-                let Some(place) = self.tree().place_in(root.as_deref(), &path) else {
-                    return;
-                };
-                if self.tree().is_expanded(&place.root, &place.path) {
-                    self.tree_mut().collapse(&place);
-                } else {
-                    self.tree_mut().expand(&place);
-                    // The rows appear this frame from the listing we already
-                    // have — no wait, no spinner. The relist behind them is
-                    // what keeps "already have" from meaning "stale": while
-                    // the folder was closed it was not watched, so anything
-                    // could have happened in it.
-                    if !self.tree_cache.has_listing(&path) {
-                        self.tree_cache.waiting(&path);
-                    }
-                    self.list_dir(path, w);
-                }
-                self.sync_tree_watches(w);
-            }
+            Action::ToggleDir { root, path } => self.toggle_dir(root, path, w),
             Action::SelectPath { root, path, mode } => self.select_path(root, path, mode),
             Action::TreeAskDone => self.tree_mut().ask_done(),
-            // The keyboard's three gestures, which are the pointer's three
-            // gestures: the cursor moves and then clicks where it landed, with
-            // shift making it a shift-click. So `select` stays the one place a
-            // selection changes, and a run picked with the keyboard is the same
-            // run the mouse would have picked.
-            Action::TreeMove { back, extend } => {
-                let Some(from) = self.tree_cursor_placed() else {
-                    // Nothing pointed at yet: the first key lands on the first
-                    // row rather than stepping off it.
-                    if let Some(first) = self.tree().first_row() {
-                        self.select_place(first, SelectMode::Replace);
-                    }
-                    return;
-                };
-                let to = match back {
-                    true => self.tree().prev_row(&from, &self.tree_cache),
-                    false => self.tree().next_row(&from, &self.tree_cache),
-                };
-                // At either end of the list there is nowhere to go, and the
-                // cursor stays where it is rather than wrapping round.
-                let Some(to) = to else { return };
-                let mode = match extend {
-                    true => SelectMode::Range,
-                    false => SelectMode::Replace,
-                };
-                self.select_place(to, mode);
-            }
-            Action::TreeExpand => {
-                let Some(at) = self.tree_cursor() else {
-                    return;
-                };
-                // A shut folder opens where it is; an open one is stepped into,
-                // which is the same key doing the same thing one level down.
-                if self.tree_cache.is_dir(&at.path) && !self.tree().is_expanded(&at.root, &at.path)
-                {
-                    self.apply(
-                        Action::ToggleDir {
-                            root: Some(at.root.clone()),
-                            path: at.path.clone(),
-                        },
-                        w,
-                    );
-                    // The cursor is on the folder that just opened: it has not
-                    // moved, but the list under it has.
-                    self.tree_mut().set_cursor(Some(at));
-                    return;
-                }
-                if let Some(into) = self.tree().next_row(&at, &self.tree_cache) {
-                    // Only downwards *into* it: a file has nothing to step into
-                    // and must not walk off to the next folder.
-                    if into.path.starts_with(&at.path) {
-                        self.select_place(into, SelectMode::Replace);
-                    }
-                }
-            }
-            Action::TreeCollapse => {
-                let Some(at) = self.tree_cursor() else {
-                    return;
-                };
-                if self.tree().is_expanded(&at.root, &at.path) {
-                    self.apply(
-                        Action::ToggleDir {
-                            root: Some(at.root.clone()),
-                            path: at.path.clone(),
-                        },
-                        w,
-                    );
-                    self.tree_mut().set_cursor(Some(at));
-                    return;
-                }
-                // Shut already, or a file: go up to what holds it, which is
-                // how you climb out of a folder you walked into.
-                if let Some(up) = self.tree().parent_row(&at) {
-                    self.select_place(up, SelectMode::Replace);
-                }
-            }
+            Action::TreeMove { back, extend } => self.tree_move(back, extend),
+            Action::TreeExpand => self.tree_expand(w),
+            Action::TreeCollapse => self.tree_collapse(w),
             Action::TreeOpenSelection => {
                 // Every picked row, not just the one the cursor is on: the
                 // selection is what the tree acts on everywhere else, and
@@ -4360,33 +2982,8 @@ impl AppState {
                 // already, and it is the rule a double click has always taken.
                 self.apply(Action::OpenPaths(paths), w);
             }
-            Action::TreeSeek { prefix, restart } => {
-                let from = match self.tree_cursor() {
-                    Some(from) => from,
-                    None => return,
-                };
-                match self.tree().seek(&from, &prefix, restart, &self.tree_cache) {
-                    Some(found) => self.select_place(found, SelectMode::Replace),
-                    // Say so rather than sit there: the letters went somewhere,
-                    // and a tree that does not move looks like one that is not
-                    // listening.
-                    None => self.set_status(format!("no row starting with \"{prefix}\"")),
-                }
-            }
-            Action::TreeSelectAll => {
-                let all: Vec<Place> = self
-                    .tree()
-                    .rows(&self.tree_cache)
-                    .iter()
-                    .filter_map(|row| {
-                        Some(Place::new(
-                            self.tree().roots().get(row.root)?.clone(),
-                            &row.entry.path,
-                        ))
-                    })
-                    .collect();
-                self.tree_mut().set_selection(all);
-            }
+            Action::TreeSeek { prefix, restart } => self.tree_seek(prefix, restart),
+            Action::TreeSelectAll => self.tree_select_all(),
             Action::FocusPane(pane) => {
                 if pane == Pane::Sidebar {
                     // Asking for the sidebar is asking to see it: the tree is
@@ -4396,142 +2993,14 @@ impl AppState {
                 }
                 self.win_mut().pane = pane;
             }
-            Action::RevealInTree(path) => {
-                self.settings_mut().sidebar_visible = true;
-                // One canonical spelling, so `starts_with` against the roots —
-                // which are canonical — answers the question it looks like it
-                // is answering.
-                let path = self.real_path(path);
-                // Nothing in the sidebar contains it: rather than fail to
-                // locate what the user asked for, its folder becomes a root of
-                // its own. One added row, no walk.
-                if !self.tree_mut().covered(&path)
-                    && let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
-                        self.apply(Action::AddTreeRoot(dir), w);
-                    }
-                // Expand every ancestor that is inside a root we already show,
-                // which is a walk *up* a single path — never a walk down a tree.
-                for dir in self.tree_mut().ancestors_within_roots(&path) {
-                    let Some(place) = self.tree().place(&dir) else {
-                        continue;
-                    };
-                    if self.tree_mut().expand(&place) {
-                        self.tree_cache.waiting(&dir);
-                        self.list_dir(dir, w);
-                    }
-                }
-                self.sync_tree_watches(w);
-                // Tinted, not selected: the user asked where a file is, not to
-                // throw away the rows they had picked. The row does not exist
-                // until the listings arrive, so this is a standing request the
-                // panel fills when it can — it centres the row and tints it,
-                // which is what says *which* row the list moved to.
-                self.tree_mut()
-                    .ask_for(crate::state::filetree::Ask::Locate, path);
-            }
+            Action::RevealInTree(path) => self.reveal_in_tree(path, w),
             Action::NewFileIn(dir) => self.ask_for_name(w, dir, false),
             Action::NewFolderIn(dir) => self.ask_for_name(w, dir, true),
-            Action::RenamePath(path) => {
-                let tx = w.actions.clone();
-                let dir = path.parent().map(|p| p.to_path_buf());
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                ask_the_desktop(move || {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title(format!("Rename {name}"))
-                        .set_file_name(&name);
-                    if let Some(dir) = dir {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(to) = dialog.save_file()
-                        && to != path {
-                            let _ = tx.send(Action::MovePath { from: path, to });
-                        }
-                });
-            }
-            Action::DuplicatePath(path) => {
-                let tx = w.actions.clone();
-                let dir = path.parent().map(|p| p.to_path_buf());
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                // Copies want a name of their own, so this asks for one the
-                // same way a rename does — off the UI thread.
-                ask_the_desktop(move || {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title(format!("Duplicate {name}"))
-                        .set_file_name(suggest_copy_name(&name));
-                    if let Some(dir) = dir {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(to) = dialog.save_file()
-                        && to != path {
-                            let _ = tx.send(Action::CopyPathTo { from: path, to });
-                        }
-                });
-            }
-            Action::DeletePaths(paths) => {
-                if paths.is_empty() {
-                    return;
-                }
-                // Deleting always asks — there is no preference that turns this
-                // off, because the trash is the desktop's undo and not every
-                // desktop has one. Once for the whole selection, naming what is
-                // in it rather than just counting, and the answer is what
-                // happens to the files: the trash, which the file manager can
-                // undo.
-                let what = match paths.len() {
-                    1 => "Move this to the trash?".to_string(),
-                    many => format!("Move these {many} items to the trash?"),
-                };
-                let listed: Vec<String> =
-                    paths.iter().map(|p| p.display().to_string()).collect();
-                self.ask(
-                    dialog::Dialog::confirm(
-                        "Delete",
-                        what,
-                        dialog::Button::new("Move to Trash", Action::TrashPaths(paths)),
-                    )
-                    .about(listed),
-                );
-            }
+            Action::RenamePath(path) => self.rename_path(path, w),
+            Action::DuplicatePath(path) => self.duplicate_path(path, w),
+            Action::DeletePaths(paths) => self.delete_paths(paths),
             Action::TrashPaths(paths) => w.fs.remove(paths, false),
-            Action::TrashUnavailable { paths, reason } => {
-                if paths.is_empty() {
-                    return;
-                }
-                // The second question, and the only one in the editor whose
-                // answer nothing can take back: the trash would not have these,
-                // so agreeing here is the file gone. It says so, it says why
-                // the trash refused, and — `Dialog::confirm`, tenth rule —
-                // Enter and Escape both still mean Cancel.
-                let what = match paths.len() {
-                    1 => format!(
-                        "This cannot be moved to the trash:\n\n{reason}\n\nDelete it \
-                         permanently? This cannot be undone."
-                    ),
-                    many => format!(
-                        "{many} items cannot be moved to the trash:\n\n{reason}\n\nDelete \
-                         them permanently? This cannot be undone."
-                    ),
-                };
-                let listed: Vec<String> =
-                    paths.iter().map(|p| p.display().to_string()).collect();
-                self.ask(
-                    dialog::Dialog::confirm(
-                        "Delete Permanently",
-                        what,
-                        dialog::Button::new(
-                            "Delete Permanently",
-                            Action::DeletePathsPermanently(paths),
-                        ),
-                    )
-                    .about(listed),
-                );
-            }
+            Action::TrashUnavailable { paths, reason } => self.trash_unavailable(paths, reason),
             Action::DeletePathsPermanently(paths) => w.fs.remove(paths, true),
             Action::PathsDeleted(paths) => self.close_deleted(&paths, w),
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
@@ -4540,43 +3009,8 @@ impl AppState {
             Action::PastePaths { cut, items, conflicts, confirmed: false } => {
                 self.ask_paste(cut, items, conflicts)
             }
-            Action::PastePaths { cut, items, conflicts, confirmed: true } => {
-                if cut {
-                    // A cut is spent once it is pasted, exactly as in a file
-                    // manager. `PathMoved` is what says the rows got there.
-                    self.cut.clear();
-                    let pasted = items
-                        .iter()
-                        .map(|(from, _)| from.clone())
-                        .chain(conflicts.iter().map(|landing| landing.from.clone()))
-                        .collect();
-                    crate::workers::os::spend_cut(pasted);
-                }
-                if let Some(dir) = items.first().and_then(|(_, to)| to.parent()) {
-                    self.set_status(format!("pasted {} into {}", items.len(), dir.display()));
-                }
-                for (from, to) in items {
-                    if cut {
-                        w.fs.rename(from, to);
-                    } else {
-                        w.fs.copy(from, to);
-                    }
-                }
-                if !conflicts.is_empty() {
-                    self.ask_paste_conflict(cut, conflicts);
-                }
-            }
-            Action::RefreshTree => {
-                for dir in self.tree_mut().visible_dirs() {
-                    self.list_dir(dir, w);
-                }
-                // Re-arm the watches too: a directory that was deleted and
-                // recreated keeps its path and its row, and loses its watch
-                // with the inode the old one pointed at.
-                self.sync_tree_watches(w);
-                self.sync_doc_watches(w);
-                w.fs.rewatch();
-            }
+            Action::PastePaths { cut, items, conflicts, confirmed: true } => self.paste_paths(cut, items, conflicts, w),
+            Action::RefreshTree => self.refresh_tree(w),
 
             // ---- search --------------------------------------------------
             Action::StartSearch { scopes } => self.start_find(scopes, w),
@@ -4588,18 +3022,7 @@ impl AppState {
             Action::FindInFile { view } => self.find_in_file(view),
             Action::FindStep { view, forward } => self.find_step(view, forward, w),
             Action::ReplaceNext { view } => self.replace_next(view, w),
-            Action::TogglePreserveCase { view } => {
-                self.preserve_case = !self.preserve_case;
-                match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
-                    Some(shelf::Kind::Buffer(buffer)) => buffer.preserve = self.preserve_case,
-                    Some(shelf::Kind::Find(find)) => find.preserve = self.preserve_case,
-                    _ => {}
-                }
-                // Nothing is searched again: this says what a replacement
-                // *does*, not what a match *is*, so the hits on screen are
-                // still the right hits.
-                self.rebuild_shelf_row(view);
-            }
+            Action::TogglePreserveCase { view } => self.toggle_preserve_case(view),
             Action::ToggleWholeWord { view } => match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
                 Some(shelf::Kind::Buffer(buffer)) => {
                     buffer.whole_word = !buffer.whole_word;
@@ -4646,71 +3069,15 @@ impl AppState {
             },
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
-            Action::Matched { view, version, matches } => {
-                // The job is over however this turns out, so the flag comes off
-                // first and before anything that can return. `inflight` is the
-                // whole of the coalescing — `wants_matches` will not dispatch
-                // while it is set, and there is no `dirty` here to redispatch
-                // on — so a way out of this arm that leaves it standing is a
-                // view that can never ask again: the marks and the count stop
-                // for the rest of the session on a tab where find otherwise
-                // still works, which looks like nothing at all being wrong.
-                if let Some(editor) = self.views.get_mut(&view) {
-                    editor.matches.inflight = false;
-                }
-                // Two guards, and they answer different questions: the version
-                // says whether this is about the text on screen, and the query
-                // says whether it is about the question in the box. A reply for
-                // the query typed two keystrokes ago is about text that never
-                // changed, so only the second one catches it.
-                let Some(query) = self.buffer_query(view) else {
-                    return;
-                };
-                if !matches.asks(&query) {
-                    return;
-                }
-                if let Some(editor) = self.views.get_mut(&view) {
-                    editor.matches.accept(version, matches);
-                }
-                self.report_matches(view);
-            }
+            Action::Matched { view, version, matches } => self.matched(view, version, matches),
             Action::Sought { view, version, query, from, hit } => self.sought(view, version, query, from, hit),
-            Action::SetShelfQuery { view, text } => {
-                if let Some(shelf) = self.shelves.get_mut(&view) {
-                    if let Some(field) = shelf.field.as_mut() {
-                        field.text = text;
-                    }
-                    // Typing is a new question, so the box is showing what was
-                    // typed rather than something walked back to.
-                    shelf.history = None;
-                }
-                // Incremental: the view moves as the query grows, which is the
-                // whole of what this row is for.
-                if self.shelves.get(&view).is_some_and(|s| s.buffer().is_some()) {
-                    self.seek(view);
-                }
-            }
+            Action::SetShelfQuery { view, text } => self.on_set_shelf_query(view, text),
             Action::SetShelfReplacement { view, text } => {
                 if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.replace.as_mut()) {
                     field.text = text;
                 }
             }
-            Action::SetShelfMode { view, mode } => {
-                if let Some(shelf::Kind::Files(files)) =
-                    self.shelves.get_mut(&view).map(|s| &mut s.kind)
-                {
-                    files.mode = mode;
-                    self.find_mode = mode;
-                    // Picking how to match is picking it *for the query that is
-                    // there*: the answer on screen was found the other way, so
-                    // it is asked again rather than left to disagree with the
-                    // row above it. Nothing runs on an empty field.
-                    self.rebuild_files_shelf(view, false);
-                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_files(view, w);
-                    }
-                }
-            }
+            Action::SetShelfMode { view, mode } => self.set_shelf_mode(view, mode, w),
             Action::ToggleShelfCase { view } => match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
                 Some(shelf::Kind::Files(files)) => {
                     files.case = !files.case;
@@ -4754,18 +3121,7 @@ impl AppState {
             }
 
             // ---- worker replies ------------------------------------------
-            Action::FontRead { name, data } => {
-                // The flag first, before the guard that can drop this: it is
-                // the whole of the coalescing, and a way out of here that
-                // leaves it standing is a font that can never be asked for
-                // again. `Action::Matched` had exactly that bug.
-                self.font_inflight = false;
-                // A reply about a name the user has typed past is not an
-                // answer to what the settings now say; the frame asks again.
-                if self.settings().font.trim() == name {
-                    self.font_face = Some((name, data.map(std::sync::Arc::new)));
-                }
-            }
+            Action::FontRead { name, data } => self.font_read(name, data),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
             Action::DirListed { path, listing } => {
                 self.tree_cache.listed(path.clone(), listing);
@@ -4776,47 +3132,7 @@ impl AppState {
                     self.list_dir(path, w);
                 }
             }
-            Action::PathClaimed { path, elsewhere } => {
-                if !elsewhere {
-                    // A session's unsaved buffer is newer than its file, so
-                    // the text it came back with is what the document says —
-                    // the disk is not read at all, and it opens unsaved.
-                    match self.restoring.remove(&path) {
-                        Some(text) => {
-                            // Not from the disk: this is what the session was
-                            // holding unsaved, so there is nothing the buffer
-                            // and the file agree on to remember.
-                            self.apply(
-                                Action::FileLoaded {
-                                    path: path.clone(),
-                                    text: Rope::from(text.as_str()),
-                                    disk: None,
-                                },
-                                w,
-                            );
-                            if let Some(doc) = self
-                                .doc_by_path(&path)
-                                .and_then(|id| self.docs.get_mut(id))
-                            {
-                                doc.history.never_saved();
-                            }
-                        }
-                        None => {
-                            let encoding = self.encodings_wanted.get(&path).copied();
-                            w.fs.read_file(path, self.reads_binaries(), encoding)
-                        }
-                    }
-                    return;
-                }
-                // That window has the file; the text we were going to put in
-                // it is not ours to place there.
-                self.restoring.remove(&path);
-                // Another window has it. Nothing to open here — and nothing
-                // waiting on it either, or a jump would sit pending forever.
-                self.abandon_open(&path);
-                self.set_status(format!("{} is open in another window", path.display()));
-                self.replace_when_ready(w);
-            }
+            Action::PathClaimed { path, elsewhere } => self.path_claimed(path, elsewhere, w),
             Action::FileFailed { path, error } => {
                 self.abandon_open(&path);
                 // The claim was taken on the way in and bought nothing, so it
@@ -4826,114 +3142,10 @@ impl AppState {
                 self.set_status(error);
                 self.replace_when_ready(w);
             }
-            Action::FileIsBinary { path } => {
-                // A tab of results asked for it to edit its lines, not to see it.
-                let for_links = self.linking.contains(&path);
-                // Whatever happens next, it is not becoming a tab here.
-                self.abandon_open(&path);
-                w.ipc.retract(path.clone());
-                self.replace_when_ready(w);
-                match self.settings().binary_files {
-                    _ if for_links => self.set_status(format!("{}: not text", path.display())),
-                    BinaryFiles::Desktop => {
-                        self.set_status(format!("{}: opened with the desktop", path.display()));
-                        crate::workers::os::open(&w.actions, vec![path]);
-                    }
-                    // `Open` never gets here: the worker was told to hand the
-                    // bytes over, so there was nothing to report.
-                    BinaryFiles::Open | BinaryFiles::Refuse => {
-                        self.set_status(format!("{}: not text", path.display()));
-                    }
-                }
-            }
+            Action::FileIsBinary { path } => self.file_is_binary(path, w),
             #[cfg(unix)]
             Action::RaiseWindow => self.should_raise = Some(self.window),
-            Action::FileLoaded { path, text, disk } => {
-                // Every window that asked for it while it was being read, in
-                // the order they asked. One read, one rope, and a view in each
-                // of them: two windows wanting the same file at once is two
-                // clones, never two buffers and never one window going without.
-                let mut asked: Vec<WindowId> = self
-                    .opening
-                    .remove(&path)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|id| self.win_by(*id).is_some())
-                    .collect();
-                // A tab of results asked for it, to edit its lines: the view
-                // holding it is the results' own, and no tab opens.
-                let for_links = self.linking.remove(&path);
-                // Nobody is on record as waiting — the window that asked has
-                // been closed, or the read was not asked for through
-                // `open_path` at all. The file still has to appear somewhere.
-                if asked.is_empty() && !for_links {
-                    asked.push(self.window);
-                }
-                // One file, one rope. A read that raced another way of opening
-                // the same path is dropped onto the document that already
-                // exists rather than becoming a second one.
-                let encoding = self.encodings_wanted.remove(&path);
-                let doc = match self.doc_by_path(&path) {
-                    Some(doc) => doc,
-                    None => {
-                        let mut document = Document::new(Some(path.clone()), text);
-                        document.encoding = encoding;
-                        if let Some((syntax, tabs)) = self.choices_wanted.remove(&path) {
-                            document.choose(syntax.as_deref(), tabs);
-                        }
-                        self.docs.insert(document)
-                    }
-                };
-                // What this buffer and the file now agree on, worked out by
-                // whoever had the bytes. A re-read carries it back out, and one
-                // that answers with the same mark is a notification about
-                // nothing.
-                if let Some(document) = self.docs.get_mut(doc) {
-                    document.disk = disk;
-                    document.gone = false;
-                }
-                // Unless this text never came off the disk at all — a buffer
-                // put back from the session with work in it that was never
-                // saved. The file is not read into it, but what the file *holds*
-                // still has to be knowable, or the first thing to write it gets
-                // a modal question about a change nobody made.
-                if disk.is_none() {
-                    w.fs.mark_file(path.clone(), encoding);
-                }
-                for window in asked {
-                    self.window = window;
-                    match self.tab_of_doc(doc) {
-                        Some(index) => self.win_mut().active_tab = Some(index),
-                        None => self.open_doc_tab(doc),
-                    }
-                    // A restored session says which tab was showing; it lands
-                    // once that window has the tabs to count.
-                }
-                self.settle_pending_active();
-                // Lines of it shown in a tab of results are its lines now.
-                self.link_doc(doc);
-                // The tab that asked for it went while it was being read:
-                // nothing holds it, so it is not kept.
-                if for_links && !self.views.values().any(|v| v.doc == doc) {
-                    self.docs.remove(doc);
-                    w.ipc.retract(path.clone());
-                    w.highlight.drop_doc(doc);
-                    w.prose.drop_doc(doc);
-                    self.replace_when_ready(w);
-                    return;
-                }
-                self.replace_when_ready(w);
-                // Not asked for colours here: the view has not laid out, so
-                // all it could ask for is the top of the file. Its first frame
-                // asks for what it shows.
-                self.adopt_saved_highlight(doc);
-                self.announce_if_shown(doc, w);
-                // An open file follows disk whether or not the sidebar shows
-                // its folder, so its directory joins the watch set.
-                self.sync_doc_watches(w);
-                self.ask_git(&path, w);
-                self.resolve_pending_goto();
-            }
+            Action::FileLoaded { path, text, disk } => self.file_loaded(path, text, disk, w),
             Action::GitRun { op, paths, confirmed } => {
                 self.git_run(op, paths, confirmed, None, w)
             }
@@ -4949,359 +3161,9 @@ impl AppState {
             Action::GitBranchesListed { req, branches, ok, detail } => {
                 self.git_branches_listed(req, branches, ok, &detail)
             }
-            Action::GitBranch { dir, branch } => {
-                self.git_asks.remove(&dir);
-                // Every document in that folder, because the question was
-                // about the folder: opening ten files out of one directory is
-                // one read and ten answers. Bounded by what is open.
-                for doc in self.docs.values_mut() {
-                    if doc.path.as_deref().and_then(Path::parent) == Some(dir.as_path()) {
-                        doc.git_branch = branch.clone();
-                    }
-                }
-            }
-            Action::FileReloaded { path, text, disk } => {
-                let Some(id) = self.doc_by_path(&path) else { return };
-                // A save of this buffer went out after the read did. What the
-                // read found is the file *before* that write, so following it
-                // would put the buffer back to what the disk is about to stop
-                // holding — and the save's own reply is the one that knows.
-                if self.is_saving(&path) {
-                    return;
-                }
-                let Some(doc) = self.docs.get(id) else { return };
-                // Where everything in this buffer moved to. Worked out before
-                // the rope is replaced, because it is the two texts that say
-                // it — and once for the buffer, not once per caret.
-                let new = text;
-                let moved = document::Reload::new(&doc.text, &new);
-                // A notification is not a change. A program that writes a file
-                // twice, one that rewrites it byte for byte, a touch, a
-                // permission change: each arrives as something to read, and
-                // reading it is how we find out it was nothing. Comparing is
-                // what `Reload` did anyway — both texts are in hand, so it is
-                // exact where a timestamp or a hash would be a guess — and
-                // stopping here is what keeps a file being written in the
-                // background from costing this buffer its undo history and its
-                // colours over and over. The buffer *does* match the disk now,
-                // which is the one thing worth recording.
-                if moved.unchanged() {
-                    if let Some(doc) = self.docs.get_mut(id) {
-                        doc.history.mark_saved();
-                        doc.touched.saved();
-                        // Now known, so the next notification about this path
-                        // is answered by the worker and never reaches here.
-                        doc.disk = disk;
-                        doc.gone = false;
-                    }
-                    // A file of the editor's own that a tab happens to be
-                    // showing: the same mark answers for the settings read from
-                    // it, and nothing was derived again to arrive back here.
-                    if let (Some(mark), true) =
-                        (disk, crate::user::user_file(&path).is_some())
-                    {
-                        self.user_marks.insert(path.clone(), mark);
-                    }
-                    self.conflicts.remove(&path);
-                    return;
-                }
-                // A tab that came back with the session has an empty stack and
-                // a history in the file beside it, and that history describes
-                // *this* text — the text about to be replaced. So it is
-                // claimed now, while it still fits, and the reload is recorded
-                // on top of it below: a file changed by something else on the
-                // morning of a restart is walked back through the same way as
-                // one changed an hour into a session.
-                //
-                // Only if the file has already been read. Asking for it here
-                // would answer a frame later, against text that has moved on
-                // — and the whole guard is that a history is only ever
-                // replayed into the text it was recorded against. The reply
-                // would be refused, so the read is not worth asking for; the
-                // first Ctrl+Z is what asks, as it always was.
-                if self.wants_history(id) {
-                    self.adopt_history(id);
-                }
-                let Some(doc) = self.docs.get(id) else { return };
-                // The character each view is scrolled to, while the old text is
-                // still here to ask: a line number means nothing across a
-                // rewrite that added a line above it.
-                let tops: Vec<(TabId, usize)> = self
-                    .views
-                    .iter()
-                    .filter(|(_, v)| v.doc == id)
-                    .filter_map(|(tab, v)| {
-                        let doc = self.docs.get(id)?;
-                        // The top row, turned into the line it shows and then
-                        // into its first character, all while the old text is
-                        // still here.
-                        let line = v.folds.to_doc(v.scroll_y.max(0.0) as usize);
-                        let line = line.min(doc.len_lines().saturating_sub(1));
-                        let into = self.wrap_width(v).map_or(0, |width| {
-                            let rows = crate::tabs::editor::wrap_ranges(doc, self.tab_width(doc), width, line);
-                            rows[v.scroll_row.min(rows.len() - 1)].0
-                        });
-                        Some((*tab, doc.line_range(line).0 + into))
-                    })
-                    .collect();
-                // The one splice that turns what is here into what the file
-                // holds, and whether this reload can be *recorded* rather than
-                // wiped.
-                //
-                // A history is a list of splices at absolute offsets, so one
-                // that has outlived the text it describes is the single thing
-                // here that could corrupt a buffer. But it has not outlived it
-                // if the way back is still on the stack: record the reload as
-                // an edit and Ctrl+Z puts the pre-reload text back byte for
-                // byte, which is exactly the text every transaction beneath it
-                // was recorded against. Nothing below has to be remapped, and
-                // the user's work is reachable instead of gone.
-                //
-                // The one reason not to is that there is nothing to lose. A
-                // clean buffer with an empty stack has no way back worth
-                // keeping, and this is the ordinary case — a file changed by
-                // something else in a tab nobody has typed in. It also has to
-                // stay cheap: a build rewriting a file over and over must not
-                // put a copy of it in memory each time.
-                //
-                // Size is *not* a reason. Recording a whole-file revert costs
-                // one copy of the text that was here, and the history's own
-                // ceiling is what bounds that — it lets the older steps go and
-                // keeps the newest, which is this one. Refusing the big ones
-                // threw away more than it saved: the stacks were cleared
-                // wholesale in that arm, so the user lost the steps *and* the
-                // way back from the revert, to avoid holding a copy of a file
-                // that was in memory a moment ago anyway.
-                let splice = moved.edit(&doc.text, &new);
-                let mirrored = splice.clone();
-                let worth_keeping =
-                    doc.edited() || !doc.history.is_empty();
-                // And whatever was kept for this file from last time is this
-                // buffer's business now, either way: it is claimed here so
-                // that nothing can offer the same absolute offsets twice.
-                self.undo_store.take(&path);
-                let Some(doc) = self.docs.get_mut(id) else { return };
-                let line = doc.text.char_to_line(splice.start);
-                let was = doc.text.char_to_line(splice.start + splice.removed.chars().count()) - line;
-                let now = new.char_to_line(splice.start + splice.inserted.chars().count()) - line;
-                let changed = (line, was, now);
-                doc.text = new;
-                doc.disk = disk;
-                doc.gone = false;
-                // The file on disk may have been rewritten with different
-                // terminators; the status line has to say what is there now.
-                doc.line_ending = document::LineEnding::detect(&doc.text);
-                doc.version += 1;
-                doc.touched.saved();
-                match worth_keeping {
-                    // The reload is a step like any other, and the steps behind
-                    // it are still steps. Carets belong to no view here — a
-                    // reload is not something anybody typed — so the
-                    // transaction carries none, and every view of the document
-                    // follows the text on the way back exactly as it followed
-                    // it on the way in. `record_as` clears the redo stack,
-                    // which is right: what was ahead of the caret was recorded
-                    // against the text that has just gone.
-                    true => doc.history.record_as(
-                        Transaction::new(Carets::Nobodys, vec![splice]),
-                        history::Grouping::Reloading,
-                    ),
-                    false => {
-                        doc.history.forget();
-                        // And the one kept from last time is not this buffer's
-                        // either, for exactly the same reason — an empty stack
-                        // here means "we threw it away", not "nothing has
-                        // happened yet".
-                        doc.replaced = true;
-                    }
-                }
-                // The buffer *is* the file, whichever of those happened — and
-                // it has to be said after them, because the state it is now in
-                // is the one the reload left behind.
-                doc.history.mark_saved();
-                // The lines that are new, and no others: a line added to the
-                // end of a log is not the whole log to colour again.
-                doc.dirty.edited(changed.0, changed.1, changed.2);
-                // The colours are *not* thrown away. They describe the file as
-                // it was a moment ago, and a reload is usually a few lines
-                // different from that — so keeping them means the lines that
-                // did not change are already the right colour when the frame
-                // lands, instead of the whole screen going white and coming
-                // back coloured a frame or two later. That flash is the most
-                // visible thing about reloading a file, and it is entirely an
-                // artefact of throwing away an answer that was mostly still
-                // true.
-                //
-                // Nothing here can go out of bounds: every span is clamped to
-                // the row it is drawn on, so a stale map colours wrongly at
-                // worst and never reads past the text. It is marked stale by
-                // its version — the status line says so — and the reply for the
-                // new version replaces it. Exactly the staleness the derived
-                // layer exists to absorb, and the same staleness an ordinary
-                // edit already shows for a frame.
-                doc.highlights.stale();
-                let len = doc.len_chars();
-                // The caret and the scroll stay where they were *in the text*,
-                // which is not the same as staying at the number they were at:
-                // a rewrite above them moves the text under them, and a caret
-                // that kept its offset would have moved on its own. Every view
-                // of this document, and every caret in each of them.
-                // The folds are offsets like the carets, so they move the same
-                // way; the rebuild below turns them back into lines against
-                // the text that is now here, and any that no longer cover
-                // anything are dropped.
-                let reloaded = self.docs.get(id).map(|d| (d.text.clone(), d.version));
-                for view in self.views.values_mut().filter(|v| v.doc == id) {
-                    if let Some((text, version)) = reloaded.as_ref() {
-                        view.folds.moved(&moved, text, *version);
-                    }
-                    let carets = view
-                        .carets()
-                        .iter()
-                        .map(|c| Caret {
-                            cursor: moved.map(c.cursor).min(len),
-                            anchor: moved.map(c.anchor).min(len),
-                            goal_col: None,
-                            primary: c.primary,
-                        })
-                        .collect();
-                    view.set_carets(carets);
-                    view.clamp(len);
-                }
-                // The tabs of results showing lines of it say what it says now.
-                self.mirror(id, std::slice::from_ref(&mirrored), None);
-                // And the places you were working in it, for the reason the
-                // carets have: a rewrite above one moves the text under it,
-                // and a place that kept its offset would send back to a line
-                // that is no longer the one you were on. Every window's, since
-                // any of them may have a tab on this file. Bounded by the
-                // capped trails, on a file being rewritten under us.
-                let of_doc: HashSet<TabId> = self
-                    .views
-                    .iter()
-                    .filter(|(_, v)| v.doc == id)
-                    .map(|(tab, _)| *tab)
-                    .collect();
-                for win in self.windows.iter_mut() {
-                    win.jumps
-                        .remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
-                }
-                // And the line at the top of each view moves the same way, or a
-                // rewrite that added a line above it would push what the user
-                // is reading down the screen.
-                let tops: Vec<(TabId, usize, usize)> = self
-                    .docs
-                    .get(id)
-                    .map(|doc| {
-                        tops.into_iter()
-                            .filter_map(|(tab, at)| {
-                                let view = self.views.get(&tab)?;
-                                let at = moved.map(at).min(len);
-                                let line = doc.text.char_to_line(at);
-                                // The row of its line that character is on now,
-                                // unless a fold hides the line: then the head's top.
-                                let row = match self.wrap_width(view) {
-                                    Some(width) if !view.folds.hides(line) => {
-                                        let rows = crate::tabs::editor::wrap_ranges(doc, self.tab_width(doc), width, line);
-                                        crate::tabs::editor::row_of(&rows, at - doc.line_range(line).0)
-                                    }
-                                    _ => 0,
-                                };
-                                Some((tab, line, row))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for (tab, top, row) in tops {
-                    if let Some(view) = self.views.get_mut(&tab) {
-                        // Back into rows, which is what a scroll is: the folds
-                        // it counts past are the ones that survived the reload.
-                        (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f32, row);
-                    }
-                    self.clamp_scroll(tab);
-                }
-                self.request_highlight(id, w);
-                self.notify_lsp_change(id, w);
-                // The tab is showing one of the editor's own files, and it
-                // really changed: what is read *from* it changes with it. The
-                // buffer and the setting are the same file and follow it
-                // together, which is the sixth rule read the other way round.
-                if let Some(kind) = crate::user::user_file(&path) {
-                    let ours = disk.is_some() && self.user_marks.get(&path).copied() == disk;
-                    if let Some(mark) = disk {
-                        self.user_marks.insert(path.clone(), mark);
-                    }
-                    // Our own write reaches the tab — the buffer above followed
-                    // it — and stops there: the settings it holds are already
-                    // what was written, and reading them back would throw away
-                    // everything derived from them to arrive where we are.
-                    if !ours {
-                        self.reload_user_file(kind, w);
-                    }
-                }
-                // In the window that is showing it, which is not necessarily
-                // the one being typed in.
-                let was = self.window;
-                if let Some(window) = self.window_showing(id) {
-                    self.window = window;
-                }
-                self.set_status(format!("reloaded {}", path.display()));
-                self.window = was;
-            }
-            // The worker read the file and it is not what this buffer had —
-            // the only shape of watcher event that is worth a modal question,
-            // and the only one that gets here.
-            // The watcher lost events. What was missed cannot be known, so
-            // what is on screen is asked again — and only what is on screen:
-            // the folders the tree shows and the files that are open. Both are
-            // the bound everything else here works to, and both are quiet when
-            // nothing changed, so a lost event costs a listing per visible
-            // folder and a read per open file, once.
-            Action::FsLostTrack => {
-                // The watches themselves may be what was lost — a directory
-                // replaced under its own name has a live watch on a dead inode
-                // — so they go back on first, before anything is read through
-                // them.
-                w.fs.rewatch();
-                // Every window's folders, because the watches were every
-                // window's. The listings are shared, so this is one call per
-                // folder however many windows are showing it.
-                let mut dirs: Vec<PathBuf> = self
-                    .windows
-                    .iter()
-                    .flat_map(|win| win.tree.visible_dirs())
-                    .collect();
-                dirs.sort();
-                dirs.dedup();
-                for dir in dirs {
-                    self.list_dir(dir, w);
-                }
-                let open: Vec<(PathBuf, bool, Option<u64>, Option<encoding::Enc>)> = self
-                    .docs
-                    .values()
-                    .filter_map(|d| Some((d.path.clone()?, d.edited(), d.known(), d.encoding)))
-                    // A write of ours in flight will say what that file holds.
-                    .filter(|(path, _, _, _)| !self.is_saving(path))
-                    .collect();
-                let binaries = self.reads_binaries();
-                for (path, dirty, known, encoding) in open {
-                    match dirty {
-                        false => {
-                            let was = self.text_of(&path);
-                            w.fs.reload_file(path, binaries, encoding, was, known)
-                        }
-                        true => w.fs.check_file(path, binaries, encoding, known),
-                    }
-                }
-                // And the editor's own files, which are in force whether or not
-                // a tab is showing them: a keymap edited during the events that
-                // were lost would otherwise stay unread until it was edited
-                // again. A handful of files, each answered only if it changed.
-                for path in crate::user::our_files() {
-                    let known = self.user_marks.get(&path).copied();
-                    w.fs.check_file(path, binaries, None, known);
-                }
-            }
+            Action::GitBranch { dir, branch } => self.git_branch(dir, branch),
+            Action::FileReloaded { path, text, disk } => self.file_reloaded(path, text, disk, w),
+            Action::FsLostTrack => self.fs_lost_track(w),
             // What the file held when we looked, for a buffer that never read
             // it: only if nothing better is known by now, since a save or a
             // reload that landed while this was in flight is the newer truth.
@@ -5320,150 +3182,8 @@ impl AppState {
             Action::UserFileWritten { path, mark } => {
                 self.user_marks.insert(path, mark);
             }
-            // The file really did change — the worker read it and compared it
-            // with what we last agreed it held. Two things can care: a buffer
-            // that has been edited here, which is a question for the user, and
-            // one of the editor's own files, which is a setting to read again.
-            // Both, when a config file is also open in a tab.
-            Action::FileDiffers { path, disk } => {
-                // Same as a reload: a save that went out after the read did
-                // makes this answer about a version of the file that is on its
-                // way to being replaced by ours.
-                if self.is_saving(&path) {
-                    return;
-                }
-                if let Some(kind) = crate::user::user_file(&path) {
-                    // Differs from what the *buffer* had, but it may still be
-                    // exactly what the editor wrote a moment ago — a tab open
-                    // on `settings.json` while a chord changed a preference.
-                    // The tab follows the disk either way, below; what must not
-                    // happen is reading the settings back out of our own write.
-                    let ours = disk.is_some() && self.user_marks.get(&path).copied() == disk;
-                    if let Some(mark) = disk {
-                        self.user_marks.insert(path.clone(), mark);
-                    }
-                    // The one read of it that reaches this thread, and only on
-                    // a change somebody else made.
-                    if !ours {
-                        self.reload_user_file(kind, w);
-                    }
-                }
-                let Some(id) = self.doc_by_path(&path) else { return };
-                // It differs, so it is there.
-                if let Some(doc) = self.docs.get_mut(id) {
-                    doc.gone = false;
-                }
-                // The history kept for this file is *not* thrown away here.
-                // This is the moment the disk moved on, not the moment the
-                // buffer did: below, an unsaved buffer is a question, and the
-                // answer may well be "keep mine" — after which the text those
-                // offsets describe is still the text in front of the user, and
-                // dropping the history would have cost them every step behind
-                // it for a question they said no to. The reload arm is where
-                // the buffer actually changes, and it is where the history is
-                // dealt with.
-                //
-                // Saved while the read was in flight: there is nothing to lose
-                // any more, so it follows the disk like any untouched buffer.
-                if !self.docs.get(id).is_some_and(|d| d.edited()) {
-                    let known = self.docs.get(id).and_then(|d| d.disk);
-                    let encoding = self.encoding_of(&path);
-                    let was = self.text_of(&path);
-                    w.fs.reload_file(path, self.reads_binaries(), encoding, was, known);
-                    return;
-                }
-                // Asked once. A save by another program arrives as a burst of
-                // watcher events, and one question per event is a stack of
-                // modal dialogs about the same fact.
-                if !self.conflicts.insert(path.clone()) {
-                    return;
-                }
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                // In the window the buffer is in. The unsaved work this is
-                // about belongs to one window, and a modal in front of another
-                // one is a question about a file that window is not showing,
-                // answered by somebody who cannot see what they would lose.
-                let was = self.window;
-                if let Some(window) = self.window_showing(id) {
-                    self.window = window;
-                }
-                self.ask(dialog::Dialog {
-                    title: "Changed on disk".into(),
-                    paths: Vec::new(),
-                    message: format!(
-                        "{name} was changed by something else, and this buffer \
-                         has unsaved changes.\n\nReload it, and lose what is \
-                         not saved?"
-                    ),
-                    buttons: vec![
-                        dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
-                        dialog::Button::new("Show Differences", Action::DiffWithDisk(path.clone())),
-                        dialog::Button::new("Keep Mine", Action::KeepBuffer(path.clone())),
-                    ],
-                    // Keeping the unsaved work is the answer that cannot lose
-                    // anything, so it is what Enter and Escape both do.
-                    default: 2,
-                    cancel: 2,
-                });
-                self.window = was;
-            }
-            Action::FileSaved { save, path, disk } => {
-                let saved = self.saving.remove(&save);
-                // Under the name it has now, which a rename may have changed
-                // while the write was out.
-                let path = saved.as_ref().map_or(path, |saved| saved.path.clone());
-                if let Some(Saving { state, .. }) = saved
-                    && let Some(id) = self.doc_by_path(&path)
-                        && let Some(doc) = self.docs.get_mut(id) {
-                            // The state that went out is the state the file
-                            // holds. Anything typed while the write was in
-                            // flight is a later state, so the buffer stays
-                            // dirty — and undoing back to this one is clean
-                            // again, which is the point of naming it.
-                            doc.history.saved_in(state);
-                            // Written by us, so this is what the file holds:
-                            // the notification it is about to cause names a
-                            // text this buffer already has.
-                            doc.disk = disk;
-                            doc.gone = false;
-                            // The buffer matches the disk again, so the lines
-                            // worth trimming on the next save are the lines
-                            // typed in from here.
-                            doc.touched.saved();
-                            let language = doc.language;
-                            let root = doc.lsp_root.clone();
-                            if doc.lsp_open {
-                                w.lsp.did_save(path.clone(), language, root);
-                            }
-                        }
-                // Written out: whatever the disagreement was, it is settled,
-                // and the next change to this file is a new question.
-                self.conflicts.remove(&path);
-                self.set_status(format!("saved {}", path.display()));
-                // A Save As moved the document; its new folder is what to
-                // watch, and its old one may no longer be wanted.
-                self.sync_doc_watches(w);
-                // A commit, a checkout or a rebase may have happened while the
-                // file sat here; a save is the moment the editor next has
-                // reason to look.
-                self.ask_git(&path, w);
-                // Editing your shortcuts should take effect when you save them
-                // — that file, and only that file.
-                if let Some(kind) = crate::user::user_file(&path) {
-                    self.reload_user_file(kind, w);
-                }
-                // Tabs that were waiting on this write to go — once nothing
-                // they hold is still unsaved: a tab of results waits on every
-                // file it changed.
-                for view in self.close_after_save.remove(&path).unwrap_or_default() {
-                    if !self.would_lose_work(view) {
-                        self.apply(Action::CloseView(view), w);
-                    }
-                }
-            }
+            Action::FileDiffers { path, disk } => self.file_differs(path, disk, w),
+            Action::FileSaved { save, path, disk } => self.file_saved(save, path, disk, w),
             Action::SaveFailed { save, path, error } => {
                 let path = self.saving.remove(&save).map_or(path, |saved| saved.path);
                 // Nothing was written, so nothing that was waiting for it may
@@ -5472,126 +3192,8 @@ impl AppState {
                 self.close_after_save.remove(&path);
                 self.set_status(format!("error: {error}"));
             }
-            Action::EncodingFound { path, encoding } => {
-                match self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
-                    Some(doc) => doc.encoding = encoding,
-                    // Its text is right behind, and takes it from here.
-                    None => {
-                        self.encodings_wanted.extend(encoding.map(|encoding| (path, encoding)));
-                    }
-                }
-                self.set_status(match encoding {
-                    Some(encoding) => format!("not UTF-8: read as {}", encoding.name()),
-                    None => "the file is UTF-8 now".to_string(),
-                });
-            }
-            Action::FsChanged(paths) => {
-                // The servers hear about it too. A branch switched in a
-                // terminal or a dependency installed changes files nobody has
-                // open, and a server told nothing goes on answering about the
-                // tree as it was. Bounded by what the watcher reported, which
-                // is bounded by the folders on screen — this starts no watch
-                // and walks nothing.
-                w.lsp.watched(
-                    paths
-                        .iter()
-                        .filter(|path| crate::user::user_file(path).is_none())
-                        .cloned()
-                        .collect(),
-                );
-                let mut dirs: HashSet<PathBuf> = HashSet::new();
-                // A repository's `HEAD` changed — somebody switched branches,
-                // here or in a terminal. Ask what it says now, for the files
-                // open under it. Only `HEAD`: a `.git` directory is written to
-                // constantly, and re-reading on every object written would be
-                // a question per file of a fetch.
-                for path in &paths {
-                    if path.file_name().is_some_and(|name| name == "HEAD") {
-                        self.git_head_changed(w);
-                        break;
-                    }
-                }
-                // Everything a path here can mean: a buffer showing that file,
-                // and one of the editor's own files. Both are answered the
-                // same way — by *reading* it and comparing, on the worker that
-                // has the bytes — because a notification says a file was
-                // written and says nothing about whether it changed.
-                //
-                // That distinction is the sixth rule. Re-reading a file we
-                // wrote ourselves throws away everything derived from it — the
-                // colours, the prose checker's answers — and puts the file's
-                // answer back over a preference the user changed a moment ago.
-                // It used to be avoided with a clock, two seconds wide, which
-                // was wrong in both directions: a notification delivered late
-                // read our own write back, and a hand edit landing inside the
-                // window was swallowed as if it had been ours.
-                for path in &paths {
-                    let doc = self
-                        .doc_by_path(path)
-                        .and_then(|id| self.docs.get(id).map(|d| (id, d)));
-                    let ours = crate::user::user_file(path).is_some();
-                    if doc.is_none() && !ours {
-                        continue;
-                    }
-                    // A write of ours still in flight settles this itself: its
-                    // reply says what the file holds, and reading it half
-                    // written would answer about neither version.
-                    //
-                    // Whether the file is still there is not asked here — that
-                    // is a `stat` per path on the UI thread, and the worker is
-                    // about to open it anyway. A file that has gone answers
-                    // with silence, because `known` says this read came from a
-                    // notification rather than from somebody asking.
-                    if self.is_saving(path) {
-                        continue;
-                    }
-                    // What we last agreed this file held — the buffer's, or,
-                    // for a file of ours with no tab on it, what we last wrote
-                    // or read. The worker answers only if the file has moved
-                    // on from it.
-                    let known = match doc {
-                        Some((_, d)) => d.known(),
-                        None => self.user_marks.get(path).copied(),
-                    };
-                    // Edited, not dirty: a buffer whose file went away with
-                    // nothing typed into it follows the file when it comes back.
-                    let dirty = doc.is_some_and(|(_, d)| d.edited());
-                    let encoding = doc.and_then(|(_, d)| d.encoding);
-                    match doc.is_some() && !dirty {
-                        // A buffer with nothing to lose follows what is on
-                        // disk, so the text itself is what is wanted.
-                        true => w.fs.reload_file(path.clone(), self.reads_binaries(), encoding, self.text_of(path), known),
-                        // A buffer that has been edited here, or a file of ours
-                        // with no tab on it: what is wanted is only whether it
-                        // changed. One is a question for the user, the other is
-                        // a re-read of a setting.
-                        false => w.fs.check_file(path.clone(), self.reads_binaries(), encoding, known),
-                    }
-                }
-                // Relist only what is actually on screen. A change in a folder
-                // watched for an open file's sake, or remembered as expanded
-                // inside a collapsed one, has no rows to correct.
-                //
-                // Every window, not the focused one: the watches are the union
-                // of what all of them show, so a folder open in the window
-                // behind this one is a folder whose rows have to keep up. The
-                // listing is shared, so one relist answers for all of them.
-                let shown = |state: &AppState, path: &Path| {
-                    state.windows.iter().any(|win| win.tree.shows_open(path))
-                };
-                for path in &paths {
-                    if let Some(parent) = path.parent()
-                        && shown(self, parent) {
-                            dirs.insert(parent.to_path_buf());
-                        }
-                    if shown(self, path) {
-                        dirs.insert(path.clone());
-                    }
-                }
-                for dir in dirs {
-                    self.list_dir(dir, w);
-                }
-            }
+            Action::EncodingFound { path, encoding } => self.encoding_found(path, encoding),
+            Action::FsChanged(paths) => self.fs_changed(paths, w),
             Action::SearchResults { generation, files, skipped, done } => {
                 self.found_in_files(generation, files, skipped, done)
             }
@@ -5608,20 +3210,7 @@ impl AppState {
                 rules,
                 map,
                 done: false,
-            } => {
-                // On the way, and only where it takes nothing away: colours a
-                // version behind stay up over the lines it has not reached.
-                if let Some(document) = self.docs.get_mut(doc)
-                    && document.highlights.get().is_none_or(|was| !was.overlaps(&map))
-                {
-                    if syntax.is_some() {
-                        document.syntax = syntax;
-                        document.syntax_rules = rules;
-                    }
-                    document.highlights.accept(version, map);
-                    self.paint_highlights(doc);
-                }
-            }
+            } => self.coloured_so_far(doc, version, syntax, rules, map),
             Action::Highlights {
                 doc,
                 version,
@@ -5629,54 +3218,8 @@ impl AppState {
                 rules,
                 map,
                 done: true,
-            } => {
-                let mut redispatch = false;
-                if let Some(document) = self.docs.get_mut(doc) {
-                    if syntax.is_some() {
-                        document.syntax = syntax;
-                        // Together, always: the rules are the ones filed under
-                        // the scope of *that* syntax, and a document holding one
-                        // language's comment token beside another's name is the
-                        // shape of Ctrl+/ inserting the wrong thing.
-                        document.syntax_rules = rules;
-                    }
-                    document.highlights.accept(version, map);
-                    document.highlights.inflight = false;
-                    if document.highlights.dirty {
-                        document.highlights.dirty = false;
-                        redispatch = true;
-                    }
-                }
-                // What the map says each run *is*, turned into what it looks
-                // like under the colours each window is wearing. Here rather
-                // than while painting: a frame is not the place to run a
-                // scheme's selectors over a scope stack.
-                self.paint_highlights(doc);
-                if redispatch {
-                    self.request_highlight(doc, w);
-                } else {
-                    // The prose to check is a run of the map that just
-                    // arrived, so the check rides on the colours rather than
-                    // parsing the window a second time.
-                    self.request_corrections(doc, w);
-                }
-            }
-            Action::SyntaxNamed { doc, syntax, rules, walking } => {
-                let mut redispatch = false;
-                if let Some(document) = self.docs.get_mut(doc) {
-                    document.syntax = Some(syntax);
-                    document.syntax_rules = Some(rules);
-                    // Nothing to follow: this was the answer, and the request
-                    // is done with.
-                    if !walking {
-                        document.highlights.inflight = false;
-                        redispatch = std::mem::take(&mut document.highlights.dirty);
-                    }
-                }
-                if redispatch {
-                    self.request_highlight(doc, w);
-                }
-            }
+            } => self.coloured(doc, version, syntax, rules, map, w),
+            Action::SyntaxNamed { doc, syntax, rules, walking } => self.syntax_named(doc, syntax, rules, walking, w),
             Action::MoveRoot { path, to } => {
                 self.win_mut().tree.move_root(&path, to);
             }
@@ -5724,148 +3267,27 @@ impl AppState {
                     self.complete_in_scope(doc, version, view, at, &scopes, typed, letters, w)
                 }
             },
-            Action::Diagnostics { path, version, items } => {
-                if let Some(id) = self.doc_by_path(&path)
-                    && let Some(doc) = self.docs.get_mut(id) {
-                        // The version the server was talking about, when it
-                        // said: `Derived` then drops the answer that lost a
-                        // race — a publish for text three keystrokes ago
-                        // arriving after one for the text on screen used to
-                        // replace it, and paint the older marks.
-                        //
-                        // A server that says nothing gets the benefit of the
-                        // doubt, as it always has: for those, the newest
-                        // publish is the best answer there is.
-                        let version = version.unwrap_or(doc.version);
-                        doc.diagnostics.accept(version, items.into());
-                    }
-            }
+            Action::Diagnostics { path, version, items } => self.diagnostics(path, version, items),
             Action::Corrections { doc, version, items } => {
                 if let Some(document) = self.docs.get_mut(doc) {
                     document.corrections.accept(version, items);
                 }
             }
-            // Only where there is something to report. A report about nothing
-            // would be an empty box over the word the pointer happened to be
-            // on when the chord was pressed.
-            Action::ShowReport { view, at, pointer } => {
-                if self.correction(view, at).is_some() {
-                    if let Some(window) = self.window_of_view(view) {
-                        self.window = window;
-                    }
-                    self.win_mut().report = Some(crate::state::popup::Report {
-                        view,
-                        at,
-                        scopes: Vec::new(),
-                        pointer,
-                    });
-                    // And what the word is standing inside of, asked now
-                    // rather than on the click: "Disable Scope" offers the
-                    // terms by name, and a menu is filled on the frame the
-                    // click opens it. One request per box opened — never one
-                    // per mark on screen.
-                    self.ask_scope(view, Some(at), crate::state::action::ScopeAsk::ProseScopes, w);
-                }
-            }
+            Action::ShowReport { view, at, pointer } => self.show_report(view, at, pointer, w),
             Action::CloseReport => self.win_mut().report = None,
             Action::PickColor { view, at, pointer } => self.pick_color(view, at, pointer),
             Action::ColorPicked { rgba } => self.color_picked(rgba, w),
             Action::ClosePicker => self.close_picker(),
-            Action::ToggleLanguageTool => {
-                let mut config = (*self.language_tool).clone();
-                config.enabled = !config.enabled;
-                let on = config.enabled;
-                self.set_language_tool(config, w);
-                self.save_language_tool(w);
-                self.set_status(match on {
-                    true => "language tool: on".to_string(),
-                    false => "language tool: off".to_string(),
-                });
-            }
+            Action::ToggleLanguageTool => self.toggle_language_tool(w),
             Action::ApplyCorrection { view, at, index } => {
                 // The question has been answered, so the box asking it goes.
                 self.win_mut().report = None;
                 self.apply_correction(view, at, index, w)
             }
-            Action::IgnoreWord { view, at } => {
-                self.win_mut().report = None;
-                let word = self
-                    .correction_for(view, at)
-                    .map(|(_, c)| c.text.trim().to_string())
-                    .filter(|word| !word.is_empty());
-                if let Some(word) = word {
-                    let mut config = (*self.language_tool).clone();
-                    if !config.ignores_word(&word) {
-                        config.ignored_words.push(word.clone());
-                    }
-                    self.set_language_tool(config, w);
-                    self.save_ignored_words(w);
-                    self.set_status(format!("ignoring {word:?}"));
-                }
-            }
-            Action::ToggleFileChecked { view } => {
-                self.win_mut().report = None;
-                let path = self
-                    .views
-                    .get(&view)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .and_then(|d| d.path.clone());
-                // A buffer with no file has no name to write down; there is
-                // nothing to remember it by and nothing to put in the file.
-                let Some(path) = path else {
-                    self.set_status("this buffer has no file to skip");
-                    return;
-                };
-                let mut config = (*self.language_tool).clone();
-                config.toggle_file(&path);
-                let skipped = config.skips_file(&path);
-                self.set_language_tool(config, w);
-                self.save_skipped_files(w);
-                self.set_status(match skipped {
-                    true => format!("not checking {}", path.display()),
-                    false => format!("checking {}", path.display()),
-                });
-            }
-            Action::ToggleSyntaxChecked { view } => {
-                self.win_mut().report = None;
-                // The syntax that coloured it, which is the name the entry is
-                // written under. A document nothing has coloured yet has no
-                // name to give, and there is nothing to write down for it.
-                let syntax = self
-                    .views
-                    .get(&view)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .and_then(|d| d.syntax.clone());
-                let Some(syntax) = syntax else {
-                    self.set_status("nothing has coloured this buffer yet");
-                    return;
-                };
-                let mut config = (*self.language_tool).clone();
-                config.toggle_syntax(&syntax);
-                let checked = config.checks_syntax(Some(&syntax));
-                self.set_language_tool(config, w);
-                self.save_language_tool(w);
-                self.set_status(match checked {
-                    true => format!("checking {syntax}"),
-                    false => format!("not checking {syntax}"),
-                });
-            }
-            Action::IgnoreRule { view, at } => {
-                self.win_mut().report = None;
-                let rule = self
-                    .correction_for(view, at)
-                    .map(|(_, c)| c.rule.clone())
-                    .filter(|rule| !rule.is_empty());
-                if let Some(rule) = rule {
-                    let mut config = (*self.language_tool).clone();
-                    if !config.disabled_rules.contains(&rule) {
-                        config.disabled_rules.push(rule.clone());
-                    }
-                    self.set_language_tool(config, w);
-                    self.save_language_tool(w);
-                    self.set_status(format!("rule {rule} off"));
-                }
-            }
+            Action::IgnoreWord { view, at } => self.ignore_word(view, at, w),
+            Action::ToggleFileChecked { view } => self.toggle_file_checked(view, w),
+            Action::ToggleSyntaxChecked { view } => self.toggle_syntax_checked(view, w),
+            Action::IgnoreRule { view, at } => self.ignore_rule(view, at, w),
             // Which scope, exactly, is a question for the colourer: the
             // correction knows the term out of `scopes` that called it prose —
             // `comment`, the whole of every language's comments — and what the
@@ -5903,53 +3325,7 @@ impl AppState {
             }
             Action::AcceptCompletion { index } => self.accept_completion(index, w),
             Action::CloseCompletion => self.win_mut().completion = None,
-            Action::LspServerLost { language, root, reopen } => {
-                // The server that knew about these documents is gone, so they
-                // are not announced anywhere any more — say so first, or
-                // `notify_lsp_open` would take them for already announced and
-                // the replacement would never hear of them.
-                //
-                // Bounded by the documents that are open, per the fourth rule:
-                // a crash never walks the project.
-                let lost: Vec<DocId> = self
-                    .docs
-                    .iter()
-                    .filter(|(_, doc)| doc.lsp_open && doc.language == language && doc.lsp_root == root)
-                    .map(|(id, _)| id)
-                    .collect();
-                for id in &lost {
-                    if let Some(doc) = self.docs.get_mut(*id) {
-                        doc.lsp_open = false;
-                        doc.lsp_root = None;
-                        // The squiggles were that server's opinion of a file it
-                        // no longer has. Leaving them up is the one thing the
-                        // rules here do not allow: they would be marks against
-                        // text nobody has looked at since, and the replacement
-                        // will say what it thinks as soon as it has read it.
-                        doc.diagnostics.accept(doc.version, Vec::new().into());
-                    }
-                }
-                if reopen {
-                    // Brought back, which is what a restart of a server stopped
-                    // by name is: per language, so every language it answers
-                    // for comes back, not only the one it was restarted from.
-                    if self.lsp_status(language, &root) == LspStatus::Stopped {
-                        self.lsp.remove(&(language, root.clone()));
-                    }
-                    // And the files of this server that were announced nowhere
-                    // — its last process gave up on them — come back with it.
-                    let idle: Vec<DocId> = self
-                        .docs
-                        .iter()
-                        .filter(|(id, d)| d.language == language && !d.lsp_open && !lost.contains(id))
-                        .filter(|(_, d)| d.path.is_some() && self.served_root(d) == root)
-                        .map(|(id, _)| id)
-                        .collect();
-                    for id in lost.into_iter().chain(idle) {
-                        self.announce_if_shown(id, w);
-                    }
-                }
-            }
+            Action::LspServerLost { language, root, reopen } => self.lsp_server_lost(language, root, reopen, w),
             Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),
             Action::LspRenameTo { view, at, name } => self.lsp_query(
                 view,

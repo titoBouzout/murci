@@ -917,3 +917,943 @@ impl AppState {
         });
     }
 }
+
+impl AppState {
+    pub(super) fn undo_history_loaded(&mut self, store: Box<crate::user::undo::Store>, w: &Workers) {
+                self.undo_read = true;
+                // Under what this session already knows: a tab closed an hour
+                // ago left a history for a path the file may also have an
+                // entry for, and the newer one is the one in hand.
+                self.undo_store.absorb(*store);
+                // And the keystroke that asked for it, now that there is
+                // something for it to walk back through.
+                for (tab, undo) in std::mem::take(&mut self.undo_pending) {
+                    self.undo_redo(tab, undo, w);
+                }
+    }
+
+    pub(super) fn save_and_close_view(&mut self, view: crate::state::tab::TabId, w: &Workers) {
+                let Some((window, index)) = self.locate_view(view) else {
+                    return;
+                };
+                self.window = window;
+                match self.doc_of(view).and_then(|d| d.path.clone()) {
+                    // A file: the write goes to the worker and the close waits
+                    // for its reply, so a save that fails leaves the tab — and
+                    // the work in it — exactly where it was.
+                    Some(path) => {
+                        self.close_after_save.entry(path).or_default().push(view);
+                        self.save_tab(index, w, false, true);
+                    }
+                    // A tab of find results: saving it saves the files changed
+                    // through it, and it closes once every one of them is on
+                    // disk (`FileSaved` asks `would_lose_work` again).
+                    None if self.results_doc(view).is_some() => {
+                        let Some(results) = self.results_doc(view) else { return };
+                        let saved = self.save_links(results, w);
+                        for path in &saved {
+                            self.close_after_save.entry(path.clone()).or_default().push(view);
+                        }
+                        if saved.is_empty() {
+                            self.apply(Action::CloseView(view), w);
+                        }
+                    }
+                    // Untitled: it has nowhere to go until the user says where,
+                    // and cancelling that dialog cancels the close with it.
+                    None => {
+                        let Some(doc) = self.views.get(&view).map(|v| v.doc) else {
+                            return;
+                        };
+                        self.save_as_dialog(w, doc, Some(view));
+                    }
+                }
+    }
+
+    pub(super) fn save_all_tabs(&mut self, w: &Workers) {
+                // Only tabs that have a file and something to write: an
+                // untitled buffer would pop a dialog per tab. A tab of results
+                // writes the files it changed.
+                for index in 0..self.win().tabs.len() {
+                    let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else { continue };
+                    if let Some(results) = self.results_doc(tab) {
+                        self.save_links(results, w);
+                        continue;
+                    }
+                    let has_file = self
+                        .doc_of(tab)
+                        .map(|d| d.path.is_some() && d.is_dirty())
+                        .unwrap_or(false);
+                    if has_file {
+                        self.save_tab(index, w, false, true);
+                    }
+                }
+    }
+
+    pub(super) fn reload_path(&mut self, path: PathBuf, w: &Workers) {
+                self.conflicts.remove(&path);
+                if self.doc_by_path(&path).is_some() {
+                    // The buffer differs from the disk on purpose here — that
+                    // is what was asked about — so the answer is wanted
+                    // whatever the file holds, and worth complaining about if
+                    // it cannot be read.
+                    let encoding = self.encoding_of(&path);
+                    let was = self.text_of(&path);
+                    w.fs.revert_file(path, self.reads_binaries(), encoding, was);
+                }
+    }
+
+    pub(super) fn show_text(&mut self, label: String, text: String, syntax: Option<std::sync::Arc<str>>, w: &Workers) {
+                // Asked for twice is the same answer twice, and a second tab
+                // saying it is a second tab to close. The fourth rule has
+                // nothing to say about a buffer with no file under it, but the
+                // habit it describes is the right one here too: go to the one
+                // that is already open.
+                if let Some(open) = self
+                    .docs
+                    .iter()
+                    .find(|(_, doc)| doc.path.is_none() && doc.label.as_deref() == Some(&label))
+                    .map(|(id, _)| id)
+                {
+                    self.focus_doc(open);
+                    return;
+                }
+                let mut document = Document::new(None, Rope::from_str(&text));
+                document.label = Some(label);
+                document.syntax_choice = syntax;
+                document.read_only = true;
+                let id = self.docs.insert(document);
+                self.open_doc_tab(id);
+                self.request_highlight(id, w);
+    }
+
+    pub(super) fn open_new(&mut self, path: PathBuf, w: &Workers) {
+                if let Some(doc) = self.doc_by_path(&path) {
+                    self.focus_doc(doc);
+                    return;
+                }
+                let mut document = Document::new(Some(path.clone()), Rope::new());
+                // Nothing on disk yet: the buffer is the only copy.
+                document.gone = true;
+                w.ipc.claim(path);
+                let doc = self.docs.insert(document);
+                self.open_doc_tab(doc);
+                self.request_highlight(doc, w);
+                self.sync_doc_watches(w);
+    }
+
+    pub(super) fn on_open_paths(&mut self, paths: Vec<PathBuf>, w: &Workers) {
+                for path in paths {
+                    // Folders have no tab to open; opening one means showing
+                    // what is in it. The listing that put the row there says
+                    // which it is; anything else is a path somebody clicked.
+                    if self.tree_cache.is_listed_dir(&path).unwrap_or_else(|| path.is_dir()) {
+                        self.apply(Action::ToggleDir { root: None, path }, w);
+                    } else {
+                        self.open_path(path, w);
+                    }
+                }
+    }
+
+    pub(super) fn open_in_browser(&mut self, paths: Vec<PathBuf>, w: &Workers) {
+                let browser = self.settings().browser.trim().to_string();
+                for path in paths {
+                    let url = paths::file_url(&path);
+                    match browser.is_empty() {
+                        true => crate::workers::os::open_url(&w.actions, url),
+                        false => crate::workers::os::run_tool(&w.actions, vec![browser.clone(), url], browser.clone()),
+                    }
+                }
+    }
+
+    pub(super) fn run_tool(&mut self, name: String, paths: Vec<PathBuf>, w: &Workers) {
+                let Some(tool) = self.settings().tools.iter().find(|t| t.name == name).cloned() else {
+                    self.set_status(format!("no tool named {name} in settings.json"));
+                    return;
+                };
+                for path in paths {
+                    let argv = tool.argv_for(&path);
+                    if argv.is_empty() {
+                        self.set_status(format!("{name}: its argv is empty"));
+                        return;
+                    }
+                    crate::workers::os::run_tool(&w.actions, argv, name.clone());
+                }
+    }
+
+    pub(super) fn open_file_dialog(&mut self, w: &Workers) {
+                // Dialogs block; never on the UI thread.
+                let tx = w.actions.clone();
+                let start = self.cwd();
+                ask_the_desktop(move || {
+                    let mut dialog = rfd::FileDialog::new();
+                    if let Some(dir) = start {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(path) = dialog.pick_file() {
+                        let _ = tx.send(Action::OpenPath(path));
+                    }
+                });
+    }
+
+    pub(super) fn path_claimed(&mut self, path: PathBuf, elsewhere: bool, w: &Workers) {
+                if !elsewhere {
+                    // A session's unsaved buffer is newer than its file, so
+                    // the text it came back with is what the document says —
+                    // the disk is not read at all, and it opens unsaved.
+                    match self.restoring.remove(&path) {
+                        Some(text) => {
+                            // Not from the disk: this is what the session was
+                            // holding unsaved, so there is nothing the buffer
+                            // and the file agree on to remember.
+                            self.apply(
+                                Action::FileLoaded {
+                                    path: path.clone(),
+                                    text: Rope::from(text.as_str()),
+                                    disk: None,
+                                },
+                                w,
+                            );
+                            if let Some(doc) = self
+                                .doc_by_path(&path)
+                                .and_then(|id| self.docs.get_mut(id))
+                            {
+                                doc.history.never_saved();
+                            }
+                        }
+                        None => {
+                            let encoding = self.encodings_wanted.get(&path).copied();
+                            w.fs.read_file(path, self.reads_binaries(), encoding)
+                        }
+                    }
+                    return;
+                }
+                // That window has the file; the text we were going to put in
+                // it is not ours to place there.
+                self.restoring.remove(&path);
+                // Another window has it. Nothing to open here — and nothing
+                // waiting on it either, or a jump would sit pending forever.
+                self.abandon_open(&path);
+                self.set_status(format!("{} is open in another window", path.display()));
+                self.replace_when_ready(w);
+    }
+
+    pub(super) fn file_is_binary(&mut self, path: PathBuf, w: &Workers) {
+                // A tab of results asked for it to edit its lines, not to see it.
+                let for_links = self.linking.contains(&path);
+                // Whatever happens next, it is not becoming a tab here.
+                self.abandon_open(&path);
+                w.ipc.retract(path.clone());
+                self.replace_when_ready(w);
+                match self.settings().binary_files {
+                    _ if for_links => self.set_status(format!("{}: not text", path.display())),
+                    BinaryFiles::Desktop => {
+                        self.set_status(format!("{}: opened with the desktop", path.display()));
+                        crate::workers::os::open(&w.actions, vec![path]);
+                    }
+                    // `Open` never gets here: the worker was told to hand the
+                    // bytes over, so there was nothing to report.
+                    BinaryFiles::Open | BinaryFiles::Refuse => {
+                        self.set_status(format!("{}: not text", path.display()));
+                    }
+                }
+    }
+
+    pub(super) fn file_loaded(&mut self, path: PathBuf, text: ropey::Rope, disk: Option<u64>, w: &Workers) {
+                // Every window that asked for it while it was being read, in
+                // the order they asked. One read, one rope, and a view in each
+                // of them: two windows wanting the same file at once is two
+                // clones, never two buffers and never one window going without.
+                let mut asked: Vec<WindowId> = self
+                    .opening
+                    .remove(&path)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|id| self.win_by(*id).is_some())
+                    .collect();
+                // A tab of results asked for it, to edit its lines: the view
+                // holding it is the results' own, and no tab opens.
+                let for_links = self.linking.remove(&path);
+                // Nobody is on record as waiting — the window that asked has
+                // been closed, or the read was not asked for through
+                // `open_path` at all. The file still has to appear somewhere.
+                if asked.is_empty() && !for_links {
+                    asked.push(self.window);
+                }
+                // One file, one rope. A read that raced another way of opening
+                // the same path is dropped onto the document that already
+                // exists rather than becoming a second one.
+                let encoding = self.encodings_wanted.remove(&path);
+                let doc = match self.doc_by_path(&path) {
+                    Some(doc) => doc,
+                    None => {
+                        let mut document = Document::new(Some(path.clone()), text);
+                        document.encoding = encoding;
+                        if let Some((syntax, tabs)) = self.choices_wanted.remove(&path) {
+                            document.choose(syntax.as_deref(), tabs);
+                        }
+                        self.docs.insert(document)
+                    }
+                };
+                // What this buffer and the file now agree on, worked out by
+                // whoever had the bytes. A re-read carries it back out, and one
+                // that answers with the same mark is a notification about
+                // nothing.
+                if let Some(document) = self.docs.get_mut(doc) {
+                    document.disk = disk;
+                    document.gone = false;
+                }
+                // Unless this text never came off the disk at all — a buffer
+                // put back from the session with work in it that was never
+                // saved. The file is not read into it, but what the file *holds*
+                // still has to be knowable, or the first thing to write it gets
+                // a modal question about a change nobody made.
+                if disk.is_none() {
+                    w.fs.mark_file(path.clone(), encoding);
+                }
+                for window in asked {
+                    self.window = window;
+                    match self.tab_of_doc(doc) {
+                        Some(index) => self.win_mut().active_tab = Some(index),
+                        None => self.open_doc_tab(doc),
+                    }
+                    // A restored session says which tab was showing; it lands
+                    // once that window has the tabs to count.
+                }
+                self.settle_pending_active();
+                // Lines of it shown in a tab of results are its lines now.
+                self.link_doc(doc);
+                // The tab that asked for it went while it was being read:
+                // nothing holds it, so it is not kept.
+                if for_links && !self.views.values().any(|v| v.doc == doc) {
+                    self.docs.remove(doc);
+                    w.ipc.retract(path.clone());
+                    w.highlight.drop_doc(doc);
+                    w.prose.drop_doc(doc);
+                    self.replace_when_ready(w);
+                    return;
+                }
+                self.replace_when_ready(w);
+                // Not asked for colours here: the view has not laid out, so
+                // all it could ask for is the top of the file. Its first frame
+                // asks for what it shows.
+                self.adopt_saved_highlight(doc);
+                self.announce_if_shown(doc, w);
+                // An open file follows disk whether or not the sidebar shows
+                // its folder, so its directory joins the watch set.
+                self.sync_doc_watches(w);
+                self.ask_git(&path, w);
+                self.resolve_pending_goto();
+    }
+
+    pub(super) fn file_reloaded(&mut self, path: PathBuf, text: ropey::Rope, disk: Option<u64>, w: &Workers) {
+                let Some(id) = self.doc_by_path(&path) else { return };
+                // A save of this buffer went out after the read did. What the
+                // read found is the file *before* that write, so following it
+                // would put the buffer back to what the disk is about to stop
+                // holding — and the save's own reply is the one that knows.
+                if self.is_saving(&path) {
+                    return;
+                }
+                let Some(doc) = self.docs.get(id) else { return };
+                // Where everything in this buffer moved to. Worked out before
+                // the rope is replaced, because it is the two texts that say
+                // it — and once for the buffer, not once per caret.
+                let new = text;
+                let moved = document::Reload::new(&doc.text, &new);
+                // A notification is not a change. A program that writes a file
+                // twice, one that rewrites it byte for byte, a touch, a
+                // permission change: each arrives as something to read, and
+                // reading it is how we find out it was nothing. Comparing is
+                // what `Reload` did anyway — both texts are in hand, so it is
+                // exact where a timestamp or a hash would be a guess — and
+                // stopping here is what keeps a file being written in the
+                // background from costing this buffer its undo history and its
+                // colours over and over. The buffer *does* match the disk now,
+                // which is the one thing worth recording.
+                if moved.unchanged() {
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        doc.history.mark_saved();
+                        doc.touched.saved();
+                        // Now known, so the next notification about this path
+                        // is answered by the worker and never reaches here.
+                        doc.disk = disk;
+                        doc.gone = false;
+                    }
+                    // A file of the editor's own that a tab happens to be
+                    // showing: the same mark answers for the settings read from
+                    // it, and nothing was derived again to arrive back here.
+                    if let (Some(mark), true) =
+                        (disk, crate::user::user_file(&path).is_some())
+                    {
+                        self.user_marks.insert(path.clone(), mark);
+                    }
+                    self.conflicts.remove(&path);
+                    return;
+                }
+                // A tab that came back with the session has an empty stack and
+                // a history in the file beside it, and that history describes
+                // *this* text — the text about to be replaced. So it is
+                // claimed now, while it still fits, and the reload is recorded
+                // on top of it below: a file changed by something else on the
+                // morning of a restart is walked back through the same way as
+                // one changed an hour into a session.
+                //
+                // Only if the file has already been read. Asking for it here
+                // would answer a frame later, against text that has moved on
+                // — and the whole guard is that a history is only ever
+                // replayed into the text it was recorded against. The reply
+                // would be refused, so the read is not worth asking for; the
+                // first Ctrl+Z is what asks, as it always was.
+                if self.wants_history(id) {
+                    self.adopt_history(id);
+                }
+                let Some(doc) = self.docs.get(id) else { return };
+                // The character each view is scrolled to, while the old text is
+                // still here to ask: a line number means nothing across a
+                // rewrite that added a line above it.
+                let tops: Vec<(TabId, usize)> = self
+                    .views
+                    .iter()
+                    .filter(|(_, v)| v.doc == id)
+                    .filter_map(|(tab, v)| {
+                        let doc = self.docs.get(id)?;
+                        // The top row, turned into the line it shows and then
+                        // into its first character, all while the old text is
+                        // still here.
+                        let line = v.folds.to_doc(v.scroll_y.max(0.0) as usize);
+                        let line = line.min(doc.len_lines().saturating_sub(1));
+                        let into = self.wrap_width(v).map_or(0, |width| {
+                            let rows = crate::tabs::editor::wrap_ranges(doc, self.tab_width(doc), width, line);
+                            rows[v.scroll_row.min(rows.len() - 1)].0
+                        });
+                        Some((*tab, doc.line_range(line).0 + into))
+                    })
+                    .collect();
+                // The one splice that turns what is here into what the file
+                // holds, and whether this reload can be *recorded* rather than
+                // wiped.
+                //
+                // A history is a list of splices at absolute offsets, so one
+                // that has outlived the text it describes is the single thing
+                // here that could corrupt a buffer. But it has not outlived it
+                // if the way back is still on the stack: record the reload as
+                // an edit and Ctrl+Z puts the pre-reload text back byte for
+                // byte, which is exactly the text every transaction beneath it
+                // was recorded against. Nothing below has to be remapped, and
+                // the user's work is reachable instead of gone.
+                //
+                // The one reason not to is that there is nothing to lose. A
+                // clean buffer with an empty stack has no way back worth
+                // keeping, and this is the ordinary case — a file changed by
+                // something else in a tab nobody has typed in. It also has to
+                // stay cheap: a build rewriting a file over and over must not
+                // put a copy of it in memory each time.
+                //
+                // Size is *not* a reason. Recording a whole-file revert costs
+                // one copy of the text that was here, and the history's own
+                // ceiling is what bounds that — it lets the older steps go and
+                // keeps the newest, which is this one. Refusing the big ones
+                // threw away more than it saved: the stacks were cleared
+                // wholesale in that arm, so the user lost the steps *and* the
+                // way back from the revert, to avoid holding a copy of a file
+                // that was in memory a moment ago anyway.
+                let splice = moved.edit(&doc.text, &new);
+                let mirrored = splice.clone();
+                let worth_keeping =
+                    doc.edited() || !doc.history.is_empty();
+                // And whatever was kept for this file from last time is this
+                // buffer's business now, either way: it is claimed here so
+                // that nothing can offer the same absolute offsets twice.
+                self.undo_store.take(&path);
+                let Some(doc) = self.docs.get_mut(id) else { return };
+                let line = doc.text.char_to_line(splice.start);
+                let was = doc.text.char_to_line(splice.start + splice.removed.chars().count()) - line;
+                let now = new.char_to_line(splice.start + splice.inserted.chars().count()) - line;
+                let changed = (line, was, now);
+                doc.text = new;
+                doc.disk = disk;
+                doc.gone = false;
+                // The file on disk may have been rewritten with different
+                // terminators; the status line has to say what is there now.
+                doc.line_ending = document::LineEnding::detect(&doc.text);
+                doc.version += 1;
+                doc.touched.saved();
+                match worth_keeping {
+                    // The reload is a step like any other, and the steps behind
+                    // it are still steps. Carets belong to no view here — a
+                    // reload is not something anybody typed — so the
+                    // transaction carries none, and every view of the document
+                    // follows the text on the way back exactly as it followed
+                    // it on the way in. `record_as` clears the redo stack,
+                    // which is right: what was ahead of the caret was recorded
+                    // against the text that has just gone.
+                    true => doc.history.record_as(
+                        Transaction::new(Carets::Nobodys, vec![splice]),
+                        history::Grouping::Reloading,
+                    ),
+                    false => {
+                        doc.history.forget();
+                        // And the one kept from last time is not this buffer's
+                        // either, for exactly the same reason — an empty stack
+                        // here means "we threw it away", not "nothing has
+                        // happened yet".
+                        doc.replaced = true;
+                    }
+                }
+                // The buffer *is* the file, whichever of those happened — and
+                // it has to be said after them, because the state it is now in
+                // is the one the reload left behind.
+                doc.history.mark_saved();
+                // The lines that are new, and no others: a line added to the
+                // end of a log is not the whole log to colour again.
+                doc.dirty.edited(changed.0, changed.1, changed.2);
+                // The colours are *not* thrown away. They describe the file as
+                // it was a moment ago, and a reload is usually a few lines
+                // different from that — so keeping them means the lines that
+                // did not change are already the right colour when the frame
+                // lands, instead of the whole screen going white and coming
+                // back coloured a frame or two later. That flash is the most
+                // visible thing about reloading a file, and it is entirely an
+                // artefact of throwing away an answer that was mostly still
+                // true.
+                //
+                // Nothing here can go out of bounds: every span is clamped to
+                // the row it is drawn on, so a stale map colours wrongly at
+                // worst and never reads past the text. It is marked stale by
+                // its version — the status line says so — and the reply for the
+                // new version replaces it. Exactly the staleness the derived
+                // layer exists to absorb, and the same staleness an ordinary
+                // edit already shows for a frame.
+                doc.highlights.stale();
+                let len = doc.len_chars();
+                // The caret and the scroll stay where they were *in the text*,
+                // which is not the same as staying at the number they were at:
+                // a rewrite above them moves the text under them, and a caret
+                // that kept its offset would have moved on its own. Every view
+                // of this document, and every caret in each of them.
+                // The folds are offsets like the carets, so they move the same
+                // way; the rebuild below turns them back into lines against
+                // the text that is now here, and any that no longer cover
+                // anything are dropped.
+                let reloaded = self.docs.get(id).map(|d| (d.text.clone(), d.version));
+                for view in self.views.values_mut().filter(|v| v.doc == id) {
+                    if let Some((text, version)) = reloaded.as_ref() {
+                        view.folds.moved(&moved, text, *version);
+                    }
+                    let carets = view
+                        .carets()
+                        .iter()
+                        .map(|c| Caret {
+                            cursor: moved.map(c.cursor).min(len),
+                            anchor: moved.map(c.anchor).min(len),
+                            goal_col: None,
+                            primary: c.primary,
+                        })
+                        .collect();
+                    view.set_carets(carets);
+                    view.clamp(len);
+                }
+                // The tabs of results showing lines of it say what it says now.
+                self.mirror(id, std::slice::from_ref(&mirrored), None);
+                // And the places you were working in it, for the reason the
+                // carets have: a rewrite above one moves the text under it,
+                // and a place that kept its offset would send back to a line
+                // that is no longer the one you were on. Every window's, since
+                // any of them may have a tab on this file. Bounded by the
+                // capped trails, on a file being rewritten under us.
+                let of_doc: HashSet<TabId> = self
+                    .views
+                    .iter()
+                    .filter(|(_, v)| v.doc == id)
+                    .map(|(tab, _)| *tab)
+                    .collect();
+                for win in self.windows.iter_mut() {
+                    win.jumps
+                        .remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
+                }
+                // And the line at the top of each view moves the same way, or a
+                // rewrite that added a line above it would push what the user
+                // is reading down the screen.
+                let tops: Vec<(TabId, usize, usize)> = self
+                    .docs
+                    .get(id)
+                    .map(|doc| {
+                        tops.into_iter()
+                            .filter_map(|(tab, at)| {
+                                let view = self.views.get(&tab)?;
+                                let at = moved.map(at).min(len);
+                                let line = doc.text.char_to_line(at);
+                                // The row of its line that character is on now,
+                                // unless a fold hides the line: then the head's top.
+                                let row = match self.wrap_width(view) {
+                                    Some(width) if !view.folds.hides(line) => {
+                                        let rows = crate::tabs::editor::wrap_ranges(doc, self.tab_width(doc), width, line);
+                                        crate::tabs::editor::row_of(&rows, at - doc.line_range(line).0)
+                                    }
+                                    _ => 0,
+                                };
+                                Some((tab, line, row))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (tab, top, row) in tops {
+                    if let Some(view) = self.views.get_mut(&tab) {
+                        // Back into rows, which is what a scroll is: the folds
+                        // it counts past are the ones that survived the reload.
+                        (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f32, row);
+                    }
+                    self.clamp_scroll(tab);
+                }
+                self.request_highlight(id, w);
+                self.notify_lsp_change(id, w);
+                // The tab is showing one of the editor's own files, and it
+                // really changed: what is read *from* it changes with it. The
+                // buffer and the setting are the same file and follow it
+                // together, which is the sixth rule read the other way round.
+                if let Some(kind) = crate::user::user_file(&path) {
+                    let ours = disk.is_some() && self.user_marks.get(&path).copied() == disk;
+                    if let Some(mark) = disk {
+                        self.user_marks.insert(path.clone(), mark);
+                    }
+                    // Our own write reaches the tab — the buffer above followed
+                    // it — and stops there: the settings it holds are already
+                    // what was written, and reading them back would throw away
+                    // everything derived from them to arrive where we are.
+                    if !ours {
+                        self.reload_user_file(kind, w);
+                    }
+                }
+                // In the window that is showing it, which is not necessarily
+                // the one being typed in.
+                let was = self.window;
+                if let Some(window) = self.window_showing(id) {
+                    self.window = window;
+                }
+                self.set_status(format!("reloaded {}", path.display()));
+                self.window = was;
+    }
+
+    /// The worker read the file and it is not what this buffer had —
+    /// the only shape of watcher event that is worth a modal question,
+    /// and the only one that gets here.
+    /// The watcher lost events. What was missed cannot be known, so
+    /// what is on screen is asked again — and only what is on screen:
+    /// the folders the tree shows and the files that are open. Both are
+    /// the bound everything else here works to, and both are quiet when
+    /// nothing changed, so a lost event costs a listing per visible
+    /// folder and a read per open file, once.
+    pub(super) fn fs_lost_track(&mut self, w: &Workers) {
+                // The watches themselves may be what was lost — a directory
+                // replaced under its own name has a live watch on a dead inode
+                // — so they go back on first, before anything is read through
+                // them.
+                w.fs.rewatch();
+                // Every window's folders, because the watches were every
+                // window's. The listings are shared, so this is one call per
+                // folder however many windows are showing it.
+                let mut dirs: Vec<PathBuf> = self
+                    .windows
+                    .iter()
+                    .flat_map(|win| win.tree.visible_dirs())
+                    .collect();
+                dirs.sort();
+                dirs.dedup();
+                for dir in dirs {
+                    self.list_dir(dir, w);
+                }
+                let open: Vec<(PathBuf, bool, Option<u64>, Option<encoding::Enc>)> = self
+                    .docs
+                    .values()
+                    .filter_map(|d| Some((d.path.clone()?, d.edited(), d.known(), d.encoding)))
+                    // A write of ours in flight will say what that file holds.
+                    .filter(|(path, _, _, _)| !self.is_saving(path))
+                    .collect();
+                let binaries = self.reads_binaries();
+                for (path, dirty, known, encoding) in open {
+                    match dirty {
+                        false => {
+                            let was = self.text_of(&path);
+                            w.fs.reload_file(path, binaries, encoding, was, known)
+                        }
+                        true => w.fs.check_file(path, binaries, encoding, known),
+                    }
+                }
+                // And the editor's own files, which are in force whether or not
+                // a tab is showing them: a keymap edited during the events that
+                // were lost would otherwise stay unread until it was edited
+                // again. A handful of files, each answered only if it changed.
+                for path in crate::user::our_files() {
+                    let known = self.user_marks.get(&path).copied();
+                    w.fs.check_file(path, binaries, None, known);
+                }
+    }
+
+    /// The file really did change — the worker read it and compared it
+    /// with what we last agreed it held. Two things can care: a buffer
+    /// that has been edited here, which is a question for the user, and
+    /// one of the editor's own files, which is a setting to read again.
+    /// Both, when a config file is also open in a tab.
+    pub(super) fn file_differs(&mut self, path: PathBuf, disk: Option<u64>, w: &Workers) {
+                // Same as a reload: a save that went out after the read did
+                // makes this answer about a version of the file that is on its
+                // way to being replaced by ours.
+                if self.is_saving(&path) {
+                    return;
+                }
+                if let Some(kind) = crate::user::user_file(&path) {
+                    // Differs from what the *buffer* had, but it may still be
+                    // exactly what the editor wrote a moment ago — a tab open
+                    // on `settings.json` while a chord changed a preference.
+                    // The tab follows the disk either way, below; what must not
+                    // happen is reading the settings back out of our own write.
+                    let ours = disk.is_some() && self.user_marks.get(&path).copied() == disk;
+                    if let Some(mark) = disk {
+                        self.user_marks.insert(path.clone(), mark);
+                    }
+                    // The one read of it that reaches this thread, and only on
+                    // a change somebody else made.
+                    if !ours {
+                        self.reload_user_file(kind, w);
+                    }
+                }
+                let Some(id) = self.doc_by_path(&path) else { return };
+                // It differs, so it is there.
+                if let Some(doc) = self.docs.get_mut(id) {
+                    doc.gone = false;
+                }
+                // The history kept for this file is *not* thrown away here.
+                // This is the moment the disk moved on, not the moment the
+                // buffer did: below, an unsaved buffer is a question, and the
+                // answer may well be "keep mine" — after which the text those
+                // offsets describe is still the text in front of the user, and
+                // dropping the history would have cost them every step behind
+                // it for a question they said no to. The reload arm is where
+                // the buffer actually changes, and it is where the history is
+                // dealt with.
+                //
+                // Saved while the read was in flight: there is nothing to lose
+                // any more, so it follows the disk like any untouched buffer.
+                if !self.docs.get(id).is_some_and(|d| d.edited()) {
+                    let known = self.docs.get(id).and_then(|d| d.disk);
+                    let encoding = self.encoding_of(&path);
+                    let was = self.text_of(&path);
+                    w.fs.reload_file(path, self.reads_binaries(), encoding, was, known);
+                    return;
+                }
+                // Asked once. A save by another program arrives as a burst of
+                // watcher events, and one question per event is a stack of
+                // modal dialogs about the same fact.
+                if !self.conflicts.insert(path.clone()) {
+                    return;
+                }
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                // In the window the buffer is in. The unsaved work this is
+                // about belongs to one window, and a modal in front of another
+                // one is a question about a file that window is not showing,
+                // answered by somebody who cannot see what they would lose.
+                let was = self.window;
+                if let Some(window) = self.window_showing(id) {
+                    self.window = window;
+                }
+                self.ask(dialog::Dialog {
+                    title: "Changed on disk".into(),
+                    paths: Vec::new(),
+                    message: format!(
+                        "{name} was changed by something else, and this buffer \
+                         has unsaved changes.\n\nReload it, and lose what is \
+                         not saved?"
+                    ),
+                    buttons: vec![
+                        dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
+                        dialog::Button::new("Show Differences", Action::DiffWithDisk(path.clone())),
+                        dialog::Button::new("Keep Mine", Action::KeepBuffer(path.clone())),
+                    ],
+                    // Keeping the unsaved work is the answer that cannot lose
+                    // anything, so it is what Enter and Escape both do.
+                    default: 2,
+                    cancel: 2,
+                });
+                self.window = was;
+    }
+
+    pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, w: &Workers) {
+                let saved = self.saving.remove(&save);
+                // Under the name it has now, which a rename may have changed
+                // while the write was out.
+                let path = saved.as_ref().map_or(path, |saved| saved.path.clone());
+                if let Some(Saving { state, .. }) = saved
+                    && let Some(id) = self.doc_by_path(&path)
+                        && let Some(doc) = self.docs.get_mut(id) {
+                            // The state that went out is the state the file
+                            // holds. Anything typed while the write was in
+                            // flight is a later state, so the buffer stays
+                            // dirty — and undoing back to this one is clean
+                            // again, which is the point of naming it.
+                            doc.history.saved_in(state);
+                            // Written by us, so this is what the file holds:
+                            // the notification it is about to cause names a
+                            // text this buffer already has.
+                            doc.disk = disk;
+                            doc.gone = false;
+                            // The buffer matches the disk again, so the lines
+                            // worth trimming on the next save are the lines
+                            // typed in from here.
+                            doc.touched.saved();
+                            let language = doc.language;
+                            let root = doc.lsp_root.clone();
+                            if doc.lsp_open {
+                                w.lsp.did_save(path.clone(), language, root);
+                            }
+                        }
+                // Written out: whatever the disagreement was, it is settled,
+                // and the next change to this file is a new question.
+                self.conflicts.remove(&path);
+                self.set_status(format!("saved {}", path.display()));
+                // A Save As moved the document; its new folder is what to
+                // watch, and its old one may no longer be wanted.
+                self.sync_doc_watches(w);
+                // A commit, a checkout or a rebase may have happened while the
+                // file sat here; a save is the moment the editor next has
+                // reason to look.
+                self.ask_git(&path, w);
+                // Editing your shortcuts should take effect when you save them
+                // — that file, and only that file.
+                if let Some(kind) = crate::user::user_file(&path) {
+                    self.reload_user_file(kind, w);
+                }
+                // Tabs that were waiting on this write to go — once nothing
+                // they hold is still unsaved: a tab of results waits on every
+                // file it changed.
+                for view in self.close_after_save.remove(&path).unwrap_or_default() {
+                    if !self.would_lose_work(view) {
+                        self.apply(Action::CloseView(view), w);
+                    }
+                }
+    }
+
+    pub(super) fn encoding_found(&mut self, path: PathBuf, encoding: Option<crate::state::encoding::Enc>) {
+                match self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
+                    Some(doc) => doc.encoding = encoding,
+                    // Its text is right behind, and takes it from here.
+                    None => {
+                        self.encodings_wanted.extend(encoding.map(|encoding| (path, encoding)));
+                    }
+                }
+                self.set_status(match encoding {
+                    Some(encoding) => format!("not UTF-8: read as {}", encoding.name()),
+                    None => "the file is UTF-8 now".to_string(),
+                });
+    }
+
+    pub(super) fn fs_changed(&mut self, paths: Vec<PathBuf>, w: &Workers) {
+                // The servers hear about it too. A branch switched in a
+                // terminal or a dependency installed changes files nobody has
+                // open, and a server told nothing goes on answering about the
+                // tree as it was. Bounded by what the watcher reported, which
+                // is bounded by the folders on screen — this starts no watch
+                // and walks nothing.
+                w.lsp.watched(
+                    paths
+                        .iter()
+                        .filter(|path| crate::user::user_file(path).is_none())
+                        .cloned()
+                        .collect(),
+                );
+                let mut dirs: HashSet<PathBuf> = HashSet::new();
+                // A repository's `HEAD` changed — somebody switched branches,
+                // here or in a terminal. Ask what it says now, for the files
+                // open under it. Only `HEAD`: a `.git` directory is written to
+                // constantly, and re-reading on every object written would be
+                // a question per file of a fetch.
+                for path in &paths {
+                    if path.file_name().is_some_and(|name| name == "HEAD") {
+                        self.git_head_changed(w);
+                        break;
+                    }
+                }
+                // Everything a path here can mean: a buffer showing that file,
+                // and one of the editor's own files. Both are answered the
+                // same way — by *reading* it and comparing, on the worker that
+                // has the bytes — because a notification says a file was
+                // written and says nothing about whether it changed.
+                //
+                // That distinction is the sixth rule. Re-reading a file we
+                // wrote ourselves throws away everything derived from it — the
+                // colours, the prose checker's answers — and puts the file's
+                // answer back over a preference the user changed a moment ago.
+                // It used to be avoided with a clock, two seconds wide, which
+                // was wrong in both directions: a notification delivered late
+                // read our own write back, and a hand edit landing inside the
+                // window was swallowed as if it had been ours.
+                for path in &paths {
+                    let doc = self
+                        .doc_by_path(path)
+                        .and_then(|id| self.docs.get(id).map(|d| (id, d)));
+                    let ours = crate::user::user_file(path).is_some();
+                    if doc.is_none() && !ours {
+                        continue;
+                    }
+                    // A write of ours still in flight settles this itself: its
+                    // reply says what the file holds, and reading it half
+                    // written would answer about neither version.
+                    //
+                    // Whether the file is still there is not asked here — that
+                    // is a `stat` per path on the UI thread, and the worker is
+                    // about to open it anyway. A file that has gone answers
+                    // with silence, because `known` says this read came from a
+                    // notification rather than from somebody asking.
+                    if self.is_saving(path) {
+                        continue;
+                    }
+                    // What we last agreed this file held — the buffer's, or,
+                    // for a file of ours with no tab on it, what we last wrote
+                    // or read. The worker answers only if the file has moved
+                    // on from it.
+                    let known = match doc {
+                        Some((_, d)) => d.known(),
+                        None => self.user_marks.get(path).copied(),
+                    };
+                    // Edited, not dirty: a buffer whose file went away with
+                    // nothing typed into it follows the file when it comes back.
+                    let dirty = doc.is_some_and(|(_, d)| d.edited());
+                    let encoding = doc.and_then(|(_, d)| d.encoding);
+                    match doc.is_some() && !dirty {
+                        // A buffer with nothing to lose follows what is on
+                        // disk, so the text itself is what is wanted.
+                        true => w.fs.reload_file(path.clone(), self.reads_binaries(), encoding, self.text_of(path), known),
+                        // A buffer that has been edited here, or a file of ours
+                        // with no tab on it: what is wanted is only whether it
+                        // changed. One is a question for the user, the other is
+                        // a re-read of a setting.
+                        false => w.fs.check_file(path.clone(), self.reads_binaries(), encoding, known),
+                    }
+                }
+                // Relist only what is actually on screen. A change in a folder
+                // watched for an open file's sake, or remembered as expanded
+                // inside a collapsed one, has no rows to correct.
+                //
+                // Every window, not the focused one: the watches are the union
+                // of what all of them show, so a folder open in the window
+                // behind this one is a folder whose rows have to keep up. The
+                // listing is shared, so one relist answers for all of them.
+                let shown = |state: &AppState, path: &Path| {
+                    state.windows.iter().any(|win| win.tree.shows_open(path))
+                };
+                for path in &paths {
+                    if let Some(parent) = path.parent()
+                        && shown(self, parent) {
+                            dirs.insert(parent.to_path_buf());
+                        }
+                    if shown(self, path) {
+                        dirs.insert(path.clone());
+                    }
+                }
+                for dir in dirs {
+                    self.list_dir(dir, w);
+                }
+    }
+}

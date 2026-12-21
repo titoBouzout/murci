@@ -670,3 +670,80 @@ impl AppState {
         });
     }
 }
+
+impl AppState {
+    pub(super) fn toggle_preserve_case(&mut self, view: TabId) {
+                self.preserve_case = !self.preserve_case;
+                match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                    Some(shelf::Kind::Buffer(buffer)) => buffer.preserve = self.preserve_case,
+                    Some(shelf::Kind::Find(find)) => find.preserve = self.preserve_case,
+                    _ => {}
+                }
+                // Nothing is searched again: this says what a replacement
+                // *does*, not what a match *is*, so the hits on screen are
+                // still the right hits.
+                self.rebuild_shelf_row(view);
+    }
+
+    pub(super) fn matched(&mut self, view: TabId, version: u64, matches: crate::state::tab::Matches) {
+                // The job is over however this turns out, so the flag comes off
+                // first and before anything that can return. `inflight` is the
+                // whole of the coalescing — `wants_matches` will not dispatch
+                // while it is set, and there is no `dirty` here to redispatch
+                // on — so a way out of this arm that leaves it standing is a
+                // view that can never ask again: the marks and the count stop
+                // for the rest of the session on a tab where find otherwise
+                // still works, which looks like nothing at all being wrong.
+                if let Some(editor) = self.views.get_mut(&view) {
+                    editor.matches.inflight = false;
+                }
+                // Two guards, and they answer different questions: the version
+                // says whether this is about the text on screen, and the query
+                // says whether it is about the question in the box. A reply for
+                // the query typed two keystrokes ago is about text that never
+                // changed, so only the second one catches it.
+                let Some(query) = self.buffer_query(view) else {
+                    return;
+                };
+                if !matches.asks(&query) {
+                    return;
+                }
+                if let Some(editor) = self.views.get_mut(&view) {
+                    editor.matches.accept(version, matches);
+                }
+                self.report_matches(view);
+    }
+
+    pub(super) fn on_set_shelf_query(&mut self, view: TabId, text: String) {
+                if let Some(shelf) = self.shelves.get_mut(&view) {
+                    if let Some(field) = shelf.field.as_mut() {
+                        field.text = text;
+                    }
+                    // Typing is a new question, so the box is showing what was
+                    // typed rather than something walked back to.
+                    shelf.history = None;
+                }
+                // Incremental: the view moves as the query grows, which is the
+                // whole of what this row is for.
+                if self.shelves.get(&view).is_some_and(|s| s.buffer().is_some()) {
+                    self.seek(view);
+                }
+    }
+
+    pub(super) fn set_shelf_mode(&mut self, view: TabId, mode: shelf::Match, w: &Workers) {
+                if let Some(shelf::Kind::Files(files)) =
+                    self.shelves.get_mut(&view).map(|s| &mut s.kind)
+                {
+                    files.mode = mode;
+                    self.find_mode = mode;
+                    // Picking how to match is picking it *for the query that is
+                    // there*: the answer on screen was found the other way, so
+                    // it is asked again rather than left to disagree with the
+                    // row above it. Nothing runs on an empty field.
+                    self.rebuild_files_shelf(view, false);
+                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
+                        self.run_find_files(view, w);
+                    }
+                }
+    }
+}

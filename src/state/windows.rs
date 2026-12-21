@@ -859,3 +859,247 @@ impl AppState {
         self.root
     }
 }
+
+impl AppState {
+    pub(super) fn answer_dialog(&mut self, index: usize, w: &Workers) {
+                // Taken first, so the dialog is already gone by the time the
+                // answer runs — an answer that raises another question must
+                // find the window free to ask it.
+                let answer = self
+                    .win_mut()
+                    .dialog
+                    .take()
+                    .and_then(|mut d| {
+                        (index < d.buttons.len()).then(|| d.buttons.swap_remove(index).action)
+                    })
+                    .flatten();
+                if let Some(action) = answer {
+                    self.apply(action, w);
+                }
+                self.next_question();
+    }
+
+    pub(super) fn select_tab(&mut self, index: usize, w: &Workers) {
+                if index < self.win().tabs.len() {
+                    // A popup hangs off a view in the tab being left; it would
+                    // still hold the keyboard while being nowhere on screen.
+                    if self.win().active_tab != Some(index) {
+                        self.close_popups_from(0, w);
+                    }
+                    self.win_mut().active_tab = Some(index);
+                }
+    }
+
+    pub(super) fn close_other_tabs(&mut self, keep: usize, force: bool, w: &Workers) {
+                // Back to front: closing shifts every later index. Without
+                // `force` a tab whose work would be lost stays — "close others"
+                // is a tidying gesture, not a way to lose work.
+                //
+                // Which is `would_lose_work`, the same question closing one tab
+                // asks, and not merely "is it dirty": a scratch buffer someone
+                // typed in and emptied again is dirty and holds nothing, and a
+                // second view of a rope another tab still shows loses nothing
+                // either. Both used to survive a tidy-up that was asked to take
+                // them, and the second one left the thing being tidied behind.
+                let keep_id = self.win().tabs.get(keep).map(|t| t.id);
+                for index in (0..self.win().tabs.len()).rev() {
+                    let id = self.win().tabs[index].id;
+                    if Some(id) == keep_id {
+                        continue;
+                    }
+                    if !force && self.would_lose_work(id) {
+                        continue;
+                    }
+                    self.close_tab(index, w);
+                }
+                self.win_mut().active_tab = keep_id.and_then(|id| self.win().tabs.iter().position(|t| t.id == id));
+    }
+
+    pub(super) fn close_all_tabs(&mut self, w: &Workers) {
+                let at_risk: Vec<String> = self
+                    .win()
+                    .tabs
+                    .iter()
+                    .filter(|tab| self.would_lose_work(tab.id))
+                    .filter_map(|tab| self.doc_of(tab.id).map(|doc| doc.title()))
+                    .collect();
+                if at_risk.is_empty() {
+                    self.apply(Action::CloseAllTabsNow { save: false }, w);
+                    return;
+                }
+                let mut question = dialog::Dialog::confirm(
+                    "Unsaved changes",
+                    "Save the changes to these before closing them?",
+                    dialog::Button::new("Save", Action::CloseAllTabsNow { save: true }),
+                )
+                .about(at_risk);
+                question.buttons.insert(1, dialog::Button::new("Don't Save", Action::CloseAllTabsNow { save: false }));
+                question.default = 0;
+                question.cancel = 2;
+                self.ask(question);
+    }
+
+    pub(super) fn close_all_tabs_now(&mut self, save: bool, w: &Workers) {
+                let views: Vec<TabId> = self.win().tabs.iter().map(|tab| tab.id).collect();
+                for view in views {
+                    // The last of its views: closing the clones before it is
+                    // what makes it the last, so it is asked as each goes.
+                    match save && self.would_lose_work(view) {
+                        true => self.apply(Action::SaveAndCloseView(view), w),
+                        false => {
+                            if let Some((_, index)) = self.locate_view(view) {
+                                self.close_tab(index, w);
+                            }
+                        }
+                    }
+                }
+    }
+
+    pub(super) fn clone_tab(&mut self, index: usize) {
+                let Some(view) = self.win()
+                    .tabs
+                    .get(index)
+                    .map(|t| t.id)
+                    .and_then(|t| self.views.get(&t))
+                    .cloned()
+                else {
+                    return;
+                };
+                let doc = view.doc;
+                self.open_doc_tab(doc);
+                // Same place in the same document: a clone is a second view
+                // onto it, not a fresh open.
+                if let Some(id) = self.active_tab_id() {
+                    self.views.insert(id, view);
+                }
+    }
+
+    pub(super) fn drop_tab(&mut self, index: usize) {
+                let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
+                    return;
+                };
+                if !self.tab_can_leave() {
+                    return;
+                }
+                self.pending_drop = Some(PendingDrop {
+                    what: Dropped::Tab(view),
+                    from: self.win().id,
+                    at: std::time::Instant::now(),
+                });
+    }
+
+    pub(super) fn drop_paths(&mut self, paths: Vec<PathBuf>) {
+                if paths.is_empty() {
+                    return;
+                }
+                self.pending_drop = Some(PendingDrop {
+                    what: Dropped::Paths(paths),
+                    from: self.win().id,
+                    at: std::time::Instant::now(),
+                });
+    }
+
+    pub(super) fn take_dropped(&mut self, to: crate::state::window::WindowId, w: &Workers) {
+                let Some(drop) = self.pending_drop.take() else { return };
+                // Back over the window it came from: it never left.
+                if drop.from == to {
+                    return;
+                }
+                match drop.what {
+                    Dropped::Tab(view) => self.move_view_to_window(view, to, w),
+                    Dropped::Paths(paths) => self.take_paths(paths, to, w),
+                }
+    }
+
+    pub(super) fn drop_gave_up(&mut self, w: &Workers) {
+                let Some(drop) = self.pending_drop.take() else { return };
+                match drop.what {
+                    Dropped::Tab(view) => {
+                        let Some((window, index)) = self.locate_view(view) else {
+                            return;
+                        };
+                        // A window whose only tab was dropped on the desktop
+                        // would be an empty shell and a new window saying the
+                        // same thing.
+                        if self.win_by(window).map(|w| w.tabs.len()).unwrap_or(0) < 2 {
+                            return;
+                        }
+                        self.window = window;
+                        self.tab_to_new_window(index, w);
+                    }
+                    // Rows dropped where no window is: a window is what they
+                    // were dropped *into*, so one is opened for them. The same
+                    // answer a tab gets, and the same one the desktop gives when
+                    // a folder is dropped on a program that is not running —
+                    // and the same one rows let go of over the window they came
+                    // from get, which is why it is one arm and not two.
+                    Dropped::Paths(paths) => self.apply(Action::PathsToNewWindow(paths), w),
+                }
+    }
+
+    pub(super) fn focus_window(&mut self, id: crate::state::window::WindowId) {
+                if self.win_by(id).is_some() {
+                    self.window = id;
+                    // And it is the most recent, which is what says where the
+                    // tabs of a window that closes go. Sent by the frame loop
+                    // once per window per frame, so this must stay a walk of a
+                    // handful of ids and nothing more.
+                    if self.focus_order.first() != Some(&id) {
+                        self.focus_order.retain(|other| *other != id);
+                        self.focus_order.insert(0, id);
+                    }
+                }
+    }
+
+    pub(super) fn open_in_new_window(&mut self, path: Option<PathBuf>, w: &Workers) {
+                // A second shell in this process, not a second process — so a
+                // file this window already holds opens in the new one as a
+                // *clone*: the same rope, its own carets and scroll, editable
+                // on whichever screen the window is dragged to.
+                //
+                // Taken before the window exists: a clone of something on
+                // screen opens where you were reading it, exactly as cloning
+                // into a tab does.
+                let carried = path
+                    .as_deref()
+                    .map(|p| self.real_path(p.to_path_buf()))
+                    .and_then(|p| self.doc_by_path(&p))
+                    .and_then(|doc| self.tab_of_doc(doc))
+                    .and_then(|index| self.win().tabs.get(index))
+                    .and_then(|tab| self.views.get(&tab.id))
+                    .cloned();
+                self.window = self.open_window();
+                if let Some(path) = path {
+                    self.open_path(path, w);
+                }
+                if let (Some(view), Some(id)) = (carried, self.active_tab_id())
+                    && self.views.get(&id).map(|v| v.doc) == Some(view.doc) {
+                        self.views.insert(id, view);
+                    }
+    }
+
+    pub(super) fn dismiss_shelf(&mut self, view: TabId) {
+                // Escape on a find that has not been accepted is *put it
+                // back*: the row moved the view while it was being typed in,
+                // and the key pressed to close it is the key pressed to mean
+                // "I did not mean this". Once something has been accepted —
+                // Enter, Next, a replacement — the origin is gone and closing
+                // the row leaves the reader wherever the search took them.
+                let origin = self
+                    .shelves
+                    .get(&view)
+                    .and_then(|s| s.buffer())
+                    .and_then(|b| b.origin.clone());
+                if let Some(origin) = origin {
+                    self.restore(view, origin);
+                }
+                self.shelves.remove(&view);
+                // Nothing is looking for anything here any more, so nothing is
+                // banded, marked or counted. The answer goes with the row that
+                // asked for it rather than being left to be drawn over the
+                // next search.
+                if let Some(editor) = self.views.get_mut(&view) {
+                    editor.matches.clear();
+                }
+    }
+}

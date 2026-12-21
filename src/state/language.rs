@@ -1727,3 +1727,266 @@ impl AppState {
         }
     }
 }
+
+impl AppState {
+    pub(super) fn on_lsp_query(&mut self, view: TabId, kind: Ask, at: Option<usize>, auto: bool, w: &Workers) {
+                // What this kind of question needs beyond the position, worked
+                // out from the view it is about: what is selected, and how the
+                // file is indented. The command that resolved to this knows
+                // none of that, and should not have to.
+                let detail = self.ask_detail(view, kind, at);
+                self.lsp_query(
+                    view,
+                    Question { kind, at, auto, detail, save: false, chase: None },
+                    w,
+                )
+    }
+
+    pub(super) fn coloured_so_far(&mut self, doc: DocId, version: u64, syntax: Option<std::sync::Arc<str>>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, map: crate::syntax::HighlightMap) {
+                // On the way, and only where it takes nothing away: colours a
+                // version behind stay up over the lines it has not reached.
+                if let Some(document) = self.docs.get_mut(doc)
+                    && document.highlights.get().is_none_or(|was| !was.overlaps(&map))
+                {
+                    if syntax.is_some() {
+                        document.syntax = syntax;
+                        document.syntax_rules = rules;
+                    }
+                    document.highlights.accept(version, map);
+                    self.paint_highlights(doc);
+                }
+    }
+
+    pub(super) fn coloured(&mut self, doc: DocId, version: u64, syntax: Option<std::sync::Arc<str>>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, map: crate::syntax::HighlightMap, w: &Workers) {
+                let mut redispatch = false;
+                if let Some(document) = self.docs.get_mut(doc) {
+                    if syntax.is_some() {
+                        document.syntax = syntax;
+                        // Together, always: the rules are the ones filed under
+                        // the scope of *that* syntax, and a document holding one
+                        // language's comment token beside another's name is the
+                        // shape of Ctrl+/ inserting the wrong thing.
+                        document.syntax_rules = rules;
+                    }
+                    document.highlights.accept(version, map);
+                    document.highlights.inflight = false;
+                    if document.highlights.dirty {
+                        document.highlights.dirty = false;
+                        redispatch = true;
+                    }
+                }
+                // What the map says each run *is*, turned into what it looks
+                // like under the colours each window is wearing. Here rather
+                // than while painting: a frame is not the place to run a
+                // scheme's selectors over a scope stack.
+                self.paint_highlights(doc);
+                if redispatch {
+                    self.request_highlight(doc, w);
+                } else {
+                    // The prose to check is a run of the map that just
+                    // arrived, so the check rides on the colours rather than
+                    // parsing the window a second time.
+                    self.request_corrections(doc, w);
+                }
+    }
+
+    pub(super) fn syntax_named(&mut self, doc: DocId, syntax: std::sync::Arc<str>, rules: std::sync::Arc<crate::syntax::SyntaxRules>, walking: bool, w: &Workers) {
+                let mut redispatch = false;
+                if let Some(document) = self.docs.get_mut(doc) {
+                    document.syntax = Some(syntax);
+                    document.syntax_rules = Some(rules);
+                    // Nothing to follow: this was the answer, and the request
+                    // is done with.
+                    if !walking {
+                        document.highlights.inflight = false;
+                        redispatch = std::mem::take(&mut document.highlights.dirty);
+                    }
+                }
+                if redispatch {
+                    self.request_highlight(doc, w);
+                }
+    }
+
+    pub(super) fn diagnostics(&mut self, path: PathBuf, version: Option<u64>, items: Vec<document::Diagnostic>) {
+                if let Some(id) = self.doc_by_path(&path)
+                    && let Some(doc) = self.docs.get_mut(id) {
+                        // The version the server was talking about, when it
+                        // said: `Derived` then drops the answer that lost a
+                        // race — a publish for text three keystrokes ago
+                        // arriving after one for the text on screen used to
+                        // replace it, and paint the older marks.
+                        //
+                        // A server that says nothing gets the benefit of the
+                        // doubt, as it always has: for those, the newest
+                        // publish is the best answer there is.
+                        let version = version.unwrap_or(doc.version);
+                        doc.diagnostics.accept(version, items.into());
+                    }
+    }
+
+    /// Only where there is something to report. A report about nothing
+    /// would be an empty box over the word the pointer happened to be
+    /// on when the chord was pressed.
+    pub(super) fn show_report(&mut self, view: TabId, at: usize, pointer: Option<(f32, f32)>, w: &Workers) {
+                if self.correction(view, at).is_some() {
+                    if let Some(window) = self.window_of_view(view) {
+                        self.window = window;
+                    }
+                    self.win_mut().report = Some(crate::state::popup::Report {
+                        view,
+                        at,
+                        scopes: Vec::new(),
+                        pointer,
+                    });
+                    // And what the word is standing inside of, asked now
+                    // rather than on the click: "Disable Scope" offers the
+                    // terms by name, and a menu is filled on the frame the
+                    // click opens it. One request per box opened — never one
+                    // per mark on screen.
+                    self.ask_scope(view, Some(at), crate::state::action::ScopeAsk::ProseScopes, w);
+                }
+    }
+
+    pub(super) fn toggle_language_tool(&mut self, w: &Workers) {
+                let mut config = (*self.language_tool).clone();
+                config.enabled = !config.enabled;
+                let on = config.enabled;
+                self.set_language_tool(config, w);
+                self.save_language_tool(w);
+                self.set_status(match on {
+                    true => "language tool: on".to_string(),
+                    false => "language tool: off".to_string(),
+                });
+    }
+
+    pub(super) fn ignore_word(&mut self, view: TabId, at: usize, w: &Workers) {
+                self.win_mut().report = None;
+                let word = self
+                    .correction_for(view, at)
+                    .map(|(_, c)| c.text.trim().to_string())
+                    .filter(|word| !word.is_empty());
+                if let Some(word) = word {
+                    let mut config = (*self.language_tool).clone();
+                    if !config.ignores_word(&word) {
+                        config.ignored_words.push(word.clone());
+                    }
+                    self.set_language_tool(config, w);
+                    self.save_ignored_words(w);
+                    self.set_status(format!("ignoring {word:?}"));
+                }
+    }
+
+    pub(super) fn toggle_file_checked(&mut self, view: TabId, w: &Workers) {
+                self.win_mut().report = None;
+                let path = self
+                    .views
+                    .get(&view)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .and_then(|d| d.path.clone());
+                // A buffer with no file has no name to write down; there is
+                // nothing to remember it by and nothing to put in the file.
+                let Some(path) = path else {
+                    self.set_status("this buffer has no file to skip");
+                    return;
+                };
+                let mut config = (*self.language_tool).clone();
+                config.toggle_file(&path);
+                let skipped = config.skips_file(&path);
+                self.set_language_tool(config, w);
+                self.save_skipped_files(w);
+                self.set_status(match skipped {
+                    true => format!("not checking {}", path.display()),
+                    false => format!("checking {}", path.display()),
+                });
+    }
+
+    pub(super) fn toggle_syntax_checked(&mut self, view: TabId, w: &Workers) {
+                self.win_mut().report = None;
+                // The syntax that coloured it, which is the name the entry is
+                // written under. A document nothing has coloured yet has no
+                // name to give, and there is nothing to write down for it.
+                let syntax = self
+                    .views
+                    .get(&view)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .and_then(|d| d.syntax.clone());
+                let Some(syntax) = syntax else {
+                    self.set_status("nothing has coloured this buffer yet");
+                    return;
+                };
+                let mut config = (*self.language_tool).clone();
+                config.toggle_syntax(&syntax);
+                let checked = config.checks_syntax(Some(&syntax));
+                self.set_language_tool(config, w);
+                self.save_language_tool(w);
+                self.set_status(match checked {
+                    true => format!("checking {syntax}"),
+                    false => format!("not checking {syntax}"),
+                });
+    }
+
+    pub(super) fn ignore_rule(&mut self, view: TabId, at: usize, w: &Workers) {
+                self.win_mut().report = None;
+                let rule = self
+                    .correction_for(view, at)
+                    .map(|(_, c)| c.rule.clone())
+                    .filter(|rule| !rule.is_empty());
+                if let Some(rule) = rule {
+                    let mut config = (*self.language_tool).clone();
+                    if !config.disabled_rules.contains(&rule) {
+                        config.disabled_rules.push(rule.clone());
+                    }
+                    self.set_language_tool(config, w);
+                    self.save_language_tool(w);
+                    self.set_status(format!("rule {rule} off"));
+                }
+    }
+
+    pub(super) fn lsp_server_lost(&mut self, language: Language, root: Option<PathBuf>, reopen: bool, w: &Workers) {
+                // The server that knew about these documents is gone, so they
+                // are not announced anywhere any more — say so first, or
+                // `notify_lsp_open` would take them for already announced and
+                // the replacement would never hear of them.
+                //
+                // Bounded by the documents that are open, per the fourth rule:
+                // a crash never walks the project.
+                let lost: Vec<DocId> = self
+                    .docs
+                    .iter()
+                    .filter(|(_, doc)| doc.lsp_open && doc.language == language && doc.lsp_root == root)
+                    .map(|(id, _)| id)
+                    .collect();
+                for id in &lost {
+                    if let Some(doc) = self.docs.get_mut(*id) {
+                        doc.lsp_open = false;
+                        doc.lsp_root = None;
+                        // The squiggles were that server's opinion of a file it
+                        // no longer has. Leaving them up is the one thing the
+                        // rules here do not allow: they would be marks against
+                        // text nobody has looked at since, and the replacement
+                        // will say what it thinks as soon as it has read it.
+                        doc.diagnostics.accept(doc.version, Vec::new().into());
+                    }
+                }
+                if reopen {
+                    // Brought back, which is what a restart of a server stopped
+                    // by name is: per language, so every language it answers
+                    // for comes back, not only the one it was restarted from.
+                    if self.lsp_status(language, &root) == LspStatus::Stopped {
+                        self.lsp.remove(&(language, root.clone()));
+                    }
+                    // And the files of this server that were announced nowhere
+                    // — its last process gave up on them — come back with it.
+                    let idle: Vec<DocId> = self
+                        .docs
+                        .iter()
+                        .filter(|(id, d)| d.language == language && !d.lsp_open && !lost.contains(id))
+                        .filter(|(_, d)| d.path.is_some() && self.served_root(d) == root)
+                        .map(|(id, _)| id)
+                        .collect();
+                    for id in lost.into_iter().chain(idle) {
+                        self.announce_if_shown(id, w);
+                    }
+                }
+    }
+}

@@ -901,3 +901,269 @@ impl AppState {
         self.modifiers
     }
 }
+
+impl AppState {
+    pub(super) fn toggle_smooth_scrolling(&mut self) {
+                self.settings_mut().smooth_scrolling = !self.settings().smooth_scrolling;
+                let on = self.settings().smooth_scrolling;
+                self.set_status(format!(
+                    "smooth scrolling {}",
+                    if on { "on" } else { "off" }
+                ));
+                // Off, a view parked between two rows by the last glide would
+                // stay there: every scroll from here rounds, so the one it is
+                // sitting at has to be rounded too.
+                // Rounded as rows: wrapped, rounding the line would land on
+                // the next line rather than the next row.
+                if !on {
+                    let tabs: Vec<TabId> = self.views.keys().copied().collect();
+                    for tab in tabs {
+                        let Some(view) = self.views.get_mut(&tab) else { continue };
+                        let up = view.scroll_y.max(0.0).fract() >= 0.5;
+                        view.scroll_y = view.scroll_y.max(0.0).floor();
+                        view.scroll_x = view.scroll_x.round();
+                        if up {
+                            let (y, row) = self.stepped(tab, 1.0);
+                            if let Some(view) = self.views.get_mut(&tab) {
+                                (view.scroll_y, view.scroll_row) = (y, row);
+                            }
+                        }
+                        self.clamp_scroll(tab);
+                    }
+                }
+    }
+
+    pub(super) fn toggle_word_wrap(&mut self) {
+                if let Some((id, true)) =
+                    self.toggle_pref(|p| &mut p.word_wrap, crate::user::session::ViewPrefs::word_wrap, "word wrap")
+                {
+                    // Nothing is left scrolled sideways under a wrapped layout.
+                    if let Some(view) = self.views.get_mut(&id) {
+                        view.scroll_x = 0.0;
+                    }
+                }
+    }
+
+    pub(super) fn set_color_scheme(&mut self, name: String) {
+                self.schemes_asked = None;
+                // Through the settings, not around them: the scheme in force
+                // *is* `editor.json`'s answer, and writing it anywhere else
+                // would leave the file disagreeing with the window.
+                self.win_mut().palette = None;
+                self.settings_mut().color_scheme = name.clone();
+                // Said once it is read, by `SchemeLoaded`.
+                self.scheme_wanted = Some((name, true));
+    }
+
+    pub(super) fn preview_color_scheme(&mut self, name: String) {
+                // A look, not an answer: nothing is written, so `editor.json`
+                // never hears about the schemes passed on the way to the one
+                // that is kept, and the scheme goes back to what the settings
+                // name the moment this palette is answered or dismissed.
+                //
+                // What is showing is remembered on the palette, so a frame that
+                // lands on the row already on screen asks for nothing — a
+                // scheme is a file read and seventy selectors run over every
+                // window of highlights.
+                let showing = self.win().palette.as_ref().and_then(|p| p.preview.clone());
+                if showing.as_deref() != Some(name.as_str()) {
+                    if let Some(preview) =
+                        self.win_mut().palette.as_mut().and_then(|p| p.preview.as_mut())
+                    {
+                        *preview = name.clone();
+                    }
+                    self.show_scheme(&name);
+                }
+    }
+
+    pub(super) fn open_user_file(&mut self, name: &'static str, w: &Workers) {
+                // Creating the folder is filesystem work; not on this thread.
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(match crate::user::ensure_file(name) {
+                        Ok(path) => Action::OpenPath(path),
+                        Err(err) => Action::Error(err),
+                    });
+                });
+    }
+
+    pub(super) fn open_user_folder(&mut self, w: &Workers) {
+                // Show the tree straight away; the folder arrives as an action.
+                self.settings_mut().sidebar_visible = true;
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(match crate::user::ensure() {
+                        Ok(dir) => Action::AddTreeRoot(dir),
+                        Err(err) => Action::Error(err),
+                    });
+                });
+    }
+
+    pub(super) fn restore_default_config(&mut self) {
+                // The confirmation names the folder, because "restore
+                // defaults" is only reassuring when you can see which folder
+                // is about to be rewritten.
+                let what = match crate::user::dir() {
+                    Some(dir) => format!(
+                        "Remove your settings, shortcuts and menus from {}, so the \
+                         built-in defaults apply?\n\nYour edits to them are lost. \
+                         Everything else there — your schemes, your syntaxes, your \
+                         session — is left alone.",
+                        dir.display()
+                    ),
+                    None => "Restore the built-in defaults?".to_string(),
+                };
+                self.ask(dialog::Dialog::confirm(
+                    "Restore Default Config",
+                    what,
+                    dialog::Button::new("Restore", Action::RestoreDefaultConfigNow),
+                ));
+    }
+
+    pub(super) fn restore_default_config_now(&mut self, w: &Workers) {
+                // Nothing is marked as ours here, and nothing needs to be: a
+                // restore is the user asking for every one of these answers to
+                // be read again, which is what the reload below does and what the
+                // watcher would do anyway. The mark is for the writes the user
+                // did *not* ask to have read back — a zoom step, a word
+                // ignored — and this is the opposite of one.
+                //
+                // The removals touch disk, so they happen off this thread.
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    match crate::user::restore_defaults() {
+                        // Reloading is what makes it visible without a restart:
+                        // the maps in memory came from the files just removed.
+                        Ok(dir) => {
+                            let _ = tx.send(Action::DefaultsRestored(dir));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Action::Error(err));
+                        }
+                    }
+                });
+    }
+
+    pub(super) fn acknowledgements(&mut self, w: &Workers) {
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Action::ShowText {
+                        label: "Acknowledgements".to_string(),
+                        text: crate::user::color_scheme::acknowledgements(),
+                        syntax: Some(std::sync::Arc::from("Markdown")),
+                    });
+                });
+    }
+
+    pub(super) fn set_language(&mut self, language: Language, w: &Workers) {
+                if let Some(id) = self.active_tab_id().and_then(|t| self.views.get(&t)).map(|v| v.doc)
+                {
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        doc.language = language;
+                        doc.highlights.stale();
+                        doc.dirty.everything_from(0);
+                    }
+                    self.request_highlight(id, w);
+                }
+    }
+
+    pub(super) fn set_syntax(&mut self, name: Option<std::sync::Arc<str>>, w: &Workers) {
+                if let Some(id) = self.reported_doc_id() {
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        doc.syntax_choice = name;
+                        doc.chosen.syntax = true;
+                        doc.highlights.stale();
+                        doc.dirty.everything_from(0);
+                    }
+                    self.request_highlight(id, w);
+                    // Its lines in a tab of results are coloured as it is.
+                    for results in self.linking_docs(id) {
+                        if let Some(doc) = self.docs.get_mut(results) {
+                            doc.highlights.stale();
+                        }
+                        self.request_highlight(results, w);
+                    }
+                }
+    }
+
+    pub(super) fn pin_syntax(&mut self, name: Option<std::sync::Arc<str>>, w: &Workers) {
+                let Some(key) = self.reported_doc_id().and_then(|id| {
+                    self.docs.get(id).and_then(|d| pin_key(d.path.as_deref()))
+                }) else {
+                    self.set_status("nothing to pin: this buffer has no file");
+                    return;
+                };
+                match &name {
+                    Some(name) => {
+                        let name = name.to_string();
+                        self.settings_mut().syntax_by_extension.insert(key.clone(), name.clone());
+                        self.set_status(format!("{key} opens as {name}"));
+                    }
+                    None => {
+                        self.settings_mut().syntax_by_extension.remove(&key);
+                        self.set_status(format!("{key} opens as whatever it looks like"));
+                    }
+                }
+                // A pin is about an extension, so it is about every file that
+                // has it — including, very often, the one that is open in
+                // another tab. Bounded by the documents open, and only when
+                // somebody sets a pin.
+                self.recolour_all(w);
+    }
+
+    pub(super) fn toggle_syntax_wrap(&mut self, syntax: String) {
+                // The resolved answer flipped, and written only where it
+                // differs from the settings; an entry left saying nothing goes.
+                let settings = self.settings();
+                let on = !crate::user::session::ViewPrefs::default().word_wrap(settings, Some(&syntax));
+                let said = crate::user::session::opinion(on, settings.word_wrap);
+                let entries = &mut self.settings_mut().view_by_syntax;
+                entries.entry(syntax.clone()).or_default().word_wrap = said;
+                if entries.get(&syntax).is_some_and(|prefs| prefs.is_empty()) {
+                    entries.remove(&syntax);
+                }
+                self.set_status(format!("{syntax} files {} wrap", if on { "now" } else { "no longer" }));
+    }
+
+    pub(super) fn toggle_auto_edit(&mut self, syntax: String, setting: String) {
+                // A flip of the *resolved* answer, like every other toggle: the
+                // language is listed when it should stop doing this and taken
+                // out again when it should. Nothing is written down to say a
+                // language agrees with the switch — that is the switch's job,
+                // and a language that agreed in writing would stop following it
+                // the day it moved.
+                let on = self.settings().auto_edits(Some(&syntax));
+                let Some(currently) = on.get(&setting) else {
+                    self.set_status(format!("no such setting: {setting}"));
+                    return;
+                };
+                let off = self.settings_mut().auto_edits_off.entry(syntax.clone()).or_default();
+                match currently {
+                    true => off.push(setting.clone()),
+                    false => off.retain(|entry| entry != &setting),
+                }
+                // A language with nothing to say about any of them is not an
+                // entry: an empty list in the file is a line that says nothing.
+                if off.is_empty() {
+                    self.settings_mut().auto_edits_off.remove(&syntax);
+                }
+                let now = match currently {
+                    true => "off",
+                    false => "on",
+                };
+                self.set_status(format!("{setting} is {now} in {syntax}"));
+    }
+
+    pub(super) fn font_read(&mut self, name: String, data: Option<Vec<u8>>) {
+                // The flag first, before the guard that can drop this: it is
+                // the whole of the coalescing, and a way out of here that
+                // leaves it standing is a font that can never be asked for
+                // again. `Action::Matched` had exactly that bug.
+                self.font_inflight = false;
+                // A reply about a name the user has typed past is not an
+                // answer to what the settings now say; the frame asks again.
+                if self.settings().font.trim() == name {
+                    self.font_face = Some((name, data.map(std::sync::Arc::new)));
+                }
+    }
+}

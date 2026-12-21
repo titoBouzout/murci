@@ -690,3 +690,259 @@ impl AppState {
         }
     }
 }
+
+impl AppState {
+    pub(super) fn open_palette(&mut self, kind: crate::state::palette::Kind, w: &Workers) {
+                self.schemes_asked = None;
+                // The rows are built here, once, rather than on every frame
+                // the palette is up.
+                let palette = match kind {
+                    // Opened on what it last ran, so a command used twice
+                    // running is the chord and Enter.
+                    palette::Kind::Command => {
+                        palette::Palette::commands(self.win().last_command.as_ref())
+                    }
+                    // Listed off the UI thread, above.
+                    palette::Kind::ColorScheme => return,
+                    // The definitions the highlight worker actually loaded,
+                    // the user's own included: the enum knows twenty names and
+                    // the set knows three hundred.
+                    palette::Kind::Syntax => palette::Palette::syntax(
+                        &self.syntax_names,
+                        self.active_doc().and_then(|doc| doc.syntax_choice.as_deref()),
+                    ),
+                    palette::Kind::SyntaxPin(ref key) => palette::Palette::syntax_pin(
+                        &self.syntax_names,
+                        key,
+                        self.settings().syntax_by_extension.get(key).map(String::as_str),
+                    ),
+                    palette::Kind::Folder => palette::Palette::folders(&self.folders),
+                    palette::Kind::Line => palette::Palette::line(),
+                    // The symbols are a server's answer, so this palette is
+                    // opened by the reply and not by a chord — the chord asks
+                    // the question. Opening it directly is opening it before
+                    // there is anything in it, which is an empty list.
+                    palette::Kind::Symbol => {
+                        palette::Palette::symbols(std::path::PathBuf::new(), &[], (0, 0))
+                    }
+                    // A server's answer too, and opened by it for the same
+                    // reason: there is nothing to list until one arrives.
+                    palette::Kind::Locations => palette::Palette::locations(&[], &[], None),
+                    // The git kinds are the middle of an operation rather than
+                    // a question anyone opens: `git_run` puts the field up with
+                    // what it is waiting for, and the branch list is a worker's
+                    // answer. Opening either from nothing is a field belonging
+                    // to no operation, which can only sit there.
+                    palette::Kind::GitText { op, paths } => {
+                        palette::Palette::git_text(op, paths, String::new())
+                    }
+                    palette::Kind::GitBranch => palette::Palette::git_branches(
+                        crate::git::Op::Status,
+                        Vec::new(),
+                        &[],
+                    ),
+                    // A server's answer as well, both of them: the list of
+                    // what can be done here is one, and the rename field opens
+                    // on what the server said the name is. The command asks
+                    // the question; nothing opens these from nothing.
+                    palette::Kind::Actions => palette::Palette::actions(
+                        self.active_tab_id().unwrap_or(crate::state::tab::TabId(0)),
+                        0,
+                        &[],
+                    ),
+                    palette::Kind::Rename { view, at } => {
+                        palette::Palette::rename(view, at, String::new())
+                    }
+                    palette::Kind::Tools { .. } if self.settings().tools.is_empty() => {
+                        self.set_status("no tools yet: they are listed under tools in settings.json");
+                        return;
+                    }
+                    palette::Kind::Tools { paths } => palette::Palette::tools(&self.settings().tools, paths),
+                    palette::Kind::Encoding { view, reopen } => {
+                        let current = self.doc_of(view).and_then(|d| d.encoding).unwrap_or(encoding_rs::UTF_8);
+                        palette::Palette::encodings(view, reopen, current)
+                    }
+                    // Through `OpenAnything`, which knows what is typed.
+                    palette::Kind::Anything { .. } => {
+                        return self.apply(Action::OpenAnything(String::new()), w);
+                    }
+                    // Opened before any answer: the query is typed into it.
+                    palette::Kind::ProjectSymbol { view, .. } => {
+                        palette::Palette::project_symbols(view)
+                    }
+                };
+                self.win_mut().palette = Some(palette);
+                self.ask_project_symbols(false, w);
+    }
+
+    pub(super) fn close_palette(&mut self) {
+                self.schemes_asked = None;
+                // A palette that was showing you an answer rather than telling
+                // you about one puts the scheme back to what the settings
+                // name: dismissing it is saying no, and a no that left the
+                // twentieth scheme walked past in force would be the palette
+                // answering for you. Nothing was written, so the settings are
+                // still the truth to go back to.
+                let previewed = self
+                    .win_mut()
+                    .palette
+                    .take()
+                    .and_then(|palette| palette.preview)
+                    .is_some();
+                if previewed {
+                    self.show_own_colors();
+                }
+    }
+
+    pub(super) fn accept_palette(&mut self, w: &Workers) {
+                // Taken down *before* the answer runs: an answer that puts
+                // another palette up (an operation asking for a message, a
+                // rename field) would otherwise be taken down by the close.
+                // Nothing typed yet leaves it up rather than closing on a
+                // half-typed line number.
+                if let Some(answer) = self.win().palette.as_ref().and_then(|p| p.answer()) {
+                    self.apply(Action::ClosePalette, w);
+                    self.apply(answer, w);
+                }
+    }
+
+    pub(super) fn move_palette_selection(&mut self, by: isize) {
+                if let Some(palette) = self.win_mut().palette.as_mut() {
+                    let count = palette.matches().len();
+                    if count == 0 {
+                        palette.selected = 0;
+                    } else {
+                        // Wrapping, because a list you can walk off the end of
+                        // is a list you have to look at to use.
+                        let count = count as isize;
+                        let at = palette.selected.min(count as usize - 1) as isize;
+                        palette.selected = (at + by).rem_euclid(count) as usize;
+                    }
+                }
+    }
+
+    pub(super) fn word_located(&mut self, request: u64, path: PathBuf, at: Option<(usize, usize)>, w: &Workers) {
+                let Some(chase) = self.chases.remove(&request) else {
+                    return;
+                };
+                match at {
+                    Some((line, character)) => self.chase_hover(chase, path, line, character, w),
+                    // The declaration does not mention the word after all, so
+                    // it came from somewhere else in the project — which is
+                    // the other question.
+                    None => self.chase_by_name(chase, w),
+                }
+    }
+
+    pub(super) fn paths_resolved(&mut self, found: Vec<action::Resolved>, missed: Vec<String>, w: &Workers) {
+                // Say what did not resolve rather than letting a typo look
+                // like the key did nothing — and say it first, so that a
+                // status the opening below sets is the one left standing.
+                self.set_status(match (found.is_empty(), missed.is_empty()) {
+                    (true, true) => "nothing under the cursor to open".to_string(),
+                    (_, false) => format!("no such file: {}", missed.join(", ")),
+                    _ => String::new(),
+                });
+                for item in found {
+                    // A folder is not a tab: showing it means showing what is
+                    // in it, which is the tree. A file with a place named in
+                    // it opens at that place; without one it simply opens.
+                    if item.dir {
+                        self.apply(Action::RevealInTree(item.path), w);
+                    } else if let Some(line) = item.line {
+                        self.apply(
+                            Action::RevealLocation {
+                                path: item.path,
+                                line: line.saturating_sub(1),
+                                col: item.col.unwrap_or(1).saturating_sub(1),
+                                utf16: false,
+                                from: None,
+                            },
+                            w,
+                        );
+                    } else {
+                        self.open_path(item.path, w);
+                    }
+                }
+    }
+
+    /// A symbol out of the list: go there, then mark the name that was
+    /// landed on. The jump is `RevealLocation` — the one way a place in
+    /// a file is reached — and the mark is what is left behind once the
+    /// list has gone, so the answer to "where is it" is still on screen
+    /// when the thing that asked has closed.
+    pub(super) fn goto_symbol(&mut self, path: PathBuf, line: usize, character: usize, end_line: usize, end_character: usize, from: Option<PathBuf>, w: &Workers) {
+                self.apply(
+                    Action::RevealLocation {
+                        path: path.clone(),
+                        line,
+                        col: character,
+                        utf16: true,
+                        // A symbol out of the list came from the server the
+                        // list was asked of, and the file it is in belongs to
+                        // that server — the same as a definition.
+                        from: from.clone(),
+                    },
+                    w,
+                );
+                let path = self.real_path(path);
+                let found = self
+                    .doc_by_path(&path)
+                    .and_then(|doc| Some((doc, self.tab_of_doc(doc)?)))
+                    .and_then(|(doc, index)| Some((doc, self.win().tabs.get(index)?.id)));
+                if let Some((doc, view)) = found
+                    && let Some(document) = self.docs.get(doc) {
+                        let start = document.char_of_lsp(line, character);
+                        let end = document.char_of_lsp(end_line, end_character).max(start);
+                        let version = document.version;
+                        self.win_mut().marked_symbol = Some(crate::state::popup::SymbolMark {
+                            view,
+                            start,
+                            end,
+                            version,
+                        });
+                    }
+    }
+
+    pub(super) fn reveal_location(&mut self, path: PathBuf, line: usize, col: usize, utf16: bool, from: Option<PathBuf>, w: &Workers) {
+                // The same spelling `open_path` will use, or the jump would
+                // look for a document filed under the canonical name and find
+                // nothing.
+                let path = self.real_path(path);
+                // Before the open, because a file already read is announced
+                // inside it and the announcement is what this is for.
+                self.referred = from.map(|root| (path.clone(), root));
+                self.pending_goto = Some((path.clone(), line, col, utf16));
+                self.open_path(path, w);
+                self.resolve_pending_goto();
+    }
+
+    pub(super) fn switch_companion(&mut self, view: TabId, w: &Workers) {
+                let Some(path) = self.doc_of(view).and_then(|d| d.path.clone()) else {
+                    self.set_status("no file: nothing goes with it");
+                    return;
+                };
+                let candidates = paths::companions(&path);
+                match candidates.is_empty() {
+                    true => self.set_status("no companion file for this kind of file"),
+                    false => w.fs.companion(path, candidates),
+                }
+    }
+
+    pub(super) fn goto_line(&mut self, tab: TabId, line: usize) {
+                let pos = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.line_range(line).0);
+                if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
+                    view.set_cursor(pos, false);
+                    // Arriving somewhere, rather than walking there: the line
+                    // asked for goes in the middle of the view, so what is
+                    // around it is on screen with it. Only where there is room
+                    // — the top and the bottom of a file cannot be centred, and
+                    // the clamp in `ScrollTo` sees to that.
+                    view.center_cursor = true;
+                }
+    }
+}

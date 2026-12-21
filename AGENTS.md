@@ -292,9 +292,9 @@ src/
                 target on `make help`, every MURCI_* in the README
   testing.rs    the one folder the tests may write in
   app.rs        drains the action channel, renders the shell
-  state/        AppState (`mod.rs`: the struct, `apply`, and the free functions edits are
-                built from; the rest of its methods by feature in `files`, `windows`,
-                `editing`, `language`, `results`, …), Action, Document, History, tabs,
+  state/        AppState (`mod.rs`: the struct, `apply` with one line an action, and the
+                free functions edits are built from; what each action does by feature in
+                `files`, `windows`, `sidebar`, `carets`, `editing`, `language`, …), Action, Document, History, tabs,
                 Derived<T>, file tree, shelf, find results
   keymap/       keymap/mousemap parsing, chord dispatch, Command
   git/          what git can be asked per repository

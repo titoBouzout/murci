@@ -714,3 +714,17 @@ impl AppState {
         self.win_mut().palette = Some(palette::Palette::git_branches(op, paths, &branches));
     }
 }
+
+impl AppState {
+    pub(super) fn git_branch(&mut self, dir: PathBuf, branch: Option<String>) {
+                self.git_asks.remove(&dir);
+                // Every document in that folder, because the question was
+                // about the folder: opening ten files out of one directory is
+                // one read and ten answers. Bounded by what is open.
+                for doc in self.docs.values_mut() {
+                    if doc.path.as_deref().and_then(Path::parent) == Some(dir.as_path()) {
+                        doc.git_branch = branch.clone();
+                    }
+                }
+    }
+}
