@@ -108,6 +108,12 @@ impl App {
         // What egui asks when no font has a character: answered by a worker,
         // never by the frame (`workers::glyphs`).
         cc.egui_ctx.set_font_providers(vec![workers.glyphs.provider()]);
+        // Zoom and quit are commands in the keymap; egui's own chords for them
+        // would run behind it (an unbound Ctrl+Q still quitting) and skip `settings.zoom`.
+        cc.egui_ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            o.quit_shortcuts.clear();
+        });
 
         let mut app = App {
             #[cfg(target_os = "linux")]

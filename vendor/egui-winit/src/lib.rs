@@ -566,7 +566,9 @@ impl State {
                 // where the OS is only known at runtime (web integrations should set it using
                 // `Context::set_os()` and `egui::os::OperatingSystem::from_user_agent()`).
                 let is_mac = self.egui_ctx.os().is_mac();
-                self.modifiers.mac_cmd = is_mac && super_;
+                // MURCI PATCH: Super is reported everywhere, in `mac_cmd`, so a
+                // keymap can bind it; upstream drops it off a Mac. See vendor/PATCH.md.
+                self.modifiers.mac_cmd = super_;
                 self.modifiers.command = if is_mac { super_ } else { ctrl };
 
                 self.egui_input

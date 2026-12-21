@@ -295,8 +295,9 @@ before.
 
 # vendor/egui-winit
 
-A copy of the `egui-winit` crate with **one change, a few lines**, in one
-function. Everything else is upstream byte for byte.
+A copy of the `egui-winit` crate with **two changes, a few lines each**: the
+paste chord below, and the Super key (further down). Everything else is
+upstream byte for byte.
 
 `Cargo.toml` points at it with
 
@@ -382,6 +383,22 @@ paste an image when there is no text:
 A `return` after each event that is pushed, the outer one deleted, and the
 comment: the chord falls through only when neither text nor an image was there.
 
+## The Super key
+
+Upstream sets `Modifiers::mac_cmd` only on a Mac and drops Super everywhere
+else, and `Modifiers` has no other field to carry it, so a keymap on Linux or
+Windows could not bind Super at all. In `State::on_event`, at
+`WindowEvent::ModifiersChanged`, marked `MURCI PATCH:`:
+
+```diff
+-                self.modifiers.mac_cmd = is_mac && super_;
++                self.modifiers.mac_cmd = super_;
+```
+
+`command` is left alone, so Ctrl is still the shortcut key off a Mac. Super
+held now also keeps a key from typing, as Ctrl does (`is_cmd` in
+`on_keyboard_input` reads `mac_cmd`).
+
 ## Updating to a new egui version
 
 The version here **must** be the exact one `eframe` resolves. If they differ,
@@ -410,7 +427,7 @@ cargo builds both and the patch does nothing.
          vendor/egui-winit/.cargo-ok
    ```
 
-3. Re-apply the patch above by hand — it is a few lines, and doing it by hand is
+3. Re-apply the patches above by hand — they are a few lines, and doing it by hand is
    how you find out that upstream has rewritten the function.
 
    ```sh

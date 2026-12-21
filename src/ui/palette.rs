@@ -272,7 +272,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                             let shown = ui.painter().text(
                                 egui::pos2(end, rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
-                                ui.ctx().format_shortcut(&chord),
+                                crate::keymap::chord_text(ui.ctx(), &chord),
                                 font.clone(),
                                 theme.text_dim,
                             );

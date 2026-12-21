@@ -842,6 +842,17 @@ fn make_folders(dir: &Path) -> Result<bool, String> {
     Ok(made)
 }
 
+/// Every file read over built-in answers: [`BUILT_IN`], and the maps' platform
+/// overlays that have no built-in text of their own and so are not listed there.
+fn answer_files() -> impl Iterator<Item = &'static str> {
+    let overlays = crate::keymap::Layer::ALL
+        .iter()
+        .flat_map(|layer| layer.files())
+        .map(|(name, _)| *name)
+        .filter(|name| built_in(name).is_none());
+    BUILT_IN.iter().map(|file| file.name).chain(overlays)
+}
+
 /// Take the user's copies of our files away, so the built-in answers stand.
 ///
 /// The one function in this file that destroys the user's work, which is the
@@ -851,7 +862,7 @@ fn make_folders(dir: &Path) -> Result<bool, String> {
 /// schemes and syntaxes dropped in are not defaults of ours.
 pub fn restore_defaults() -> Result<PathBuf, String> {
     let dir = dir().ok_or("no config directory")?;
-    let files: Option<Vec<PathBuf>> = BUILT_IN.iter().map(|file| path_for(file.name)).collect();
+    let files: Option<Vec<PathBuf>> = answer_files().map(path_for).collect();
     remove_files(&files.ok_or("no config directory")?)?;
     Ok(dir)
 }
@@ -873,9 +884,7 @@ fn remove_files(files: &[PathBuf]) -> Result<(), String> {
 /// yet: what a watcher that lost events has to ask about, since it cannot know
 /// which one it missed. Through `path_for`, so the per-file overrides count.
 pub fn our_files() -> Vec<PathBuf> {
-    BUILT_IN
-        .iter()
-        .map(|file| file.name)
+    answer_files()
         .chain(DATA_FILES.iter().map(|(name, _)| *name))
         .filter_map(path_for)
         .collect()
@@ -1018,6 +1027,7 @@ mod tests {
 
         // Ours, edited into a corner — the reason a restore exists.
         std::fs::write(dir.join(KEYMAP), "not json at all").unwrap();
+        std::fs::write(dir.join(MOUSEMAP_TREE_OS), "not json either").unwrap();
         std::fs::write(dir.join(SETTINGS), "{ \"font_size\": 30 }").unwrap();
         // Theirs: a scheme, a syntax, the session, and two lists that grew.
         let theirs = [
@@ -1031,10 +1041,11 @@ mod tests {
             std::fs::write(dir.join(name), text).unwrap();
         }
 
-        let files: Vec<PathBuf> = BUILT_IN.iter().map(|file| dir.join(file.name)).collect();
+        let files: Vec<PathBuf> = answer_files().map(|name| dir.join(name)).collect();
         remove_files(&files).unwrap();
 
         assert!(!dir.join(KEYMAP).exists());
+        assert!(!dir.join(MOUSEMAP_TREE_OS).exists());
         assert!(!dir.join(SETTINGS).exists());
         for (name, text) in theirs {
             assert_eq!(

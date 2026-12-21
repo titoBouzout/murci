@@ -30,8 +30,8 @@
 //!
 //! Chord grammar: `mod+mod+trigger`, case-insensitive.
 //!   modifiers  `primary` (⌘ on macOS, Ctrl elsewhere), `ctrl` (the Control
-//!              key everywhere), `cmd` (⌘; macOS only, since the backend
-//!              reports Super nowhere else), `alt`, `shift`
+//!              key everywhere), `cmd` or `super` (⌘ on macOS, the Super or
+//!              Windows key elsewhere), `alt`, `shift`
 //!   triggers   any key name (`a`, `f5`, `escape`, `pageup`, `=`, `+`, `-`),
 //!              a wheel direction (`wheelup`, `wheeldown`, `wheelleft`,
 //!              `wheelright`), or a click (`click`, `doubleclick`,
@@ -94,10 +94,18 @@ const MAC: bool = cfg!(target_os = "macos");
 /// The Control key, in the shape the backend reports it: off a Mac it is also
 /// egui's `command`.
 const CONTROL: Modifiers = Modifiers { ctrl: true, command: !MAC, ..Modifiers::NONE };
-/// ⌘, as the backend reports it on a Mac.
-const CMD: Modifiers = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
+/// ⌘ on a Mac, Super (the Windows key) elsewhere, as the backend reports it:
+/// `mac_cmd` everywhere (`vendor/egui-winit`), and `command` only where it is
+/// also the shortcut key.
+const CMD: Modifiers = Modifiers { mac_cmd: true, command: MAC, ..Modifiers::NONE };
 /// The platform's shortcut modifier: ⌘ on a Mac, Control elsewhere.
 pub(crate) const PRIMARY: Modifiers = if MAC { CMD } else { CONTROL };
+
+impl Trigger {
+    fn is_wheel(self) -> bool {
+        matches!(self, Trigger::WheelUp | Trigger::WheelDown | Trigger::WheelLeft | Trigger::WheelRight)
+    }
+}
 
 #[derive(Clone)]
 pub struct Binding {
@@ -307,21 +315,18 @@ impl Keymap {
             match parse_binding(&entry) {
                 // An unbinding takes the chord out of the map, so the key
                 // reaches what is under it: a map below, or the text.
-                Ok(binding) if binding.command == Command::None => self.bindings.retain(|b| {
-                    b.trigger != binding.trigger || b.modifiers != binding.modifiers
-                }),
+                Ok(binding) if binding.command == Command::None => {
+                    self.bindings.retain(|b| {
+                        b.trigger != binding.trigger || b.modifiers != binding.modifiers
+                    });
+                    self.has_wheel = self.bindings.iter().any(|b| b.trigger.is_wheel());
+                }
                 // Rejected where it was written, so the status line says so
                 // rather than the wheel quietly doing two things at once.
                 Ok(binding) => match self.layer.refuses(binding.trigger) {
                     Some(why) => self.errors.push(format!("{origin}: `{}`: {why}", entry.keys)),
                     None => {
-                        self.has_wheel |= matches!(
-                            binding.trigger,
-                            Trigger::WheelUp
-                                | Trigger::WheelDown
-                                | Trigger::WheelLeft
-                                | Trigger::WheelRight
-                        );
+                        self.has_wheel |= binding.trigger.is_wheel();
                         self.bindings.push(binding);
                     }
                 },
@@ -387,8 +392,6 @@ impl Keymap {
         // Commands built during the scan rather than borrowed from a binding:
         // a wheel notch is scaled, a side button is cloned.
         let mut resolved: Vec<Command> = Vec::new();
-        // Set when a fired chord is one the platform also spells as a character.
-        let mut also_text = false;
         // A focused text field owns the bare keys it reads; chorded ones still
         // belong to us. A *text field* — not merely something focused: the
         // editor itself holds egui's focus while it is the view being typed
@@ -427,21 +430,21 @@ impl Keymap {
                         Some(_) => {}
                     }
                     // Key repeat can deliver the same chord more than once.
-                    let before = input.events.len();
-                    input.events.retain(|e| !pressed(e));
-                    for _ in input.events.len()..before {
-                        also_text |= binding.modifiers.alt;
-                        fired.push(&binding.command);
-                    }
+                    // Alt+letter is also the `Text` the backend pushes right
+                    // after the press (it drops that only for ctrl and cmd), so
+                    // that goes with it: Alt+W must not toggle wrap *and* type.
+                    let mut its_text = false;
+                    input.events.retain(|e| {
+                        if pressed(e) {
+                            fired.push(&binding.command);
+                            its_text = binding.modifiers.alt;
+                            return false;
+                        }
+                        let keep = !(its_text && matches!(e, egui::Event::Text(_)));
+                        its_text = false;
+                        keep
+                    });
                 }
-            }
-
-            // Alt+letter arrives as a `Text` event as well as a key press —
-            // the backend drops those only for ctrl/cmd. Consuming the chord
-            // is not enough: without this, Alt+W toggles word wrap *and* types
-            // a `w` into the document.
-            if also_text {
-                input.events.retain(|e| !matches!(e, egui::Event::Text(_)));
             }
 
             // Ctrl+X, Ctrl+C and Ctrl+V do not arrive as keys: the backend
@@ -647,6 +650,16 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, String> {
     })
 }
 
+/// A chord as the menus and the palette show it. egui names Super only on a
+/// Mac (as ⌘), so elsewhere it is spelled here.
+pub fn chord_text(ctx: &egui::Context, chord: &egui::KeyboardShortcut) -> String {
+    let text = ctx.format_shortcut(chord);
+    match !MAC && chord.modifiers.mac_cmd {
+        true => format!("Super+{text}"),
+        false => text,
+    }
+}
+
 /// `"ctrl+shift+p"` -> modifiers + trigger. `+` is both the separator and a
 /// legal key, so `"ctrl++"` binds Ctrl and the plus key.
 fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger), String> {
@@ -672,10 +685,7 @@ fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger), String> {
         match name.as_str() {
             "primary" => modifiers = modifiers.plus(PRIMARY),
             "ctrl" | "control" => modifiers = modifiers.plus(CONTROL),
-            "cmd" | "command" | "super" if MAC => modifiers = modifiers.plus(CMD),
-            "cmd" | "command" | "super" => {
-                return Err(format!("`{name}` is a Mac key: bind it in a -macos map"))
-            }
+            "cmd" | "command" | "super" | "win" => modifiers = modifiers.plus(CMD),
             "alt" | "option" => modifiers = modifiers.plus(Modifiers::ALT),
             "shift" => modifiers = modifiers.plus(Modifiers::SHIFT),
             other => return Err(format!("unknown modifier `{other}`")),
@@ -835,6 +845,11 @@ mod tests {
                 && !branch.trim_end().ends_with("return;"),
             "the patch is not in force: Ctrl+V is swallowed when the clipboard \
              holds no text — see vendor/PATCH.md"
+        );
+        assert!(
+            vendored.contains("self.modifiers.mac_cmd = super_;"),
+            "the patch is not in force: Super is dropped off a Mac, and `super+` \
+             chords never fire — see vendor/PATCH.md"
         );
     }
 
@@ -1015,6 +1030,8 @@ mod tests {
         };
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::ModifiersChanged(alt));
+        // Typed in the same frame, before the chord: not the chord's to eat.
+        input.events.push(egui::Event::Text("a".into()));
         input.events.push(egui::Event::Key {
             key: Key::W,
             physical_key: None,
@@ -1031,12 +1048,8 @@ mod tests {
             leftover = ui.ctx().input(|i| i.events.clone());
         });
         assert!(matches!(actions.as_slice(), [Action::ToggleWordWrap]));
-        assert!(
-            !leftover
-                .iter()
-                .any(|e| matches!(e, egui::Event::Text(_))),
-            "{leftover:?}"
-        );
+        let texts: Vec<_> = leftover.iter().filter(|e| matches!(e, egui::Event::Text(_))).collect();
+        assert_eq!(texts, [&egui::Event::Text("a".into())]);
     }
 
     /// While a field has the keyboard an editing chord is the field's: Ctrl+Delete
@@ -1225,15 +1238,15 @@ mod tests {
     fn the_modifiers_are_the_platforms_keys() {
         let (primary, _) = parse_chord("primary+a").unwrap();
         let (ctrl, _) = parse_chord("ctrl+a").unwrap();
+        let (cmd, _) = parse_chord("cmd+a").unwrap();
         assert_eq!(primary == ctrl, !MAC);
-        assert_eq!(parse_chord("cmd+a").is_ok(), MAC);
+        assert_eq!(primary == cmd, MAC);
         let (both, _) = parse_chord("ctrl+primary+a").unwrap();
         assert_eq!(both == primary, !MAC);
     }
 
     /// Every platform's overlay parses wherever the tests run, since only one
-    /// of them is compiled into a build. The Mac's names ⌘, which only a Mac
-    /// reads, so every error it may have off a Mac is that one.
+    /// of them is compiled into a build.
     #[test]
     fn every_platforms_keymap_parses() {
         for (os, text) in [
@@ -1243,8 +1256,7 @@ mod tests {
         ] {
             let mut keymap = Keymap::default();
             keymap.extend_from_json(text, os);
-            let real: Vec<_> = keymap.errors.iter().filter(|e| MAC || !e.contains("is a Mac key")).collect();
-            assert!(real.is_empty(), "{os}: {real:?}");
+            assert!(keymap.errors.is_empty(), "{os}: {:?}", keymap.errors);
         }
     }
 

@@ -334,7 +334,7 @@ the platform config dir only if the install folder is read-only), laid out as
   takes the keyboard (`-tree`, `-palette`, `-field`), used only while it has it.
   Each is followed by its platform overlay (`keymap-macos.json`, `-linux`,
   `-windows`) holding only what differs there. Chords say `primary` for ⌘ on a
-  Mac and Ctrl elsewhere; `ctrl` is the Control key and `cmd` is ⌘.
+  Mac and Ctrl elsewhere; `ctrl` is the Control key and `cmd` is ⌘ (Super elsewhere).
 - `menus/`: the context menus, one file per surface.
 - `session/`: `session.json` (what was open), `places.bin` (recent positions),
   `undo.bin` (undo stacks, read on first Ctrl+Z), `folders.json` (the folders
