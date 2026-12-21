@@ -498,6 +498,39 @@ impl Session {
         }
     }
 
+    /// Without the folders that are not there any more. Asked on a thread that
+    /// is not waited for past a moment: a folder on a disk that does not answer
+    /// is kept, and must not hold up the window.
+    pub fn without_missing(mut self) -> Session {
+        let mut windows: Vec<_> = self
+            .windows
+            .iter_mut()
+            .map(|win| (&mut win.tree_roots, &mut win.open, &mut win.last_dir))
+            .collect();
+        windows.push((&mut self.tree_roots, &mut self.open, &mut self.last_dir));
+        let named: std::collections::BTreeSet<PathBuf> = windows
+            .iter()
+            .flat_map(|(roots, open, last)| roots.iter().chain(open.iter().map(|(_, dir)| dir)).chain(last.iter()))
+            .cloned()
+            .collect();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            for dir in named {
+                if !dir.is_dir() && tx.send(dir).is_err() {
+                    return;
+                }
+            }
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        let gone: std::collections::HashSet<PathBuf> = std::iter::from_fn(|| rx.recv_deadline(until).ok()).collect();
+        for (roots, open, last) in windows {
+            roots.retain(|dir| !gone.contains(dir));
+            open.retain(|(_, dir)| !gone.contains(dir));
+            last.take_if(|dir| gone.contains(dir));
+        }
+        self
+    }
+
     /// Write it from a worker, while the editor runs. Does nothing once the
     /// exit has written the last one, which must stay the last.
     pub fn journal(&self) -> Result<(), String> {

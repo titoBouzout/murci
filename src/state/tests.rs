@@ -1,3 +1,11 @@
+    /// A git action with its repositories looked up here, not on a thread.
+    fn run_git(state: &mut AppState, action: Action, w: &Workers) {
+        let Action::GitRun { op, paths, confirmed } = action else { panic!("not a git run") };
+        let repos = crate::git::places(&op, &paths);
+        let window = state.window;
+        state.apply(Action::GitRunIn { op, paths, repos, confirmed, from: None, window }, w);
+    }
+
     /// What goes to the prose checker is every character of the window, in
     /// order: the prose the server reads, and the code between it as markup,
     /// which is what keeps the offsets that come back meaning what they say.
@@ -14448,7 +14456,8 @@ fn main(el: DOMElement)
         let file = root.join("a.txt");
         std::fs::write(&file, "one\ntwo\n").unwrap();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Status,
                 paths: vec![file.clone()],
@@ -14475,7 +14484,8 @@ fn main(el: DOMElement)
 
         // The same question again is the same tab, with the new answer in it.
         std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Status,
                 paths: vec![file.clone()],
@@ -14512,7 +14522,8 @@ fn main(el: DOMElement)
         let file = root.join("a.txt");
         std::fs::write(&file, "one\nchanged\n").unwrap();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Diff { whitespace: false },
                 paths: vec![file],
@@ -14541,7 +14552,8 @@ fn main(el: DOMElement)
         let outside = crate::testing::temp_root().join("te-git-not-a-repo.txt");
         std::fs::write(&outside, "x").unwrap();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Status,
                 paths: vec![outside.clone()],
@@ -14557,7 +14569,8 @@ fn main(el: DOMElement)
             let _ = crate::workers::delete::file(&outside);
             return;
         };
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Revert,
                 paths: vec![root.join("a.txt")],
@@ -14590,7 +14603,8 @@ fn main(el: DOMElement)
             message: String::new(),
             add: true,
         };
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: op.clone(),
                 paths: vec![file.clone()],
@@ -14632,7 +14646,7 @@ fn main(el: DOMElement)
             &w,
         );
         state.apply(Action::Save { format: true }, &w);
-        assert_eq!(state.git_jobs.len(), 1, "the save did not commit");
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.len() == 1), "the save did not commit");
         assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
         assert!(
             !state.docs.contains_key(doc),
@@ -14665,7 +14679,8 @@ fn main(el: DOMElement)
         let file = root.join("a.txt");
         std::fs::write(&file, "one\nchanged\nthree\n").unwrap();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Diff { whitespace: false },
                 paths: vec![root.clone()],
@@ -14758,7 +14773,8 @@ fn main(el: DOMElement)
         let file = root.join("a.txt");
         std::fs::write(&file, "one\ntwo\n").unwrap();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Status,
                 paths: vec![file.clone()],
@@ -14769,7 +14785,8 @@ fn main(el: DOMElement)
         assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
         // And a write's output beside it, which is a record rather than a
         // question: it is not written down.
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Checkout {
                     to: "no-such-branch".into(),
@@ -14821,7 +14838,8 @@ fn main(el: DOMElement)
         std::fs::write(&file, "one\ntwo\n").unwrap();
         state.apply(Action::OpenPath(file.clone()), &w);
         assert!(pump(&mut state, &w, &rx, |state| state.opening.is_empty()));
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Status,
                 paths: vec![file.clone()],
@@ -14861,7 +14879,8 @@ fn main(el: DOMElement)
         let file = root.join("a.txt");
         std::fs::write(&file, "one\ntwo\n").unwrap();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Diff { whitespace: false },
                 paths: vec![file.clone()],
@@ -14899,7 +14918,8 @@ fn main(el: DOMElement)
         // A write's output is a record of something that happened, not a
         // question to ask again: closing it remembers nothing, exactly as the
         // session file keeps nothing.
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Checkout {
                     to: "no-such-branch".into(),
@@ -14998,7 +15018,8 @@ fn main(el: DOMElement)
         let file = root.join("a.txt");
         std::fs::write(&file, "one\ntwo\n").unwrap();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Add,
                 paths: vec![file.clone()],
@@ -15006,7 +15027,8 @@ fn main(el: DOMElement)
             },
             &w,
         );
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Commit {
                     message: "Fix the thing".into(),
@@ -15024,7 +15046,8 @@ fn main(el: DOMElement)
         assert_eq!(state.git_running().map(|(_, n)| n), Some(2));
 
         // A read does not wait for either of them.
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Status,
                 paths: vec![file.clone()],
@@ -15060,7 +15083,8 @@ fn main(el: DOMElement)
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Log { long: false },
                 paths: vec![root.clone()],
@@ -15115,7 +15139,8 @@ fn main(el: DOMElement)
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Checkout {
                     to: "no-such-branch".into(),
@@ -15142,7 +15167,8 @@ fn main(el: DOMElement)
         assert!(state.win().status.contains("not something to run again"));
         // But it is remembered, so failing the same way twice is the same tab
         // rather than a pile of them.
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Checkout {
                     to: "no-such-branch".into(),
@@ -15170,7 +15196,8 @@ fn main(el: DOMElement)
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::BranchSwitch(String::new()),
                 paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
@@ -15188,7 +15215,8 @@ fn main(el: DOMElement)
 
         // The same selection is fine for something that is per-file: two
         // repositories, two commands, two answers.
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::Status,
                 paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
@@ -15213,7 +15241,8 @@ fn main(el: DOMElement)
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
 
-        state.apply(
+        run_git(
+            &mut state,
             Action::GitRun {
                 op: crate::git::Op::BranchSwitch(String::new()),
                 paths: vec![root.join("a.txt")],

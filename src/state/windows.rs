@@ -160,12 +160,7 @@ impl AppState {
         }
         self.window = to;
         for path in paths {
-            // The metadata call the desktop's own drop makes, on a path the
-            // user is pointing at — never a walk.
-            match path.is_dir() {
-                true => self.apply(Action::AddTreeRoot(path), w),
-                false => self.apply(Action::OpenPath(path), w),
-            }
+            self.apply(Action::OpenPath(path), w);
         }
         // It was dropped there on purpose: that is the window to be looking at.
         self.window = to;

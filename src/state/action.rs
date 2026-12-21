@@ -1195,6 +1195,17 @@ pub enum Action {
         paths: Vec<PathBuf>,
         confirmed: bool,
     },
+    /// The same, once a thread that may look at the disk has said which
+    /// repositories they are in.
+    GitRunIn {
+        op: crate::git::Op,
+        paths: Vec<PathBuf>,
+        repos: Vec<crate::git::Repo>,
+        confirmed: bool,
+        /// The message buffer it came out of, for a commit.
+        from: Option<crate::state::document::DocId>,
+        window: crate::state::window::WindowId,
+    },
     /// Something a run printed, as it printed it. Chunks rather than lines: a
     /// patch is fifteen thousand lines and one message each would be fifteen
     /// thousand messages.

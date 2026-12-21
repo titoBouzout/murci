@@ -3347,7 +3347,7 @@ impl AppState {
                 // one — so the claim still happens and the read does not: the
                 // text is put down when the claim comes back.
                 Some(path) => {
-                    let path = path.canonicalize().unwrap_or(path);
+                    let path = self.real_path(path);
                     // One file, one buffer: a second window's tab onto the
                     // same file is a second view of the text already restored,
                     // never a second copy of it.
@@ -3374,9 +3374,9 @@ impl AppState {
             Action::OpenPaths(paths) => {
                 for path in paths {
                     // Folders have no tab to open; opening one means showing
-                    // what is in it. One metadata call per path the user
-                    // clicked, exactly as `open_path` already makes.
-                    if path.is_dir() {
+                    // what is in it. The listing that put the row there says
+                    // which it is; anything else is a path somebody clicked.
+                    if self.tree_cache.is_listed_dir(&path).unwrap_or_else(|| path.is_dir()) {
                         self.apply(Action::ToggleDir { root: None, path }, w);
                     } else {
                         self.open_path(path, w);
@@ -3453,7 +3453,7 @@ impl AppState {
                 // into a tab does.
                 let carried = path
                     .as_deref()
-                    .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+                    .map(|p| self.real_path(p.to_path_buf()))
                     .and_then(|p| self.doc_by_path(&p))
                     .and_then(|doc| self.tab_of_doc(doc))
                     .and_then(|index| self.win().tabs.get(index))
@@ -3522,7 +3522,7 @@ impl AppState {
                     },
                     w,
                 );
-                let path = path.canonicalize().unwrap_or(path);
+                let path = self.real_path(path);
                 let found = self
                     .doc_by_path(&path)
                     .and_then(|doc| Some((doc, self.tab_of_doc(doc)?)))
@@ -3545,7 +3545,7 @@ impl AppState {
                 // The same spelling `open_path` will use, or the jump would
                 // look for a document filed under the canonical name and find
                 // nothing.
-                let path = path.canonicalize().unwrap_or(path);
+                let path = self.real_path(path);
                 // Before the open, because a file already read is announced
                 // inside it and the announcement is what this is for.
                 self.referred = from.map(|root| (path.clone(), root));
@@ -4401,7 +4401,7 @@ impl AppState {
                 // One canonical spelling, so `starts_with` against the roots —
                 // which are canonical — answers the question it looks like it
                 // is answering.
-                let path = path.canonicalize().unwrap_or(path);
+                let path = self.real_path(path);
                 // Nothing in the sidebar contains it: rather than fail to
                 // locate what the user asked for, its folder becomes a root of
                 // its own. One added row, no walk.
@@ -4936,6 +4936,12 @@ impl AppState {
             }
             Action::GitRun { op, paths, confirmed } => {
                 self.git_run(op, paths, confirmed, None, w)
+            }
+            Action::GitRunIn { op, paths, repos, confirmed, from, window } => {
+                if self.win_by(window).is_some() {
+                    self.window = window;
+                }
+                self.git_run_in(op, paths, repos, confirmed, from, w)
             }
             Action::GitOutput { req, chunk } => self.git_output(req, chunk, w),
             Action::GitFinished { req, outcome } => self.git_finished(req, outcome, w),
@@ -7314,7 +7320,6 @@ impl AppState {
     /// anything else goes through `retarget`, which is the one place that knows
     /// everything a path is filed under.
     fn saved_as(&mut self, doc: DocId, path: PathBuf, close: Option<TabId>, w: &Workers) {
-        let path = canonical_target(path);
         let had = self.docs.get(doc).and_then(|d| d.path.clone());
         match had {
             Some(from) => self.retarget(&from, &path, w),

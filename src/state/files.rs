@@ -3,8 +3,17 @@
 use super::*;
 
 impl AppState {
+    /// A path by the name an open file of it has. One that is open under this
+    /// very name has it already, and the disk is not asked.
+    pub(super) fn real_path(&self, path: PathBuf) -> PathBuf {
+        match self.doc_by_path(&path) {
+            Some(_) => path,
+            None => path.canonicalize().unwrap_or(path),
+        }
+    }
+
     pub(super) fn open_path(&mut self, path: PathBuf, w: &Workers) {
-        let path = path.canonicalize().unwrap_or(path);
+        let path = self.real_path(path);
         // Never into the settings window: it is a page about the editor, with
         // no tab bar for a file to land in. Every route a file arrives by —
         // a click in the page, a drop, another process handing us one — comes
@@ -15,7 +24,8 @@ impl AppState {
             self.window = to;
             self.should_raise = Some(to);
         }
-        if path.is_dir() {
+        let open = self.doc_by_path(&path);
+        if open.is_none() && path.is_dir() {
             // Cheap metadata call on a path the user just clicked; not a walk.
             //
             // Added beside what is on show, never instead of it. A folder
@@ -30,7 +40,7 @@ impl AppState {
         // click, a new file, a drop. Left in the tree, the next Ctrl+V pastes
         // files into the project and Delete deletes one.
         self.win_mut().pane = Pane::Editor;
-        if let Some(doc) = self.doc_by_path(&path) {
+        if let Some(doc) = open {
             if let Some(index) = self.tab_of_doc(doc) {
                 self.win_mut().active_tab = Some(index);
                 return;
@@ -907,7 +917,7 @@ impl AppState {
             // history, leaving the original tab still pointing at the old name
             // and two ropes for one file: exactly the state the editor exists
             // to make impossible.
-            let _ = tx.send(Action::SavedAs { doc, path, close });
+            let _ = tx.send(Action::SavedAs { doc, path: canonical_target(path), close });
         });
     }
 }

@@ -59,16 +59,8 @@ fn dropped(state: &AppState, ctx: &egui::Context) -> Vec<Action> {
             false => Vec::new(),
         };
     }
-    paths
-        .into_iter()
-        .map(|path| {
-            if path.is_dir() {
-                Action::AddTreeRoot(path)
-            } else {
-                Action::OpenPath(path)
-            }
-        })
-        .collect()
+    // A folder among them is found out where it is opened.
+    paths.into_iter().map(Action::OpenPath).collect()
 }
 
 /// Say that a drop would land here, while one is being dragged over. A window

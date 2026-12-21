@@ -42,14 +42,23 @@ impl AppState {
         // afterwards would take that one with it.
         self.win_mut().palette = None;
 
-        // `init` and `clone` are asked before there is a repository, so they
-        // take the folder that was pointed at; a comparison is two paths and
-        // the folder they have in common; everything else needs a repository.
-        let repos = match &op {
-            crate::git::Op::Compare => crate::git::pair(&paths).into_iter().collect(),
-            op if op.needs_repo() => crate::git::repos(&paths),
-            _ => crate::git::dirs(&paths),
-        };
+        let (tx, window) = (w.actions.clone(), self.window);
+        std::thread::spawn(move || {
+            let repos = crate::git::places(&op, &paths);
+            let _ = tx.send(Action::GitRunIn { op, paths, repos, confirmed, from, window });
+        });
+    }
+
+    /// [`AppState::git_run`], with the repositories found.
+    pub(super) fn git_run_in(
+        &mut self,
+        op: crate::git::Op,
+        paths: Vec<PathBuf>,
+        repos: Vec<crate::git::Repo>,
+        confirmed: bool,
+        from: Option<DocId>,
+        w: &Workers,
+    ) {
         let Some(first) = repos.first() else {
             self.set_status(match &op {
                 // The one that fails for a reason of its own: a diff is

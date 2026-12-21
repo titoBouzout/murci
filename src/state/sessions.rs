@@ -322,6 +322,11 @@ impl AppState {
     /// the fold. A session puts its roots back in the order it wrote them.
     pub(super) fn add_tree_root(&mut self, path: PathBuf, expand: bool, first: bool, w: &Workers) {
         let path = path.canonicalize().unwrap_or(path);
+        self.show_tree_root(path, expand, first, w);
+    }
+
+    /// [`AppState::add_tree_root`] for a path known to be the folder's own.
+    fn show_tree_root(&mut self, path: PathBuf, expand: bool, first: bool, w: &Workers) {
         self.apply(Action::RememberFolder(path.clone()), w);
         if self.tree_mut().add_root(path.clone(), first) {
             self.set_status(format!("showing {}", path.display()));
@@ -363,7 +368,8 @@ impl AppState {
     /// two windows both showing the first one's folders is one of them lost.
     ///
     /// Costs one listing per remembered directory, which is what the user
-    /// clicking them open would have cost, and is capped the same way.
+    /// clicking them open would have cost, and is capped the same way. The
+    /// folders that are gone were left out by `Session::without_missing`.
     pub(super) fn restore_tree(&mut self, window: &session::WindowSession, w: &Workers) {
         let roots: Vec<PathBuf> = window
             .tree_roots
@@ -382,9 +388,9 @@ impl AppState {
             .filter(|(root, path)| root == path)
             .map(|(root, _)| root.as_path())
             .collect();
-        for root in roots.iter().filter(|root| root.is_dir()) {
+        for root in &roots {
             let expand = open.contains(root.as_path());
-            self.add_tree_root(root.clone(), expand, false, w);
+            self.show_tree_root(root.clone(), expand, false, w);
         }
         // The rows that were open, as rows: the root a folder was open under
         // is part of which row it was, so it is what was written and what is
@@ -405,7 +411,6 @@ impl AppState {
             if !self.tree().is_root(&place.root)
                 || !dir.starts_with(&place.root)
                 || self.tree().is_expanded(&place.root, &dir)
-                || !dir.is_dir()
             {
                 continue;
             }
@@ -511,10 +516,8 @@ impl AppState {
             // to matter here — a reset that had to happen before the roots
             // were added back — is gone with it.
             self.restore_tree(&window, w);
-            // Where its dialogs open. One stat for the whole window: a folder
-            // that has since gone would put the first dialog somewhere
-            // arbitrary anyway, which is the thing this is here to stop.
-            self.win_mut().last_dir = window.last_dir.clone().filter(|dir| dir.is_dir());
+            // Where its dialogs open.
+            self.win_mut().last_dir = window.last_dir.clone();
             // What its sidebar had picked, after the roots are back — only the
             // rows something in the tree still leads to, since a selection no
             // row can reach is a selection the user can neither see nor clear.

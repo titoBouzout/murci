@@ -64,7 +64,7 @@ fn main() -> eframe::Result<()> {
     // how big the window was and where. A window is *built* with its size, so
     // that answer is needed before there is a window to ask — read once and
     // handed on, so the file is not read twice on the way up.
-    let session = user::session::Session::load();
+    let session = user::session::Session::load().map(user::session::Session::without_missing);
     let geometry = session.as_ref().map(|s| s.geometry).unwrap_or_default();
 
     // And, on Wayland, the one answer about a window that is not ours to

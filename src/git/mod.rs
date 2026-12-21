@@ -64,6 +64,18 @@ pub fn root_of(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Where an operation on a selection runs. `init` and `clone` are asked before
+/// there is a repository, so they take the folder that was pointed at; a
+/// comparison is two paths and the folder they have in common; everything else
+/// needs a repository. Looks at the disk.
+pub fn places(op: &Op, paths: &[PathBuf]) -> Vec<Repo> {
+    match op {
+        Op::Compare => pair(paths).into_iter().collect(),
+        op if op.needs_repo() => repos(paths),
+        _ => dirs(paths),
+    }
+}
+
 /// Group a selection by the repository each path is in.
 ///
 /// The selection is what the user pointed at — a handful of rows in the

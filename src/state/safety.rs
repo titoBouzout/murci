@@ -553,3 +553,37 @@ fn any_edit_leaves_the_buffer_saying_what_the_text_says() {
         }
     }
 }
+
+#[test]
+fn a_git_run_finds_its_repository_off_this_thread() {
+    let (mut state, w, rx, paths) = opened(&[("no-repository", b"x\n")]);
+    // `/tmp`, or wherever the tests write, may itself be in a repository.
+    let expected = crate::git::places(&crate::git::Op::Status, &paths).len();
+    state.apply(Action::GitRun { op: crate::git::Op::Compare, paths: paths.clone(), confirmed: false }, &w);
+    until(&mut state, &w, &rx, "the answer", |state| state.win().status.contains("Compare needs two files"));
+    state.apply(Action::GitRun { op: crate::git::Op::Status, paths, confirmed: false }, &w);
+    until(&mut state, &w, &rx, "the answer", |state| match expected {
+        0 => state.win().status == "no git repository here",
+        _ => !state.git_jobs.is_empty(),
+    });
+}
+
+#[test]
+fn a_session_comes_back_without_the_folders_that_are_gone() {
+    let there = temp_path("there");
+    std::fs::create_dir_all(there.join("in")).unwrap();
+    let gone = there.join("gone");
+    let session = Session {
+        tree_roots: vec![there.clone(), gone.clone()],
+        open: vec![(there.clone(), there.clone()), (there.clone(), gone.clone()), (there.clone(), there.join("in"))],
+        last_dir: Some(gone.clone()),
+        windows: vec![session::WindowSession { tree_roots: vec![gone], last_dir: Some(there.clone()), ..Default::default() }],
+        ..Default::default()
+    };
+    let kept = session.without_missing();
+    assert_eq!(kept.tree_roots, [there.clone()]);
+    assert_eq!(kept.open, [(there.clone(), there.clone()), (there.clone(), there.join("in"))]);
+    assert_eq!(kept.last_dir, None);
+    assert!(kept.windows[0].tree_roots.is_empty());
+    assert_eq!(kept.windows[0].last_dir, Some(there));
+}
