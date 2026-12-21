@@ -86,7 +86,17 @@ pub enum FsRequest {
     /// is the tree's news, not an error to put in front of the person who
     /// deleted it — while a revert reports what went wrong, because it was
     /// asked for and an answer is expected.
-    ReloadFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, known: Option<u64>, asked: bool },
+    ///
+    /// `was` is what the buffer held in `encoding`, for a file that may have
+    /// been turned into UTF-8 since; see `now_utf8`.
+    ReloadFile {
+        path: PathBuf,
+        binary: bool,
+        encoding: Option<crate::state::encoding::Enc>,
+        was: Option<Rope>,
+        known: Option<u64>,
+        asked: bool,
+    },
     /// The same read, for a buffer that has been edited here: the file is not
     /// followed, it is *asked about*, and only when it really differs from what
     /// the buffer and it last agreed on. The text is not sent — the question is
@@ -102,7 +112,7 @@ pub enum FsRequest {
     /// answerable, and it is not without knowing what the file held. Otherwise
     /// the first thing to ask is answered with a modal question about a file
     /// nobody touched.
-    MarkFile { path: PathBuf },
+    MarkFile { path: PathBuf, encoding: Option<crate::state::encoding::Enc> },
     /// `save` is the number the reply is matched by: two saves of one file are
     /// two replies, and each is about the text it was sent with.
     WriteFile { save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc> },
@@ -253,19 +263,19 @@ impl FsHandle {
     }
     /// `known` is the mark of the text the buffer and the disk last agreed on;
     /// `None` says answer whatever the file holds. See `FsRequest::ReloadFile`.
-    pub fn reload_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, known: Option<u64>) {
-        let _ = self.io.send(FsRequest::ReloadFile { path, binary, encoding, known, asked: false });
+    pub fn reload_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, was: Option<Rope>, known: Option<u64>) {
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary, encoding, was, known, asked: false });
     }
     /// Learn what a file holds without reading it into anything. See
     /// `FsRequest::MarkFile`.
-    pub fn mark_file(&self, path: PathBuf) {
-        let _ = self.io.send(FsRequest::MarkFile { path });
+    pub fn mark_file(&self, path: PathBuf, encoding: Option<crate::state::encoding::Enc>) {
+        let _ = self.io.send(FsRequest::MarkFile { path, encoding });
     }
     /// The same read, asked for by a person: a revert, or the answer to "it
     /// changed on disk, reload it?". Whatever the file holds is what is wanted,
     /// and if it cannot be read that is worth saying.
-    pub fn revert_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>) {
-        let _ = self.io.send(FsRequest::ReloadFile { path, binary, encoding, known: None, asked: true });
+    pub fn revert_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, was: Option<Rope>) {
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary, encoding, was, known: None, asked: true });
     }
     /// Is this file still what the buffer and it last agreed on? Answered only
     /// when it is not, with `FileDiffers` and no text. See `FsRequest::CheckFile`.
@@ -438,6 +448,18 @@ impl FsRequest {
     ///
     /// Two of these about one path are one question asked twice, and only the
     /// last one is about the file as it is now.
+    /// The paths this makes, writes, moves or takes away.
+    fn changes(&self) -> Vec<&Path> {
+        match self {
+            FsRequest::Create { path, .. } | FsRequest::WriteFile { path, .. } | FsRequest::Splice { path, .. } => {
+                vec![path]
+            }
+            FsRequest::Rename { from, to } | FsRequest::Copy { from, to } => vec![from, to],
+            FsRequest::Remove { paths, .. } => paths.iter().map(PathBuf::as_path).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn follows(&self) -> Option<&Path> {
         match self {
             FsRequest::ReloadFile { path, .. } | FsRequest::CheckFile { path, .. } => Some(path),
@@ -490,6 +512,16 @@ struct Watches {
 impl Watches {
     fn declare(&mut self, scope: WatchScope, dirs: Vec<PathBuf>, files: Vec<PathBuf>) {
         self.wanted.insert(scope, (dirs, files));
+    }
+
+    /// The repositories open files are in, for the one file in each that names
+    /// the branch.
+    fn declare_repos(&mut self, docs: &[PathBuf]) {
+        let mut repos: Vec<PathBuf> = docs.iter().filter_map(|dir| head_dir(dir)).collect();
+        repos.sort();
+        repos.dedup();
+        let heads = repos.iter().map(|dir| dir.join("HEAD")).collect();
+        self.declare(WatchScope::Repos, repos, heads);
     }
 
     /// What the watcher thread should let through, rebuilt whenever a scope
@@ -661,13 +693,7 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 }
                 FsRequest::Watch { scope, dirs, files } => {
                     if scope == WatchScope::Docs {
-                        // The repositories the open files are in, for the one
-                        // file in each that names the branch.
-                        let mut repos: Vec<PathBuf> = dirs.iter().filter_map(|dir| head_dir(dir)).collect();
-                        repos.sort();
-                        repos.dedup();
-                        let heads = repos.iter().map(|dir| dir.join("HEAD")).collect();
-                        watches.declare(WatchScope::Repos, repos, heads);
+                        watches.declare_repos(&dirs);
                     }
                     watches.declare(scope, dirs, files);
                     *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
@@ -716,6 +742,14 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             };
             let _ = actions.send(resolved(specs, &bases, &extensions));
         }
+        // Asked when a file is opened or saved, which is when a repository made
+        // since around the open ones is noticed.
+        if !heads.is_empty()
+            && let Some((dirs, _)) = watches.wanted.get(&WatchScope::Docs).cloned()
+        {
+            watches.declare_repos(&dirs);
+            *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
+        }
         for dir in heads {
             let branch = git_branch(&dir);
             let _ = actions.send(Action::GitBranch { dir, branch });
@@ -738,15 +772,7 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
 /// place and its turn — a write, a rename, a delete is something the user asked
 /// for once, and two of them are two things that have to happen.
 fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
-    let bulk = {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let actions = actions.clone();
-        std::thread::Builder::new()
-            .name("fs-bulk".into())
-            .spawn(move || run_bulk(rx, actions))
-            .expect("spawn fs bulk worker");
-        tx
-    };
+    let bulk = Bulk::spawn(actions.clone());
     let mut queue: VecDeque<FsRequest> = VecDeque::new();
     while let Ok(first) = rx.recv() {
         queue.push_back(first);
@@ -762,6 +788,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             if !asked && req.follows().is_some_and(|path| {
                 queue.iter().any(|other| other.follows() == Some(path))
             }) {
+                continue;
+            }
+            // Anything about a path the slow thread still has work on waits for
+            // it there: "delete this, then make it again" is in that order.
+            if bulk.is_about(&req) {
+                bulk.send(req);
                 continue;
             }
             match req {
@@ -785,7 +817,9 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         let _ = actions.send(Action::FileFailed { path, error });
                     }
                 },
-                FsRequest::ReloadFile { path, binary, encoding, known, asked } => {
+                FsRequest::ReloadFile { path, binary, encoding, was, known, asked } => {
+                    let converted = matches!((encoding, &was), (Some(enc), Some(was)) if now_utf8(&path, enc, was));
+                    let encoding = encoding.filter(|_| !converted);
                     let read = read_file(&path, binary, encoding);
                     // The read took as long as it took, and the file may have
                     // been written again while it ran. Whatever arrived
@@ -810,6 +844,9 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         // it was.
                         let disk = mark_rope(&text);
                         if known != Some(disk) {
+                            if converted {
+                                let _ = actions.send(Action::EncodingFound { path: path.clone(), encoding: None });
+                            }
                             tell_encoding(&actions, &path, found);
                             let _ = actions.send(Action::FileReloaded { path, text, disk: Some(disk) });
                         }
@@ -866,12 +903,90 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         }
                     }
                 }
-                FsRequest::MarkFile { path } => {
-                    if let Ok(Some(FileText { rope: text, .. })) = read_file(&path, true, None) {
+                FsRequest::MarkFile { path, encoding } => {
+                    if let Ok(Some(FileText { rope: text, .. })) = read_file(&path, true, encoding) {
                         let mark = mark_rope(&text);
                         let _ = actions.send(Action::FileMark { path, mark });
                     }
                 }
+                req @ (FsRequest::WriteFile { .. } | FsRequest::Create { .. } | FsRequest::Splice { .. }) => {
+                    put(req, &actions)
+                },
+                FsRequest::Locate { request, path, from, word } => {
+                    let at = read_window(&path, from).and_then(|window| {
+                        word_place(&window, &word).map(|(down, col)| (from + down, col))
+                    });
+                    let _ = actions.send(Action::WordLocated { request, path, at });
+                }
+                FsRequest::UndoHistory => {
+                    // Read here and asked nothing else: whether an entry still
+                    // describes its file is answered by the mark the buffer
+                    // already carries, so there is no `stat` per entry and the
+                    // UI thread adopts one for a map lookup.
+                    let store = crate::user::undo::Store::load();
+                    let _ = actions.send(Action::UndoHistoryLoaded(Box::new(store)));
+                }
+                // Listings and watches belong to the tree thread.
+                FsRequest::ListDir(_)
+                | FsRequest::Watch { .. }
+                | FsRequest::Rewatch
+                | FsRequest::GitHead(_) => {}
+                // In its turn, so it is of what the saves before it wrote, and
+                // then on its own thread: a big folder must not hold up a save.
+                req @ (FsRequest::Rename { .. } | FsRequest::Copy { .. } | FsRequest::Remove { .. }) => {
+                    if let Some(req) = quick_rename(req, &actions) {
+                        bulk.send(req);
+                    }
+                }
+                FsRequest::Search(request) => {
+                    // A dedicated thread per search: a slow walk over a huge tree
+                    // must not delay directory listings or file opens, and one
+                    // waiting to be told whether to go on must not hold up a save.
+                    let actions = actions.clone();
+                    std::thread::spawn(move || search(*request, actions));
+                }
+                FsRequest::FindFiles {
+                    roots,
+                    query,
+                    mode,
+                    case,
+                    ignore,
+                    generation,
+                    asked,
+                } => {
+                    // Its own thread, for the reason the search above has one:
+                    // the walk is bounded by the tree, and the tree is the
+                    // user's.
+                    let actions = actions.clone();
+                    std::thread::spawn(move || {
+                        find_files(&roots, &query, mode, case, &ignore, generation, &asked, actions)
+                    });
+                }
+                // Never sent down this channel: it rides the tree thread, which
+                // is the one that answers while the user is waiting.
+                FsRequest::Resolve { .. } | FsRequest::Probe { .. } | FsRequest::Companion { .. } => {}
+                FsRequest::DiffDisk { path, ours, encoding } => {
+                    let patch = match read_file(&path, false, encoding) {
+                        Ok(Some(disk)) => Ok(crate::state::diff::patch(
+                            &disk.rope.to_string(),
+                            &ours.to_string(),
+                            "on disk",
+                            "this buffer",
+                        )),
+                        Ok(None) => Err(format!("{}: no longer text", path.display())),
+                        Err(e) => Err(format!("{}: {e}", path.display())),
+                    };
+                    let _ = actions.send(Action::DiskDiffed { path, patch });
+                }
+            }
+        }
+    }
+}
+
+/// A save, a new file or folder, or edits to a file that is not open.
+fn put(req: FsRequest, actions: &Sender<Action>) {
+    match req {
+        FsRequest::Splice { path, edits } => splice(&path, &edits, actions),
                 FsRequest::WriteFile { save, path, text, encoding } => {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -903,25 +1018,6 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         }
                     }
                 }
-                FsRequest::Locate { request, path, from, word } => {
-                    let at = read_window(&path, from).and_then(|window| {
-                        word_place(&window, &word).map(|(down, col)| (from + down, col))
-                    });
-                    let _ = actions.send(Action::WordLocated { request, path, at });
-                }
-                FsRequest::UndoHistory => {
-                    // Read here and asked nothing else: whether an entry still
-                    // describes its file is answered by the mark the buffer
-                    // already carries, so there is no `stat` per entry and the
-                    // UI thread adopts one for a map lookup.
-                    let store = crate::user::undo::Store::load();
-                    let _ = actions.send(Action::UndoHistoryLoaded(Box::new(store)));
-                }
-                // Listings and watches belong to the tree thread.
-                FsRequest::ListDir(_)
-                | FsRequest::Watch { .. }
-                | FsRequest::Rewatch
-                | FsRequest::GitHead(_) => {}
                 // File operations report back as an FsChanged for the containing
                 // directory, which is the same path a change from outside takes.
                 FsRequest::Create { path, dir } => {
@@ -940,7 +1036,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     };
                     match result {
                         Ok(()) => {
-                            notify_parent(&actions, &path);
+                            notify_parent(actions, &path);
                             if !dir {
                                 let _ = actions.send(Action::OpenPath(path));
                             }
@@ -950,56 +1046,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         }
                     }
                 }
-                // In its turn, so it is of what the saves before it wrote, and
-                // then on its own thread: a big folder must not hold up a save.
-                req @ (FsRequest::Rename { .. } | FsRequest::Copy { .. } | FsRequest::Remove { .. }) => {
-                    if let Some(req) = quick_rename(req, &actions) {
-                        let _ = bulk.send(req);
-                    }
-                }
-                FsRequest::Search(request) => {
-                    // A dedicated thread per search: a slow walk over a huge tree
-                    // must not delay directory listings or file opens, and one
-                    // waiting to be told whether to go on must not hold up a save.
-                    let actions = actions.clone();
-                    std::thread::spawn(move || search(*request, actions));
-                }
-                FsRequest::FindFiles {
-                    roots,
-                    query,
-                    mode,
-                    case,
-                    ignore,
-                    generation,
-                    asked,
-                } => {
-                    // Its own thread, for the reason the search above has one:
-                    // the walk is bounded by the tree, and the tree is the
-                    // user's.
-                    let actions = actions.clone();
-                    std::thread::spawn(move || {
-                        find_files(&roots, &query, mode, case, &ignore, generation, &asked, actions)
-                    });
-                }
-                // Never sent down this channel: it rides the tree thread, which
-                // is the one that answers while the user is waiting.
-                FsRequest::Resolve { .. } | FsRequest::Probe { .. } | FsRequest::Companion { .. } => {}
-                FsRequest::Splice { path, edits } => splice(&path, &edits, &actions),
-                FsRequest::DiffDisk { path, ours, encoding } => {
-                    let patch = match read_file(&path, false, encoding) {
-                        Ok(Some(disk)) => Ok(crate::state::diff::patch(
-                            &disk.rope.to_string(),
-                            &ours.to_string(),
-                            "on disk",
-                            "this buffer",
-                        )),
-                        Ok(None) => Err(format!("{}: no longer text", path.display())),
-                        Err(e) => Err(format!("{}: {e}", path.display())),
-                    };
-                    let _ = actions.send(Action::DiskDiffed { path, patch });
-                }
-            }
-        }
+        _ => {}
     }
 }
 
@@ -1031,10 +1078,47 @@ fn renamed(actions: &Sender<Action>, from: &Path, to: &Path) {
     )));
 }
 
+/// The slow thread, and what it still has to do.
+struct Bulk {
+    tx: Sender<FsRequest>,
+    /// The paths of each request it has not finished, in their order.
+    pending: std::sync::Arc<std::sync::Mutex<VecDeque<Vec<PathBuf>>>>,
+}
+
+impl Bulk {
+    fn spawn(actions: Sender<Action>) -> Bulk {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let pending: std::sync::Arc<std::sync::Mutex<VecDeque<Vec<PathBuf>>>> = Default::default();
+        let done = pending.clone();
+        std::thread::Builder::new()
+            .name("fs-bulk".into())
+            .spawn(move || {
+                for req in rx {
+                    bulk(req, &actions);
+                    done.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                }
+            })
+            .expect("spawn fs bulk worker");
+        Bulk { tx, pending }
+    }
+
+    fn send(&self, req: FsRequest) {
+        let paths = req.changes().into_iter().map(Path::to_path_buf).collect();
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push_back(paths);
+        let _ = self.tx.send(req);
+    }
+
+    /// Whether `req` changes something it has still to work on.
+    fn is_about(&self, req: &FsRequest) -> bool {
+        let paths = req.changes();
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.iter().flatten().any(|held| paths.iter().any(|p| p.starts_with(held) || held.starts_with(p)))
+    }
+}
+
 /// What is bounded by the user's disk rather than by one file: copies, moves
 /// between disks, and deletions. One at a time, in the order they were asked.
-fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
-    while let Ok(req) = rx.recv() {
+fn bulk(req: FsRequest, actions: &Sender<Action>) {
         match req {
             FsRequest::Rename { from, to } => {
                 // A rename is instant and says nothing. The move it falls
@@ -1044,12 +1128,12 @@ fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // work outlives `Reporter::DELAY`, so the ordinary rename
                 // never reaches the list.
                 let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let mut task = Reporter::after(&actions, format!("Moving {name}"), 0);
+                let mut task = Reporter::after(actions, format!("Moving {name}"), 0);
                 let moved = move_path(&from, &to, &mut task);
                 match moved {
                 Ok(()) => {
                     task.finish(None);
-                    renamed(&actions, &from, &to);
+                    renamed(actions, &from, &to);
                 }
                 Err(e) => {
                     let message = format!("rename {}: {e}", from.display());
@@ -1075,12 +1159,12 @@ fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // thing the user asked to be copied, and copying it means
                 // visiting all of it.
                 let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let mut task = Reporter::after(&actions, format!("Copying {name}"), 0);
+                let mut task = Reporter::after(actions, format!("Copying {name}"), 0);
                 task.resize(weigh(&from));
                 match copy_path(&from, &to, &mut task) {
                     Ok(()) => {
                         task.finish(None);
-                        notify_parent(&actions, &to);
+                        notify_parent(actions, &to);
                         let _ = actions.send(Action::Status(format!(
                             "copied to {}",
                             to.file_name().unwrap_or_default().to_string_lossy()
@@ -1114,7 +1198,7 @@ fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // `Reporter::DELAY`, which emptying a handful of files
                 // does not.
                 let mut task = Reporter::after(
-                    &actions,
+                    actions,
                     match permanent {
                         true => "Deleting",
                         false => "Moving to the trash",
@@ -1137,7 +1221,7 @@ fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     if !permanent {
                         match delete::to_trash(&path) {
                             Ok(()) => {
-                                notify_parent(&actions, &path);
+                                notify_parent(actions, &path);
                                 removed.push(path);
                             }
                             Err(e) => {
@@ -1151,7 +1235,7 @@ fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                     match delete::any(&path) {
                         Ok(()) => {
-                            notify_parent(&actions, &path);
+                            notify_parent(actions, &path);
                             removed.push(path);
                         }
                         Err(e) => {
@@ -1194,9 +1278,8 @@ fn run_bulk(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     });
                 }
             }
-            _ => {}
+            req => put(req, actions),
         }
-    }
 }
 
 /// Report a path we just changed ourselves, so the tree refreshes without
@@ -1395,8 +1478,17 @@ struct FileText {
 /// Say what a file turned out to be written in, ahead of its text.
 fn tell_encoding(actions: &Sender<Action>, path: &Path, found: Option<crate::state::encoding::Enc>) {
     if let Some(encoding) = found {
-        let _ = actions.send(Action::EncodingFound { path: path.to_path_buf(), encoding });
+        let _ = actions.send(Action::EncodingFound { path: path.to_path_buf(), encoding: Some(encoding) });
     }
+}
+
+/// Whether a file read in `enc` has been turned into UTF-8 since. Only when
+/// what it held before was not UTF-8 as well: then the bytes say nothing, and
+/// what somebody chose stands.
+fn now_utf8(path: &Path, enc: crate::state::encoding::Enc, was: &Rope) -> bool {
+    let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok();
+    std::fs::read(path).is_ok_and(|bytes| !bytes.is_ascii() && utf8(&bytes))
+        && crate::state::encoding::encode(&was.to_string(), enc).is_ok_and(|bytes| !utf8(&bytes))
 }
 
 /// The file's text, or `None` when it has none: a binary.
@@ -2297,7 +2389,7 @@ mod tests {
 
         let (workers, rx) = crate::workers::Workers::new();
         for _ in 0..20 {
-            workers.fs.reload_file(path.clone(), false, None, None);
+            workers.fs.reload_file(path.clone(), false, None, None, None);
         }
 
         let mut answers: Vec<String> = Vec::new();
@@ -2333,17 +2425,17 @@ mod tests {
         let path = root.join("deleted.txt");
 
         let (workers, rx) = crate::workers::Workers::new();
-        workers.fs.reload_file(path.clone(), false, None, Some(1));
+        workers.fs.reload_file(path.clone(), false, None, None, Some(1));
         assert!(
             about_a_file(&rx, Duration::from_millis(250)).is_none(),
             "a file the user deleted was reported as an error"
         );
         // And with nothing known about it either: what makes it quiet is that
         // nobody was waiting, not what we happened to know.
-        workers.fs.reload_file(path.clone(), false, None, None);
+        workers.fs.reload_file(path.clone(), false, None, None, None);
         assert!(about_a_file(&rx, Duration::from_millis(250)).is_none());
 
-        workers.fs.revert_file(path, false, None);
+        workers.fs.revert_file(path, false, None, None);
         assert!(
             matches!(about_a_file(&rx, Duration::from_secs(5)), Some(Action::Error(_))),
             "a revert of a file that is not there said nothing"
@@ -2392,6 +2484,7 @@ mod tests {
             path: path.clone(),
             binary: false,
             encoding: None,
+            was: None,
             known: None,
             asked: false,
         }));
@@ -2435,7 +2528,7 @@ mod tests {
         };
 
         // Nothing known about it yet: whatever it holds is news.
-        workers.fs.reload_file(path.clone(), false, None, None);
+        workers.fs.reload_file(path.clone(), false, None, None, None);
         let Some(Action::FileReloaded { text, disk, .. }) = next(&rx) else {
             panic!("the first read was not answered");
         };
@@ -2446,7 +2539,7 @@ mod tests {
         // do, a program that saves twice, another process holding what we
         // hold. The file is read, and that is where it stops.
         std::fs::write(&path, "hello\n").unwrap();
-        workers.fs.reload_file(path.clone(), false, None, Some(known));
+        workers.fs.reload_file(path.clone(), false, None, None, Some(known));
         assert!(
             about_a_file(&rx, Duration::from_millis(250)).is_none(),
             "a file that did not change woke the editor up"
@@ -2454,7 +2547,7 @@ mod tests {
 
         // A real change still arrives, and brings the new mark with it.
         std::fs::write(&path, "goodbye\n").unwrap();
-        workers.fs.reload_file(path.clone(), false, None, Some(known));
+        workers.fs.reload_file(path.clone(), false, None, None, Some(known));
         let Some(Action::FileReloaded { text, disk, .. }) = next(&rx) else {
             panic!("a changed file was not delivered");
         };
@@ -2462,7 +2555,7 @@ mod tests {
         assert_ne!(disk, Some(known));
 
         // And a revert asks without knowing anything, so it is always answered.
-        workers.fs.reload_file(path, false, None, None);
+        workers.fs.reload_file(path, false, None, None, None);
         assert!(
             matches!(next(&rx), Some(Action::FileReloaded { .. })),
             "a revert has to be answered whatever the file holds"

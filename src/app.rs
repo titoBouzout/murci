@@ -249,8 +249,17 @@ impl App {
 pub fn open_named(path: std::path::PathBuf) -> Action {
     match path.exists() {
         true => Action::OpenPath(path),
-        false => Action::OpenNew(std::path::absolute(&path).unwrap_or(path)),
+        false => Action::OpenNew(real(std::path::absolute(&path).unwrap_or(path))),
     }
+}
+
+/// A path to something not there yet, under the name an open file of it would
+/// have: the folders that do exist without their links and dots.
+fn real(path: std::path::PathBuf) -> std::path::PathBuf {
+    let Some((held, there)) = path.ancestors().skip(1).find_map(|up| Some((up, up.canonicalize().ok()?))) else {
+        return path;
+    };
+    path.strip_prefix(held).map_or_else(|_| path.clone(), |rest| there.join(rest))
 }
 
 /// A session with what the compositor calls this set of windows, which is the

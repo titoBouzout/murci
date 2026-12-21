@@ -1402,7 +1402,15 @@ impl Document {
         let removed_chars = edit.removed.chars().count();
         let old_end = (start + removed_chars).min(self.text.len_chars());
 
-        let line = self.text.char_to_line(start);
+        // A splice that joins or parts a CR and its LF makes or unmakes the
+        // break before it, so it is counted from the line the CR is on.
+        let feed = |at: usize| self.text.get_char(at) == Some('\n');
+        let joins = feed(start) || feed(old_end) || edit.inserted.starts_with('\n');
+        let from = match start.checked_sub(1) {
+            Some(before) if joins && self.text.char(before) == '\r' => before,
+            _ => start,
+        };
+        let line = self.text.char_to_line(from);
 
         // Where this splice is, said in the coordinates the server has, while
         // the text it is about is still here to be asked. Only for a file the

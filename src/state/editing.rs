@@ -464,15 +464,6 @@ impl AppState {
             Some((view, indent)) if view == tab => Some(indent),
             _ => None,
         };
-        // The clipboard comes with `\n` whatever it was copied from, and a line
-        // pasted into a file ends the way that file's lines do.
-        let ending = self.doc_of(tab).map_or(document::LineEnding::Lf, |doc| doc.line_ending);
-        let op = match op {
-            EditOp::Paste(text) if ending != document::LineEnding::Lf => {
-                EditOp::Paste(text.replace("\r\n", "\n").replace('\n', ending.as_str()))
-            }
-            op => op,
-        };
         let op = match &op {
             EditOp::Paste(text) if asked.unwrap_or(self.settings().paste_indents) => {
                 EditOp::PasteIndented(text.clone())
@@ -515,6 +506,14 @@ impl AppState {
                 doc.line_ending = ending;
             }
         }
+        // The clipboard comes with `\n` whatever it was copied from, and a line
+        // pasted into a file ends the way that file's lines do.
+        let ending = self.docs.get(doc_id).map(|doc| doc.line_ending).unwrap_or_default();
+        let op = match op {
+            EditOp::Paste(text) => EditOp::Paste(ended(text, ending)),
+            EditOp::PasteIndented(text) => EditOp::PasteIndented(ended(text, ending)),
+            op => op,
+        };
         let Some(view) = self.views.get(&tab) else {
             return;
         };
@@ -1045,5 +1044,13 @@ impl AppState {
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(out);
         }
+    }
+}
+
+/// Text from the clipboard with its lines ended the way a file's are.
+fn ended(text: String, ending: document::LineEnding) -> String {
+    match ending {
+        document::LineEnding::Lf => text,
+        _ => text.replace("\r\n", "\n").replace('\n', ending.as_str()),
     }
 }

@@ -2011,6 +2011,10 @@ impl AppState {
         self.doc_by_path(path).and_then(|id| self.docs.get(id)).and_then(|d| d.encoding)
     }
 
+    fn text_of(&self, path: &Path) -> Option<Rope> {
+        self.doc_by_path(path).and_then(|id| self.docs.get(id)).map(|d| d.text.clone())
+    }
+
     /// The syntax a document is coloured with, once the colourer has said.
     pub fn syntax_of(&self, doc: DocId) -> Option<&str> {
         self.docs.get(doc).and_then(|d| d.syntax.as_deref())
@@ -3265,7 +3269,8 @@ impl AppState {
                     // whatever the file holds, and worth complaining about if
                     // it cannot be read.
                     let encoding = self.encoding_of(&path);
-                    w.fs.revert_file(path, self.reads_binaries(), encoding);
+                    let was = self.text_of(&path);
+                    w.fs.revert_file(path, self.reads_binaries(), encoding, was);
                 }
             }
             Action::MoveTab { from, to } => {
@@ -4893,7 +4898,7 @@ impl AppState {
                 // still has to be knowable, or the first thing to write it gets
                 // a modal question about a change nobody made.
                 if disk.is_none() {
-                    w.fs.mark_file(path.clone());
+                    w.fs.mark_file(path.clone(), encoding);
                 }
                 for window in asked {
                     self.window = window;
@@ -5275,7 +5280,10 @@ impl AppState {
                 let binaries = self.reads_binaries();
                 for (path, dirty, known, encoding) in open {
                     match dirty {
-                        false => w.fs.reload_file(path, binaries, encoding, known),
+                        false => {
+                            let was = self.text_of(&path);
+                            w.fs.reload_file(path, binaries, encoding, was, known)
+                        }
                         true => w.fs.check_file(path, binaries, encoding, known),
                     }
                 }
@@ -5354,7 +5362,8 @@ impl AppState {
                 if !self.docs.get(id).is_some_and(|d| d.edited()) {
                     let known = self.docs.get(id).and_then(|d| d.disk);
                     let encoding = self.encoding_of(&path);
-                    w.fs.reload_file(path, self.reads_binaries(), encoding, known);
+                    let was = self.text_of(&path);
+                    w.fs.reload_file(path, self.reads_binaries(), encoding, was, known);
                     return;
                 }
                 // Asked once. A save by another program arrives as a burst of
@@ -5459,13 +5468,16 @@ impl AppState {
             }
             Action::EncodingFound { path, encoding } => {
                 match self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
-                    Some(doc) => doc.encoding = Some(encoding),
+                    Some(doc) => doc.encoding = encoding,
                     // Its text is right behind, and takes it from here.
                     None => {
-                        self.encodings_wanted.insert(path, encoding);
+                        self.encodings_wanted.extend(encoding.map(|encoding| (path, encoding)));
                     }
                 }
-                self.set_status(format!("not UTF-8: read as {}", encoding.name()));
+                self.set_status(match encoding {
+                    Some(encoding) => format!("not UTF-8: read as {}", encoding.name()),
+                    None => "the file is UTF-8 now".to_string(),
+                });
             }
             Action::FsChanged(paths) => {
                 // The servers hear about it too. A branch switched in a
@@ -5542,7 +5554,7 @@ impl AppState {
                     match doc.is_some() && !dirty {
                         // A buffer with nothing to lose follows what is on
                         // disk, so the text itself is what is wanted.
-                        true => w.fs.reload_file(path.clone(), self.reads_binaries(), encoding, known),
+                        true => w.fs.reload_file(path.clone(), self.reads_binaries(), encoding, self.text_of(path), known),
                         // A buffer that has been edited here, or a file of ours
                         // with no tab on it: what is wanted is only whether it
                         // changed. One is a question for the user, the other is
@@ -6057,7 +6069,10 @@ impl AppState {
             // is being thrown away is the buffer.
             Some(path) => {
                 let encoding = self.encoding_of(&path);
-                w.fs.revert_file(path, self.reads_binaries(), encoding)
+                {
+                    let was = self.text_of(&path);
+                    w.fs.revert_file(path, self.reads_binaries(), encoding, was)
+                }
             }
             None => self.set_status("nothing to reload: this buffer has no file"),
         }
@@ -9413,12 +9428,17 @@ fn word_or_blank_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize)
     (start, end)
 }
 
-/// What counts as being *inside* a word: anything the user did not list as a
-/// separator and is not whitespace. Stated this way round so a script whose
-/// letters nobody thought about — Greek, Cyrillic, CJK — is words by default
-/// rather than by an alphabet the editor happens to know.
+/// What counts as being *inside* a word: in ASCII anything that is not blank
+/// and not listed as a separator, and beyond it the letters of every script.
+/// Nobody lists a curly quote or a dash, and neither is part of a word.
 pub(crate) fn is_word_char(c: char, separators: &str) -> bool {
-    !c.is_whitespace() && !separators.contains(c)
+    !c.is_whitespace() && !separators.contains(c) && (c.is_ascii() || c.is_alphanumeric() || joins(c))
+}
+
+/// Marks that sit on a letter, and the joiners between two.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}'
+        | '\u{200c}' | '\u{200d}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
 }
 
 /// Whether `start..end` is a whole word: word characters with something that

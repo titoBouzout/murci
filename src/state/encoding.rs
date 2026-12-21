@@ -64,7 +64,7 @@ pub fn detect(bytes: Vec<u8>) -> (String, Option<Enc>) {
         let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
         // Enough to tell, and a bound on what a huge file costs.
         let looked_at = &bytes[..bytes.len().min(1 << 20)];
-        detector.feed(looked_at, true);
+        detector.feed(looked_at, looked_at.len() == bytes.len());
         detector.guess(None, chardetng::Utf8Detection::Deny)
     });
     // Every byte is a character in windows-1252, so it can carry anything.

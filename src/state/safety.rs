@@ -330,6 +330,8 @@ fn edits_that_overlap_change_nothing() {
     assert_eq!(state.docs[doc].text, "abcdef\n");
     assert!(state.apply_lsp_edits(doc, &[edit(2, 4, "y"), edit(0, 1, "x"), edit(4, 4, "!")], &w));
     assert_eq!(state.docs[doc].text, "xby!ef\n");
+    assert!(state.apply_lsp_edits(doc, &[edit(0, 1, "a"), edit(0, 1, "a")], &w));
+    assert_eq!(state.docs[doc].text, "aby!ef\n");
 }
 
 /// Hovering a name must not be able to end the process.
@@ -450,4 +452,104 @@ fn nothing_is_journaled_while_tabs_are_still_being_read() {
     until(&mut state, &w, &rx, "the file", |state| state.opening.is_empty());
     let Ok(session) = state.journal_due() else { panic!("due") };
     assert_eq!(session.tabs.len(), 2);
+}
+
+#[test]
+fn what_is_made_again_after_a_delete_is_still_there() {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let folder = temp_path("again");
+    // Enough that the deletion is still going when the rest arrives.
+    let heavy = folder.join("heavy");
+    std::fs::create_dir_all(&heavy).unwrap();
+    for n in 0..4000 {
+        std::fs::write(heavy.join(n.to_string()), "").unwrap();
+    }
+    let (file, moved) = (folder.join("file"), folder.join("moved"));
+    std::fs::write(&file, "old").unwrap();
+    std::fs::write(&moved, "new").unwrap();
+    w.fs.remove(vec![heavy, file.clone()], true);
+    w.fs.rename(moved.clone(), file.clone());
+    until(&mut state, &w, &rx, "the rename", |_| !moved.exists());
+    settle(&mut state, &w, &rx);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+}
+
+#[test]
+fn a_file_turned_into_utf8_is_read_as_utf8() {
+    let (mut state, w, rx, paths) = opened(&[("latin", b"caf\xe9 na\xefve\n")]);
+    let tab = view_of(&state, &paths[0]);
+    let read = |state: &AppState| {
+        let doc = state.doc_of(tab).unwrap();
+        (doc.text.to_string(), doc.encoding.map(|enc| enc.name()))
+    };
+    assert_eq!(read(&state).1, Some("windows-1252"));
+    std::fs::write(&paths[0], "café naïve, now in UTF-8\n").unwrap();
+    state.apply(Action::FsChanged(vec![paths[0].clone()]), &w);
+    until(&mut state, &w, &rx, "the reload", |state| read(state).0.contains("now"));
+    assert_eq!(read(&state), ("café naïve, now in UTF-8\n".into(), None));
+
+    // Bytes that are both, read the way somebody said: that stands.
+    std::fs::write(&paths[0], "é").unwrap();
+    let doc = state.doc_by_path(&paths[0]).unwrap();
+    state.docs[doc].encoding = Some(encoding_rs::WINDOWS_1252);
+    state.docs[doc].text = Rope::from_str("Ã©");
+    state.docs[doc].disk = None;
+    std::fs::write(&paths[0], "éé").unwrap();
+    state.apply(Action::FsChanged(vec![paths[0].clone()]), &w);
+    until(&mut state, &w, &rx, "the reload", |state| read(state).0 != "Ã©");
+    assert_eq!(read(&state), ("Ã©Ã©".into(), Some("windows-1252")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_file_named_through_a_link_is_named_as_an_open_one_is() {
+    let folder = temp_path("named");
+    std::fs::create_dir_all(folder.join("real")).unwrap();
+    std::os::unix::fs::symlink(folder.join("real"), folder.join("link")).unwrap();
+    let real = folder.canonicalize().unwrap().join("real");
+    for (named, is) in [("link/new.txt", "new.txt"), ("link/deep/new.txt", "deep/new.txt")] {
+        let Action::OpenNew(path) = crate::app::open_named(folder.join(named)) else { panic!("it is not there") };
+        assert_eq!(path, real.join(is));
+    }
+}
+
+#[test]
+fn a_word_is_letters_not_the_quotes_around_it() {
+    let text = Rope::from_str("say “hola” — x_1 e\u{301}a");
+    let separators = crate::user::settings::Settings::default().word_separators;
+    let word = |c| is_word_char(c, &separators);
+    let words: Vec<String> = text.to_string().split(|c| !word(c)).filter(|w| !w.is_empty()).map(String::from).collect();
+    assert_eq!(words, ["say", "hola", "x_1", "e\u{301}a"]);
+}
+
+/// Splices anywhere, over every kind of line break, against the plain text.
+#[test]
+fn any_edit_leaves_the_buffer_saying_what_the_text_says() {
+    let mut seed = 5u64;
+    let mut roll = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let letters = ["a", " ", "\r", "\n", "\r\n", "é", "\u{1f600}", "{", "}"];
+    for _ in 0..300 {
+        let mut doc = Document::new(None, Rope::new());
+        let mut plain: Vec<char> = Vec::new();
+        for _ in 0..40 {
+            let start = roll(plain.len() + 1);
+            let end = (start + roll(4)).min(plain.len());
+            let inserted: String = (0..roll(4)).map(|_| letters[roll(letters.len())]).collect();
+            let before = doc.text.len_lines();
+            let edit = Edit { start, removed: plain[start..end].iter().collect(), inserted: inserted.clone() };
+            doc.apply_edit(&edit);
+            plain.splice(start..end, inserted.chars());
+            assert_eq!(doc.text.to_string(), plain.iter().collect::<String>());
+            assert!(doc.text.len_lines() + edit.removed.len() + 1 >= before);
+            // Every line the edit wrote is one the save would tidy.
+            if let document::Touched::Lines(lines) = &doc.touched {
+                assert!(lines.windows(2).all(|two| two[0] < two[1]), "{lines:?}");
+                assert!(lines.iter().all(|line| *line < doc.text.len_lines()), "{lines:?} of {plain:?}");
+            }
+        }
+    }
 }

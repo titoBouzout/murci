@@ -170,27 +170,25 @@ pub fn put(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<Str
             if text[line..from].trim().is_empty() {
                 from = line;
             }
-            let mut to = member.value.end;
-            let plain = strip(text);
-            let gap = plain[to..].len() - plain[to..].trim_start().len();
-            if plain.as_bytes().get(to + gap) == Some(&b',') && text[to..to + gap].trim().is_empty() {
-                to += gap + 1;
-            } else if text[to..].starts_with(',') {
-                to += 1;
-            }
+            // A comment between the value and its comma goes with them: the
+            // comma left by itself is an entry with nothing in it.
+            let to = member.value.end;
+            let mut to = comma_after(text, to, close).map_or(to, |comma| comma + 1);
             let rest = &text[to..];
             let blank = rest.len() - rest.trim_start_matches([' ', '\t', '\r']).len();
             if rest[blank..].starts_with('\n') && from == line {
                 to += blank + 1;
             }
             out.replace_range(from..to, "");
+            // And the one before it of the same name, which would answer now.
+            return put(&out, name, None, doc);
         }
         (None, Some(value)) => {
             let at = text[..close].trim_end().len();
             let entry = format!("\n\n  // {doc}\n  {name:?}: {value}\n");
             out.replace_range(at..close, &entry);
             if let Some(last) = members.last()
-                && !comma_after(text, last.value.end)
+                && comma_after(text, last.value.end, close).is_none()
             {
                 out.insert(last.value.end, ',');
             }
@@ -199,14 +197,14 @@ pub fn put(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<Str
     Some(out)
 }
 
-/// Whether the next thing after `at` that is not space or a comment is a comma.
-fn comma_after(text: &str, at: usize) -> bool {
-    // A brace right after a trailing comma is what makes `strip` drop it, so
-    // the question is put with the rest of the text cut off at the comma.
-    text[at..]
-        .match_indices(',')
-        .next()
-        .is_some_and(|(comma, _)| strip(&text[..at + comma + 1])[at..].trim() == ",")
+/// Where the comma after the value ending at `at` is, past any comment, in an
+/// object closed at `close`.
+fn comma_after(text: &str, at: usize, close: usize) -> Option<usize> {
+    // Something after the last comma, or `strip` would drop it as a trailing one.
+    let plain = strip(&format!("{}0", &text[..close]));
+    let rest = &plain[at..];
+    let gap = rest.len() - rest.trim_start().len();
+    rest[gap..].starts_with(',').then_some(at + gap)
 }
 
 /// Parse a user file. The one entry point, so no loader can forget that these
@@ -279,6 +277,46 @@ mod tests {
             let value: serde_json::Value = from_str(&put(text, "z", Some("true"))).unwrap();
             assert_eq!(value["z"], true, "{text}");
         }
+    }
+
+    /// Any mix of comments, commas and names changes in the one entry asked
+    /// about, and is still a file that reads.
+    #[test]
+    fn any_file_that_reads_still_reads_with_an_entry_changed() {
+        let mut seed = 3u64;
+        let mut roll = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let gaps = ["", " ", "\n", " /* x, y */ ", " // z, } \n", "/*,*/"];
+        let values = ["1", "\"a,}\"", "[1, /* , */ 2]", "{\"a\": 3,}", "\"//\""];
+        for _ in 0..3000 {
+            let mut text = format!("{}{{", gaps[roll(gaps.len())]);
+            let count = roll(4);
+            for at in 0..count {
+                let mut gap = || gaps[roll(gaps.len())];
+                text += &format!("{}\"{}\"{}:{}", gap(), ["a", "b", "c"][at], gap(), gap());
+                text += values[roll(values.len())];
+                text += gaps[roll(gaps.len())];
+                if at + 1 < count || roll(2) == 0 {
+                    text += ",";
+                }
+            }
+            text += &format!("{}}}{}", gaps[roll(gaps.len())], gaps[roll(gaps.len())]);
+            let mut wanted: serde_json::Map<String, serde_json::Value> = from_str(&text).unwrap();
+            let name = ["a", "b", "c", "d"][roll(4)];
+            let value = (roll(2) == 0).then_some("[7]");
+            let out = put(&text, name, value, "says").unwrap();
+            match value {
+                Some(_) => wanted.insert(name.into(), serde_json::json!([7])),
+                None => wanted.remove(name),
+            };
+            let got: serde_json::Map<String, serde_json::Value> =
+                from_str(&out).unwrap_or_else(|e| panic!("{e}: {name} {value:?}\n{text}\n->\n{out}"));
+            assert_eq!(got, wanted, "{text}\n->\n{out}");
+        }
+        let twice = put("{\"a\": 1, \"a\": 2}", "a", None, "").unwrap();
+        assert_eq!(from_str::<serde_json::Value>(&twice).unwrap(), serde_json::json!({}));
     }
 
     #[test]

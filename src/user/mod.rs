@@ -429,6 +429,13 @@ fn changed_answers<T: serde::Serialize>(
         };
         out = jsonc::put(&out, field, said.as_deref(), doc).ok_or("its entries could not be found")?;
     }
+    // What is written has to read back as what was meant, or the file stays.
+    let back: serde_json::Map<String, serde_json::Value> = jsonc::from_str(&out).map_err(|e| e.to_string())?;
+    if let Some((field, _)) = docs.iter().find(|(field, _)| {
+        held.get(*field) != value.get(*field) && back.get(*field).or(defaults.get(*field)) != value.get(*field)
+    }) {
+        return Err(format!("`{field}` could not be changed"));
+    }
     Ok(out)
 }
 

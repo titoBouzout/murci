@@ -358,7 +358,7 @@ impl AppState {
             doc.encoding = stored;
         }
         match reopen {
-            true => w.fs.revert_file(path, self.reads_binaries(), stored),
+            true => w.fs.revert_file(path, self.reads_binaries(), stored, None),
             false => self.save_view(view, w, false, false),
         }
         self.set_status(format!("{} as {}", if reopen { "reopened" } else { "saved" }, enc.name()));

@@ -249,7 +249,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("status", "Looking"),
     ("add", "Committing"),
     ("revert", "Putting Back"),
-    ("branch_delete", "Branch: Delete…, with the branch appended. `-d` refuses to delete a branch that was never merged; `-D` deletes it anyway."),
+    ("branch_delete", "Branches"),
     ("init", "Repositories"),
     ("push", "Remotes"),
     ("remove", "Files"),

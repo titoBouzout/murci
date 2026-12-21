@@ -469,7 +469,7 @@ impl Pattern {
     pub fn is_in(&self, text: &str) -> bool {
         match self {
             Pattern::Plain(needle) => needle.is_in(text),
-            Pattern::Regex { .. } => text.lines().any(|line| !self.hits(line).is_empty()),
+            Pattern::Regex { .. } => text.split(['\n', '\r']).any(|line| !self.hits(line).is_empty()),
         }
     }
 

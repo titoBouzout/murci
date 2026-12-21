@@ -1111,6 +1111,8 @@ impl AppState {
             })
             .collect();
         ranges.sort_by_key(|(start, end, _)| (*start, *end));
+        // The same replacement said twice is one; two insertions may be meant.
+        ranges.dedup_by(|b, a| a == b && a.0 < a.1);
         // All of it or none: a rename that took in half the places is worse
         // than one that did not happen.
         if ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {

@@ -1024,8 +1024,9 @@ pub enum Action {
     /// must not close later on the back of some other successful write.
     SaveFailed { save: u64, path: PathBuf, error: String },
     /// What a file nobody named an encoding for turned out to be written in.
-    /// Sent ahead of its text, and only when that is not UTF-8.
-    EncodingFound { path: PathBuf, encoding: crate::state::encoding::Enc },
+    /// Sent ahead of its text, and only when it is news: not UTF-8, or `None`
+    /// for one that was something else and is UTF-8 now.
+    EncodingFound { path: PathBuf, encoding: Option<crate::state::encoding::Enc> },
     /// The answer to asking the other windows for a file. `elsewhere` means
     /// one of them already holds it and has been told to show it — this window
     /// must not read it, because a second buffer onto one file is two ideas of
