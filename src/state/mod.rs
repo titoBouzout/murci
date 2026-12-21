@@ -2448,10 +2448,22 @@ impl AppState {
                 // Off, a view parked between two rows by the last glide would
                 // stay there: every scroll from here rounds, so the one it is
                 // sitting at has to be rounded too.
+                // Rounded as rows: wrapped, rounding the line would land on
+                // the next line rather than the next row.
                 if !on {
-                    for view in self.views.values_mut() {
-                        view.scroll_y = view.scroll_y.round();
+                    let tabs: Vec<TabId> = self.views.keys().copied().collect();
+                    for tab in tabs {
+                        let Some(view) = self.views.get_mut(&tab) else { continue };
+                        let up = view.scroll_y.max(0.0).fract() >= 0.5;
+                        view.scroll_y = view.scroll_y.max(0.0).floor();
                         view.scroll_x = view.scroll_x.round();
+                        if up {
+                            let (y, row) = self.stepped(tab, 1.0);
+                            if let Some(view) = self.views.get_mut(&tab) {
+                                (view.scroll_y, view.scroll_row) = (y, row);
+                            }
+                        }
+                        self.clamp_scroll(tab);
                     }
                 }
             }
@@ -4145,19 +4157,9 @@ impl AppState {
                     view.tail = tail;
                     view.cols = cols;
                 }
-                let max = self.max_scroll_line(tab);
-                let max_row = self.max_scroll_row(tab, max);
-                if let Some(view) = self.views.get_mut(&tab) {
-                    view.scroll_y = view.scroll_y.min(max);
-                    // The window is a different shape, so a view parked inside
-                    // a wrapped line may now be past the end of the file: the
-                    // row is clamped with the line, or the last screenful
-                    // would come back short by however much it was scrolled
-                    // into that line.
-                    if view.scroll_y >= max {
-                        view.scroll_row = view.scroll_row.min(max_row);
-                    }
-                }
+                // The window is a different shape, so a view parked inside a
+                // wrapped line may now be past the end of the file.
+                self.clamp_scroll(tab);
             }
             Action::HighlightWindow { doc, first, last, reach } => {
                 self.highlight_window(doc, first, last, reach, w);
@@ -4952,11 +4954,16 @@ impl AppState {
                     .filter(|(_, v)| v.doc == id)
                     .filter_map(|(tab, v)| {
                         let doc = self.docs.get(id)?;
-                        // A row, turned into the line it shows and then into a
-                        // character, all while the old text is still here.
-                        let row = v.folds.to_doc(v.scroll_y.max(0.0) as usize);
-                        let line = row.min(doc.len_lines().saturating_sub(1));
-                        Some((*tab, doc.line_range(line).0))
+                        // The top row, turned into the line it shows and then
+                        // into its first character, all while the old text is
+                        // still here.
+                        let line = v.folds.to_doc(v.scroll_y.max(0.0) as usize);
+                        let line = line.min(doc.len_lines().saturating_sub(1));
+                        let into = self.wrap_width(v).map_or(0, |width| {
+                            let rows = crate::tabs::editor::wrap_ranges(doc, self.tab_width(doc), width, line);
+                            rows[v.scroll_row.min(rows.len() - 1)].0
+                        });
+                        Some((*tab, doc.line_range(line).0 + into))
                     })
                     .collect();
                 // The one splice that turns what is here into what the file
@@ -5098,25 +5105,36 @@ impl AppState {
                 // And the line at the top of each view moves the same way, or a
                 // rewrite that added a line above it would push what the user
                 // is reading down the screen.
-                let tops: Vec<(TabId, usize)> = self
+                let tops: Vec<(TabId, usize, usize)> = self
                     .docs
                     .get(id)
                     .map(|doc| {
-                        let max = doc.len_lines().saturating_sub(1);
                         tops.into_iter()
-                            .map(|(tab, at)| {
-                                let line = doc.text.char_to_line(moved.map(at).min(len));
-                                (tab, line.min(max))
+                            .filter_map(|(tab, at)| {
+                                let view = self.views.get(&tab)?;
+                                let at = moved.map(at).min(len);
+                                let line = doc.text.char_to_line(at);
+                                // The row of its line that character is on now,
+                                // unless a fold hides the line: then the head's top.
+                                let row = match self.wrap_width(view) {
+                                    Some(width) if !view.folds.hides(line) => {
+                                        let rows = crate::tabs::editor::wrap_ranges(doc, self.tab_width(doc), width, line);
+                                        crate::tabs::editor::row_of(&rows, at - doc.line_range(line).0)
+                                    }
+                                    _ => 0,
+                                };
+                                Some((tab, line, row))
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                for (tab, top) in tops {
+                for (tab, top, row) in tops {
                     if let Some(view) = self.views.get_mut(&tab) {
                         // Back into rows, which is what a scroll is: the folds
                         // it counts past are the ones that survived the reload.
-                        view.scroll_y = view.folds.to_visible(top) as f32;
+                        (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f32, row);
                     }
+                    self.clamp_scroll(tab);
                 }
                 self.request_highlight(id, w);
                 self.notify_lsp_change(id, w);
@@ -17273,6 +17291,18 @@ impl AppState {
     /// whenever it changes. With `scroll_past_end` the window it is measured
     /// against is the top half of the real one, so the end of the file stops
     /// in the middle of the screen and the blank after it is half a page.
+    /// Bring a view back inside where it may scroll, as a line and a row of
+    /// it (`editor::clamp_scroll`), after something other than a scroll moved
+    /// the end of the file or the view.
+    fn clamp_scroll(&mut self, tab: TabId) {
+        let max = self.max_scroll_line(tab);
+        let max_row = self.max_scroll_row(tab, max);
+        if let Some(view) = self.views.get_mut(&tab) {
+            let (y, row) = crate::tabs::editor::clamp_scroll((view.scroll_y, view.scroll_row), (max, max_row));
+            (view.scroll_y, view.scroll_row) = (y.max(0.0), row);
+        }
+    }
+
     pub fn max_scroll_line(&self, tab: TabId) -> f32 {
         let Some(view) = self.views.get(&tab) else {
             return 0.0;
@@ -17503,11 +17533,13 @@ impl AppState {
         if swallowed {
             view.set_carets(carets);
         }
-        view.scroll_y = view.folds.to_visible(top) as f32 + frac;
-        let max = self.max_scroll_line(tab);
-        if let Some(view) = self.views.get_mut(&tab) {
-            view.scroll_y = view.scroll_y.clamp(0.0, max);
+        // A top line the fold hid leaves the view on the head hiding it, from
+        // that head's first row.
+        match view.folds.hides(top) {
+            true => (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f32, 0),
+            false => view.scroll_y = view.folds.to_visible(top) as f32 + frac,
         }
+        self.clamp_scroll(tab);
     }
 
     /// Fold, unfold or toggle at each of the lines a fold command names.
@@ -30872,6 +30904,29 @@ aaaa bbbb cccc dddd";
         state.settings_mut().scroll_past_end = true;
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 56.0);
+    }
+
+    /// Wrapped, the end of the file is a line and a row of it: a window
+    /// changing shape keeps a view part way into the last line where it is,
+    /// and pulls one past it back to that line's last row as a pair.
+    #[test]
+    fn a_wrapped_view_is_clamped_as_a_line_and_a_row() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&format!("a\nb\n{}\n", "x".repeat(200)));
+        state.settings_mut().scroll_past_end = false;
+        state.views.get_mut(&tab).unwrap().prefs.word_wrap = Some(true);
+        // Three rows, wrapped at ten: the long line is twenty rows and the
+        // empty last one is the twenty-first, so the end is row eighteen.
+        state.apply(Action::ViewportRows { tab, rows: 3, tail: 2.0, cols: 10 }, &w);
+        let view = state.views.get_mut(&tab).unwrap();
+        (view.scroll_y, view.scroll_row) = (2.5, 4);
+        state.apply(Action::ViewportRows { tab, rows: 3, tail: 2.0, cols: 10 }, &w);
+        assert_eq!((state.views[&tab].scroll_y, state.views[&tab].scroll_row), (2.5, 4));
+        let view = state.views.get_mut(&tab).unwrap();
+        (view.scroll_y, view.scroll_row) = (3.0, 0);
+        state.apply(Action::ViewportRows { tab, rows: 3, tail: 2.0, cols: 10 }, &w);
+        assert_eq!((state.views[&tab].scroll_y, state.views[&tab].scroll_row), (2.0, 18));
     }
 
     /// A completion is typed at every caret, replaces what was typed towards
