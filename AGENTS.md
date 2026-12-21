@@ -110,6 +110,10 @@ did, and reading a hand-edited file must never rewrite it.
   needed, ask the user to run it and say why.
 - **Stage by name every path this work touched, and nothing else.** Never
   `git add -A`; the user usually has edits in progress (`md/todo.md`).
+- **`.syntaxes/` is the exception: when it has changed, commit it**, whoever
+  refreshed it, by path and in a commit of its own. Read the diff first, and
+  run `make syntax-tests` and `make conformance`: a count that moved goes in
+  `EXPECTED` with it.
 - Reading — `git show`, `git diff`, `git log` — is always fine.
 
 ## The eighth hard rule: a preference is the editor's, a view's is the view's
