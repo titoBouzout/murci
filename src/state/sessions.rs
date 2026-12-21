@@ -234,6 +234,23 @@ impl AppState {
                 ));
             }
         }
+        // Tabs whose files have not landed yet: a disk may never answer, and
+        // the only other copy of these is the session this one is written over.
+        for path in self.opening.iter().filter(|(_, waiting)| waiting.first() == Some(&win.id)).map(|(path, _)| path) {
+            let (syntax, indent_tabs) = self.choices_wanted.get(path).cloned().unwrap_or_default();
+            written.push((
+                usize::MAX,
+                session::TabSession {
+                    path: Some(path.clone()),
+                    encoding: self.encodings_wanted.get(path).map(|e| e.name().to_string()),
+                    syntax,
+                    indent_tabs,
+                    text: self.restoring.get(path).map(|text| Rope::from_str(text)),
+                    view: self.reopening.get(path).cloned().unwrap_or_default(),
+                    ..session::TabSession::default()
+                },
+            ));
+        }
         // Tab indices shift when a tab is not written at all, so remember the
         // position within the list we are actually writing.
         let active = win
@@ -320,13 +337,9 @@ impl AppState {
     /// for goes to the top of the sidebar and the tree scrolls there, so what
     /// arrived is what you are looking at rather than something appended below
     /// the fold. A session puts its roots back in the order it wrote them.
-    pub(super) fn add_tree_root(&mut self, path: PathBuf, expand: bool, first: bool, w: &Workers) {
-        let path = path.canonicalize().unwrap_or(path);
-        self.show_tree_root(path, expand, first, w);
-    }
-
-    /// [`AppState::add_tree_root`] for a path known to be the folder's own.
-    fn show_tree_root(&mut self, path: PathBuf, expand: bool, first: bool, w: &Workers) {
+    ///
+    /// The path is the folder's own, with no link in it to be looked up.
+    pub(super) fn show_tree_root(&mut self, path: PathBuf, expand: bool, first: bool, w: &Workers) {
         self.apply(Action::RememberFolder(path.clone()), w);
         if self.tree_mut().add_root(path.clone(), first) {
             self.set_status(format!("showing {}", path.display()));

@@ -6,6 +6,12 @@
         state.apply(Action::GitRunIn { op, paths, repos, confirmed, from: None, window }, w);
     }
 
+    /// What `AddTreeRoot` comes to, with the folder's real name found here.
+    fn shown_root(path: impl Into<PathBuf>) -> Action {
+        let path = path.into();
+        Action::ShowTreeRoot { path: path.canonicalize().unwrap_or(path), window: None, reveal: None }
+    }
+
     /// What goes to the prose checker is every character of the window, in
     /// order: the prose the server reads, and the code between it as markup,
     /// which is what keeps the offsets that come back meaning what they say.
@@ -12589,7 +12595,7 @@ fn main(el: DOMElement)
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let here = crate::testing::temp_root().to_path_buf();
-        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        state.apply(shown_root(here.clone()), &w);
         let first = state.win().id;
 
         state.apply(Action::NewWindow, &w);
@@ -12626,7 +12632,7 @@ fn main(el: DOMElement)
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let here = crate::testing::temp_root().to_path_buf();
-        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        state.apply(shown_root(here.clone()), &w);
         assert!(state.win().tree.is_expanded(&here, &here));
         state.apply(Action::ToggleDir { root: None, path: here.clone() }, &w);
         assert!(!state.win().tree.is_expanded(&here, &here));
@@ -12662,7 +12668,7 @@ fn main(el: DOMElement)
         let mut state = AppState::default();
         let here = crate::testing::temp_root().to_path_buf();
         let inside = here.join("a-file-that-need-not-exist.rs");
-        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        state.apply(shown_root(here.clone()), &w);
         state.win_mut().last_dir = Some(here.clone());
         state
             .win_mut()
@@ -12700,7 +12706,7 @@ fn main(el: DOMElement)
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let here = crate::testing::temp_root().to_path_buf();
-        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        state.apply(shown_root(here.clone()), &w);
         state
             .win_mut()
             .tree
@@ -13499,10 +13505,10 @@ fn main(el: DOMElement)
     /// the ones the user had assembled.
     #[test]
     fn a_folder_arriving_is_added_and_never_replaces_what_is_there() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
-        state.apply(Action::AddTreeRoot(PathBuf::from("/a")), &w);
-        state.apply(Action::AddTreeRoot(PathBuf::from("/b")), &w);
+        state.apply(shown_root(PathBuf::from("/a")), &w);
+        state.apply(shown_root(PathBuf::from("/b")), &w);
         assert_eq!(state.folders(), vec![PathBuf::from("/b"), PathBuf::from("/a")]);
 
         // A directory arriving through `open_path` — a drop, a file manager,
@@ -13512,6 +13518,7 @@ fn main(el: DOMElement)
         std::fs::create_dir_all(&dropped).unwrap();
         let dropped = dropped.canonicalize().unwrap();
         state.apply(Action::OpenPath(dropped.clone()), &w);
+        pump(&mut state, &w, &rx, |state| state.folders().len() == 3);
         assert_eq!(
             state.folders(),
             vec![dropped, PathBuf::from("/b"), PathBuf::from("/a")],
@@ -13525,10 +13532,10 @@ fn main(el: DOMElement)
     /// other route uses, so there is no second way to put a folder up.
     #[test]
     fn open_folder_closes_what_is_there_and_shows_the_one_asked_for() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
-        state.apply(Action::AddTreeRoot(PathBuf::from("/a")), &w);
-        state.apply(Action::AddTreeRoot(PathBuf::from("/b")), &w);
+        state.apply(shown_root(PathBuf::from("/a")), &w);
+        state.apply(shown_root(PathBuf::from("/b")), &w);
         // A file open in one of them, to show what is *not* closed with it.
         let doc = state.docs.insert(Document::new(
             Some(PathBuf::from("/a/x.rs")),
@@ -13538,6 +13545,7 @@ fn main(el: DOMElement)
         let tabs = state.win().tabs.len();
 
         state.apply(Action::OpenFolder(PathBuf::from("/c")), &w);
+        pump(&mut state, &w, &rx, |state| !state.folders().is_empty());
         assert_eq!(
             state.folders(),
             vec![PathBuf::from("/c")],
@@ -13553,10 +13561,10 @@ fn main(el: DOMElement)
     /// beside it. That is what `ipc` sends `OpenFolder` for.
     #[test]
     fn a_folder_handed_over_gets_a_window_showing_only_it() {
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
-        state.apply(Action::AddTreeRoot(PathBuf::from("/a")), &w);
-        state.apply(Action::AddTreeRoot(PathBuf::from("/b")), &w);
+        state.apply(shown_root(PathBuf::from("/a")), &w);
+        state.apply(shown_root(PathBuf::from("/b")), &w);
 
         // What `ipc::handoff` sends for `murci /c` at a running editor.
         state.apply(Action::NewWindow, &w);
@@ -13566,6 +13574,7 @@ fn main(el: DOMElement)
             "a new window inherits the sidebar, which is why the reset is here"
         );
         state.apply(Action::OpenFolder(PathBuf::from("/c")), &w);
+        pump(&mut state, &w, &rx, |state| !state.folders().is_empty());
         assert_eq!(state.folders(), vec![PathBuf::from("/c")]);
     }
 
@@ -13579,7 +13588,7 @@ fn main(el: DOMElement)
     fn a_file_a_server_sent_us_to_keeps_that_server() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.apply(Action::AddTreeRoot(PathBuf::from("/project")), &w);
+        state.apply(shown_root(PathBuf::from("/project")), &w);
         let dep = PathBuf::from("/home/me/.cargo/registry/src/serde-1.0.219/src/lib.rs");
         let doc = state
             .docs
@@ -13631,7 +13640,7 @@ fn main(el: DOMElement)
 
         // A folder above one on show is where somebody keeps their projects,
         // not the project of a file sitting in it.
-        state.apply(Action::AddTreeRoot(PathBuf::from("/work/editor")), &w);
+        state.apply(shown_root(PathBuf::from("/work/editor")), &w);
         assert_eq!(state.root_for(Path::new("/work/loose.rs")), None);
         // The folder itself still answers for what is inside it.
         assert_eq!(
@@ -13687,7 +13696,7 @@ fn main(el: DOMElement)
         assert_eq!(state.cwd(), crate::user::scratch_dir());
 
         // A folder on show answers before ours does.
-        state.apply(Action::AddTreeRoot(PathBuf::from("/p")), &w);
+        state.apply(shown_root(PathBuf::from("/p")), &w);
         assert_eq!(state.cwd(), Some(PathBuf::from("/p")));
 
         // And where the last dialog was answers before that: it is where the
@@ -13812,7 +13821,7 @@ fn main(el: DOMElement)
         std::fs::write(dir.join("one.txt"), "one\n").unwrap();
         let dir = dir.canonicalize().unwrap();
 
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         let first = state.win().id;
         state.win_mut().tree.add_root(dir.clone(), true);
@@ -13828,6 +13837,17 @@ fn main(el: DOMElement)
         );
         assert!(state.dropped_waiting(), "nothing lands until a window claims it");
         state.apply(Action::TakeDropped(second), &w);
+        // The file is claimed before it is read, and the claim remembers the
+        // window that asked — which is the one it was dropped on.
+        assert_eq!(
+            state.opening.get(&dir.join("one.txt")).map(|w| w.as_slice()),
+            Some([second].as_slice())
+        );
+        assert_eq!(state.should_raise, Some(second));
+        // Wherever the user has gone meanwhile.
+        state.apply(Action::FocusWindow(first), &w);
+        pump(&mut state, &w, &rx, |state| state.opening.is_empty());
+        assert_eq!(state.win_by(second).unwrap().tabs.len(), 1);
 
         assert_eq!(
             state.win_by(second).unwrap().tree.roots().first(),
@@ -13839,14 +13859,6 @@ fn main(el: DOMElement)
             vec![dir.clone()],
             "and the tree it came out of is untouched"
         );
-        // The file is claimed before it is read, and the claim remembers the
-        // window that asked — which is the one it was dropped on.
-        assert_eq!(
-            state.opening.get(&dir.join("one.txt")).map(|w| w.as_slice()),
-            Some([second].as_slice())
-        );
-        assert_eq!(state.should_raise, Some(second));
-
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
@@ -13859,10 +13871,11 @@ fn main(el: DOMElement)
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
 
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::DropPaths(vec![dir.clone()]), &w);
         state.apply(Action::DropGaveUp, &w);
+        pump(&mut state, &w, &rx, |state| state.opening.is_empty());
         assert_eq!(state.windows().len(), 2);
         assert_eq!(state.windows()[1].tree.roots(), vec![dir.clone()]);
 

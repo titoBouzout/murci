@@ -219,6 +219,9 @@ pub enum Action {
     DefaultsRestored(PathBuf),
     /// Show a folder as a root of the tree, beside the ones already there.
     AddTreeRoot(PathBuf),
+    /// The same by the folder's real name, found on a thread: in the window
+    /// that asked, and with the row to go to once it is there.
+    ShowTreeRoot { path: PathBuf, window: Option<crate::state::window::WindowId>, reveal: Option<PathBuf> },
     /// Take a folder back out of the tree's roots.
     RemoveTreeRoot(PathBuf),
     /// Put back what `session.json` remembered. Boxed: it is the one large
@@ -1032,6 +1035,9 @@ pub enum Action {
     /// must not read it, because a second buffer onto one file is two ideas of
     /// what the file says and one of them would win the next save.
     PathClaimed { path: PathBuf, elsewhere: bool },
+    /// The same for a path somebody asked to open, with what the disk says it
+    /// is: a folder, or a file by the one name it is known by here.
+    PathFound { asked: PathBuf, path: PathBuf, folder: bool, elsewhere: bool },
     /// Bring this window to the front: another one sent us a file it does not
     /// hold, and the user is looking at that other window.
     #[cfg(unix)]

@@ -229,7 +229,8 @@ impl App {
         // Backwards, because a root is added at the *top*: put the last one up
         // first and the sidebar reads in the order they were typed.
         for root in roots.into_iter().rev() {
-            app.state.apply(Action::AddTreeRoot(root), &app.workers);
+            let path = root.canonicalize().unwrap_or(root);
+            app.state.apply(Action::ShowTreeRoot { path, window: None, reveal: None }, &app.workers);
         }
 
         if files.is_empty() {

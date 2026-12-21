@@ -886,7 +886,7 @@ impl AppState {
                     },
                     w,
                 );
-                let path = self.real_path(path);
+                // Open by this name or not yet: then there is nothing to mark.
                 let found = self
                     .doc_by_path(&path)
                     .and_then(|doc| Some((doc, self.tab_of_doc(doc)?)))
@@ -906,10 +906,6 @@ impl AppState {
     }
 
     pub(super) fn reveal_location(&mut self, path: PathBuf, line: usize, col: usize, utf16: bool, from: Option<PathBuf>, w: &Workers) {
-                // The same spelling `open_path` will use, or the jump would
-                // look for a document filed under the canonical name and find
-                // nothing.
-                let path = self.real_path(path);
                 // Before the open, because a file already read is announced
                 // inside it and the announcement is what this is for.
                 self.referred = from.map(|root| (path.clone(), root));

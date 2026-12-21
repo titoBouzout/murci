@@ -58,10 +58,12 @@ A file already open is the same buffer, never read again into a second rope.
 
 - **A second view is a clone** (`Action::CloneTab`, peek popups): shared rope,
   own carets, scroll and selection.
-- **Everything goes through `open_path`**, which canonicalises and looks the
-  path up before reading. Its `canonicalize`/`is_dir` are the one filesystem
-  call allowed on the UI thread, because the "already open?" answer is needed
-  before deciding anything. Not a licence for another.
+- **Everything goes through `open_path`**, which brings forward a file open by
+  that very name and asks the ipc worker about any other: what it really is, and
+  whether another process has it. `path_found` takes the answer and looks the
+  real name up **before anything is read**. No filesystem call on the UI thread,
+  here or anywhere: a disk may never answer. Until it does the tab is in
+  `opening`, and in the session.
 - **A window is a shell.** `windows` holds tab bars, sidebars, status lines and
   folders; `docs` and `views` are one map each for the whole program. A second
   window is a viewport of this process, never a second process.

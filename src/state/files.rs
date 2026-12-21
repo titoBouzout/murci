@@ -3,17 +3,10 @@
 use super::*;
 
 impl AppState {
-    /// A path by the name an open file of it has. One that is open under this
-    /// very name has it already, and the disk is not asked.
-    pub(super) fn real_path(&self, path: PathBuf) -> PathBuf {
-        match self.doc_by_path(&path) {
-            Some(_) => path,
-            None => path.canonicalize().unwrap_or(path),
-        }
-    }
-
+    /// Open a file, or show a folder. One already open by this name is brought
+    /// forward here and now; anything else is asked about on a thread, since a
+    /// disk may not answer, and comes back to [`AppState::path_found`].
     pub(super) fn open_path(&mut self, path: PathBuf, w: &Workers) {
-        let path = self.real_path(path);
         // Never into the settings window: it is a page about the editor, with
         // no tab bar for a file to land in. Every route a file arrives by —
         // a click in the page, a drop, another process handing us one — comes
@@ -24,35 +17,10 @@ impl AppState {
             self.window = to;
             self.should_raise = Some(to);
         }
-        let open = self.doc_by_path(&path);
-        if open.is_none() && path.is_dir() {
-            // Cheap metadata call on a path the user just clicked; not a walk.
-            //
-            // Added beside what is on show, never instead of it. A folder
-            // arrives here by being dropped on the window, opened from a file
-            // manager, or handed over by another process, and every one of
-            // those is "and this one too" — taking the sidebar away for it
-            // loses folders the user assembled and never asked to close.
-            self.apply(Action::AddTreeRoot(path), w);
+        if let Some(doc) = self.doc_by_path(&path) {
+            self.show_open_doc(doc);
             return;
         }
-        // A file opened is a file to work in, by whatever route — a double
-        // click, a new file, a drop. Left in the tree, the next Ctrl+V pastes
-        // files into the project and Delete deletes one.
-        self.win_mut().pane = Pane::Editor;
-        if let Some(doc) = open {
-            if let Some(index) = self.tab_of_doc(doc) {
-                self.win_mut().active_tab = Some(index);
-                return;
-            }
-            // The document is here — another window holds it, say — so the tab is a
-            // second view onto the one rope, never a second read of the file.
-            self.open_doc_tab(doc);
-            return;
-        }
-        // Not ours yet, and it may be another window's. Ask before reading:
-        // the answer decides whether this window opens the file or that one
-        // brings it forward.
         let window = self.window;
         let waiting = self.opening.entry(path.clone()).or_default();
         let first = waiting.is_empty();
@@ -60,7 +28,97 @@ impl AppState {
             waiting.push(window);
         }
         if first {
-            w.ipc.claim(path);
+            w.ipc.open(path);
+        }
+    }
+
+    /// Bring a document forward in this window, in the tab it has here or a new
+    /// one: a second view onto the one rope, never a second read of the file.
+    fn show_open_doc(&mut self, doc: DocId) {
+        // A file opened is a file to work in, by whatever route — a double
+        // click, a new file, a drop. Left in the tree, the next Ctrl+V pastes
+        // files into the project and Delete deletes one.
+        self.win_mut().pane = Pane::Editor;
+        match self.tab_of_doc(doc) {
+            Some(index) => self.win_mut().active_tab = Some(index),
+            None => self.open_doc_tab(doc),
+        }
+    }
+
+    /// What a path that was asked for turned out to be. Whether it is open here
+    /// already is settled now, by its real name and before anything is read:
+    /// one file, one buffer, whatever it was asked for by.
+    pub(super) fn path_found(&mut self, asked: PathBuf, path: PathBuf, folder: bool, elsewhere: bool, w: &Workers) {
+        let here = self.window;
+        if folder {
+            // Added beside what is on show, never instead of it. A folder
+            // arrives here by being dropped on the window, opened from a file
+            // manager, or handed over by another process, and every one of
+            // those is "and this one too".
+            let waiting = self.opening.get(&asked).cloned().unwrap_or_default();
+            self.abandon_open(&asked);
+            for window in waiting {
+                self.show_tree_root_in(window, path.clone(), w);
+            }
+            self.window = here;
+            return;
+        }
+        // Asked for by its own name as well, and on its way under that one.
+        let under_way = asked != path && self.opening.contains_key(&path);
+        if asked != path {
+            self.rename_pending(&asked, &path);
+        }
+        for window in self.opening.get(&path).cloned().unwrap_or_default() {
+            if let Some(win) = self.win_by_mut(window) {
+                win.pane = Pane::Editor;
+            }
+        }
+        if let Some(doc) = self.doc_by_path(&path) {
+            for window in self.opening.remove(&path).unwrap_or_default() {
+                if self.win_by(window).is_some() {
+                    self.window = window;
+                    self.show_open_doc(doc);
+                }
+            }
+            self.resolve_pending_goto();
+            self.abandon_open(&path);
+            self.window = here;
+            return;
+        }
+        if !under_way {
+            self.path_claimed(path, elsewhere, w);
+        }
+    }
+
+    /// Put what is waiting for a file under its real name.
+    fn rename_pending(&mut self, asked: &Path, path: &Path) {
+        fn moved<T>(map: &mut HashMap<PathBuf, T>, asked: &Path, path: &Path) {
+            if let Some(held) = map.remove(asked) {
+                map.entry(path.to_path_buf()).or_insert(held);
+            }
+        }
+        let waiting = self.opening.remove(asked).unwrap_or_default();
+        let there = self.opening.entry(path.to_path_buf()).or_default();
+        for window in waiting {
+            if !there.contains(&window) {
+                there.push(window);
+            }
+        }
+        moved(&mut self.restoring, asked, path);
+        moved(&mut self.encodings_wanted, asked, path);
+        moved(&mut self.choices_wanted, asked, path);
+        moved(&mut self.reopening, asked, path);
+        let jump = self.pending_goto.as_mut().map(|goto| &mut goto.0);
+        let from = self.referred.as_mut().map(|(at, _)| at);
+        let after = self.goto_after.as_mut().and_then(|(at, _)| at.as_mut());
+        let slots = self.windows.iter_mut().flat_map(|win| &mut win.pending_order).filter_map(|slot| match slot {
+            window::Restored::Path(at) => Some(at),
+            _ => None,
+        });
+        for at in jump.into_iter().chain(from).chain(after).chain(slots) {
+            if *at == asked {
+                *at = path.to_path_buf();
+            }
         }
     }
 
@@ -304,11 +362,6 @@ impl AppState {
         const PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
         const AT_MOST: std::time::Duration = std::time::Duration::from_secs(20);
         use std::hash::{Hash, Hasher};
-        // Tabs of the last session still being read are not in this one yet,
-        // and writing it now would be writing them out of it.
-        if !self.opening.is_empty() || !self.restoring.is_empty() {
-            return Err(None);
-        }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for (id, doc) in &self.docs {
             if doc.is_dirty() && !doc.read_only {
@@ -1045,8 +1098,8 @@ impl AppState {
                 for path in paths {
                     // Folders have no tab to open; opening one means showing
                     // what is in it. The listing that put the row there says
-                    // which it is; anything else is a path somebody clicked.
-                    if self.tree_cache.is_listed_dir(&path).unwrap_or_else(|| path.is_dir()) {
+                    // which it is; `open_path` finds out about any other.
+                    if self.tree_cache.is_listed_dir(&path) == Some(true) {
                         self.apply(Action::ToggleDir { root: None, path }, w);
                     } else {
                         self.open_path(path, w);

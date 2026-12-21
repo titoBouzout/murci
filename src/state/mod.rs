@@ -2550,6 +2550,7 @@ impl AppState {
                 self.reload_settings(Some(format!("restored defaults in {}", dir.display())), w)
             }
             Action::AddTreeRoot(path) => self.on_add_tree_root(path, w),
+            Action::ShowTreeRoot { path, window, reveal } => self.on_show_tree_root(path, window, reveal, w),
             Action::RemoveTreeRoot(path) => self.remove_tree_root(path, w),
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::RestorePlaces(places) => self.places = *places,
@@ -2737,7 +2738,6 @@ impl AppState {
                 // one — so the claim still happens and the read does not: the
                 // text is put down when the claim comes back.
                 Some(path) => {
-                    let path = self.real_path(path);
                     // One file, one buffer: a second window's tab onto the
                     // same file is a second view of the text already restored,
                     // never a second copy of it.
@@ -3133,6 +3133,9 @@ impl AppState {
                 }
             }
             Action::PathClaimed { path, elsewhere } => self.path_claimed(path, elsewhere, w),
+            Action::PathFound { asked, path, folder, elsewhere } => {
+                self.path_found(asked, path, folder, elsewhere, w)
+            }
             Action::FileFailed { path, error } => {
                 self.abandon_open(&path);
                 // The claim was taken on the way in and bought nothing, so it

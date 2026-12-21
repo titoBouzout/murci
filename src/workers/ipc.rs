@@ -44,7 +44,12 @@ pub struct IpcHandle {
 }
 
 enum Request {
-    /// Ask for the right to open this path. Answers with `Action::PathClaimed`.
+    /// Say what this path is and claim it. Answers with `Action::PathFound`.
+    Open(PathBuf),
+    /// [`Request::Open`], once a disk that took its time has answered.
+    Looked(Look),
+    /// Ask for the right to a path known to be the file's own. Answers with
+    /// `Action::PathClaimed`.
     Claim(PathBuf),
     /// Give it up: the last view of this file closed.
     Retract(PathBuf),
@@ -52,7 +57,41 @@ enum Request {
     Shutdown(Sender<()>),
 }
 
+/// What the disk says about a path somebody asked for.
+struct Look {
+    asked: PathBuf,
+    /// The one name the file or folder has, whatever it was asked for by.
+    real: PathBuf,
+    folder: bool,
+}
+
+/// How long the opens behind one wait for its disk to answer, and how long
+/// while another is still out: a mount that is gone holds up the rest once.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Ask the disk about a path, on a thread that can be left behind: nothing can
+/// call off a lookup on a disk that does not answer. `None` when it was, and
+/// then the answer comes as a [`Request::Looked`] if it ever does.
+fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Request>) -> Option<Look> {
+    // No room in it: what is sent has been taken, or is still here to send on.
+    let (tx, rx) = crossbeam_channel::bounded(0);
+    let later = later.clone();
+    std::thread::spawn(move || {
+        let real = asked.canonicalize().unwrap_or_else(|_| asked.clone());
+        let folder = real.is_dir();
+        if let Err(crossbeam_channel::SendError(look)) = tx.send(Look { asked, real, folder }) {
+            let _ = later.send(Request::Looked(look));
+        }
+    });
+    rx.recv_timeout(patience).ok()
+}
+
 impl IpcHandle {
+    pub fn open(&self, path: PathBuf) {
+        let _ = self.tx.send(Request::Open(path));
+    }
+
     pub fn claim(&self, path: PathBuf) {
         let _ = self.tx.send(Request::Claim(path));
     }
@@ -85,74 +124,84 @@ enum Claim {
 pub fn spawn(actions: Sender<Action>) -> IpcHandle {
     let (tx, rx) = unbounded::<Request>();
 
-    let Some(dir) = registry_dir() else {
-        // No runtime directory to meet in. Every claim is granted, which is
-        // exactly the behaviour of a single window — degraded, never wrong.
-        std::thread::spawn(move || {
-            while let Ok(request) = rx.recv() {
-                match request {
-                    Request::Claim(path) => {
-                        let _ = actions.send(Action::PathClaimed { path, elsewhere: false });
-                    }
-                    Request::Retract(_) => {}
-                    Request::Shutdown(done) => {
-                        let _ = done.send(());
-                        return;
-                    }
-                }
-            }
-        });
-        return IpcHandle { tx };
-    };
+    // With no runtime directory to meet in, every claim is granted, which is
+    // exactly the behaviour of a single window — degraded, never wrong.
+    let dir = registry_dir();
+    let me = dir.as_ref().and_then(|dir| {
+        let socket = dir.join(format!("w-{}.sock", std::process::id()));
+        listen(&socket, actions.clone()).then_some(socket)
+    });
 
-    let socket = dir.join(format!("w-{}.sock", std::process::id()));
-    let listening = listen(&socket, actions.clone());
-
+    let later = tx.clone();
     std::thread::spawn(move || {
-        let me = listening.then(|| socket.clone());
+        // Without a socket of our own nobody could ever reach us, so claiming
+        // a file would strand it.
+        let meeting = dir.as_deref().zip(me.as_deref());
         // A window that was killed rather than closed leaves its socket behind.
         // Claims naming it are cleared when someone wants that file, but the
         // socket itself has nobody to notice it: sweep once, off the UI thread,
         // so the directory does not grow for the life of the login session.
-        if let Some(me) = me.as_deref() {
-            sweep(&dir, me);
+        if let Some((dir, me)) = meeting {
+            sweep(dir, me);
         }
         let mut published: HashSet<PathBuf> = HashSet::new();
+        // Whether another process has it, and has been told to show it.
+        let elsewhere = |path: &Path, published: &mut HashSet<PathBuf>| {
+            let Some((dir, me)) = meeting else { return false };
+            match claim(dir, me, path) {
+                Claim::Ours { published: yes } => {
+                    if yes {
+                        published.insert(path.to_path_buf());
+                    }
+                    false
+                }
+                Claim::Elsewhere => true,
+            }
+        };
+        // Lookups left behind, whose disks have not answered.
+        let mut out = 0usize;
         while let Ok(request) = rx.recv() {
-            match request {
+            let looked = match request {
+                Request::Open(asked) => {
+                    let name = asked.display().to_string();
+                    let looked = look(asked, if out == 0 { LOOK } else { LOOK_AGAIN }, &later);
+                    if looked.is_none() {
+                        out += 1;
+                        let _ = actions.send(Action::Status(format!("waiting for the disk: {name}")));
+                    }
+                    looked
+                }
+                Request::Looked(look) => {
+                    out -= 1;
+                    Some(look)
+                }
                 Request::Claim(path) => {
-                    let elsewhere = match me.as_deref() {
-                        // Without a socket of our own nobody could ever reach
-                        // us, so claiming a file would strand it.
-                        None => false,
-                        Some(me) => match claim(&dir, me, &path) {
-                            Claim::Ours { published: yes } => {
-                                if yes {
-                                    published.insert(path.clone());
-                                }
-                                false
-                            }
-                            Claim::Elsewhere => true,
-                        },
-                    };
+                    let elsewhere = elsewhere(&path, &mut published);
                     let _ = actions.send(Action::PathClaimed { path, elsewhere });
+                    None
                 }
                 Request::Retract(path) => {
                     if published.remove(&path)
-                        && let Some(me) = me.as_deref() {
-                            retract(&dir, me, &path);
-                        }
+                        && let Some((dir, me)) = meeting
+                    {
+                        retract(dir, me, &path);
+                    }
+                    None
                 }
                 Request::Shutdown(done) => {
-                    if let Some(me) = me.as_deref() {
+                    if let Some((dir, me)) = meeting {
                         for path in &published {
-                            retract(&dir, me, path);
+                            retract(dir, me, path);
                         }
                         let _ = crate::workers::delete::file(me);
                     }
                     let _ = done.send(());
                     return;
                 }
+            };
+            if let Some(Look { asked, real, folder }) = looked {
+                let elsewhere = !folder && elsewhere(&real, &mut published);
+                let _ = actions.send(Action::PathFound { asked, path: real, folder, elsewhere });
             }
         }
     });
@@ -623,6 +672,23 @@ mod tests {
         }
         assert!(rx.try_recv().is_err());
         assert!(say(&live, "ping\n"), "and it goes on listening");
+    }
+
+    /// A lookup nobody waited for is answered when it comes.
+    #[test]
+    fn a_disk_that_takes_its_time_is_not_waited_for() {
+        let (tx, rx) = unbounded();
+        let folder = crate::testing::temp_root().canonicalize().unwrap();
+        assert!(look(folder.clone(), std::time::Duration::from_secs(20), &tx).is_some_and(|look| look.folder));
+        for _ in 0..50 {
+            if look(folder.clone(), std::time::Duration::ZERO, &tx).is_none() {
+                let Ok(Request::Looked(look)) = rx.recv_timeout(std::time::Duration::from_secs(20)) else {
+                    panic!("the answer was lost");
+                };
+                assert_eq!(look.real, folder);
+            }
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     /// A window that crashed leaves a claim behind. The next one takes it over

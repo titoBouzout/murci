@@ -33,16 +33,44 @@ impl AppState {
     }
 
     pub(super) fn on_add_tree_root(&mut self, path: PathBuf, w: &Workers) {
-                // Into a window that has a sidebar to show it in: the settings
-                // window has none, and the user folder is reachable from the
-                // page in it.
-                if self.win().settings.is_some()
-                    && let Some(to) = self.work_window()
-                {
-                    self.window = to;
-                    self.should_raise = Some(to);
-                }
-                self.add_tree_root(path, true, true, w)
+        self.find_tree_root(path, None, w);
+    }
+
+    /// Show the folder a path is, or with `reveal` the folder that file is in,
+    /// once a thread that may ask the disk has its real name.
+    fn find_tree_root(&mut self, path: PathBuf, reveal: Option<PathBuf>, w: &Workers) {
+        let (tx, window) = (w.actions.clone(), Some(self.window));
+        std::thread::spawn(move || {
+            let reveal = reveal.map(|file| file.canonicalize().unwrap_or(file));
+            let folder = reveal.as_deref().and_then(Path::parent).map_or(path, Path::to_path_buf);
+            let path = folder.canonicalize().unwrap_or(folder);
+            let _ = tx.send(Action::ShowTreeRoot { path, window, reveal });
+        });
+    }
+
+    pub(super) fn on_show_tree_root(&mut self, path: PathBuf, window: Option<WindowId>, reveal: Option<PathBuf>, w: &Workers) {
+        let here = self.window;
+        let shown = self.show_tree_root_in(window.unwrap_or(here), path, w);
+        if let Some(file) = reveal.filter(|_| shown) {
+            self.locate_in_tree(file, w);
+        }
+        self.window = here;
+    }
+
+    /// Into a window that has a sidebar to show it in: the settings window has
+    /// none, and the user folder is reachable from the page in it. `false` when
+    /// the window has gone.
+    pub(super) fn show_tree_root_in(&mut self, window: WindowId, path: PathBuf, w: &Workers) -> bool {
+        let Some(settings) = self.win_by(window).map(|win| win.settings.is_some()) else { return false };
+        self.window = window;
+        if settings
+            && let Some(to) = self.work_window()
+        {
+            self.window = to;
+            self.should_raise = Some(to);
+        }
+        self.show_tree_root(path, true, true, w);
+        true
     }
 
     pub(super) fn remove_tree_root(&mut self, path: PathBuf, w: &Workers) {
@@ -275,17 +303,20 @@ impl AppState {
 
     pub(super) fn reveal_in_tree(&mut self, path: PathBuf, w: &Workers) {
                 self.settings_mut().sidebar_visible = true;
-                // One canonical spelling, so `starts_with` against the roots —
-                // which are canonical — answers the question it looks like it
-                // is answering.
-                let path = self.real_path(path);
-                // Nothing in the sidebar contains it: rather than fail to
-                // locate what the user asked for, its folder becomes a root of
-                // its own. One added row, no walk.
-                if !self.tree_mut().covered(&path)
-                    && let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
-                        self.apply(Action::AddTreeRoot(dir), w);
-                    }
+                // Nothing in the sidebar contains it, by this name: rather than
+                // fail to locate what the user asked for, its folder becomes a
+                // root of its own. One added row, no walk.
+                if !self.tree().covered(&path)
+                    && let Some(dir) = path.parent().map(Path::to_path_buf)
+                {
+                    self.find_tree_root(dir, Some(path), w);
+                    return;
+                }
+                self.locate_in_tree(path, w);
+    }
+
+    /// Open the folders above a row the sidebar has, and go to it.
+    fn locate_in_tree(&mut self, path: PathBuf, w: &Workers) {
                 // Expand every ancestor that is inside a root we already show,
                 // which is a walk *up* a single path — never a walk down a tree.
                 for dir in self.tree_mut().ancestors_within_roots(&path) {

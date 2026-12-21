@@ -1062,8 +1062,7 @@ impl AppState {
                 // into a tab does.
                 let carried = path
                     .as_deref()
-                    .map(|p| self.real_path(p.to_path_buf()))
-                    .and_then(|p| self.doc_by_path(&p))
+                    .and_then(|p| self.doc_by_path(p))
                     .and_then(|doc| self.tab_of_doc(doc))
                     .and_then(|index| self.win().tabs.get(index))
                     .and_then(|tab| self.views.get(&tab.id))

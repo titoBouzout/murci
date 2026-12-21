@@ -434,24 +434,34 @@ fn a_file_that_ends_its_lines_with_cr_has_lines() {
     assert_eq!(state.doc_of(tab).unwrap().text, "ab!\rcd\r");
 }
 
-/// A session half put back is not written over the whole one.
+/// A session half put back is not written over the whole one: a tab whose disk
+/// has not answered is in it as it was, unsaved text and all.
 #[test]
-fn nothing_is_journaled_while_tabs_are_still_being_read() {
+fn tabs_still_being_read_are_in_the_session() {
     let (w, rx) = Workers::new();
     let mut state = AppState::default();
     state.apply(Action::NewFile, &w);
     assert!(matches!(state.journal_due(), Err(None)));
     let path = temp_path("still-reading");
     std::fs::write(&path, "x\n").unwrap();
+    let unsaved = temp_path("still-reading-unsaved");
+    std::fs::write(&unsaved, "x\n").unwrap();
     state.apply(Action::OpenPath(path.clone()), &w);
+    state.apply(Action::RestoreBuffer { path: Some(unsaved.clone()), text: "mine".into() }, &w);
     let blank = state.active_tab_id().unwrap();
     type_in(&mut state, &w, blank, "work");
     let long_ago = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
     state.journal.moved = Some((long_ago, long_ago));
-    assert!(state.journal_due().is_err(), "one tab is not here yet");
-    until(&mut state, &w, &rx, "the file", |state| state.opening.is_empty());
+    let kept = |session: &Session| {
+        let mut tabs: Vec<_> = session.tabs.iter().map(|tab| (tab.path.clone(), tab.text.as_ref().map(|t| t.to_string()))).collect();
+        tabs.sort();
+        tabs
+    };
+    let wanted = [(None, Some("work".into())), (Some(path.canonicalize().unwrap()), None), (Some(unsaved.canonicalize().unwrap()), Some("mine".into()))];
     let Ok(session) = state.journal_due() else { panic!("due") };
-    assert_eq!(session.tabs.len(), 2);
+    assert_eq!(kept(&session), wanted, "before they land");
+    until(&mut state, &w, &rx, "the files", |state| state.opening.is_empty());
+    assert_eq!(kept(&state.session()), wanted, "and after");
 }
 
 #[test]
@@ -659,4 +669,54 @@ fn anything_done_to_a_text_can_be_undone_and_done_again() {
         }
         assert_eq!(state.docs[doc].text.to_string(), is, "{done:#?}");
     }
+}
+
+/// One file, one buffer, whatever name it is asked for by, and with the disk
+/// asked on another thread.
+#[cfg(unix)]
+#[test]
+fn a_file_asked_for_by_another_name_is_the_buffer_there_is() {
+    let folder = temp_path("aliases");
+    std::fs::create_dir_all(folder.join("real")).unwrap();
+    std::os::unix::fs::symlink(folder.join("real"), folder.join("link")).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let (real, link) = (folder.join("real/a.txt"), folder.join("link/a.txt"));
+    std::fs::write(&real, "one\ntwo\nthree\n").unwrap();
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let reveal = |path: &Path, line| Action::RevealLocation { path: path.into(), line, col: 1, utf16: false, from: None };
+    let at = |state: &AppState| {
+        let view = state.active_tab_id().unwrap();
+        let doc = state.doc_of(view).unwrap();
+        doc.line_of(state.views[&view].cursor())
+    };
+
+    // Both names at once, neither of them open yet.
+    state.apply(Action::OpenPath(real.clone()), &w);
+    state.apply(reveal(&link, 1), &w);
+    until(&mut state, &w, &rx, "the file", |state| state.opening.is_empty());
+    settle(&mut state, &w, &rx);
+    assert_eq!((state.docs.len(), state.win().tabs.len()), (1, 1));
+    assert_eq!(state.docs.values().next().unwrap().path.as_ref(), Some(&real));
+    assert_eq!(at(&state), 1, "the jump asked for by the other name");
+
+    // And the other name of one that is open, with text nobody saved.
+    let tab = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, tab, "mine");
+    let first = state.win().id;
+    state.apply(Action::NewWindow, &w);
+    let second = state.win().id;
+    assert_ne!(first, second);
+    state.apply(reveal(&link, 2), &w);
+    until(&mut state, &w, &rx, "the view", |state| state.opening.is_empty());
+    settle(&mut state, &w, &rx);
+    assert_eq!(state.docs.len(), 1);
+    assert_eq!(state.win_by(second).unwrap().tabs.len(), 1);
+    assert_eq!(at(&state), 2);
+    assert!(state.docs.values().next().unwrap().text.to_string().contains("mine"));
+
+    // A folder by its other name is shown by its own.
+    state.apply(Action::OpenPath(folder.join("link")), &w);
+    until(&mut state, &w, &rx, "the folder", |state| state.opening.is_empty());
+    assert_eq!(state.folders().first(), Some(&folder.join("real")));
 }
