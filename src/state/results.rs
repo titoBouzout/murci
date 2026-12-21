@@ -20,9 +20,7 @@ impl AppState {
             return;
         }
         let Some(doc) = self.docs.get_mut(results) else { return };
-        for edit in edits {
-            doc.apply_edit(edit);
-        }
+        doc.apply_edits(edits);
         self.follow_views(None, results, edits);
     }
 

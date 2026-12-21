@@ -388,6 +388,42 @@ mod tests {
         at(line, col).map(|s| s.text)
     }
 
+    /// No line of text is one this cannot be asked about, and what it finds is
+    /// in the line, under the place asked about.
+    #[test]
+    fn any_line_can_be_pointed_at_anywhere() {
+        let mut roll = crate::testing::dice(29);
+        let bits = [
+            "a", "src/", "main.rs", ":", "42", "#L", "%", "%4", "%2", "\"", "'", "`", "<", ">", "(", ")", " ", "é", "\u{1f600}",
+            "file://", "https://", "~", "..", "/", "\\", "b/", "@", ",", "$HOME", "localhost", "?", "=",
+        ];
+        for _ in 0..4000 {
+            let line: String = (0..roll(9)).map(|_| bits[roll(bits.len())]).collect();
+            let len = line.chars().count();
+            let _ = (whole(&line), file_uri(&line), of_uri(&line), unescape(&line), is_url(&line));
+            for col in 0..=len + 1 {
+                if let Some((start, end, spec)) = span_at(&line, col) {
+                    assert!(start <= col.min(len) && col.min(len) <= end && end <= len, "{line:?} at {col}: {start}..{end}");
+                    let _ = spec.candidates(&[PathBuf::from("/base")]);
+                }
+            }
+            let _ = companions(Path::new(&line));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn any_name_goes_through_a_uri_and_back() {
+        let mut roll = crate::testing::dice(31);
+        let letters: Vec<char> = "ab %25#?&+\"'\\\n\té\u{1f600}:@~-_.".chars().collect();
+        for _ in 0..2000 {
+            let name: String = (0..1 + roll(12)).map(|_| letters[roll(letters.len())]).collect();
+            let path = PathBuf::from(format!("/{name}/x"));
+            assert_eq!(of_uri(&file_url(&path)), Some(path.clone()));
+            assert_eq!(crate::app::path_arg(&file_url(&path)), path);
+        }
+    }
+
     /// A language server writes its links as URIs, and every part of one — the
     /// scheme, the percent-encoding, the place after the `#` — is spelling,
     /// not name.

@@ -368,11 +368,7 @@ mod tests {
     /// about, and is still a file that reads.
     #[test]
     fn any_file_that_reads_still_reads_with_an_entry_changed() {
-        let mut seed = 3u64;
-        let mut roll = move |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as usize % n
-        };
+        let mut roll = crate::testing::dice(3);
         let gaps = ["", " ", "\n", " /* x, y */ ", " // z, } \n", "/*,*/"];
         let values = ["1", "\"a,}\"", "[1, /* , */ 2]", "{\"a\": 3,}", "\"//\""];
         for _ in 0..3000 {
@@ -418,11 +414,7 @@ mod tests {
         assert_eq!(put("// none\n[]\n", &["a"]), "// none\n[\n  \"a\"\n]\n");
         assert_eq!(put("[\"a\", \"c\"]", &["a", "b", "c", "d"]), "[\"a\", \"b\", \"c\", \"d\"]");
 
-        let mut seed = 9u64;
-        let mut roll = move |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as usize % n
-        };
+        let mut roll = crate::testing::dice(9);
         let gaps = ["", " ", "\n", " /* x, ] */ ", " // z, ] \n", "/*,*/"];
         for _ in 0..3000 {
             let mut text = format!("{}[", gaps[roll(gaps.len())]);

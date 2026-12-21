@@ -7281,9 +7281,7 @@ impl AppState {
             return;
         }
         let Some(doc) = self.docs.get_mut(doc_id) else { return };
-        for edit in &edits {
-            doc.apply_edit(edit);
-        }
+        doc.apply_edits(&edits);
         let moved = document::Moved::by(&edits);
         let after: Vec<Caret> = before
             .iter()
@@ -10691,9 +10689,7 @@ fn apply_at_carets(
             .iter()
             .map(|e| e.inserted.chars().count() as isize - e.removed.chars().count() as isize)
             .sum::<isize>();
-        for edit in &built {
-            doc.apply_edit(edit);
-        }
+        doc.apply_edits(&built);
         // Recasing does not move text around, so the selection survives it —
         // otherwise a Title Case over six carets would leave six bare carets
         // and nothing to press lowercase on next. A transform is the same

@@ -32,6 +32,15 @@
 
 use std::path::{Path, PathBuf};
 
+/// Numbers below what is asked for, the same ones every run for one seed, so
+/// that a random test that fails fails again.
+pub fn dice(mut seed: u64) -> impl FnMut(usize) -> usize {
+    move |below| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % below
+    }
+}
+
 /// Where this run writes. `<temp>/murci-tests-<pid>`, made on first
 /// use.
 ///

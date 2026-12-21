@@ -526,11 +526,7 @@ fn a_word_is_letters_not_the_quotes_around_it() {
 /// Splices anywhere, over every kind of line break, against the plain text.
 #[test]
 fn any_edit_leaves_the_buffer_saying_what_the_text_says() {
-    let mut seed = 5u64;
-    let mut roll = move |n: usize| {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (seed >> 33) as usize % n
-    };
+    let mut roll = crate::testing::dice(5);
     let letters = ["a", " ", "\r", "\n", "\r\n", "é", "\u{1f600}", "{", "}"];
     for _ in 0..300 {
         let mut doc = Document::new(None, Rope::new());
@@ -586,4 +582,81 @@ fn a_session_comes_back_without_the_folders_that_are_gone() {
     assert_eq!(kept.last_dir, None);
     assert!(kept.windows[0].tree_roots.is_empty());
     assert_eq!(kept.windows[0].last_dir, Some(there));
+}
+
+/// Whatever is done to a text, with however many carets, undoing all of it is
+/// the text there was and redoing it is the text there is.
+#[test]
+fn anything_done_to_a_text_can_be_undone_and_done_again() {
+    use tab::{Case, Transform, Transpose};
+    let mut roll = crate::testing::dice(23);
+    let (w, _rx) = Workers::new();
+    let starts = [
+        "",
+        "fn main() {\n    let x = \"a b\";\n\n\tcall(x, 'y'); // é\n}\n",
+        "uno dos\r\n  tres cuatro  \r\n\r\n<p class=\"a\">\u{1f468}\u{200d}\u{1f469} e\u{301}</p>\r\nlast",
+        "a\rb\r\rc d",
+        "mixed\r\nends\nhere\rand \u{2028}there\n\n\n",
+    ];
+    for round in 0..150 {
+        let mut state = AppState::default();
+        let was = starts[round % starts.len()];
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(was)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let mut done: Vec<String> = Vec::new();
+        for _ in 0..25 {
+            let len = state.docs[doc].len_chars();
+            if roll(2) == 0 {
+                let carets = (0..1 + roll(4))
+                    .map(|_| Caret { anchor: roll(len + 1), ..Caret::at(roll(len + 1)) })
+                    .collect();
+                state.views.get_mut(&tab).unwrap().set_carets(carets);
+            } else {
+                let motions = [Motion::Left, Motion::Right, Motion::Up, Motion::Down, Motion::WordLeft, Motion::WordRight, Motion::LineStart, Motion::LineEnd];
+                state.apply(Action::MoveCursor { tab, motion: motions[roll(motions.len())], extend: roll(2) == 0 }, &w);
+            }
+            let words = ["x", "(", "\"", "\n", "é\u{1f600}", "one\ntwo", "\r\n", " ", "}"];
+            let word = words[roll(words.len())].to_string();
+            let op = match roll(28) {
+                0..=3 => EditOp::Insert(word),
+                4 => EditOp::Paste(word),
+                5 => EditOp::PasteIndented(word),
+                6 | 7 => EditOp::Backspace,
+                8 => EditOp::Delete,
+                9 => EditOp::DeleteWord { forward: roll(2) == 0 },
+                10 => EditOp::DeleteToLine { end: roll(2) == 0 },
+                11 => EditOp::Newline,
+                12 => EditOp::Indent,
+                13 => EditOp::Outdent,
+                14 => EditOp::ToggleComment,
+                15 => EditOp::ToggleBlockComment,
+                16 => EditOp::DeleteSelection,
+                17 => EditOp::Case([Case::Upper, Case::Lower, Case::Title, Case::Camel, Case::Snake, Case::Kebab][roll(6)]),
+                18 => EditOp::Transform([Transform::UrlEncode, Transform::JsonEscape, Transform::HexDecode, Transform::HtmlEncode][roll(4)]),
+                19 => EditOp::DuplicateLines,
+                20 => EditOp::DeleteLines,
+                21 => EditOp::MoveLines { down: roll(2) == 0 },
+                22 => EditOp::ConvertIndent { tabs: roll(2) == 0 },
+                23 => EditOp::SortLines,
+                24 => EditOp::SwapQuotes,
+                25 => EditOp::Transpose([Transpose::Chars, Transpose::Words, Transpose::Lines][roll(3)]),
+                26 => EditOp::JoinLines,
+                _ => EditOp::WrapInTag("p".into()),
+            };
+            done.push(format!("{op:?} at {:?}", state.views[&tab].carets().iter().map(|c| c.range()).collect::<Vec<_>>()));
+            state.apply(Action::Edit { tab, op }, &w);
+            let len = state.docs[doc].len_chars();
+            assert!(state.views[&tab].carets().iter().all(|c| c.range().1 <= len), "{done:#?}");
+        }
+        let is = state.docs[doc].text.to_string();
+        while !state.docs[doc].history.steps().is_empty() {
+            state.apply(Action::Undo { tab }, &w);
+        }
+        assert_eq!(state.docs[doc].text.to_string(), was, "{done:#?}");
+        while !state.docs[doc].history.ahead().is_empty() {
+            state.apply(Action::Redo { tab }, &w);
+        }
+        assert_eq!(state.docs[doc].text.to_string(), is, "{done:#?}");
+    }
 }

@@ -1145,9 +1145,7 @@ impl AppState {
         let Some(document) = self.docs.get_mut(doc_id) else {
             return false;
         };
-        for edit in &edits {
-            document.apply_edit(edit);
-        }
+        document.apply_edits(&edits);
         self.follow_edits(None, doc_id, &edits);
         self.record(
             doc_id,
@@ -1645,9 +1643,7 @@ impl AppState {
         let Some(document) = self.docs.get_mut(doc_id) else {
             return;
         };
-        for edit in &edits {
-            document.apply_edit(edit);
-        }
+        document.apply_edits(&edits);
         // Where each caret ends up: after what it just typed, or around the
         // placeholder inside it. `map_position` is what moves the carets that
         // an import above them pushed down.

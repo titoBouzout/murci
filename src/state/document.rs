@@ -962,18 +962,14 @@ impl Document {
     /// asked included, unless the carets turn out to be its own.
     pub fn undo(&mut self) -> Option<(Carets, Vec<Edit>)> {
         let (carets, edits) = self.history.back()?;
-        for edit in &edits {
-            self.apply_edit(edit);
-        }
+        self.apply_edits(&edits);
         Some((carets, edits))
     }
 
     /// And one step forward again.
     pub fn redo(&mut self) -> Option<(Carets, Vec<Edit>)> {
         let (carets, edits) = self.history.forward()?;
-        for edit in &edits {
-            self.apply_edit(edit);
-        }
+        self.apply_edits(&edits);
         Some((carets, edits))
     }
 
@@ -1392,6 +1388,80 @@ impl Document {
         &self.links[lo..lo + hi]
     }
 
+    /// Apply a run of edits, each true once the ones before it have landed.
+    ///
+    /// A run that touches lines all over the file — its indentation, its line
+    /// endings, a caret on every match — is one pass over the text rather than
+    /// a splice of the rope each: one version, and one change for the server.
+    pub fn apply_edits(&mut self, edits: &[Edit]) {
+        /// What a splice costs, in bytes of text copied. Measured.
+        const SPLICE: usize = 1024;
+        let worth = edits.len() > 64 && edits.len().saturating_mul(SPLICE) >= self.text.len_bytes();
+        match worth.then(|| Splices::of(edits, self.text.len_chars())).flatten() {
+            Some(splices) => self.rebuild(edits, &splices),
+            None => edits.iter().for_each(|edit| self.apply_edit(edit)),
+        }
+    }
+
+    fn rebuild(&mut self, edits: &[Edit], splices: &Splices) {
+        let (Some(first), Some(last)) = (splices.at.first(), splices.at.last()) else { return };
+        let (old_end, new_end) = (last.old + last.removed, last.new + last.inserted);
+        let asked = (self.lsp_position(first.old), self.lsp_position(old_end));
+        let was = self.text.clone();
+        let mut out = ropey::RopeBuilder::new();
+        let mut done = 0;
+        for at in &splices.at {
+            was.slice(done..at.old).chunks().for_each(|chunk| out.append(chunk));
+            out.append(&edits[at.edit].inserted);
+            done = at.old + at.removed;
+        }
+        was.slice(done..).chunks().for_each(|chunk| out.append(chunk));
+        self.text = out.finish();
+
+        // From the character before, which may be a CR the first of them joins
+        // to its LF, or parts from it.
+        let from = first.old.saturating_sub(1);
+        if self.lsp_open {
+            let ((line, start_u16), (end_line, end_u16)) = asked;
+            let text = self.text.slice(first.new..new_end).to_string();
+            self.lsp_changes.push(Change { line, start_u16, end_line, end_u16, text });
+        }
+        let line = was.char_to_line(from);
+        self.version += 1;
+        self.changes.push_back((self.version, line));
+        if self.changes.len() > CHANGES_KEPT {
+            self.changes.pop_front();
+        }
+        self.lsp_dirty = true;
+        self.dirty.edited(line, was.char_to_line(old_end) - line, self.text.char_to_line(new_end) - line);
+
+        // Each where it was when its turn came: under the ones above it, which
+        // have landed or have not.
+        let lines = |text: &Rope, from: usize, len: usize| text.char_to_line(from + len) - text.char_to_line(from);
+        let mut gained = 0;
+        let mut touch = |touched: &mut Touched, at: &Splice| {
+            if *touched == Touched::All {
+                return;
+            }
+            let line = match splices.down {
+                true => self.text.char_to_line(at.new),
+                false => was.char_to_line(at.old),
+            };
+            let (now, before) = (lines(&self.text, at.new, at.inserted), lines(&was, at.old, at.removed));
+            gained += now as isize - before as isize;
+            touched.edited(line, now, now as isize - before as isize);
+        };
+        match splices.down {
+            true => splices.at.iter().for_each(|at| touch(&mut self.touched, at)),
+            false => splices.at.iter().rev().for_each(|at| touch(&mut self.touched, at)),
+        }
+        // A CR and an LF met or parted between two of them: nobody can say
+        // which lines those were, so all of them are looked at.
+        if gained != self.text.len_lines() as isize - was.len_lines() as isize {
+            self.touched = Touched::All;
+        }
+    }
+
     /// Apply one splice, and remember the line it starts on.
     ///
     /// That line is all the colourer needs: a `.sublime-syntax` reads a line
@@ -1450,6 +1520,53 @@ impl Document {
 
 }
 
+/// A run of edits as places in one text and in the other, top to bottom.
+struct Splices {
+    at: Vec<Splice>,
+    /// Whether the edits came in that order, rather than from the bottom up.
+    down: bool,
+}
+
+struct Splice {
+    /// Which edit it is.
+    edit: usize,
+    old: usize,
+    removed: usize,
+    new: usize,
+    inserted: usize,
+}
+
+impl Splices {
+    /// `None` for a run in no order, or one that works on its own result.
+    fn of(edits: &[Edit], len: usize) -> Option<Splices> {
+        let sizes = edits.iter().map(|e| (e.removed.chars().count(), e.inserted.chars().count()));
+        let mut at: Vec<Splice> = edits
+            .iter()
+            .zip(sizes)
+            .enumerate()
+            .map(|(edit, (e, (removed, inserted)))| Splice { edit, old: e.start, removed, new: e.start, inserted })
+            .collect();
+        let down = at.first()?.old <= at.last()?.old;
+        if !down {
+            at.reverse();
+        }
+        // One of the two is known: where it starts in the text it was made for.
+        let mut shift = 0isize;
+        for splice in &mut at {
+            match down {
+                true => splice.old = splice.old.checked_add_signed(-shift)?,
+                false => splice.new = splice.new.checked_add_signed(shift)?,
+            }
+            shift += splice.inserted as isize - splice.removed as isize;
+        }
+        let apart = at.windows(2).all(|two| two[0].old + two[0].removed <= two[1].old);
+        // In an order of their own, or two at one place, which land reversed.
+        let ordered = down || at.windows(2).all(|two| two[0].old < two[1].old);
+        let inside = at.last().is_some_and(|last| last.old + last.removed <= len);
+        (apart && ordered && inside).then_some(Splices { at, down })
+    }
+}
+
 /// How many versions `Document::changed_since` can see back: a frame's worth
 /// of typing and then some, since what reads it asks every frame.
 const CHANGES_KEPT: usize = 64;
@@ -1469,14 +1586,79 @@ pub fn content_len(line: ropey::RopeSlice) -> usize {
 #[cfg(test)]
 mod tests {
 
+    /// Many edits at once leave the document as they do one after another.
+    #[test]
+    fn a_run_of_edits_in_one_pass_is_the_run() {
+        let mut roll = crate::testing::dice(17);
+        let mut passes = 0;
+        for round in 0..400 {
+            // With and without the breaks that are two characters.
+            let letters = ["a", " ", "\n", "é", "\u{1f600}", "\r\n", "\r"];
+            let letters = &letters[..if round % 2 == 0 { 5 } else { 7 }];
+            let mut text = |n: usize| -> String { (0..n).map(|_| letters[roll(letters.len())]).collect() };
+            let was = Rope::from_str(&text(600));
+            let words: Vec<String> = (0..150).map(|n| text(n % 4)).collect();
+            let (mut at, mut spans) = (0, Vec::new());
+            for word in &words {
+                let start = at + roll(6);
+                let end = start + roll(4);
+                if end > was.len_chars() {
+                    break;
+                }
+                spans.push((start, end, word));
+                at = end + 1;
+            }
+            let down = roll(2) == 0;
+            let mut shift = 0isize;
+            let mut edits: Vec<Edit> = spans
+                .iter()
+                .map(|(start, end, word)| {
+                    let at = start.saturating_add_signed(if down { shift } else { 0 });
+                    shift += word.chars().count() as isize - (end - start) as isize;
+                    Edit { start: at, removed: was.slice(*start..*end).to_string(), inserted: word.to_string() }
+                })
+                .collect();
+            if !down {
+                edits.reverse();
+            }
+            let new = |saved: bool| {
+                let mut doc = Document::new(None, was.clone());
+                doc.lsp_open = true;
+                doc.dirty = crate::workers::highlight::Dirty::CLEAN;
+                if saved {
+                    doc.touched.saved();
+                }
+                doc
+            };
+            let (mut one, mut each) = (new(true), new(true));
+            one.apply_edits(&edits);
+            edits.iter().for_each(|edit| each.apply_edit(edit));
+            assert_eq!(one.text, each.text);
+            let landed = one.version - new(true).version;
+            passes += usize::from(landed == 1 && edits.len() > 64);
+            if round % 2 == 0 {
+                assert_eq!(one.touched, each.touched, "{edits:?}");
+                assert_eq!(one.dirty.delta, each.dirty.delta);
+            }
+            assert!(one.dirty.from <= each.dirty.from && one.dirty.to >= each.dirty.to);
+            // What the server is told turns the old text into the new one.
+            let mut told = Document::new(None, was.clone());
+            for change in &one.lsp_changes {
+                let start = told.char_of_lsp(change.line, change.start_u16);
+                let end = told.char_of_lsp(change.end_line, change.end_u16);
+                let removed = told.text.slice(start..end).to_string();
+                told.apply_edit(&Edit { start, removed, inserted: change.text.clone() });
+            }
+            assert_eq!(told.text, each.text);
+            assert_eq!(one.lsp_changes.len() as u64, landed);
+        }
+        assert!(passes > 100, "{passes}");
+    }
+
     /// The two ends two texts share, against comparing every character.
     #[test]
     fn a_reload_finds_the_ends_the_texts_share() {
-        let mut seed = 11u64;
-        let mut roll = move |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as usize % n
-        };
+        let mut roll = crate::testing::dice(11);
         let letters: Vec<char> = "ab\n\u{e9}\u{e8}\u{1f600}".chars().collect();
         for round in 0..300 {
             let long = if round % 5 == 0 { 9000 } else { 12 };

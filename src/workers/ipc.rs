@@ -11,8 +11,8 @@
 //! without ever painting a frame. One process is what makes one file one
 //! buffer, one undo history, one set of places remembered on the way out.
 //!
-//! It can still fail to find the first process — no runtime directory, a
-//! platform without unix sockets, two launches racing each other from cold —
+//! It can still fail to find the first process — no runtime directory, two
+//! launches racing each other from cold —
 //! and then two processes do exist. That is the case the *claim* covers, and
 //! it is the older half of this module: before a file is read from disk the
 //! process claims it in a registry, and a claim that is already someone
@@ -32,9 +32,7 @@
 //! `Action` back, like every other worker.
 
 use std::collections::HashSet;
-#[cfg(unix)]
-use std::io::{BufRead, BufReader, Read};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Sender, unbounded};
@@ -269,9 +267,6 @@ fn live_peer(dir: &Path) -> Option<PathBuf> {
 /// editor that claims to keep everything in one folder cannot quietly keep
 /// this one somewhere else.
 fn registry_dir() -> Option<PathBuf> {
-    if !cfg!(unix) {
-        return None;
-    }
     let dir = match std::env::var_os("MURCI_IPC_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => match crate::user::portable_root() {
@@ -402,87 +397,138 @@ fn sweep(dir: &Path, me: &Path) {
     }
 }
 
-#[cfg(unix)]
+/// How long either side waits for the other to say its line.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn say(socket: &Path, message: &str) -> bool {
-    use std::os::unix::net::UnixStream;
-    let Ok(mut stream) = UnixStream::connect(socket) else {
-        return false;
-    };
-    let timeout = std::time::Duration::from_millis(500);
-    let _ = stream.set_write_timeout(Some(timeout));
-    let _ = stream.set_read_timeout(Some(timeout));
-    if stream.write_all(message.as_bytes()).is_err() {
-        return false;
-    }
-    let _ = stream.flush();
-    // Wait for the acknowledgement rather than assuming: a socket file whose
-    // process is gone can still accept a write into the void on some systems.
-    let mut reply = [0u8; 3];
-    stream.read_exact(&mut reply).is_ok() && &reply == b"ok\n"
+    meeting::connect(socket).is_some_and(|stream| told(stream, message))
 }
 
-#[cfg(not(unix))]
-fn say(_socket: &Path, _message: &str) -> bool {
-    false
+/// Say a line and wait for the acknowledgement rather than assuming: a socket
+/// file whose process is gone can still accept a write into the void on some
+/// systems.
+fn told(mut stream: impl Read + Write, message: &str) -> bool {
+    let mut reply = [0u8; 3];
+    stream.write_all(message.as_bytes()).is_ok()
+        && stream.flush().is_ok()
+        && stream.read_exact(&mut reply).is_ok()
+        && &reply == b"ok\n"
 }
 
 /// Listen for other windows. One line per connection, so a peer that dies
 /// mid-sentence costs one accepted connection and nothing else.
-#[cfg(unix)]
 fn listen(socket: &Path, actions: Sender<Action>) -> bool {
-    use std::os::unix::net::UnixListener;
     // Our own name, from our own pid: anything already there belonged to a
     // process that is not us.
     let _ = crate::workers::delete::file(socket);
-    let Ok(listener) = UnixListener::bind(socket) else {
-        return false;
-    };
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-            let mut line = String::new();
-            if BufReader::new(&stream).read_line(&mut line).is_err() {
-                continue;
+    meeting::serve(socket, move |stream| hear(stream, &actions))
+}
+
+#[cfg(unix)]
+mod meeting {
+    //! A socket that is a file in the folder both processes know.
+    use super::PATIENCE;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::Path;
+
+    pub fn connect(socket: &Path) -> Option<UnixStream> {
+        let stream = UnixStream::connect(socket).ok()?;
+        let _ = stream.set_write_timeout(Some(PATIENCE));
+        let _ = stream.set_read_timeout(Some(PATIENCE));
+        Some(stream)
+    }
+
+    pub fn serve(socket: &Path, hear: impl Fn(UnixStream) + Send + 'static) -> bool {
+        let Ok(listener) = UnixListener::bind(socket) else { return false };
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(PATIENCE));
+                hear(stream);
             }
-            let _ = stream.write_all(b"ok\n");
-            // What another process was launched with, in the terms this one
-            // acts in. `show` is also what a claim sends when the file being
-            // asked for is one of ours.
-            let line = line.trim_end_matches('\n');
-            if let Some(path) = line.strip_prefix("make\t") {
-                let _ = actions.send(crate::app::open_named(read_back(path)));
-                let _ = actions.send(Action::RaiseWindow);
-            } else if let Some(path) = line.strip_prefix("show\t") {
-                let _ = actions.send(Action::OpenPath(read_back(path)));
-                let _ = actions.send(Action::RaiseWindow);
-            } else if let Some(path) = line.strip_prefix("folder\t") {
-                // A folder is a place to work, so it gets a window of its
-                // own: the window someone is working in keeps its tree and its
-                // tabs. `OpenFolder` rather than `AddTreeRoot` because a new
-                // window comes up showing what the one it came from shows —
-                // that is the right answer for a second window onto the same
-                // work, and the wrong one for a folder somebody just asked for
-                // by name, which would arrive with somebody else's projects
-                // beside it.
-                let _ = actions.send(Action::NewWindow);
-                let _ = actions.send(Action::OpenFolder(read_back(path)));
-                let _ = actions.send(Action::RaiseWindow);
-            } else if line == "new" {
-                let _ = actions.send(Action::NewWindow);
-                let _ = actions.send(Action::RaiseWindow);
-            }
-        }
-    });
-    true
+        });
+        true
+    }
 }
 
 #[cfg(not(unix))]
-fn listen(_socket: &Path, _actions: Sender<Action>) -> bool {
-    false
+use port as meeting;
+
+/// The same meeting where a socket cannot be a file, as on Windows: a port only
+/// this machine reaches, with its number and a password in the file, so that
+/// only somebody who can read the folder is heard.
+#[cfg(any(not(unix), test))]
+mod port {
+    use super::PATIENCE;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+    use std::path::Path;
+
+    const PASSWORD: usize = 32;
+
+    pub fn connect(file: &Path) -> Option<TcpStream> {
+        let said = std::fs::read_to_string(file).ok()?;
+        let (port, password) = said.trim_end().split_once('\n')?;
+        let there = SocketAddr::from((Ipv4Addr::LOCALHOST, port.parse().ok()?));
+        let mut stream = TcpStream::connect_timeout(&there, PATIENCE).ok()?;
+        let _ = stream.set_write_timeout(Some(PATIENCE));
+        let _ = stream.set_read_timeout(Some(PATIENCE));
+        stream.write_all(password.as_bytes()).ok()?;
+        Some(stream)
+    }
+
+    pub fn serve(file: &Path, hear: impl Fn(TcpStream) + Send + 'static) -> bool {
+        let mut random = [0u8; PASSWORD / 2];
+        let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else { return false };
+        let (Ok(at), Ok(())) = (listener.local_addr(), getrandom::fill(&mut random)) else { return false };
+        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        if crate::disk::write(file, format!("{}\n{password}\n", at.port()).as_bytes()).is_err() {
+            return false;
+        }
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(PATIENCE));
+                let mut said = [0u8; PASSWORD];
+                if stream.read_exact(&mut said).is_ok() && said == password.as_bytes() {
+                    hear(stream);
+                }
+            }
+        });
+        true
+    }
 }
 
-#[cfg(all(test, unix))]
+/// What another process was launched with, in the terms this one acts in.
+fn hear(mut stream: impl Read + Write, actions: &Sender<Action>) {
+    let mut line = String::new();
+    if BufReader::new(&mut stream).read_line(&mut line).is_err() {
+        return;
+    }
+    let _ = stream.write_all(b"ok\n");
+    // `show` is also what a claim sends when the file being asked for is one
+    // of ours.
+    let line = line.trim_end_matches('\n');
+    if let Some(path) = line.strip_prefix("make\t") {
+        let _ = actions.send(crate::app::open_named(read_back(path)));
+    } else if let Some(path) = line.strip_prefix("show\t") {
+        let _ = actions.send(Action::OpenPath(read_back(path)));
+    } else if let Some(path) = line.strip_prefix("folder\t") {
+        // A folder is a place to work, so it gets a window of its own: the
+        // window someone is working in keeps its tree and its tabs.
+        // `OpenFolder` rather than `AddTreeRoot` because a new window comes up
+        // showing what the one it came from shows — the wrong answer for a
+        // folder somebody just asked for by name, which would arrive with
+        // somebody else's projects beside it.
+        let _ = actions.send(Action::NewWindow);
+        let _ = actions.send(Action::OpenFolder(read_back(path)));
+    } else if line == "new" {
+        let _ = actions.send(Action::NewWindow);
+    } else {
+        return;
+    }
+    let _ = actions.send(Action::RaiseWindow);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -549,6 +595,34 @@ mod tests {
         assert!(say(&peer, "new\n"));
         assert!(matches!(next(), Action::NewWindow));
         assert!(matches!(next(), Action::RaiseWindow));
+    }
+
+    /// The meeting Windows has, which any platform can hold: a launch is heard,
+    /// one that does not know the password is not, and a dead one is found out.
+    #[test]
+    fn a_launch_is_heard_through_a_port_too() {
+        let dir = temp_dir("port");
+        let (tx, rx) = unbounded();
+        let live = dir.join("w-20.sock");
+        assert!(port::serve(&live, move |stream| hear(stream, &tx)));
+        let say = |file: &Path, message: &str| port::connect(file).is_some_and(|stream| told(stream, message));
+        assert!(say(&live, "ping\n"));
+        assert!(say(&live, &format!("show\t{}\n", written(Path::new("/tmp/a b\n%.rs")))));
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(matches!(next(), Action::OpenPath(p) if p == *"/tmp/a b\n%.rs"));
+        assert!(matches!(next(), Action::RaiseWindow));
+
+        let there = std::fs::read_to_string(&live).unwrap();
+        let (number, password) = there.trim_end().split_once('\n').unwrap();
+        let wrong = dir.join("w-21.sock");
+        std::fs::write(&wrong, format!("{number}\n{}\n", "0".repeat(password.len()))).unwrap();
+        assert!(!say(&wrong, "new\n"));
+        for dead in ["", "1\n", "x\ny\n"] {
+            std::fs::write(&wrong, dead).unwrap();
+            assert!(!say(&wrong, "new\n"));
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(say(&live, "ping\n"), "and it goes on listening");
     }
 
     /// A window that crashed leaves a claim behind. The next one takes it over

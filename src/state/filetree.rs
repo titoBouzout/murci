@@ -1467,11 +1467,7 @@ mod tests {
                 }
             }
         }
-        let mut seed = 13u64;
-        let mut roll = move |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as usize % n
-        };
+        let mut roll = crate::testing::dice(13);
         for _ in 0..200 {
             let (mut tree, mut cache) = (FileTree::default(), TreeCache::default());
             let mut dirs = vec![PathBuf::from("/a"), PathBuf::from("/b")];

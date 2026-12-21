@@ -136,6 +136,32 @@ mod tests {
         assert_eq!(detect("é".into()), ("é".into(), None));
     }
 
+    /// Bytes of any kind, cut anywhere: what is read of them is written back
+    /// as they were, unless it is said that they were not text.
+    #[test]
+    fn any_bytes_are_written_back_as_they_were_read() {
+        let mut roll = crate::testing::dice(37);
+        let texts = ["plain, \r\n", "café à la crème ", "日本語のテキスト。", "Привет, мир ", "\u{1f600}", "한국어 "];
+        let encodings = [encoding_rs::UTF_8, encoding_rs::WINDOWS_1252, encoding_rs::SHIFT_JIS, encoding_rs::WINDOWS_1251,
+            encoding_rs::EUC_KR, encoding_rs::UTF_16LE, encoding_rs::UTF_16BE, encoding_rs::GB18030];
+        for _ in 0..1500 {
+            let mut bytes = Vec::new();
+            let enc = encodings[roll(encodings.len())];
+            for _ in 0..roll(6) {
+                match roll(8) {
+                    0 => bytes.extend((0..roll(5)).map(|_| roll(256) as u8)),
+                    _ => bytes.extend(encode(texts[roll(texts.len())], enc).unwrap_or_default()),
+                }
+            }
+            bytes.truncate(bytes.len().saturating_sub(roll(3)));
+            let (text, found) = detect(bytes.clone());
+            match found {
+                Some(enc) => assert_eq!(encode(&text, enc), Ok(bytes), "{}", enc.name()),
+                None => assert_eq!(text.as_bytes(), bytes),
+            }
+        }
+    }
+
     #[test]
     fn a_character_the_encoding_lacks_is_named_not_written() {
         assert_eq!(encode("a€b→", encoding_rs::ISO_8859_15).unwrap_err(), '→');

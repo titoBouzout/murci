@@ -720,11 +720,7 @@ mod tests {
     /// enough to be in many pieces and letters chosen to collide.
     #[test]
     fn the_walk_finds_what_reading_every_character_finds() {
-        let mut seed = 7u64;
-        let mut roll = move |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as usize % n
-        };
+        let mut roll = crate::testing::dice(7);
         let letters: Vec<char> = "aAbKk\u{212a}iI\u{130}\u{e9}\u{c9}\u{df}\u{1e9e} \n_\u{1f600}".chars().collect();
         for round in 0..400 {
             let long = if round % 8 == 0 { 6000 } else { 40 };

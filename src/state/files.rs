@@ -813,9 +813,7 @@ impl AppState {
             return;
         }
         let Some(document) = self.docs.get_mut(doc_id) else { return };
-        for edit in &edits {
-            document.apply_edit(edit);
-        }
+        document.apply_edits(&edits);
         self.follow_edits(None, doc_id, &edits);
         self.record(
             doc_id,
@@ -851,9 +849,7 @@ impl AppState {
         }
 
         let Some(doc) = self.docs.get_mut(doc_id) else { return };
-        for edit in &edits {
-            doc.apply_edit(edit);
-        }
+        doc.apply_edits(&edits);
         let moved = document::Moved::by(&edits);
         let after: Vec<Caret> = before
             .iter()

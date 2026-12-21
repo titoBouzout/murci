@@ -789,7 +789,10 @@ fn draw(
                 first = first.min(folds.to_doc(top.line));
                 last = last.max(folds.to_doc(bottom.line) + 1);
             }
-        last = last.min(line_count).min(first + MAX_COLOURED);
+        // Nothing is asked for on the empty line after the last break: a file
+        // that is one long line would be read whole for its sake.
+        let ends_empty = line_count > 1 && doc.text.line(line_count - 1).len_chars() == 0;
+        last = last.min(line_count - usize::from(ends_empty)).min(first + MAX_COLOURED);
         // And how far along them: a minified line is a screenful of a megabyte,
         // and what is past the edge of the window is not worth colouring yet.
         let reach = layout.reach((!wraps).then_some(scroll_x + view_cols)).max(
@@ -1115,7 +1118,7 @@ fn draw(
             line,
             spans: highlights.map(|h| h.line(line.line)).unwrap_or(&[]),
             palette: highlights.and_then(|h| h.palette(scheme.key)),
-            row: (row_start, row_end),
+            row: line.shown(row.range, scroll_x),
             selections: &selections,
             selection_fg: match has_keyboard {
                 true => g.selection_foreground,
@@ -3560,6 +3563,14 @@ impl LineLayout {
             Some(past) => self.cols[laid] + past as u32,
             None => self.cols[at],
         }
+    }
+
+    /// The part of a row that can be on screen, `left` columns along: a line of
+    /// a megabyte has a million tokens, and a screenful of them to draw.
+    fn shown(&self, (start, end): (usize, usize), left: f32) -> (usize, usize) {
+        let from = self.cols.partition_point(|col| (*col as f32) <= left).saturating_sub(1);
+        let end = end.min(self.cols.len() - 1);
+        (start.max(from).min(end), end)
     }
 }
 
