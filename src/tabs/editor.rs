@@ -2683,42 +2683,44 @@ fn draw(
         on_screen(index as f32 - frac) && (wraps || across(caret_x))
     };
     if view.follow_cursor {
-        let mut y = view.scroll_y;
+        // Positions in lines (`line_position`), as the rails and `ScrollTo`
+        // count: wrapped, a line can be taller than the window, and a scroll in
+        // whole lines could not hold a caret deep inside one on screen.
+        let mut y = at;
         let mut x = view.scroll_x;
+        let caret_row = wrap.map_or(0, |width| {
+            let start = doc.line_range(cursor_line).0;
+            row_of(&wrap_ranges(doc, tab_width, width.max(1), cursor_line), cursor - start)
+        });
+        // The scroll that puts the caret's row `above` rows below the top edge.
+        let top_at = |above: usize| {
+            let from = (folds.to_visible(cursor_line) as f32, caret_row);
+            line_position(doc, folds, tab_width, wrap, step_rows(doc, folds, tab_width, wrap, from, -(above as f32)))
+        };
         if view.center_cursor {
             // Somebody arrived here — a line number, a symbol out of a list —
             // so the line goes in the middle with its neighbours around it,
             // rather than one row inside whichever edge it came in through.
             // `ScrollTo` clamps, so the top and the bottom of a file simply do
             // not centre, which is the only sensible thing they can do.
-            y = folds.to_visible(cursor_line).saturating_sub(rows / 2) as f32;
+            y = top_at(rows / 2);
         } else if !row.is_some_and(on_screen) {
             // The window of scrolls this view may sit in: `low` holds the
-            // caret's own row off the bottom edge, `high` holds its line's top
-            // off the top one, both keeping the margin clear. The scroll is
-            // clamped into that window rather than aimed at one of its edges —
-            // so it moves as little as it can, and, because neither end is
-            // worked out from where the view happens to be, the answer cannot
-            // disagree with itself two frames running.
-            let low = first_line_showing(
-                doc,
-                folds,
-                state.tab_width(doc),
-                wrap,
-                rows.saturating_sub(margin),
-                cursor_line,
-                cursor,
-            ) as f32;
-            let high = folds.to_visible(cursor_line).saturating_sub(margin) as f32;
-            // A line that is taller than the window has no scroll that answers
-            // both — scrolling is in whole lines — so the bottom edge wins and
-            // the caret stays on screen.
-            y = if low > high { low } else { y.clamp(low, high) };
+            // caret's row off the bottom edge, `high` off the top one, both
+            // keeping the margin clear. The scroll is clamped into that window
+            // rather than aimed at one of its edges — so it moves as little as
+            // it can, and, because neither end is worked out from where the
+            // view happens to be, the answer cannot disagree with itself two
+            // frames running. The margin is at most half the rows, so
+            // `low <= high`.
+            let low = top_at(rows.saturating_sub(margin + 1));
+            let high = top_at(margin);
+            y = y.clamp(low, high);
         }
         // Never past the end: the same clamp `ScrollTo` applies, so a view
         // already as far as it goes asks for nothing rather than asking for the
         // same impossible line on every frame.
-        y = y.clamp(0.0, max_scroll);
+        y = y.clamp(0.0, rail_max);
 
         // Wrapped text never scrolls sideways, so following the caret across is
         // only a question when it does not — and the answer is already drawn:
@@ -2740,7 +2742,7 @@ fn draw(
 
         // Arriving is answered once, so a centre asks even when it changes
         // nothing; a follow that has nothing to move keeps quiet.
-        if view.center_cursor || y != view.scroll_y || x != view.scroll_x {
+        if view.center_cursor || y != at || x != view.scroll_x {
             actions.push(Action::ScrollTo { tab, y, x, follow: true });
         }
     } else if here.is_some_and(visible) {
@@ -4137,14 +4139,13 @@ pub fn scroll_bound_rows(rows: usize, past_end: bool) -> usize {
 }
 
 /// The furthest first-line a view may scroll to with `scroll_past_end` off:
-/// the topmost line whose tail still fills the window.
+/// the line at the top when the last row of the file is on the bottom one.
 ///
 /// Counted in the rows the text *occupies*, which is not the same as lines:
 /// with wrap on one line can be many rows, so stopping `rows` lines short of
 /// the end leaves the last of them below the bottom edge — the end of the file
-/// that nothing could scroll to. Walked backwards from the end and stopped the
-/// moment the window is full, so it costs the height of the window and never
-/// the length of the file.
+/// that nothing could scroll to. Walks back a window's rows from the end, so
+/// it costs the height of the window and never the length of the file.
 fn tail_line(
     doc: &Document,
     folds: &Folds,
@@ -4152,54 +4153,14 @@ fn tail_line(
     wrap: Option<usize>,
     rows: usize,
 ) -> usize {
-    // The end of the file is the last character of the last line: the whole of
-    // that line has to fit, however many rows it wraps to. A last line hidden
-    // inside a fold is not the end of anything on screen — the head that hides
-    // it is, and `to_visible` says so.
-    let last = doc.len_lines().saturating_sub(1);
-    first_line_showing(doc, folds, tab_width, wrap, rows, last, doc.line_range(last).1)
-}
-
-/// The first line to scroll to for `cursor` to be on the bottom row of a window
-/// `rows` tall — the least this view can scroll and still show it.
-///
-/// Counted in the rows the text *occupies*: with wrap on, one line is many
-/// rows, and the line above the caret may be worth a screenful on its own.
-/// Walked backwards from the caret and stopped the moment the window is full,
-/// so it costs the height of the window and never the length of the file.
-///
-/// A line taller than the window answers with itself — its top at the top edge
-/// — because a scroll measured in whole lines cannot go further, and answering
-/// with the line above would put the caret further down still.
-fn first_line_showing(
-    doc: &Document,
-    folds: &Folds,
-    tab_width: usize,
-    wrap: Option<usize>,
-    rows: usize,
-    cursor_line: usize,
-    cursor: usize,
-) -> usize {
-    // Counted in the rows the view *has*, which is what a scroll is measured
-    // in: a folded block above the caret is not a screenful of anything.
-    let here = folds.to_visible(cursor_line);
-    let Some(width) = wrap else {
-        return (here + 1).saturating_sub(rows);
-    };
-    let width = width.max(1);
-    // The caret's own line counts only as far as the caret: the rows of it that
-    // hang below are not what has to be on screen.
-    let offset = cursor.saturating_sub(doc.line_range(cursor_line).0);
-    let mut used = line_rows(doc, tab_width, width, cursor_line, Some(offset));
-    let mut visible = here;
-    while visible > 0 {
-        used += line_rows(doc, tab_width, width, folds.to_doc(visible - 1), None);
-        if used > rows {
-            break;
-        }
-        visible -= 1;
-    }
-    visible
+    // The end of the file is the last row of the last line: the whole of that
+    // line has to fit, however many rows it wraps to. A last line hidden inside
+    // a fold is not the end of anything on screen — the head that hides it is,
+    // and `to_visible` says so. A line above taller than what is left of the
+    // window is where the tail starts, part way in (`tail_row`).
+    let last = folds.to_visible(doc.len_lines().saturating_sub(1));
+    let last_row = wrap.map_or(0, |width| line_rows(doc, tab_width, width.max(1), folds.to_doc(last), None).max(1) - 1);
+    step_rows(doc, folds, tab_width, wrap, (last as f32, last_row), -(rows.saturating_sub(1) as f32)).0 as usize
 }
 
 /// Move a view `dy` rows from where it is, as the line it lands on and the row
@@ -6170,14 +6131,19 @@ mod tests {
         let none = Folds::default();
         assert_eq!(tail_line(&doc, &none, 4, None, 3), 2);
         // Wrapped at two columns every line is two rows, so three rows of the
-        // tail is the last line and half of the one before it: only the last
-        // line may sit at the top.
-        assert_eq!(tail_line(&doc, &none, 4, Some(2), 3), 4);
+        // tail is the last line and the second row of the one before it.
+        assert_eq!(tail_line(&doc, &none, 4, Some(2), 3), 3);
+        assert_eq!(tail_row(&doc, &none, 4, 2, 3, 3.0), 1);
         // A window taller than the whole document does not scroll at all.
         assert_eq!(tail_line(&doc, &none, 4, Some(2), 40), 0);
         // And a single line taller than the window is still reachable.
         let long = crate::state::document::Document::new(None, ropey::Rope::from_str("x".repeat(200).as_str()));
         assert_eq!(tail_line(&long, &none, 4, Some(10), 3), 0);
+        // A line taller than the window above a short last one is where the
+        // tail starts, part way in — not the last line alone at the top.
+        let minified = crate::state::document::Document::new(None, ropey::Rope::from_str(&format!("{}\n", "x".repeat(200))));
+        assert_eq!(tail_line(&minified, &none, 4, Some(10), 3), 0);
+        assert_eq!(tail_row(&minified, &none, 4, 10, 3, 0.0), 18);
     }
 
     /// The rail measures a wrapped view in lines and the fraction of one, so a
@@ -7013,5 +6979,6 @@ cccc"),
         }
     }
 }
+
 
 
