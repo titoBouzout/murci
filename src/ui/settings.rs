@@ -569,9 +569,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         state
             .keymaps
             .get(crate::keymap::Layer::Main)
-            .dispatch(state, ui.ctx())
-            .into_iter()
-            .filter(|action| {
+            .dispatch_only(state, ui.ctx(), &crate::keymap::command::Target::None, |action| {
                 matches!(action, Action::AdjustZoom(_) | Action::SetZoom(_))
             }),
     );

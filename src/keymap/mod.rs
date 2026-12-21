@@ -5,7 +5,7 @@
 //! live in `keymap.json` and wheel chords in `mousemap.json` — two files
 //! because they are two devices, one map because a chord is a chord. A binding
 //! is
-//! `{ "keys": "ctrl+shift+p", "command": "show_panel", "args": { … } }`, and
+//! `{ "keys": "primary+shift+p", "command": "show_panel", "args": { … } }`, and
 //! commands resolve through [`Command`], the one place a name becomes an
 //! `Action`. Nothing here mutates state — dispatch reads input and returns
 //! intents like every other part of the render pass.
@@ -243,7 +243,16 @@ impl Keymaps {
             Target::Paths(_) | Target::Row(_) | Target::Selection => Layer::Tree,
             _ => Layer::Main,
         };
-        self.get(layer).chord_for(command)
+        let over = self.get(layer);
+        // What the layer does not bind falls through to the main map, unless
+        // the layer takes that chord for something else.
+        over.chord_for(command).or_else(|| {
+            let chord = self.get(Layer::Main).chord_for(command)?;
+            let taken = over.bindings.iter().any(|b| {
+                b.trigger == Trigger::Key(chord.logical_key) && b.modifiers == chord.modifiers
+            });
+            (!taken).then_some(chord)
+        })
     }
 }
 
@@ -388,6 +397,18 @@ impl Keymap {
         ctx: &egui::Context,
         target: &command::Target,
     ) -> Vec<Action> {
+        self.dispatch_only(state, ctx, target, |_| true)
+    }
+
+    /// The same, taking only the chords whose action `wanted` accepts; the rest
+    /// are left in the input, as for a command with nothing to do.
+    pub fn dispatch_only(
+        &self,
+        state: &AppState,
+        ctx: &egui::Context,
+        target: &command::Target,
+        wanted: impl Fn(&Action) -> bool,
+    ) -> Vec<Action> {
         let mut fired: Vec<&Command> = Vec::new();
         // Commands built during the scan rather than borrowed from a binding:
         // a wheel notch is scaled, a side button is cloned.
@@ -411,7 +432,9 @@ impl Keymap {
                     let Trigger::Key(key) = binding.trigger else {
                         continue;
                     };
-                    if typing && binding.modifiers.is_none() && a_field_reads(key) {
+                    // Shift only picks a letter's case, so a field reads Shift+A too.
+                    let bare = Modifiers { shift: false, ..binding.modifiers }.is_none();
+                    if typing && bare && a_field_reads(key) {
                         continue;
                     }
                     // Gated on the chord having actually been pressed, so
@@ -427,6 +450,7 @@ impl Keymap {
                     match binding.command.to_action_for(state, target) {
                         None => continue,
                         Some(action) if text_elsewhere && moves_the_text(&action) => continue,
+                        Some(action) if !wanted(&action) => continue,
                         Some(_) => {}
                     }
                     // Key repeat can deliver the same chord more than once.
@@ -473,7 +497,7 @@ impl Keymap {
                     let binding = self.bindings.iter().rev().find(|b| {
                         b.trigger == Trigger::Key(key)
                             && b.modifiers == PRIMARY
-                            && b.command.to_action_for(state, target).is_some()
+                            && b.command.to_action_for(state, target).is_some_and(|a| wanted(&a))
                     });
                     match binding {
                         Some(binding) => {
@@ -506,7 +530,9 @@ impl Keymap {
                     continue;
                 }
                 let modifiers = input.modifiers;
-                if let Some(command) = self.click(modifiers, button, 1) {
+                if let Some(command) = self.click(modifiers, button, 1)
+                    && command.to_action_for(state, target).is_some_and(|a| wanted(&a))
+                {
                     resolved.push(command.clone());
                 }
             }
@@ -529,11 +555,14 @@ impl Keymap {
                             b.trigger == trigger && *modifiers == b.modifiers
                         })
                     });
-                    if let Some(binding) = matched {
-                        // A mouse sends one fat notch per turn; a trackpad
-                        // sends a stream of small ones. Scale so both feel the
-                        // same instead of the trackpad zooming off the scale.
-                        resolved.push(binding.command.scaled(wheel_steps(*unit, *delta)));
+                    // A mouse sends one fat notch per turn; a trackpad sends a
+                    // stream of small ones. Scale so both feel the same instead
+                    // of the trackpad zooming off the scale.
+                    let command = matched.map(|b| b.command.scaled(wheel_steps(*unit, *delta)));
+                    if let Some(command) = command
+                        && command.to_action_for(state, target).is_some_and(|a| wanted(&a))
+                    {
+                        resolved.push(command);
                         continue;
                     }
                 }
@@ -660,7 +689,7 @@ pub fn chord_text(ctx: &egui::Context, chord: &egui::KeyboardShortcut) -> String
     }
 }
 
-/// `"ctrl+shift+p"` -> modifiers + trigger. `+` is both the separator and a
+/// `"primary+shift+p"` -> modifiers + trigger. `+` is both the separator and a
 /// legal key, so `"ctrl++"` binds Ctrl and the plus key.
 fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger), String> {
     let mut parts: Vec<String> = Vec::new();
@@ -798,9 +827,9 @@ mod tests {
     fn the_trees_map_refuses_the_wheel_and_the_side_buttons() {
         let mut keymap = Keymap::built_in(crate::keymap::Layer::Tree);
         keymap.extend_from_json(
-            r#"[{ "keys": "ctrl+wheelup", "command": "adjust_zoom" },
+            r#"[{ "keys": "primary+wheelup", "command": "adjust_zoom" },
                 { "keys": "back", "command": "navigate_back" },
-                { "keys": "ctrl+shift+delete", "command": "delete" }]"#,
+                { "keys": "primary+shift+delete", "command": "delete" }]"#,
             "a user file",
         );
         assert_eq!(keymap.errors.len(), 2, "{:?}", keymap.errors);
@@ -904,15 +933,15 @@ mod tests {
     #[test]
     fn chords() {
         assert_eq!(
-            parse_chord("ctrl+shift+p").unwrap(),
+            parse_chord("primary+shift+p").unwrap(),
             (PRIMARY.plus(Modifiers::SHIFT), Trigger::Key(Key::P))
         );
         assert_eq!(
-            parse_chord("ctrl++").unwrap(),
+            parse_chord("primary++").unwrap(),
             (PRIMARY, Trigger::Key(Key::Plus))
         );
         assert_eq!(
-            parse_chord("CTRL+WheelDown").unwrap(),
+            parse_chord("PRIMARY+WheelDown").unwrap(),
             (PRIMARY, Trigger::WheelDown)
         );
         assert_eq!(
@@ -920,7 +949,7 @@ mod tests {
             (Modifiers::NONE, Trigger::Key(Key::F5))
         );
         assert_eq!(
-            parse_chord("ctrl+click").unwrap(),
+            parse_chord("primary+click").unwrap(),
             (
                 PRIMARY,
                 Trigger::Click {
@@ -957,7 +986,7 @@ mod tests {
     fn later_bindings_win() {
         let mut keymap = Keymap::default();
         keymap.extend_from_json(
-            r#"[{ "keys": "ctrl+b", "command": "quit" }]"#,
+            r#"[{ "keys": "primary+b", "command": "quit" }]"#,
             "test",
         );
         assert!(keymap.errors.is_empty(), "{:?}", keymap.errors);
@@ -1103,7 +1132,7 @@ mod tests {
         let mut keymap = Keymap::default();
         // Later bindings win, so this is the worst case: the shorter chord is
         // the one dispatch looks at first.
-        keymap.extend_from_json(r#"[{ "keys": "ctrl+o", "command": "open_file" }]"#, "test");
+        keymap.extend_from_json(r#"[{ "keys": "primary+o", "command": "open_file" }]"#, "test");
         let state = AppState::default();
         let ctx = egui::Context::default();
 
@@ -1132,7 +1161,7 @@ mod tests {
     fn bad_command_is_reported_not_fatal() {
         let mut keymap = Keymap::default();
         let before = keymap.bindings.len();
-        keymap.extend_from_json(r#"[{ "keys": "ctrl+j", "command": "nope" }]"#, "test");
+        keymap.extend_from_json(r#"[{ "keys": "primary+j", "command": "nope" }]"#, "test");
         assert_eq!(keymap.bindings.len(), before);
         assert_eq!(keymap.errors.len(), 1);
     }
@@ -1267,11 +1296,11 @@ mod tests {
         let ctrl_shift = PRIMARY.plus(Modifiers::SHIFT);
         let press = vec![key(Key::Questionmark, Key::Slash, ctrl_shift)];
         let mut keymap = Keymap::default();
-        keymap.extend_from_json(r#"[{ "keys": "ctrl+shift+/", "command": "toggle_sidebar" }]"#, "test");
+        keymap.extend_from_json(r#"[{ "keys": "primary+shift+/", "command": "toggle_sidebar" }]"#, "test");
         let (fired, _) = fire(&keymap, &AppState::default(), press.clone(), &command::Target::None, false);
         assert!(matches!(fired.as_slice(), [Action::ToggleSidebar]), "{}", fired.len());
 
-        keymap.extend_from_json(r#"[{ "keys": "ctrl+shift+?", "command": "toggle_fullscreen" }]"#, "test");
+        keymap.extend_from_json(r#"[{ "keys": "primary+shift+?", "command": "toggle_fullscreen" }]"#, "test");
         let (fired, _) = fire(&keymap, &AppState::default(), press, &command::Target::None, false);
         assert!(matches!(fired.as_slice(), [Action::ToggleFullscreen(_)]), "{}", fired.len());
     }
@@ -1384,12 +1413,59 @@ mod tests {
             Some(egui::KeyboardShortcut::new(PRIMARY, Key::P))
         );
         assert!(keymap.chord_for(&Command::ToggleSidebar).is_some());
-        keymap.extend_from_json(r#"[{ "keys": "ctrl+b", "command": "quit" }]"#, "test");
+        keymap.extend_from_json(r#"[{ "keys": "primary+b", "command": "quit" }]"#, "test");
         assert_eq!(keymap.chord_for(&Command::ToggleSidebar), None);
         assert_eq!(
             keymap.chord_for(&Command::Quit),
             Some(egui::KeyboardShortcut::new(PRIMARY, Key::B))
         );
+    }
+
+    /// A tree row shows the main map's chord for what the tree's map leaves
+    /// to it, and not one the tree's map takes for something else.
+    #[test]
+    fn a_row_shows_the_chord_that_falls_through_to_it() {
+        let mut keymaps = Keymaps::default();
+        let row = command::Target::Selection;
+        let save = Some(egui::KeyboardShortcut::new(PRIMARY, Key::S));
+        assert_eq!(keymaps.chord_for(&Command::Save, &row), save);
+        keymaps.maps[Layer::Tree as usize].extend_from_json(r#"[{ "keys": "primary+s", "command": "rename" }]"#, "test");
+        assert_eq!(keymaps.chord_for(&Command::Save, &row), None);
+    }
+
+    /// Dispatching for some actions only leaves every other chord where it was.
+    #[test]
+    fn a_chord_not_wanted_is_left_in_the_input() {
+        let keymap = Keymap::default();
+        let ctx = egui::Context::default();
+        let state = AppState::default();
+        let press = vec![
+            key(Key::B, Key::B, PRIMARY),
+            key(Key::Num0, Key::Num0, PRIMARY),
+        ];
+        let mut fired = Vec::new();
+        let mut left = Vec::new();
+        let input = egui::RawInput { events: press, ..Default::default() };
+        let _ = crate::testing::frame(&ctx, input, |ui| {
+            fired = keymap.dispatch_only(&state, ui.ctx(), &command::Target::None, |a| {
+                matches!(a, Action::SetZoom(_))
+            });
+            left = ui.ctx().input(|i| i.events.clone());
+        });
+        assert!(matches!(fired.as_slice(), [Action::SetZoom(_)]));
+        assert_eq!(left, [key(Key::B, Key::B, PRIMARY)]);
+    }
+
+    /// A field reads Shift+letter as a capital, so a map binding it waits.
+    #[test]
+    fn a_shifted_letter_is_left_to_a_focused_field() {
+        let mut keymap = Keymap::default();
+        keymap.extend_from_json(r#"[{ "keys": "shift+a", "command": "toggle_sidebar" }]"#, "test");
+        let press = || vec![key(Key::A, Key::A, Modifiers::SHIFT)];
+        let state = AppState::default();
+        let none = command::Target::None;
+        assert!(fire(&keymap, &state, press(), &none, true).0.is_empty());
+        assert!(!fire(&keymap, &state, press(), &none, false).0.is_empty());
     }
 
     /// The palette's keys are its map's, and mean nothing while it is down.
