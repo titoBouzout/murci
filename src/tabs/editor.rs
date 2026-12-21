@@ -80,6 +80,10 @@ const MAP_VIEWPORT: f32 = 0.25;
 /// Characters read per minimap line. Bounds the cost of one absurdly long line,
 /// however wide the strip has been dragged.
 const MAP_MAX_CHARS: usize = 400;
+/// How many strips' worth of rows the map counts before it estimates them.
+/// Past it the estimate is off by less than the map slides, so the map never
+/// moves against the scroll; counting is the strip's cost times this.
+const MAP_COUNTED: usize = 3;
 /// The most lines one request for colours will cover.
 ///
 /// Only a view with folds can ask for more than a window's worth: the rows on
@@ -692,13 +696,20 @@ fn draw(
         shown: lines_shown(doc, folds, tab_width, probe_wrap, here, screen_rows),
         ..Scale::lines(at, screen_rows, rail_max, rail_content)
     };
+    // Where the map shows the view: gliding after it when the view itself
+    // lands at once, so the map moves fluidly rather than a row at a time.
+    let map_here = match minimap.is_some() && !state.settings().smooth_scrolling {
+        true => map_glide(ui.ctx(), tab, (view.doc, doc), folds, tab_width, probe_wrap, here, rect.height() / metrics.minimap_row),
+        false => here,
+    };
     // The map is drawn a row of it per row of the screen, so it is measured in
-    // rows wherever they can be counted — a file that fits in the strip — and
-    // in lines where they cannot, with the rows hung off the thumb either way.
-    let map_scale = Scale::lines(at, screen_rows, rail_max, rail_content);
+    // rows wherever they can be counted, and in an estimate of them where they
+    // cannot, with the rows hung off the thumb either way.
+    let map_at = line_position(doc, folds, tab_width, probe_wrap, map_here);
+    let map_scale = Scale::lines(map_at, screen_rows, rail_max, rail_content);
     let map_scale = match probe_wrap.filter(|_| minimap.is_some()) {
         Some(width) => {
-            let cap = (rect.height() / metrics.minimap_row).max(1.0) as usize;
+            let cap = (rect.height() / metrics.minimap_row).max(1.0) as usize * MAP_COUNTED;
             map_scale.wrapped(doc, folds, tab_width, width.max(1), cap)
         }
         None => map_scale,
@@ -713,7 +724,7 @@ fn draw(
     let view_cols = cols_of(&map, &bar);
     let wrap = wraps.then_some(view_cols as usize);
     if let Some(rail) = map.as_mut() {
-        rail.window = MapMemory::window(ui.ctx(), tab, rail, (view.doc, doc), folds, tab_width, wrap, here);
+        rail.window = MapMemory::window(ui.ctx(), tab, rail, (view.doc, doc), folds, tab_width, wrap, map_here);
     }
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
@@ -4460,32 +4471,113 @@ struct Scale {
     /// row. Equal to `max` with `scroll_past_end` off, and short of it by a
     /// screenful when it is on.
     content: f32,
-    in_rows: bool,
-    /// `row_starts`, when the unit is a counted row.
-    starts: Vec<f32>,
+    unit: Unit,
 }
 
 impl Scale {
     /// Measured in lines, which are rows when nothing wraps.
     fn lines(at: f32, shown: f32, max: f32, content: f32) -> Scale {
-        Scale { at, shown, max, content, in_rows: true, starts: Vec::new() }
+        Scale { at, shown, max, content, unit: Unit::Lines }
     }
 
     /// The map's scale for a wrapped view whose `shown` is screen rows: rows
     /// counted from the top when the file has no more than `cap` of them, and
-    /// lines that are not rows when it has.
+    /// estimated (`Estimate`) when it has.
     fn wrapped(self, doc: &Document, folds: &Folds, tab_width: usize, width: usize, cap: usize) -> Scale {
-        match row_starts(doc, folds, tab_width, width, cap) {
-            Some(starts) => Scale {
-                at: to_rows(&starts, self.at),
-                max: to_rows(&starts, self.max),
-                content: to_rows(&starts, self.content),
-                in_rows: true,
-                starts,
-                ..self
-            },
-            None => Scale { in_rows: false, ..self },
+        let unit = match row_starts(doc, folds, tab_width, width, cap) {
+            Some(starts) => Unit::Rows(starts),
+            None => Unit::Estimated(Estimate { text: doc.text.clone(), folds: folds.clone(), width: width as f32 }),
+        };
+        Scale {
+            at: unit.of_position(self.at),
+            max: unit.of_position(self.max),
+            content: unit.of_position(self.content),
+            unit,
+            ..self
         }
+    }
+}
+
+/// What one step of a rail is: whatever it is, a position in lines
+/// (`line_position`) converts to it and back.
+#[derive(Clone)]
+enum Unit {
+    /// A line, which is a row of the map when nothing wraps.
+    Lines,
+    /// A row of the map, counted from the top (`row_starts`).
+    Rows(Vec<f32>),
+    /// Roughly a row of the map, for a file with too many to count.
+    Estimated(Estimate),
+}
+
+impl Unit {
+    /// Whether one step is exactly one row of the map.
+    fn counted(&self) -> bool {
+        !matches!(self, Unit::Estimated(_))
+    }
+
+    fn of_position(&self, position: f32) -> f32 {
+        match self {
+            Unit::Lines => position,
+            Unit::Rows(starts) => to_rows(starts, position),
+            Unit::Estimated(estimate) => estimate.of_position(position),
+        }
+    }
+
+    fn to_position(&self, unit: f32) -> f32 {
+        match self {
+            Unit::Lines => unit,
+            Unit::Rows(starts) => from_rows(starts, unit),
+            Unit::Estimated(estimate) => estimate.to_position(unit),
+        }
+    }
+}
+
+/// Rows estimated without wrapping anything: each line one, plus every
+/// `width` characters before it one more. O(log n) a question, and within a
+/// line a position is spread over its characters, which is how its rows are
+/// filled — so a minified line is as long on the rail as on the screen, where
+/// counting it as one line made the thumb race through the short lines around
+/// it. Text inside a fold still counts.
+#[derive(Clone)]
+struct Estimate {
+    text: ropey::Rope,
+    folds: Folds,
+    width: f32,
+}
+
+impl Estimate {
+    fn lines(&self) -> usize {
+        self.folds.visible_lines(self.text.len_lines()).max(1)
+    }
+
+    /// Where visible line `visible` starts; the end of the text past the last.
+    fn at_line(&self, visible: usize) -> f32 {
+        let chars = match visible < self.lines() {
+            true => self.text.line_to_char(self.folds.to_doc(visible)),
+            false => self.text.len_chars(),
+        };
+        visible as f32 + chars as f32 / self.width
+    }
+
+    fn of_position(&self, position: f32) -> f32 {
+        let line = (position.max(0.0).floor() as usize).min(self.lines() - 1);
+        let (from, to) = (self.at_line(line), self.at_line(line + 1));
+        from + (position - line as f32).clamp(0.0, 1.0) * (to - from)
+    }
+
+    fn to_position(&self, unit: f32) -> f32 {
+        // The last line starting at or before `unit`, by bisection.
+        let (mut low, mut high) = (0usize, self.lines() - 1);
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            match self.at_line(mid) <= unit {
+                true => low = mid,
+                false => high = mid - 1,
+            }
+        }
+        let (from, to) = (self.at_line(low), self.at_line(low + 1));
+        low as f32 + ((unit - from) / (to - from).max(f32::EPSILON)).clamp(0.0, 1.0)
     }
 }
 
@@ -4882,12 +4974,8 @@ struct Rail {
     /// The rows the minimap draws, hung off the thumb: the row at its top is
     /// the row at the top of the screen. Empty for the plain scrollbar.
     window: MapWindow,
-    /// Where a scroll is in this rail's unit: the map's row table when its
-    /// rows were counted (`row_starts`), empty when the unit is a line.
-    starts: Vec<f32>,
-    /// Whether one unit of this rail is one row of the map — always, unless a
-    /// wrapped file is too long for its rows to be counted.
-    in_rows: bool,
+    /// What a scroll is measured in on this rail.
+    unit: Unit,
     /// One row of the minimap, in points — `minimap_row`, carried rather than
     /// read again because every one of the sums below is in map rows and the
     /// rail is passed around without the metrics beside it.
@@ -4918,7 +5006,7 @@ impl Rail {
         // owns the edge.
         right_inset: f32,
     ) -> Option<Rail> {
-        let Scale { at: position, shown, max: max_scroll, content: content_max, in_rows, starts } = scale;
+        let Scale { at: position, shown, max: max_scroll, content: content_max, unit } = scale;
         if minimap.is_none() && (line_count as f32 <= shown || max_scroll <= 0.0) {
             return None;
         }
@@ -4954,7 +5042,7 @@ impl Rail {
             // end of a file that ends halfway up it.
             // Counted in lines, a wrapped file has more rows than the strip
             // does, so the thumb has the whole strip to travel.
-            let rows = if in_rows { content_max * m.map_row } else { f32::INFINITY };
+            let rows = if unit.counted() { content_max * m.map_row } else { f32::INFINITY };
             (rows.min(rect.height() - thumb_h), content_max)
         } else {
             (rect.height() - thumb_h, max_scroll)
@@ -4982,8 +5070,7 @@ impl Rail {
             max_scroll,
             scroll: position,
             window: MapWindow::default(),
-            starts,
-            in_rows,
+            unit,
             shown,
             minimap: minimap.is_some(),
             edge: right_inset <= 0.0,
@@ -5038,7 +5125,7 @@ impl Rail {
         if !self.minimap {
             return self.scroll_at(y - self.thumb.height() * 0.5);
         }
-        if self.in_rows {
+        if self.unit.counted() {
             let row = self.map_top() + (y - self.rect.top()) / self.row;
             return (row - self.shown * 0.5).clamp(0.0, self.max_scroll);
         }
@@ -5050,7 +5137,7 @@ impl Rail {
         };
         let pressed = (((y - self.window.top) / self.row).max(0.0) as usize).min(last);
         let row = &rows[pressed.saturating_sub((self.shown * 0.5) as usize)];
-        (row.line as f32 + row.row as f32 / row.of as f32).clamp(0.0, self.max_scroll)
+        self.unit.of_position(row.line as f32 + row.row as f32 / row.of as f32).clamp(0.0, self.max_scroll)
     }
 
     /// The row of the map at the top of the strip, in this rail's unit. Only
@@ -5061,7 +5148,7 @@ impl Rail {
 
     /// And back: what a scroll in this rail's unit is as a position in lines.
     fn to_position(&self, unit: f32) -> f32 {
-        from_rows(&self.starts, unit)
+        self.unit.to_position(unit)
     }
 }
 
@@ -5460,6 +5547,82 @@ struct Glide {
 /// enough that it reads as the wheel moving the text rather than as the text
 /// deciding when to arrive.
 const GLIDE_TAU: f32 = 0.06;
+
+/// Where the minimap last showed a view: its document, the version, and the
+/// scroll it was drawn at.
+#[derive(Clone, Copy)]
+struct MapGlide {
+    doc: crate::state::document::DocId,
+    version: u64,
+    at: (f32, usize),
+}
+
+/// The scroll the minimap draws a view at: a glide from where it was drawn
+/// last toward `here`, eased the way the view's own smooth scroll is. Lands
+/// at once on another document or version, while a button is held (the thumb
+/// stays under the pointer), and on a jump further than `limit` rows, which
+/// is too far to count.
+#[allow(clippy::too_many_arguments)]
+fn map_glide(
+    ctx: &egui::Context,
+    tab: TabId,
+    (doc_id, doc): (crate::state::document::DocId, &Document),
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
+    here: (f32, usize),
+    limit: f32,
+) -> (f32, usize) {
+    let id = egui::Id::unique("minimap-glide").with(tab);
+    let was = ctx
+        .data(|d| d.get_temp::<MapGlide>(id))
+        .filter(|g| g.doc == doc_id && g.version == doc.version)
+        .filter(|_| !ctx.input(|i| i.pointer.any_down()));
+    let left = was.and_then(|g| rows_between(doc, folds, tab_width, wrap, g.at, here, limit));
+    let at = match (was, left) {
+        (Some(was), Some(left)) if left.abs() >= 0.01 => {
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+            ctx.request_repaint();
+            step_rows(doc, folds, tab_width, wrap, was.at, left * (1.0 - (-dt / GLIDE_TAU).exp()))
+        }
+        _ => here,
+    };
+    ctx.data_mut(|d| d.insert_temp(id, MapGlide { doc: doc_id, version: doc.version, at }));
+    at
+}
+
+/// How many rows the view moves going from one scroll to another, negative
+/// upwards, or `None` past `limit`: walks only the lines in between.
+fn rows_between(
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
+    from: (f32, usize),
+    to: (f32, usize),
+    limit: f32,
+) -> Option<f32> {
+    let Some(width) = wrap else {
+        let rows = to.0 - from.0;
+        return (rows.abs() <= limit).then_some(rows);
+    };
+    let key = |(y, row): (f32, usize)| (y.max(0.0).floor() as usize, row as f32 + y.max(0.0).fract());
+    let (a, b, sign) = match key(from) <= key(to) {
+        true => (key(from), key(to), 1.0),
+        false => (key(to), key(from), -1.0),
+    };
+    if b.0 >= folds.visible_lines(doc.len_lines()) {
+        return None;
+    }
+    let mut rows = b.1 - a.1;
+    for visible in a.0..b.0 {
+        rows += line_rows(doc, tab_width, width.max(1), folds.to_doc(visible), None).max(1) as f32;
+        if rows > limit {
+            return None;
+        }
+    }
+    (rows <= limit).then_some(sign * rows)
+}
 
 #[allow(clippy::too_many_arguments)]
 fn glide(
@@ -6206,6 +6369,47 @@ mod tests {
         assert_eq!(rail.window.rows[under].row, 250);
         assert!(rail.window.top <= rail.rect.top());
         assert!(rail.window.top + rail.window.rows.len() as f32 * rail.row >= rail.rect.bottom());
+    }
+
+    /// Too many rows to count, a line still weighs its rows on the map: two
+    /// short lines ahead of a minified one are two rows of travel, not two
+    /// thirds of the strip, so scrolling down never leaves the map's top blank
+    /// and the map never moves against the scroll.
+    #[test]
+    fn a_minified_line_weighs_its_rows_on_the_map() {
+        let m = metrics(0, 0.0);
+        let none = Folds::default();
+        let doc = crate::state::document::Document::new(None, ropey::Rope::from_str(&format!("a\nb\n{}\n", "x ".repeat(5000))));
+        let screen = m.rect.height() / m.row_h;
+        let cap = (m.rect.height() / m.map_row) as usize;
+        let tail = line_position(&doc, &none, 4, Some(10), (2.0, tail_row(&doc, &none, 4, 10, screen as usize, 2.0)));
+        let unit = Scale::lines(0.0, screen, tail, tail).wrapped(&doc, &none, 4, 10, cap).unit;
+        assert!(!unit.counted());
+        for position in [0.0, 0.5, 1.0, 2.0, 2.25, 2.9] {
+            assert!((unit.to_position(unit.of_position(position)) - position).abs() < 1e-3, "{position}");
+        }
+        assert!((unit.of_position(2.0) - unit.of_position(0.0) - 2.4).abs() < 0.01);
+        let mut here = (0.0f32, 0usize);
+        let mut last: Option<(usize, usize, f32)> = None;
+        loop {
+            let at = line_position(&doc, &none, 4, Some(10), here);
+            let scale = Scale::lines(at, screen, tail, tail).wrapped(&doc, &none, 4, 10, cap);
+            let mut rail = Rail::layout(&m, scale, 4, Some(120.0), 0.0).unwrap();
+            rail.window = map_window(&rail, &doc, &none, 4, Some(10), here, &mut MapMemory::default());
+            assert!(rail.window.top <= rail.rect.top() + 0.01, "{here:?}: blank above the map");
+            // Last frame's top row, where it is drawn now: never lower.
+            if let Some((line, row, y)) = last
+                && let Some(i) = rail.window.rows.iter().position(|r| (r.line, r.row) == (line, row)) {
+                    assert!(rail.window.top + i as f32 * rail.row <= y + 0.01, "{here:?}: the map moved down");
+                }
+            let first = &rail.window.rows[0];
+            last = Some((first.line, first.row, rail.window.top));
+            let next = step_rows(&doc, &none, 4, Some(10), here, 1.0);
+            if line_position(&doc, &none, 4, Some(10), next) > tail || next == here {
+                break;
+            }
+            here = next;
+        }
     }
 
     /// A short line of plain text is one row whatever the layout would say,
@@ -6979,6 +7183,7 @@ cccc"),
         }
     }
 }
+
 
 
 
