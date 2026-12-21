@@ -1318,20 +1318,17 @@ fn list_dir(dir: &Path) -> DirListing {
         } else {
             kind.is_some_and(|k| k.is_dir())
         };
-        entries.push(FsEntry {
+        entries.push(std::sync::Arc::new(FsEntry {
             path: entry.path(),
             name: entry.file_name().to_string_lossy().into_owned(),
             is_dir,
             is_link,
-        });
+        }));
     }
 
     // Directories first, then case-insensitive by name.
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    // Cached, so a name is folded once and not once a comparison.
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
 
     DirListing {
         entries,
@@ -2626,15 +2623,15 @@ mod tests {
         std::fs::write(root.join("projects/.hidden"), "").unwrap();
         std::fs::write(root.join("visible.rs"), "").unwrap();
 
-        let mut names: Vec<String> = list_dir(&root).entries.into_iter().map(|e| e.name).collect();
+        let mut names: Vec<String> = list_dir(&root).entries.iter().map(|e| e.name.clone()).collect();
         names.sort();
         assert_eq!(names, [".git", ".gitignore", "projects", "visible.rs"]);
 
         // And inside the ignored folder, which is where the empty row was.
         let mut names: Vec<String> = list_dir(&root.join("projects"))
             .entries
-            .into_iter()
-            .map(|e| e.name)
+            .iter()
+            .map(|e| e.name.clone())
             .collect();
         names.sort();
         assert_eq!(names, [".hidden", "bichos"]);

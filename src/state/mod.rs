@@ -5059,6 +5059,10 @@ impl AppState {
                 // that nothing can offer the same absolute offsets twice.
                 self.undo_store.take(&path);
                 let Some(doc) = self.docs.get_mut(id) else { return };
+                let line = doc.text.char_to_line(splice.start);
+                let was = doc.text.char_to_line(splice.start + splice.removed.chars().count()) - line;
+                let now = new.char_to_line(splice.start + splice.inserted.chars().count()) - line;
+                let changed = (line, was, now);
                 doc.text = new;
                 doc.disk = disk;
                 doc.gone = false;
@@ -5093,7 +5097,9 @@ impl AppState {
                 // it has to be said after them, because the state it is now in
                 // is the one the reload left behind.
                 doc.history.mark_saved();
-                doc.dirty.everything_from(0);
+                // The lines that are new, and no others: a line added to the
+                // end of a log is not the whole log to colour again.
+                doc.dirty.edited(changed.0, changed.1, changed.2);
                 // The colours are *not* thrown away. They describe the file as
                 // it was a moment ago, and a reload is usually a few lines
                 // different from that — so keeping them means the lines that
@@ -21331,7 +21337,10 @@ fn single_char(text: &str) -> Option<char> {
 /// Whether a string in quote `c` is open at `at`: an odd number of unescaped
 /// ones before it on its line.
 fn quote_open_before(text: &Rope, at: usize, c: char) -> bool {
-    let line_start = text.line_to_char(text.char_to_line(at));
+    // A line of a hundred thousand characters is not one anybody pairs quotes
+    // in, and it is read again for every caret on it.
+    const LOOKED_BACK: usize = 10_000;
+    let line_start = text.line_to_char(text.char_to_line(at)).max(at.saturating_sub(LOOKED_BACK));
     let mut open = false;
     let mut escaped = false;
     for ch in text.slice(line_start..at).chars() {
@@ -28002,12 +28011,12 @@ mod tests {
         assert_eq!(state.cwd(), Some(PathBuf::from("/p/src")));
 
         // Clicking in the sidebar moves it. A folder is itself…
-        let entry = |name: &str, is_dir| FsEntry {
+        let entry = |name: &str, is_dir| std::sync::Arc::new(FsEntry {
             path: PathBuf::from(format!("/p/{name}")),
             name: name.into(),
             is_dir,
             is_link: false,
-        };
+        });
         state.tree_cache.listed(
             PathBuf::from("/p"),
             DirListing {
@@ -33485,6 +33494,7 @@ fn main(el: DOMElement)
                         is_dir: true,
                         is_link: false,
                     })
+                    .map(std::sync::Arc::new)
                     .collect(),
                 error: None,
             },
@@ -35290,6 +35300,7 @@ fn main(el: DOMElement)
                         is_dir: false,
                         is_link: false,
                     })
+                    .map(std::sync::Arc::new)
                     .collect(),
                 error: None,
             },
@@ -35630,6 +35641,7 @@ fn main(el: DOMElement)
                         is_dir,
                         is_link: false,
                     })
+                    .map(std::sync::Arc::new)
                     .collect(),
                 error: None,
             },

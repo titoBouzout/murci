@@ -420,3 +420,14 @@ fn a_column_pasted_into_a_crlf_file_lands_a_line_a_caret() {
     state.apply(Action::Edit { tab, op: EditOp::Paste("1\n2".into()) }, &w);
     assert_eq!(state.doc_of(tab).unwrap().text, "1a\r\n2b\r\n");
 }
+
+/// The third way to end a line is one too: the end of it is before the break.
+#[test]
+fn a_file_that_ends_its_lines_with_cr_has_lines() {
+    let (mut state, w, _rx, paths) = opened(&[("old-mac", b"ab\rcd\r")]);
+    let tab = view_of(&state, &paths[0]);
+    state.apply(Action::MoveCursor { tab, motion: Motion::DocStart, extend: false }, &w);
+    state.apply(Action::MoveCursor { tab, motion: Motion::LineEnd, extend: false }, &w);
+    type_in(&mut state, &w, tab, "!");
+    assert_eq!(state.doc_of(tab).unwrap().text, "ab!\rcd\r");
+}

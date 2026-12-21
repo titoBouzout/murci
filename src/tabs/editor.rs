@@ -910,44 +910,42 @@ fn draw(
     // answer is bounded by `match_scan_limit`. The list is tiny by
     // construction, which is why the row loop below can scan it rather than
     // index it.
-    let mut brackets: Vec<usize> = Vec::new();
-    // `bracket_match` is the switch and `bracket_pairs` the vocabulary: either
-    // one answers "no" and nothing is hunted for, so an editor with the marking
-    // off never pays the scan.
-    if state.settings().bracket_match
-        && !state.settings().bracket_pairs.is_empty()
-        && cx.is_active_tab
-    {
-        for caret in matching_carets(carets, layout.span(), state.settings().match_scan_limit) {
-            if let Some((open, close)) = bracket_pair(
-                &doc.text,
-                caret.cursor,
-                &state.settings().bracket_pairs,
-                state.settings().match_scan_limit,
-            ) {
-                brackets.push(open);
-                brackets.push(close);
+    // Each is a walk of up to `match_scan_limit` characters, and nothing it
+    // reads has moved while the carets and the text have not: a blinking caret
+    // must not cost one a frame.
+    let settings = state.settings();
+    let near: Vec<usize> = match cx.is_active_tab {
+        true => matching_carets(carets, layout.span(), settings.match_scan_limit).map(|c| c.cursor).collect(),
+        false => Vec::new(),
+    };
+    let pairs = match settings.bracket_match {
+        true => settings.bracket_pairs.as_str(),
+        false => "",
+    };
+    let (brackets, tag_names) = {
+        type Marked = (Vec<usize>, Vec<(usize, usize)>);
+        type From = (crate::state::document::DocId, u64, Vec<usize>, (String, bool, usize));
+        let key = egui::Id::unique(("pairs", tab));
+        let from: From = (view.doc, doc.version, near, (pairs.to_string(), settings.match_tags, settings.match_scan_limit));
+        match ui.data(|d| d.get_temp::<std::sync::Arc<(From, Marked)>>(key)) {
+            Some(was) if was.0 == from => was.1.clone(),
+            _ => {
+                let mut marked: Marked = Default::default();
+                for &at in &from.2 {
+                    if let Some((open, close)) = bracket_pair(&doc.text, at, pairs, settings.match_scan_limit) {
+                        marked.0.extend([open, close]);
+                    }
+                    if settings.match_tags
+                        && let Some((here, there)) = crate::state::tag_pair(&doc.text, at, settings.match_scan_limit)
+                    {
+                        marked.1.extend([here, there]);
+                    }
+                }
+                ui.data_mut(|d| d.insert_temp(key, std::sync::Arc::new((from, marked.clone()))));
+                marked
             }
         }
-    }
-
-    // The tag names to underline: the one each caret is standing in, and the
-    // one that answers it. The same shape as the brackets above — the same
-    // carets, each answer bounded by the same `match_scan_limit` — and the
-    // same reason: a pair is a thing to see, not a thing to go looking for.
-    // Ranges rather than single characters, because what answers a name is a
-    // name.
-    let mut tag_names: Vec<(usize, usize)> = Vec::new();
-    if state.settings().match_tags && cx.is_active_tab {
-        for caret in matching_carets(carets, layout.span(), state.settings().match_scan_limit) {
-            if let Some((here, there)) =
-                crate::state::tag_pair(&doc.text, caret.cursor, state.settings().match_scan_limit)
-            {
-                tag_names.push(here);
-                tag_names.push(there);
-            }
-        }
-    }
+    };
 
     // How far each laid-out line's indentation reaches, in display columns —
     // where its hairlines stop. Empty when the guides are off, which is also
@@ -1082,11 +1080,9 @@ fn draw(
         // is painted under the text, because a rule's background goes under the
         // selection and its foreground over it.
         let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
-        let mut row_matches: Vec<(usize, usize)> = matched
-            .iter()
-            .copied()
-            .filter(|&(at, end)| end > abs_start && at <= abs_end)
-            .collect();
+        let first = matched.partition_point(|&(_, end)| end <= abs_start);
+        let mut row_matches: Vec<(usize, usize)> =
+            matched[first..].iter().copied().take_while(|&(at, _)| at <= abs_end).collect();
         // A tab of find results marks what its query matches in the lines of
         // files it shows, as the search under the tab bar does, worked out from
         // the text as it is now: edited or not, the marks never disagree with the line.
@@ -3376,11 +3372,11 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     }
     let mut pieces: Vec<Piece> = Vec::new();
     let mut col = row_start;
-    for span in spans {
+    // From the first that reaches this row: a long line wrapped into many rows
+    // has all its spans here, once for each of them.
+    let first = spans.partition_point(|span| span.end as usize <= row_start);
+    for span in spans[first..].iter().take_while(|span| (span.start as usize) < row_end) {
         let (s, e) = ((span.start as usize).max(row_start), (span.end as usize).min(row_end));
-        if e <= row_start || (span.start as usize) >= row_end {
-            continue;
-        }
         if s > col {
             pieces.push(Piece { from: col, to: s, style: plain, token: None });
         }
@@ -3862,12 +3858,7 @@ impl Layout {
                 if laid == n {
                     // The whole line, its terminator off: no descent to cut it.
                     whole.chunks().for_each(|chunk| raw.push_str(chunk));
-                    if raw.ends_with('\n') {
-                        raw.pop();
-                        if raw.ends_with('\r') {
-                            raw.pop();
-                        }
-                    }
+                    raw.truncate(crate::state::needle::without_break(&raw).len());
                 } else {
                     whole.slice(..laid).chunks().for_each(|chunk| raw.push_str(chunk));
                 }

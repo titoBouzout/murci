@@ -221,16 +221,7 @@ pub fn line_end(text: &Rope, line: usize) -> usize {
     if line >= text.len_lines() {
         return text.len_chars();
     }
-    let slice = text.line(line);
-    let mut end = text.line_to_char(line) + slice.len_chars();
-    let mut chars = slice.chars_at(slice.len_chars());
-    if let Some('\n') = chars.prev() {
-        end -= 1;
-        if let Some('\r') = chars.prev() {
-            end -= 1;
-        }
-    }
-    end
+    text.line_to_char(line) + super::document::content_len(text.line(line))
 }
 
 /// One fold, in the coordinates the screen counts in.

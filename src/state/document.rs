@@ -95,27 +95,65 @@ pub struct Reload {
     new_len: usize,
 }
 
+/// How many bytes two texts in pieces share from the front, or from the back
+/// with the pieces given last first. Whole characters: never part of one.
+///
+/// Pieces are compared, not characters: this runs over a whole file when
+/// another program appends a line to it.
+fn shared<'a>(mut a: impl Iterator<Item = &'a str>, mut b: impl Iterator<Item = &'a str>, back: bool) -> usize {
+    let (mut x, mut y) = ("", "");
+    let mut same = 0;
+    loop {
+        while x.is_empty() {
+            match a.next() {
+                Some(next) => x = next,
+                None => return same,
+            }
+        }
+        while y.is_empty() {
+            match b.next() {
+                Some(next) => y = next,
+                None => return same,
+            }
+        }
+        // The most both have here, cut where neither cuts a character.
+        let mut n = x.len().min(y.len());
+        let fits = |s: &str, n: usize| s.is_char_boundary(if back { s.len() - n } else { n });
+        while !(fits(x, n) && fits(y, n)) {
+            n -= 1;
+        }
+        let part = |s: &'a str| if back { &s[s.len() - n..] } else { &s[..n] };
+        if n == 0 || part(x) != part(y) {
+            let agree = match back {
+                false => x.chars().zip(y.chars()).take_while(|(p, q)| p == q).map(|(p, _)| p.len_utf8()).sum::<usize>(),
+                true => {
+                    x.chars().rev().zip(y.chars().rev()).take_while(|(p, q)| p == q).map(|(p, _)| p.len_utf8()).sum()
+                }
+            };
+            return same + agree;
+        }
+        same += n;
+        (x, y) = match back {
+            false => (&x[n..], &y[n..]),
+            true => (&x[..x.len() - n], &y[..y.len() - n]),
+        };
+    }
+}
+
 impl Reload {
     pub fn new(old: &Rope, new: &Rope) -> Reload {
         let (old_len, new_len) = (old.len_chars(), new.len_chars());
-        let mut head = 0;
-        let mut a = old.chars();
-        let mut b = new.chars();
-        while head < old_len.min(new_len) {
-            match (a.next(), b.next()) {
-                (Some(x), Some(y)) if x == y => head += 1,
-                _ => break,
-            }
+        let same = shared(old.chunks(), new.chunks(), false);
+        let head = old.byte_to_char(same);
+        fn back(rope: &Rope) -> ropey::iter::Chunks<'_> {
+            let mut chunks = rope.chunks_at_byte(rope.len_bytes()).0;
+            while chunks.next().is_some() {}
+            chunks.reversed()
         }
-        let mut tail = 0;
-        let mut a = old.chars_at(old_len);
-        let mut b = new.chars_at(new_len);
-        while tail < old_len.min(new_len) - head {
-            match (a.prev(), b.prev()) {
-                (Some(x), Some(y)) if x == y => tail += 1,
-                _ => break,
-            }
-        }
+        let same = shared(back(old), back(new), true);
+        let tail = old_len - old.byte_to_char(old.len_bytes() - same);
+        // The two may meet: what a repeated line shares with itself.
+        let tail = tail.min(old_len.min(new_len) - head);
         Reload { head, tail, old_len, new_len }
     }
 
@@ -1382,6 +1420,8 @@ impl Document {
             });
         }
 
+        // Asked of the rope, whose lines these are, before and after.
+        let was = self.text.char_to_line(old_end) - line;
         if old_end > start {
             self.text.remove(start..old_end);
         }
@@ -1395,8 +1435,7 @@ impl Document {
             self.changes.pop_front();
         }
         self.lsp_dirty = true;
-        let was = edit.removed.matches('\n').count();
-        let now = edit.inserted.matches('\n').count();
+        let now = self.text.char_to_line(start + edit.inserted.chars().count()) - line;
         self.dirty.edited(line, was, now);
         self.touched.edited(line, now, now as isize - was as isize);
     }
@@ -1409,19 +1448,46 @@ const CHANGES_KEPT: usize = 64;
 
 /// How many characters of a line come before its terminator.
 pub fn content_len(line: ropey::RopeSlice) -> usize {
-    let mut len = line.len_chars();
+    let len = line.len_chars();
     let mut chars = line.chars_at(len);
-    if let Some('\n') = chars.prev() {
-        len -= 1;
-        if let Some('\r') = chars.prev() {
-            len -= 1;
-        }
+    match chars.prev() {
+        Some('\n') => len - 1 - usize::from(chars.prev() == Some('\r')),
+        // The one a file from an old Mac ends its lines with.
+        Some('\r') => len - 1,
+        _ => len,
     }
-    len
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// The two ends two texts share, against comparing every character.
+    #[test]
+    fn a_reload_finds_the_ends_the_texts_share() {
+        let mut seed = 11u64;
+        let mut roll = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let letters: Vec<char> = "ab\n\u{e9}\u{e8}\u{1f600}".chars().collect();
+        for round in 0..300 {
+            let long = if round % 5 == 0 { 9000 } else { 12 };
+            let old: Vec<char> = (0..long).map(|_| letters[roll(letters.len())]).collect();
+            let mut new = old.clone();
+            let at = roll(long);
+            let end = (at + roll(4)).min(long);
+            let put: Vec<char> = (0..roll(4)).map(|_| letters[roll(letters.len())]).collect();
+            new.splice(at..end, put);
+            let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let room = old.len().min(new.len()) - head;
+            let tail = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count().min(room);
+            let rope = |chars: &[char]| Rope::from_str(&chars.iter().collect::<String>());
+            let reload = Reload::new(&rope(&old), &rope(&new));
+            assert_eq!((reload.head, reload.tail), (head, tail), "{old:?} {new:?}");
+            assert_eq!(reload.unchanged(), old == new);
+        }
+        assert!(Reload::new(&Rope::new(), &Rope::new()).unchanged());
+    }
 
     /// What changed since a version is the first line any edit since then
     /// touched; nothing changed is the end of the text; and a version made by

@@ -494,21 +494,13 @@ impl Pattern {
     /// starts at in that line. A plain query is looked for in the rope in one
     /// pass; a regex a line at a time, which is the only way it is matched.
     pub fn in_text(&self, text: &Rope) -> Vec<(usize, usize)> {
-        match self {
-            Pattern::Plain(needle) => needle
-                .find_in(text, 0, text.len_chars(), usize::MAX)
-                .into_iter()
-                .map(|at| {
-                    let line = text.char_to_line(at);
-                    (line, at - text.line_to_char(line))
-                })
-                .collect(),
-            Pattern::Regex { .. } => (0..text.len_lines())
-                .flat_map(|row| {
-                    self.spans(&row_text(text, row)).into_iter().map(move |(start, _)| (row, start))
-                })
-                .collect(),
-        }
+        self.find_in(text, 0, text.len_chars(), usize::MAX)
+            .into_iter()
+            .map(|(at, _)| {
+                let line = text.char_to_line(at);
+                (line, at - text.line_to_char(line))
+            })
+            .collect()
     }
 
     /// What one match becomes: the replacement, with `$1` or `\1` standing for
@@ -563,16 +555,13 @@ pub fn replaced(text: &str, pattern: &Pattern, replacement: &str, preserve: bool
 /// of the breaks the rope counts lines by, so a row here is a line there.
 pub fn content_range(text: &Rope, row: usize) -> (usize, usize) {
     let start = text.line_to_char(row);
-    let mut end = start + text.line(row).len_chars();
-    while end > start
-        && matches!(
-            text.char(end - 1),
-            '\n' | '\r'
-        )
-    {
-        end -= 1;
-    }
-    (start, end)
+    (start, start + super::document::content_len(text.line(row)))
+}
+
+/// A line without the one break that ends it.
+pub fn without_break(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
 }
 
 /// One line of the rope, without its terminator.
@@ -599,12 +588,20 @@ impl Pattern {
                 .map(|at| (at, at + needle.width()))
                 .collect(),
             Pattern::Regex { .. } => {
-                for row in text.char_to_line(start)..text.len_lines() {
-                    let line_start = text.line_to_char(row);
+                let row = text.char_to_line(start);
+                let mut line_start = text.line_to_char(row);
+                let mut owned = String::new();
+                for line in text.lines_at(row) {
                     if line_start > end {
                         break;
                     }
-                    for (s, e) in self.spans(&row_text(text, row)) {
+                    // Most lines are in one piece of the rope, and are read there.
+                    let whole = line.as_str().unwrap_or_else(|| {
+                        owned.clear();
+                        owned.extend(line.chunks());
+                        &owned
+                    });
+                    for (s, e) in self.spans(without_break(whole)) {
                         let (s, e) = (line_start + s, line_start + e);
                         if s < start {
                             continue;
@@ -617,6 +614,7 @@ impl Pattern {
                             return out;
                         }
                     }
+                    line_start += line.len_chars();
                 }
                 out
             }

@@ -16,7 +16,9 @@ pub struct FsEntry {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirListing {
-    pub entries: Vec<FsEntry>,
+    /// Shared with the rows drawn from them, which are laid out again whenever
+    /// a folder opens or one of them changes.
+    pub entries: Vec<std::sync::Arc<FsEntry>>,
     pub error: Option<String>,
 }
 
@@ -351,7 +353,7 @@ impl Place {
 /// only roots pay for one.
 #[derive(Clone, Debug)]
 pub struct Row {
-    pub entry: FsEntry,
+    pub entry: std::sync::Arc<FsEntry>,
     pub depth: usize,
     pub expanded: bool,
     pub loading: bool,
@@ -1063,7 +1065,7 @@ impl FileTree {
             let open = self.expanded.get(root);
             let expanded = open.is_some_and(|open| open.contains(root));
             out.push(Row {
-                entry: FsEntry {
+                entry: std::sync::Arc::new(FsEntry {
                     path: root.clone(),
                     name: self.root_label(root),
                     is_dir: true,
@@ -1072,7 +1074,7 @@ impl FileTree {
                     // root per frame on the UI thread. Its children carry the
                     // mark; the root itself is where you pointed the editor.
                     is_link: false,
-                },
+                }),
                 depth: 0,
                 expanded,
                 loading: cache.is_loading(root),
@@ -1181,7 +1183,7 @@ mod tests {
             entries: (0..count)
                 .map(|n| {
                     let name = format!("file-{n}.rs");
-                    FsEntry { path: dir.join(&name), name, is_dir: false, is_link: false }
+                    std::sync::Arc::new(FsEntry { path: dir.join(&name), name, is_dir: false, is_link: false })
                 })
                 .collect(),
             error: None,
@@ -1342,6 +1344,7 @@ mod tests {
                 is_dir: *is_dir,
                 is_link: false,
             })
+            .map(std::sync::Arc::new)
             .collect();
         (
             dir,

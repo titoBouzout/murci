@@ -76,7 +76,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         // With several carets the total is what matters — one caret's own
         // range says nothing about what Cut is about to take.
-        let (selected, selected_lines) = selection(doc, view);
+        let (selected, selected_lines) = selected(ui, state, doc, view);
         if selected > 0 {
             // Just the count and what it counts: the line already says
             // everything on it is about where the caret is, and "selected" was
@@ -283,6 +283,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     });
 
     actions
+}
+
+/// [`selection`], asked again only when the carets or the text have moved: with
+/// a caret on thousands of matches it is most of what a frame costs.
+fn selected(ui: &egui::Ui, state: &AppState, doc: &Document, view: &crate::state::tab::EditorView) -> (usize, usize) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    (view.doc, doc.version).hash(&mut hasher);
+    for caret in view.carets() {
+        caret.range().hash(&mut hasher);
+    }
+    let from = hasher.finish();
+    let key = egui::Id::unique(("selection", state.win().id));
+    match ui.data(|d| d.get_temp::<(u64, (usize, usize))>(key)) {
+        Some((was, answer)) if was == from => answer,
+        _ => {
+            let answer = selection(doc, view);
+            ui.data_mut(|d| d.insert_temp(key, (from, answer)));
+            answer
+        }
+    }
 }
 
 /// One plain fact on the line, wearing the padding a clickable item wears.

@@ -146,7 +146,10 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
                     continue;
                 }
                 // A blank run of any length reads as one blank line.
-                let (text, strong, targets) = inline(raw);
+                // Cut before it is read, not after: what is looked for in a line
+                // is looked for to the end of it, once for each `[` in it.
+                let cut = raw.char_indices().nth(MAX_PARAGRAPH).map_or(raw.len(), |(at, _)| at);
+                let (text, strong, targets) = inline(&raw[..cut]);
                 if text.trim().is_empty() && lines.last().map(|l| l.trim().is_empty()) == Some(true)
                 {
                     flowing = false;
