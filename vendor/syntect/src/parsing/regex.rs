@@ -5,6 +5,11 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+/// A search the engine stopped before it had an answer, at its limit on
+/// backtracking: the pattern may or may not match there, and nobody knows which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GaveUp;
+
 /// An abstraction for regex patterns.
 ///
 /// * Allows swapping out the regex implementation because it's only in this module.
@@ -18,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 /// backtracking engine is an expensive way to establish that a line does not
 /// contain `struct`.
 ///
-/// So each pattern carries a `Prefilter`: the literal text every match of it
+/// So each pattern carries what is `Known` of it, a `Prefilter` above all: the literal text every match of it
 /// must begin with, taken off the pattern by `regex-syntax`. A memchr or
 /// Aho-Corasick pass over the rest of the line says whether any of those
 /// literals is there at all, and a pattern whose literal is absent is not
@@ -35,11 +40,6 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 /// built set holds, since contexts are kept as bytes until first used — is
 /// shared with every other live one of the same string, through `interned`,
 /// and is compiled once for all of them. A clone shares it too.
-/// A search the engine stopped before it had an answer, at its limit on
-/// backtracking: the pattern may or may not match there, and nobody knows which.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GaveUp;
-
 #[derive(Debug, Clone)]
 pub struct Regex {
     inner: Arc<Compiled>,
@@ -54,7 +54,7 @@ struct Compiled {
     as_written: Option<Box<str>>,
     /// `None` where the engine cannot compile the pattern.
     regex: OnceLock<Option<regex_impl::Regex>>,
-    prefilter: OnceLock<Option<Box<Prefilter>>>,
+    known: OnceLock<Option<Box<Known>>>,
     /// Lazily-compiled variant that won't match zero-length strings.
     /// Used for `MatchOperation::None` patterns, where a zero-width match
     /// would stall the parser at the same position.
@@ -104,6 +104,245 @@ pub(crate) fn interned(regex_str: String) -> Regex {
         .get(regex_str)
 }
 
+/// Which bytes a text holds: a bit for each ASCII one, the last of them, which
+/// hardly any text has, for all the rest, and the first for every text.
+///
+/// Taken once for a line, it turns away most patterns there: nine searches in
+/// ten find nothing, and most of those for a letter the line does not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ByteSet(u128);
+
+impl ByteSet {
+    pub(crate) fn of(bytes: &[u8]) -> ByteSet {
+        ByteSet(bytes.iter().fold(1, |set, &b| set | 1 << b.min(0x7f)))
+    }
+}
+
+/// What a text has to hold for a pattern to match in it: one of the literals
+/// of its prefilter, as far as a [`ByteSet`] tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Needs {
+    /// Bytes every one of the literals has.
+    all: ByteSet,
+    /// The bytes they start with, of which one has to be there.
+    any: ByteSet,
+}
+
+/// Nothing: every text meets it.
+impl Default for Needs {
+    fn default() -> Needs {
+        Needs {
+            all: ByteSet(0),
+            any: ByteSet(!0),
+        }
+    }
+}
+
+impl Needs {
+    fn of(literals: &[Vec<u8>]) -> Needs {
+        let sets = literals.iter().map(|literal| ByteSet::of(literal).0);
+        let firsts = literals.iter().filter_map(|literal| literal.first());
+        Needs {
+            all: ByteSet(sets.fold(!0, |all, set| all & set)),
+            any: ByteSet(firsts.fold(0, |any, &b| any | 1 << b.min(0x7f))),
+        }
+    }
+
+    fn one_of(any: ByteSet) -> Needs {
+        Needs {
+            all: ByteSet(0),
+            any,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn met_by(&self, held: ByteSet) -> bool {
+        self.all.0 & !held.0 == 0 && self.any.0 & held.0 != 0
+    }
+}
+
+/// What reading a pattern says of its matches without the engine.
+#[derive(Debug)]
+struct Known {
+    prefilter: Option<Prefilter>,
+    /// Where it has no prefilter, and the whole of it is as simple as this.
+    plain: Option<Plain>,
+    needs: Needs,
+    /// `needs` is of every match but an empty one, as `Prefilter::not_empty` is.
+    needs_not_empty: bool,
+}
+
+impl Known {
+    fn of(pattern: &str) -> Option<Known> {
+        let plain = Plain::of(pattern);
+        if plain.is_some() {
+            let needs = match plain {
+                Some(Plain::One { set, .. }) => Needs::one_of(set),
+                _ => Needs::default(),
+            };
+            return Some(Known {
+                prefilter: None,
+                plain,
+                needs,
+                needs_not_empty: false,
+            });
+        }
+        let readings = Readings::of(pattern)?;
+        if let Some(mut prefilter) = Prefilter::extract(&readings) {
+            prefilter.exact = Exact::of(pattern)
+                .filter(|_| prefilter.starts)
+                .map(Box::new);
+            return Some(Known {
+                needs: prefilter.needs,
+                needs_not_empty: prefilter.not_empty,
+                prefilter: Some(prefilter),
+                plain: None,
+            });
+        }
+        let (set, needs_not_empty) = readings.first_bytes()?;
+        Some(Known {
+            prefilter: None,
+            plain: None,
+            needs: Needs::one_of(set),
+            needs_not_empty,
+        })
+    }
+}
+
+/// A pattern the prefilter has no literal for and the engine nothing to add to:
+/// the empty one, and one character of a class, or that as a lookahead —
+/// `(?=\S)`, which half of Sublime Text's contexts end on.
+#[derive(Clone, Copy, Debug)]
+enum Plain {
+    Empty,
+    /// The class's ASCII characters are `set`'s; whether it holds a character
+    /// past ASCII is the engine's to say, whose Unicode may be another version.
+    One {
+        set: ByteSet,
+        zero_width: bool,
+    },
+}
+
+/// Where a [`Plain`] pattern first matches.
+enum Spot {
+    At(usize, usize),
+    Nowhere,
+    /// Nowhere before here, where the engine has to look.
+    From(usize),
+}
+
+impl Plain {
+    fn of(pattern: &str) -> Option<Plain> {
+        if pattern.is_empty() {
+            return Some(Plain::Empty);
+        }
+        let (body, zero_width) = match lookahead_head(pattern) {
+            Some(inside) if pattern.len() == inside.len() + "(?=)".len() => (inside, true),
+            _ => (pattern, false),
+        };
+        // One item: a class whole, or an escape. Not a POSIX class, whose
+        // punctuation the two read differently.
+        let classlike = body.starts_with('[') || (body.starts_with('\\') && body.len() == 2);
+        if !classlike || body.contains("[:") {
+            return None;
+        }
+        let (hir, caseless) = parse(&spelled(body)?)?;
+        let regex_syntax::hir::HirKind::Class(_) = hir.kind() else {
+            return None;
+        };
+        let mut set = ByteSet(0);
+        let empty = first_bytes_of(&hir, &mut set);
+        (!caseless && !empty).then_some(Plain::One { set, zero_width })
+    }
+
+    /// Whether a search with `allow_empty` can be answered: one that rules
+    /// empty matches out leaves the zero-width ones nothing.
+    fn answers(self, allow_empty: bool) -> bool {
+        let zero_width = !matches!(
+            self,
+            Plain::One {
+                zero_width: false,
+                ..
+            }
+        );
+        allow_empty || !zero_width
+    }
+
+    fn find(self, text: &[u8], begin: usize) -> Spot {
+        let Plain::One { set, zero_width } = self else {
+            return Spot::At(begin, begin);
+        };
+        let past_ascii = |b: u8| b >= 0x7f;
+        let found = text[begin..]
+            .iter()
+            .position(|&b| past_ascii(b) || set.0 >> b & 1 != 0);
+        match found.map(|at| begin + at) {
+            None => Spot::Nowhere,
+            Some(at) if past_ascii(text[at]) => Spot::From(at),
+            Some(at) => Spot::At(at, at + usize::from(!zero_width)),
+        }
+    }
+}
+
+/// The ways `regex-syntax` can read a pattern, each matching wherever the
+/// pattern does; `None` where it cannot read it so, or an earlier one is the same.
+struct Readings {
+    /// The pattern as `spelled` has it, which says whether it holds `\G`.
+    pattern: String,
+    texts: [Option<String>; 5],
+    parsed: [std::cell::OnceCell<Parsed>; 5],
+}
+
+/// A reading, with case kept, and whether it was ignored anywhere.
+type Parsed = Option<(regex_syntax::hir::Hir, bool)>;
+
+/// What of a match the readings are: of the whole of it, or of the text at its
+/// start, which a match may be shorter than.
+const WHOLE: [usize; 2] = [0, 4];
+const AHEAD: [usize; 2] = [1, 3];
+
+/// Every byte a match of `hir` can start with, added to `bytes`; whether it can
+/// match empty, when what follows it starts the match.
+fn first_bytes_of(hir: &regex_syntax::hir::Hir, bytes: &mut ByteSet) -> bool {
+    use regex_syntax::hir::{Class, HirKind};
+    let past_ascii = 1 << 0x7f;
+    let range = |from: u32, to: u32| match from {
+        0x80.. => past_ascii,
+        _ => {
+            let to = to.min(0x7f);
+            let past = if to < 0x7f { 0 } else { past_ascii };
+            (from..=to).fold(past, |set, b| set | 1u128 << b)
+        }
+    };
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => true,
+        HirKind::Literal(literal) => {
+            bytes.0 |= literal.0.first().map_or(0, |&b| 1 << b.min(0x7f));
+            false
+        }
+        HirKind::Class(Class::Unicode(class)) => {
+            for r in class.ranges() {
+                bytes.0 |= range(r.start().into(), r.end().into());
+            }
+            false
+        }
+        HirKind::Class(Class::Bytes(class)) => {
+            for r in class.ranges() {
+                bytes.0 |= range(r.start().into(), r.end().into());
+            }
+            false
+        }
+        HirKind::Repetition(repetition) => {
+            first_bytes_of(&repetition.sub, bytes) || repetition.min == 0
+        }
+        HirKind::Capture(capture) => first_bytes_of(&capture.sub, bytes),
+        HirKind::Concat(parts) => parts.iter().all(|part| first_bytes_of(part, bytes)),
+        HirKind::Alternation(parts) => parts
+            .iter()
+            .fold(false, |empty, part| first_bytes_of(part, bytes) | empty),
+    }
+}
+
 /// What every match of a pattern has to begin with.
 ///
 /// Built once per pattern, on first search, from the pattern string rather
@@ -112,6 +351,7 @@ pub(crate) fn interned(regex_str: String) -> Regex {
 #[derive(Debug)]
 struct Prefilter {
     literals: Literals,
+    needs: Needs,
     /// Every match starts with one of the literals, so no match starts before
     /// the first of them; false for suffixes, and where `\G` ties a match to
     /// where the search began.
@@ -284,81 +524,28 @@ impl Prefilter {
     /// `\h`, and Sublime's definitions use all three — is simply not filtered.
     /// So is one whose prefixes and suffixes both include the empty string,
     /// which is every pattern that can match nothing.
-    fn extract(pattern: &str) -> Option<Prefilter> {
+    fn extract(readings: &Readings) -> Option<Prefilter> {
         use regex_syntax::hir::literal::{ExtractKind, Extractor, Seq};
         use std::cell::OnceCell;
 
-        type Parsed = Option<(regex_syntax::hir::Hir, bool)>;
-        // Read with case kept, and whether it was ignored anywhere: a word in
-        // `(?i)` is then one literal, not one per spelling (see `cased`).
-        fn parse(pattern: &str) -> Parsed {
-            let mut ast = regex_syntax::ast::parse::Parser::new()
-                .parse(pattern)
-                .ok()?;
-            let caseless = case_kept(&mut ast);
-            let hir = regex_syntax::hir::translate::Translator::new()
-                .translate(pattern, &ast)
-                .ok()?;
-            Some((hir, caseless))
-        }
-        // A pattern `regex-syntax` will not read may still *start* with one it
-        // will. `(?=X)…` says that a match here requires `X` to match here
-        // too, so whatever every match of `X` has to begin with, every match
-        // of the whole pattern has to begin with. Around half of Sublime's
-        // patterns get no prefilter because of lookaround, and a good few of
-        // those are lookaround at the front.
-        //
-        // Still a necessary condition and nothing more: the literals are
-        // required *at the match position*, so requiring them anywhere in the
-        // rest of the line is weaker than the truth, which is the safe
-        // direction. And it is checked either way — every rejection goes to
-        // the engine it skipped under the `debug_assert` in `search`.
-        //
-        // Failing that, the part in front of the first lookaround: `HX` with
-        // `X` a lookaround matches only where `H` does.
-        //
-        // And last, a reading `regex-syntax` can parse that matches wherever
-        // the pattern does, and more: see `widened`.
-        //
-        // What every match ends with is in the rest of the line as surely as
-        // what it starts with, and is the answer for `\s*::` or `\w+\s*<`.
-        let spelled = spelled(pattern);
-        let pattern = spelled.as_str();
-        let widened = widened(pattern);
-        let readings: [Option<&str>; 5] = [
-            // `regex-syntax` reads no lookaround, and would only say so at the end.
-            Some(pattern).filter(|pattern| !has_lookaround(pattern)),
-            lookahead_head(pattern),
-            lookaround_free_head(pattern),
-            lookahead_head(pattern).and_then(lookaround_free_head),
-            widened.as_deref(),
-        ];
-        // A reading the same as an earlier one can only say what that one said.
-        let readings: [Option<&str>; 5] = std::array::from_fn(|i| {
-            readings[i].filter(|reading| !readings[..i].contains(&Some(reading)))
-        });
         // Oniguruma's `\G` matches where the search began, so moving the start moves it.
-        let movable = !pattern.contains("\\G");
-        // Each reading is parsed, and its literals extracted, at most once:
-        // the pass for not-empty searches differs only in what `literals_of` keeps.
-        let parsed: [OnceCell<Parsed>; 5] = Default::default();
+        let movable = !readings.pattern.contains("\\G");
+        // Each reading's literals are extracted at most once: the pass for
+        // not-empty searches differs only in what `literals_of` keeps.
         let prefixes: [OnceCell<Option<(Seq, bool)>>; 5] = Default::default();
         let suffixes: [OnceCell<Option<(Seq, bool)>>; 5] = Default::default();
-        fn literals<'a>(
-            cell: &'a OnceCell<Option<(Seq, bool)>>,
-            parsed: &OnceCell<Parsed>,
-            reading: Option<&str>,
-            kind: ExtractKind,
-        ) -> Option<(&'a Seq, bool)> {
-            cell.get_or_init(|| {
-                let parsed = parsed.get_or_init(|| reading.and_then(parse));
-                parsed
-                    .as_ref()
-                    .map(|(hir, caseless)| (Extractor::new().kind(kind).extract(hir), *caseless))
-            })
-            .as_ref()
-            .map(|(seq, caseless)| (seq, *caseless))
-        }
+        let literals = |i: usize, end: End| {
+            let (cells, kind) = match end {
+                End::Start => (&prefixes, ExtractKind::Prefix),
+                End::Finish => (&suffixes, ExtractKind::Suffix),
+            };
+            cells[i]
+                .get_or_init(|| {
+                    let (hir, caseless) = readings.parsed(i)?;
+                    Some((Extractor::new().kind(kind).extract(hir), *caseless))
+                })
+                .as_ref()
+        };
         // A second pass over literals the first found nothing in finds nothing
         // either, unless an empty match was what stopped it.
         let worth = |seq: &Seq, not_empty: bool| {
@@ -377,19 +564,15 @@ impl Prefilter {
                 let prefilter = |end: End, automaton| {
                     let literals = narrowed[end as usize]
                         .get_or_init(|| {
-                            let (cells, kind) = match end {
-                                End::Start => (&prefixes, ExtractKind::Prefix),
-                                End::Finish => (&suffixes, ExtractKind::Suffix),
-                            };
-                            let (seq, caseless) =
-                                literals(&cells[i], &parsed[i], readings[i], kind)?;
+                            let (seq, caseless) = literals(i, end)?;
                             worth(seq, not_empty)
-                                .then(|| Self::literals_of(seq, end, caseless, not_empty))
+                                .then(|| Self::literals_of(seq, end, *caseless, not_empty))
                                 .flatten()
                         })
                         .as_deref()?;
                     Some(Prefilter {
                         literals: Self::searcher(literals, automaton)?,
+                        needs: Needs::of(literals),
                         starts: movable && matches!(end, End::Start),
                         not_empty,
                         exact: None,
@@ -405,26 +588,26 @@ impl Prefilter {
         };
         // Failing that, the same without the matches that are empty, which a
         // scope-only rule never asks for: Rust's `\b(?x: |Box|Option…)\b` is
-        // filtered on its names. Not through `(?=X)`, where the empty match
-        // is `X`'s and the pattern's may go on past it.
-        let found = found(&[0, 1, 2, 3, 4], false).or_else(|| found(&[0, 2, 4], true));
+        // filtered on its names. Only on a reading of the whole pattern: an
+        // empty match of its start may be the start of a longer one.
+        let found = found(&[0, 1, 2, 3, 4], false).or_else(|| found(&WHOLE, true));
         if found.as_ref().is_some_and(|prefilter| prefilter.starts) || !movable {
             return found;
         }
         // A literal in the middle bounds where a match starts better than one
         // at its end, which says only whether there is a match on the line.
-        let anchored = (0..readings.len()).find_map(|i| {
-            let (hir, caseless) = parsed[i]
-                .get_or_init(|| readings[i].and_then(parse))
-                .as_ref()?;
+        let anchored = (0..readings.texts.len()).find_map(|i| {
+            let (hir, caseless) = readings.parsed(i)?;
             let (literal, run) = Self::anchored(hir).filter(|_| !caseless)?;
-            Some((Self::searcher(&[literal], false)?, run))
+            let literal = [literal];
+            Some((Self::searcher(&literal, false)?, Needs::of(&literal), run))
         });
-        let Some((literals, run)) = anchored else {
+        let Some((literals, needs, run)) = anchored else {
             return found;
         };
         Some(Prefilter {
             literals,
+            needs,
             starts: false,
             not_empty: false,
             exact: None,
@@ -534,6 +717,117 @@ impl Prefilter {
             .ok()?;
         Some(Literals::Any(Box::new(set)))
     }
+}
+
+impl Readings {
+    // A pattern `regex-syntax` will not read may still *start* with one it
+    // will. `(?=X)…` says that a match here requires `X` to match here
+    // too, so whatever every match of `X` has to begin with, every match
+    // of the whole pattern has to begin with. Around half of Sublime's
+    // patterns get no prefilter because of lookaround, and a good few of
+    // those are lookaround at the front.
+    //
+    // Still a necessary condition and nothing more: the literals are
+    // required *at the match position*, so requiring them anywhere in the
+    // rest of the line is weaker than the truth, which is the safe
+    // direction. And it is checked either way — every rejection goes to
+    // the engine it skipped under the `debug_assert` in `find`.
+    //
+    // Failing that, the part in front of the first lookaround: `HX` with
+    // `X` a lookaround matches only where `H` does.
+    //
+    // And last, a reading `regex-syntax` can parse that matches wherever
+    // the pattern does, and more: see `widened`.
+    //
+    // What every match ends with is in the rest of the line as surely as
+    // what it starts with, and is the answer for `\s*::` or `\w+\s*<`.
+    fn of(pattern: &str) -> Option<Readings> {
+        let pattern = spelled(pattern)?;
+        let read = pattern.as_str();
+        let mut texts = [
+            // `regex-syntax` reads no lookaround, and would only say so at the end.
+            Some(read)
+                .filter(|read| !has_lookaround(read))
+                .map(str::to_owned),
+            lookahead_head(read).map(str::to_owned),
+            lookaround_free_head(read).map(str::to_owned),
+            lookahead_head(read)
+                .and_then(lookaround_free_head)
+                .map(str::to_owned),
+            widened(read),
+        ];
+        // A reading the same as an earlier one can only say what that one said.
+        for i in 1..texts.len() {
+            if texts[..i].contains(&texts[i]) {
+                texts[i] = None;
+            }
+        }
+        Some(Readings {
+            pattern,
+            texts,
+            parsed: Default::default(),
+        })
+    }
+
+    fn parsed(&self, i: usize) -> Option<&(regex_syntax::hir::Hir, bool)> {
+        self.parsed[i]
+            .get_or_init(|| parse(self.texts[i].as_deref()?))
+            .as_ref()
+    }
+
+    /// The bytes of which every match starts with one, or, when the answer
+    /// comes with `true`, every match that is not empty.
+    fn first_bytes(&self) -> Option<(ByteSet, bool)> {
+        let of = |i: usize| {
+            let (hir, caseless) = self.parsed(i)?;
+            let mut set = ByteSet(0);
+            let empty = first_bytes_of(hir, &mut set);
+            if *caseless {
+                // Both cases, and whatever past ASCII folds to them. What
+                // folds from past ASCII to a letter is not worked out.
+                let past_ascii = 1 << 0x7f;
+                if set.0 & past_ascii != 0 {
+                    return None;
+                }
+                let letters = |first: u8| (0x3ff_ffffu128) << first;
+                let (upper, lower) = (set.0 & letters(b'A'), set.0 & letters(b'a'));
+                set.0 |= upper << 32 | lower >> 32 | past_ascii;
+            }
+            Some((set, empty))
+        };
+        let nonempty = |i: usize| of(i).filter(|(_, empty)| !empty);
+        nonempty(0)
+            .or_else(|| AHEAD.into_iter().find_map(nonempty))
+            .or_else(|| nonempty(2))
+            .or_else(|| WHOLE.into_iter().find_map(of))
+    }
+}
+
+/// `pattern` as `regex-syntax` reads it, with case kept, and whether it was
+/// ignored anywhere: a word in `(?i)` is then one literal, not one per
+/// spelling (see `cased`).
+fn parse(pattern: &str) -> Parsed {
+    let mut ast = regex_syntax::ast::parse::Parser::new()
+        .parse(pattern)
+        .ok()?;
+    let caseless = case_kept(&mut ast);
+    let hir = regex_syntax::hir::translate::TranslatorBuilder::new()
+        // To Oniguruma `m` is of `.`, which then matches a newline too.
+        .dot_matches_new_line(may_set_m(pattern))
+        .build()
+        .translate(pattern, &ast)
+        .ok()?;
+    Some((hir, caseless))
+}
+
+/// Whether a group of `pattern` may turn the flag `m` on.
+fn may_set_m(pattern: &str) -> bool {
+    pattern.match_indices("(?").any(|(at, open)| {
+        pattern[at + open.len()..]
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .any(|flag| flag == b'm')
+    })
 }
 
 /// Which end of a match a prefilter's literals are at.
@@ -1068,7 +1362,23 @@ fn widened(pattern: &str) -> Option<String> {
 /// does not: `(?x: [ \t]*` would read as tabs only, so a match starting with
 /// a space would be one the prefilter put past the start. And `regex-syntax`
 /// reads `\<` as the start of a word, so `\<x` would start at the `x`.
-fn spelled(pattern: &str) -> String {
+///
+/// `[:space:]` is spelled `\s`, which holds what is past ASCII, as Oniguruma's
+/// does and `regex-syntax`'s does not.
+///
+/// `None` for a class holding another of those, or `--` or `~~`, which
+/// `regex-syntax` reads as set operators where Oniguruma's `[+--]` is the range
+/// from `+` to `-`.
+fn spelled(pattern: &str) -> Option<String> {
+    const SPACE: &str = "[:space:]";
+    let spaced;
+    let pattern = match pattern.contains(SPACE) {
+        true => {
+            spaced = pattern.replace(SPACE, "\\s");
+            &spaced
+        }
+        false => pattern,
+    };
     let mut out = String::with_capacity(pattern.len());
     let mut class = 0usize;
     let mut chars = pattern.chars().peekable();
@@ -1084,6 +1394,7 @@ fn spelled(pattern: &str) -> String {
                 }
                 continue;
             }
+            '[' if class > 0 && chars.peek() == Some(&':') => return None,
             '[' => {
                 class += 1;
                 out.push(c);
@@ -1111,6 +1422,7 @@ fn spelled(pattern: &str) -> String {
                 }
                 continue;
             }
+            '-' | '~' if class > 0 && chars.peek() == Some(&c) => return None,
             c if class > 0 && (c.is_whitespace() || c == '#') => {
                 out.push_str(&format!("\\x{{{:x}}}", c as u32));
                 continue;
@@ -1119,7 +1431,7 @@ fn spelled(pattern: &str) -> String {
         }
         out.push(c);
     }
-    out
+    Some(out)
 }
 
 /// The parens and bars of `pattern` that are structure — not escaped, not in
@@ -1181,7 +1493,7 @@ impl Regex {
                 as_written,
                 regex: OnceLock::new(),
                 regex_not_empty: OnceLock::new(),
-                prefilter: OnceLock::new(),
+                known: OnceLock::new(),
             }),
         }
     }
@@ -1195,15 +1507,15 @@ impl Regex {
     /// `regex-syntax` parse per token to save at most a single search. That is
     /// the wrong trade, and this is how the parser says so.
     pub fn new_unfiltered(regex_str: String) -> Self {
-        let prefilter = OnceLock::new();
-        let _ = prefilter.set(None);
+        let known = OnceLock::new();
+        let _ = known.set(None);
         Self {
             inner: Arc::new(Compiled {
                 regex_str: regex_str.into(),
                 as_written: None,
                 regex: OnceLock::new(),
                 regex_not_empty: OnceLock::new(),
-                prefilter,
+                known,
             }),
         }
     }
@@ -1223,7 +1535,11 @@ impl Regex {
         self.inner.as_written.as_deref()
     }
 
-    /// Check if the regex matches the given text.
+    /// Check if the regex matches the given text at its start, as Sublime Text
+    /// asks an indentation pattern of a line: Go's `\s*\)` is about one that
+    /// starts with the `)`.
+    ///
+    /// Panics if the engine cannot compile the pattern: [`try_compile`](Self::try_compile) says.
     pub fn is_match(&self, text: &str) -> bool {
         self.engine()
             .ok_or_else(|| self.why())
@@ -1287,6 +1603,14 @@ impl Regex {
             })
     }
 
+    /// What a text has to hold for a search with `allow_empty` to match.
+    #[cfg(feature = "parsing")]
+    pub(crate) fn needs(&self, allow_empty: bool) -> Needs {
+        self.known()
+            .filter(|known| !(known.needs_not_empty && allow_empty))
+            .map_or_else(Needs::default, |known| known.needs)
+    }
+
     /// The search both of those are, or `None` where the pattern does not
     /// compile. Small answers on purpose: this is asked per pattern per token.
     fn find(
@@ -1294,7 +1618,7 @@ impl Regex {
         text: &str,
         begin: usize,
         end: usize,
-        mut region: Option<&mut Region>,
+        region: Option<&mut Region>,
         allow_empty: bool,
     ) -> Option<Result<bool, GaveUp>> {
         // The prefilter, in front of whichever engine is
@@ -1302,8 +1626,22 @@ impl Regex {
         // it holds for the not-empty variant too — that one is this pattern
         // with zero-width matches ruled out, which can only ever match less.
         let mut from = begin;
-        let prefilter = self
-            .prefilter()
+        let known = self.known();
+        if let Some(plain) = known
+            .and_then(|known| known.plain)
+            // The engine knows what else a range before the end means.
+            .filter(|plain| end == text.len() && begin <= end && plain.answers(allow_empty))
+        {
+            match plain.find(text.as_bytes(), begin) {
+                Spot::At(start, stop) => {
+                    return self.answered(text, (begin, end), region, (start, stop), allow_empty)
+                }
+                Spot::Nowhere => return self.nowhere(text, (begin, end), allow_empty),
+                Spot::From(at) => from = at,
+            }
+        }
+        let prefilter = known
+            .and_then(|known| known.prefilter.as_ref())
             .filter(|prefilter| !(prefilter.not_empty && allow_empty));
         if let Some((prefilter, run)) =
             prefilter.and_then(|prefilter| Some((prefilter, prefilter.run.as_deref()?)))
@@ -1325,33 +1663,12 @@ impl Regex {
                             .filter(|&len| allow_empty || len > 0)
                     });
                     if let Some(len) = exact {
-                        if self.answered(
-                            text,
-                            (begin, end),
-                            region.as_deref_mut(),
-                            (from, from + len),
-                            allow_empty,
-                        ) {
-                            return Some(Ok(true));
-                        }
+                        let found = (from, from + len);
+                        return self.answered(text, (begin, end), region, found, allow_empty);
                     }
                 }
                 _ => {
-                    // The whole safety argument for the prefilter, checked rather
-                    // than argued, on every debug build and every test run: what
-                    // it turned away must be what the engine would have turned
-                    // away. `regex-syntax` and Oniguruma are two readings of one
-                    // pattern string, and this is where they would disagree.
-                    debug_assert!(
-                        !match allow_empty {
-                            true => self.engine(),
-                            false => self.regex_not_empty(),
-                        }
-                        .is_some_and(|regex| regex.search(text, begin, end, None) == Ok(true)),
-                        "prefilter rejected a line the engine matches: {:?}",
-                        self.inner.regex_str
-                    );
-                    return Some(Ok(false));
+                    return self.nowhere(text, (begin, end), allow_empty);
                 }
             }
         }
@@ -1376,6 +1693,28 @@ impl Regex {
             );
         }
         Some(regex.search(text, from, end, region.map(|r| &mut r.region)))
+    }
+
+    /// No match, told without the engine.
+    fn nowhere(
+        &self,
+        text: &str,
+        (begin, end): (usize, usize),
+        allow_empty: bool,
+    ) -> Option<Result<bool, GaveUp>> {
+        // The whole safety argument for the prefilter, checked rather than
+        // argued, on every debug build and every test run: what it turned away
+        // must be what the engine would have turned away. `regex-syntax` and
+        // Oniguruma are two readings of one pattern string, and this is where
+        // they would disagree.
+        debug_assert!(
+            self.engine_for(allow_empty)
+                .flatten()
+                .is_none_or(|regex| regex.search(text, begin, end, None) != Ok(true)),
+            "prefilter rejected a line the engine matches: {:?}",
+            self.inner.regex_str
+        );
+        Some(Ok(false))
     }
 
     /// The engine a search with `allow_empty` runs: `None` where the pattern
@@ -1504,9 +1843,8 @@ impl Regex {
         Some(found)
     }
 
-    /// The match an [`Exact`] pattern's prefilter found, written into
-    /// `region` as the engine would have; false where the engine's region
-    /// cannot be written, and it has to be asked after all.
+    /// The match an [`Exact`] or [`Plain`] pattern has, written into
+    /// `region` as the engine would have.
     fn answered(
         &self,
         text: &str,
@@ -1514,7 +1852,7 @@ impl Regex {
         region: Option<&mut Region>,
         found: (usize, usize),
         allow_empty: bool,
-    ) -> bool {
+    ) -> Option<Result<bool, GaveUp>> {
         #[cfg(debug_assertions)]
         {
             let mut engine = regex_impl::new_region();
@@ -1527,15 +1865,15 @@ impl Regex {
                     == Ok(true)
                     && engine.pos(0) == Some(found)
                     && engine.pos(1).is_none()),
-                "an exact pattern's prefilter disagrees with the engine: {:?}",
+                "an exact pattern's answer disagrees with the engine: {:?}",
                 self.inner.regex_str
             );
         }
         let _ = (text, begin, end, allow_empty);
-        match region {
-            Some(region) => region.region.set_whole(found),
-            None => true,
+        if let Some(region) = region {
+            region.region.set_whole(found);
         }
+        Some(Ok(true))
     }
 
     /// Whether this pattern got a prefilter at all.
@@ -1551,17 +1889,15 @@ impl Regex {
         self.prefilter().is_some()
     }
 
-    fn prefilter(&self) -> Option<&Prefilter> {
+    fn known(&self) -> Option<&Known> {
         self.inner
-            .prefilter
-            .get_or_init(|| {
-                let mut prefilter = Prefilter::extract(&self.inner.regex_str)?;
-                prefilter.exact = Exact::of(&self.inner.regex_str)
-                    .filter(|_| prefilter.starts)
-                    .map(Box::new);
-                Some(Box::new(prefilter))
-            })
+            .known
+            .get_or_init(|| Known::of(&self.inner.regex_str).map(Box::new))
             .as_deref()
+    }
+
+    fn prefilter(&self) -> Option<&Prefilter> {
+        self.known()?.prefilter.as_ref()
     }
 
     /// Compile now what a search with `allow_empty` compiles on its first
@@ -1569,7 +1905,7 @@ impl Regex {
     /// does not pay for it. A pattern that does not compile stays as it was,
     /// for the search to report.
     pub fn compile_for(&self, allow_empty: bool) {
-        self.prefilter();
+        self.known();
         if allow_empty || self.regex_not_empty().is_none() {
             self.engine();
         }
@@ -1672,8 +2008,32 @@ mod regex_impl {
     /// Oniguruma's match positions. `onig::Region` is neither `Send` nor
     /// `Sync` only because it holds raw pointers, which kept a `ParseState`
     /// on the thread that made it (#297).
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct Region(onig::Region);
+    ///
+    /// `whole` is a match told without the engine, which Oniguruma's own
+    /// region cannot be made to hold: the only group, until the next search.
+    #[derive(Clone, Debug)]
+    pub struct Region {
+        groups: onig::Region,
+        whole: Option<(usize, usize)>,
+    }
+
+    impl PartialEq for Region {
+        fn eq(&self, other: &Self) -> bool {
+            match (self.whole, other.whole) {
+                (None, None) => self.groups == other.groups,
+                (Some(a), Some(b)) => a == b,
+                (Some(whole), None) | (None, Some(whole)) => {
+                    let groups = match self.whole {
+                        Some(_) => &other.groups,
+                        None => &self.groups,
+                    };
+                    groups.len() == 1 && groups.pos(0) == Some(whole)
+                }
+            }
+        }
+    }
+
+    impl Eq for Region {}
 
     // SAFETY: the pointers are to the region's own arrays and capture tree,
     // which it allocates, owns outright and frees in `Drop`; Oniguruma keeps
@@ -1684,13 +2044,21 @@ mod regex_impl {
     unsafe impl Sync for Region {}
 
     impl Region {
-        /// Not writable from outside Oniguruma: the engine answers instead.
-        pub fn set_whole(&mut self, _: (usize, usize)) -> bool {
-            false
+        pub fn set_whole(&mut self, whole: (usize, usize)) {
+            self.whole = Some(whole);
         }
 
         pub fn pos(&self, index: usize) -> Option<(usize, usize)> {
-            self.0.pos(index)
+            match self.whole {
+                Some(whole) => (index == 0).then_some(whole),
+                None => self.groups.pos(index),
+            }
+        }
+
+        /// The groups for a search to write into.
+        fn written(&mut self) -> &mut onig::Region {
+            self.whole = None;
+            &mut self.groups
         }
     }
 
@@ -1703,7 +2071,10 @@ mod regex_impl {
     pub const FOLDS_TO_SEVERAL: bool = true;
 
     pub fn new_region() -> Region {
-        Region(onig::Region::with_capacity(8))
+        Region {
+            groups: onig::Region::with_capacity(8),
+            whole: None,
+        }
     }
 
     impl Regex {
@@ -1754,7 +2125,7 @@ mod regex_impl {
                     begin,
                     end,
                     SearchOptions::SEARCH_OPTION_NONE,
-                    region.map(|region| &mut region.0),
+                    region.map(Region::written),
                     MatchParam::default(),
                 )
                 .map(|found| found.is_some())
@@ -1773,7 +2144,7 @@ mod regex_impl {
                     text,
                     at,
                     SearchOptions::SEARCH_OPTION_NONE,
-                    region.map(|region| &mut region.0),
+                    region.map(Region::written),
                     MatchParam::default(),
                 )
                 .map(|found| Some(found.is_some()))
@@ -1859,7 +2230,7 @@ mod regex_impl {
 
         /// A search the engine gave up on answers no match, as `regex-onig`'s does.
         pub fn is_match(&self, text: &str) -> bool {
-            self.search(text, 0, text.len(), None) == Ok(true)
+            self.match_at(text, 0, None) == Ok(Some(true))
         }
 
         pub fn search(
@@ -1944,11 +2315,10 @@ mod regex_impl {
 
     impl Region {
         /// One group, the whole match, as a search of a pattern without groups leaves it.
-        pub fn set_whole(&mut self, (start, end): (usize, usize)) -> bool {
+        pub fn set_whole(&mut self, (start, end): (usize, usize)) {
             self.region.resize(1);
             self.region.beg[0] = start as i32;
             self.region.end[0] = end as i32;
-            true
         }
 
         pub fn pos(&self, i: usize) -> Option<(usize, usize)> {
@@ -2047,8 +2417,8 @@ mod regex_impl {
         }
 
         pub fn is_match(&self, text: &str) -> bool {
-            // Errors are treated as non-matches
-            self.regex.is_match(text).unwrap_or(false)
+            // The leftmost match is at the start if any is. An error is no match.
+            matches!(self.regex.find(text), Ok(Some(found)) if found.start() == 0)
         }
 
         pub fn search(
@@ -2084,10 +2454,9 @@ mod regex_impl {
     }
 
     impl Region {
-        pub fn set_whole(&mut self, whole: (usize, usize)) -> bool {
+        pub fn set_whole(&mut self, whole: (usize, usize)) {
             self.positions.clear();
             self.positions.push(Some(whole));
-            true
         }
 
         fn init_from_captures(&mut self, captures: &fancy_regex::Captures<str>) {
@@ -2207,7 +2576,7 @@ mod tests {
             (r"\<x\>", "<x>"),
             (r"\\<", r"\\<"),
         ] {
-            assert_eq!(spelled(pattern), reading, "{pattern}");
+            assert_eq!(spelled(pattern).as_deref(), Some(reading), "{pattern}");
         }
     }
 
@@ -2440,5 +2809,66 @@ mod tests {
         assert_eq!(pattern.regex_str(), "just a string");
         let back_to_str = serde_json::to_string(&pattern).unwrap();
         assert_eq!(back_to_str, "\"just a string\"");
+    }
+
+    /// A prefilter reads a pattern with `regex-syntax`, which has other ideas
+    /// than Oniguruma about these: what it turns away the engine must too.
+    #[test]
+    fn a_reading_is_never_narrower_than_the_engines() {
+        for (pattern, text) in [
+            // A range up to `-`, not a difference of two sets.
+            ("[+--]x", ",x"),
+            ("[ --]=", "+="),
+            ("[a~~a]x", "~x"),
+            // What starts a match here is not what is in front of the lookaround.
+            (r"(?:foo)?(?=\w)\w+", "bar"),
+            (r"(?:0x)?(?<!\w)\d+", "12"),
+            // POSIX classes hold what is past ASCII.
+            ("%[[:space:]]", "%\u{3000}"),
+            ("[[:space:]]+", "\u{3000}"),
+            // Which character class a letter ends up in when case is ignored.
+            ("(?i)[k]", "\u{212a}"),
+            (r"\S", "é"),
+            (r"(?=\S)", " é"),
+            ("[^a]", "a\0"),
+        ] {
+            for allow_empty in [true, false] {
+                let find = |regex: Regex| {
+                    let mut region = Region::new();
+                    regex
+                        .search(text, 0, text.len(), Some(&mut region), allow_empty)
+                        .then(|| region.pos(0))
+                };
+                assert_eq!(
+                    find(Regex::new(pattern.into())),
+                    find(Regex::new_unfiltered(pattern.into())),
+                    "{pattern:?} on {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_without_the_letters_is_turned_away_unsearched() {
+        let needs = |pattern: &str| Regex::new(pattern.into()).needs(true);
+        let line = ByteSet::of(b"let x = 1;\n");
+        assert!(needs("let").met_by(line));
+        for missing in ["function", r"\b(async|await)\b", "[A-Z]+", r"(?=[$A-Z])\w+"] {
+            assert!(!needs(missing).met_by(line), "{missing}");
+        }
+        // Nothing is known of these, or an empty match will do.
+        for open in ["", "x*", r"(?!a)", r"(a)\1"] {
+            assert!(needs(open).met_by(ByteSet::of(b"")), "{open}");
+        }
+        // `ß` and the long s are `ss` and `s` where case is ignored.
+        assert!(needs("(?i)[s]x").met_by(ByteSet::of("ſx".as_bytes())));
+    }
+
+    /// Go's dedent rule is `\s*\)`, which Sublime Text asks of a line's start.
+    #[test]
+    fn a_match_is_of_the_start_of_the_text_on_every_engine() {
+        let regex = Regex::new(r"\s*\)".into());
+        assert!(regex.is_match("  )"));
+        assert!(!regex.is_match("foo()"));
     }
 }

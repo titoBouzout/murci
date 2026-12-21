@@ -86,6 +86,13 @@ impl ScopeSelector {
         Some(best)
     }
 
+    /// Every stack this selector is made of.
+    fn stacks(&self) -> impl Iterator<Item = &ScopeStack> {
+        std::iter::once(&self.path)
+            .chain(&self.excludes)
+            .chain(&self.conjuncts)
+    }
+
     /// If this selector is really just a single scope, return it
     pub fn extract_single_scope(&self) -> Option<Scope> {
         // A conjunction is not a single scope either, and a lone `>` is a step.
@@ -402,6 +409,10 @@ pub struct SelectorIndex<T = ()> {
     /// One-scope selectors with their rule, by first atom and then rule order.
     singles: Vec<(Scope, u32, T)>,
     others: Vec<(ScopeSelector, u32, T)>,
+    /// Every scope `others` name, by first atom, but one another is a prefix of.
+    named: Vec<Scope>,
+    /// Whether one of `others` can change its answer on any scope at all.
+    open: bool,
 }
 
 impl<T> Default for SelectorIndex<T> {
@@ -409,6 +420,8 @@ impl<T> Default for SelectorIndex<T> {
         SelectorIndex {
             singles: Vec::new(),
             others: Vec::new(),
+            named: Vec::new(),
+            open: false,
         }
     }
 }
@@ -431,7 +444,32 @@ impl<T: Copy> SelectorIndex<T> {
         }
         // Stable, so one atom's selectors stay in rule order.
         singles.sort_by_key(|(scope, ..)| scope.atom_at(0));
-        SelectorIndex { singles, others }
+        let mut named: Vec<Scope> = others
+            .iter()
+            .flat_map(|(selector, ..)| selector.stacks())
+            .flat_map(|stack| stack.as_slice())
+            .copied()
+            .collect();
+        // The empty scope is a prefix of all, and `>` counts the ones between.
+        let open = named.iter().any(|s| s.is_empty() || s == &*CHILD);
+        // In order, a scope comes right before those it is a prefix of.
+        named.sort_unstable();
+        named.dedup_by(|scope, kept| kept.is_prefix_of(*scope));
+        SelectorIndex {
+            singles,
+            others,
+            named,
+            open,
+        }
+    }
+
+    /// Whether pushing `scope` can change what [`others`](Self::others) answer:
+    /// none does, and at the same score, where none names a scope like it.
+    #[inline]
+    pub(crate) fn others_name(&self, scope: Scope) -> bool {
+        // The last one not after it: no other can be a prefix, or would be of it.
+        let after = self.named.partition_point(|named| *named <= scope);
+        self.open || after > 0 && self.named[after - 1].is_prefix_of(scope)
     }
 
     /// The one-scope selectors that can be a prefix of a scope whose first atom

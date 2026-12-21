@@ -95,7 +95,7 @@ fn write_latex_escaped(s: &mut String, text: &str) {
 /// let s = "pub struct Wow { hi: u64 }\nfn blah() -> u64 {}\n";
 ///
 /// let mut h = HighlightLines::new(syntax, &ts.themes["InspiredGitHub"]);
-/// for line in LinesWithEndings::from(s) { // LinesWithEndings enables use of newlines mode
+/// for line in LinesWithEndings::from(s) { // a line keeps its `\n`
 ///     let ranges: Vec<(Style, &str)> = h.highlight_line(line, &ps).unwrap();
 ///     let escaped = as_latex_escaped(&ranges[..]);
 ///     println!("{}", escaped);
@@ -152,7 +152,9 @@ pub fn as_latex_escaped(v: &[(Style, &str)]) -> String {
         write_latex_escaped(&mut s, text);
         prev_style = Some(style);
     }
-    s.push('}');
+    if prev_style.is_some() {
+        s.push('}');
+    }
     s
 }
 
@@ -185,8 +187,7 @@ pub fn debug_print_ops(line: &str, ops: &[(usize, ScopeStackOp)]) {
 /// that the yielded lines include the trailing newline character(s).
 ///
 /// You can use it if you're parsing/highlighting some text that you have as a
-/// string. With this, you can use the "newlines" variant of syntax definitions,
-/// which is recommended.
+/// string: a syntax matches lines that keep theirs.
 ///
 /// # Examples
 ///
@@ -471,5 +472,10 @@ mod tests {
             s,
             "\\textcolor[RGB]{10,20,30}{a}\\textcolor[RGB]{40,50,60}{\\textbackslash{}}"
         );
+    }
+
+    #[test]
+    fn no_runs_are_no_latex() {
+        assert_eq!(as_latex_escaped(&[]), "");
     }
 }

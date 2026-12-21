@@ -165,9 +165,10 @@ impl<'a> ClassedHTMLGenerator<'a> {
                 ops: out.ops,
             });
         } else {
-            self.held.clear();
             self.page.write(line, &out.ops)?;
         }
+        let settled = self.parse_state.settled_of(&self.held);
+        self.held.drain(..settled);
         Ok(())
     }
 
@@ -210,46 +211,44 @@ pub fn css_for_theme_with_class_style(theme: &Theme, style: ClassStyle) -> Strin
         }
     };
     if let Some(fgc) = theme.settings.foreground {
-        css.push_str(&format!(
-            " color: #{:02x}{:02x}{:02x};\n",
-            fgc.r, fgc.g, fgc.b
-        ));
+        write_css_declaration(&mut css, "color", fgc);
     }
     if let Some(bgc) = theme.settings.background {
-        css.push_str(&format!(
-            " background-color: #{:02x}{:02x}{:02x};\n",
-            bgc.r, bgc.g, bgc.b
-        ));
+        write_css_declaration(&mut css, "background-color", bgc);
     }
     css.push_str("}\n\n");
 
     for i in &theme.scopes {
-        for scope_selector in &i.scope.selectors {
-            let scopes = scope_selector.extract_scopes();
-            for k in &scopes {
+        // One that matches nothing, or whatever has no class, is no CSS selector.
+        let selectors = i.scope.selectors.iter().map(|s| s.extract_scopes());
+        let mut written = 0;
+        for scopes in selectors.filter(|scopes| !scopes.is_empty()) {
+            if written > 0 {
+                css.push_str(", ");
+            }
+            written += 1;
+            for (at, k) in scopes.iter().enumerate() {
+                if at > 0 {
+                    css.push(' ');
+                }
                 // `>` is CSS's child combinator too, and nested spans are the stack.
                 match *k == *CHILD {
                     true => css.push('>'),
                     false => scope_to_selector(&mut css, *k, style),
                 }
-                css.push(' '); // join multiple scopes
             }
-            css.pop(); // remove trailing space
-            css.push_str(", "); // join multiple selectors
         }
-        let len = css.len();
-        css.truncate(len - 2); // remove trailing ", "
+        if written == 0 {
+            continue;
+        }
         css.push_str(" {\n");
 
         if let Some(fg) = i.style.foreground {
-            css.push_str(&format!(" color: #{:02x}{:02x}{:02x};\n", fg.r, fg.g, fg.b));
+            write_css_declaration(&mut css, "color", fg);
         }
 
         if let Some(bg) = i.style.background {
-            css.push_str(&format!(
-                " background-color: #{:02x}{:02x}{:02x};\n",
-                bg.r, bg.g, bg.b
-            ));
+            write_css_declaration(&mut css, "background-color", bg);
         }
 
         if let Some(fs) = i.style.font_style {
@@ -348,9 +347,6 @@ fn escape_css_identifier(identifier: &str) -> String {
 /// and `HighlightLines` from `syntect::easy` to create a full highlighted HTML snippet for
 /// a string (which can contain many lines).
 ///
-/// Note that the `syntax` passed in must be from a `SyntaxSet` compiled for newline characters.
-/// This is easy to get with `SyntaxSet::load_defaults_newlines()`. (Note: this was different before v3.0)
-///
 /// # Errors
 ///
 /// If parsing or highlighting a line fails, as [`HighlightLines::highlight_line`](crate::easy::HighlightLines::highlight_line) does.
@@ -378,9 +374,6 @@ pub fn highlighted_html_for_string(
 /// Convenience method that combines `start_highlighted_html_snippet`, `styled_line_to_highlighted_html`
 /// and `HighlightFile` from `syntect::easy` to create a full highlighted HTML snippet for
 /// a file.
-///
-/// Note that the `syntax` passed in must be from a `SyntaxSet` compiled for newline characters.
-/// This is easy to get with `SyntaxSet::load_defaults_newlines()`. (Note: this was different before v3.0)
 ///
 /// # Errors
 ///
@@ -535,6 +528,12 @@ fn write_css_color(s: &mut String, c: Color) {
     } else {
         write!(s, "#{:02x}{:02x}{:02x}", c.r, c.g, c.b).unwrap();
     }
+}
+
+fn write_css_declaration(css: &mut String, property: &str, color: Color) {
+    write!(css, " {property}: ").unwrap();
+    write_css_color(css, color);
+    css.push_str(";\n");
 }
 
 /// Output HTML for a line of code with `<span>` elements using inline
@@ -896,5 +895,40 @@ mod child_css_tests {
         };
         let css = css_for_theme_with_class_style(&theme, ClassStyle::Spaced);
         assert!(css.contains(".meta.block > .keyword {"), "{css}");
+    }
+
+    /// Sublime Text reads a group never closed as matching nothing, and the
+    /// empty selector as matching all: neither is a CSS selector, and the rules
+    /// round them are still whole.
+    #[test]
+    fn a_rule_css_cannot_select_is_left_out() {
+        let rule = |selectors: &str| ThemeItem {
+            scope: ScopeSelectors::from_str(selectors).unwrap(),
+            style: StyleModifier {
+                foreground: Some(Color {
+                    r: 1,
+                    g: 2,
+                    b: 3,
+                    a: 0x80,
+                }),
+                ..StyleModifier::default()
+            },
+            selection_foreground: None,
+        };
+        let theme = Theme {
+            scopes: vec![
+                rule("string"),
+                rule("(a"),
+                rule(""),
+                rule("comment, , keyword"),
+            ],
+            ..Theme::default()
+        };
+        let css = css_for_theme_with_class_style(&theme, ClassStyle::Spaced);
+        let rules = css.split_once(".code {\n}\n\n").unwrap().1;
+        assert_eq!(
+            rules,
+            ".string {\n color: #01020380;\n}\n.comment, .keyword {\n color: #01020380;\n}\n"
+        );
     }
 }

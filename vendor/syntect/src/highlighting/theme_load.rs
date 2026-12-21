@@ -200,38 +200,45 @@ impl ParseSettings for StyleModifier {
     type Error = ParseThemeError;
 
     fn parse_settings(settings: Settings) -> Result<StyleModifier, Self::Error> {
-        let mut obj = match settings {
-            Settings::Object(obj) => obj,
-            _ => return Err(ColorShemeScopeIsNotObject),
-        };
-        let font_style = match obj.remove("fontStyle") {
-            Some(Settings::String(value)) => Some(FontStyle::from_str(&value)?),
-            None => None,
-            Some(c) => return Err(IncorrectFontStyle(c.to_string())),
-        };
-        let foreground = match obj.remove("foreground") {
-            Some(Settings::String(value)) => Some(Color::from_str(&value)?),
-            None => None,
-            _ => return Err(IncorrectColor),
-        };
-        let background = match obj.remove("background") {
-            Some(Settings::String(value)) => Some(Color::from_str(&value)?),
-            None => None,
-            _ => return Err(IncorrectColor),
-        };
-
-        Ok(StyleModifier {
-            foreground,
-            background,
-            font_style,
-        })
+        match settings {
+            Settings::Object(mut obj) => Ok(StyleModifier {
+                font_style: taken(&mut obj, "fontStyle")?,
+                foreground: taken(&mut obj, "foreground")?,
+                background: taken(&mut obj, "background")?,
+            }),
+            _ => Err(ColorShemeScopeIsNotObject),
+        }
     }
+}
+
+type Object = serde_json::Map<String, Settings>;
+
+/// The setting `key` of `obj`, taken out of it, if it is there.
+fn taken<T: ParseSettings>(obj: &mut Object, key: &str) -> Result<Option<T>, T::Error> {
+    obj.remove(key).map(T::parse_settings).transpose()
 }
 
 impl ParseSettings for ThemeItem {
     type Error = ParseThemeError;
 
     fn parse_settings(settings: Settings) -> Result<ThemeItem, Self::Error> {
+        let mut problems = Vec::new();
+        let item = ThemeItem::parse_reporting(settings, &mut problems)?;
+        match problems.into_iter().next() {
+            Some(problem) => Err(problem),
+            None => Ok(item),
+        }
+    }
+}
+
+impl ThemeItem {
+    /// The rule with whatever of its style does read, as Sublime Text has it:
+    /// a `fontStyle` of `bold wobbly` is bold, and leaves the colour alone.
+    /// What does not is said in `problems`.
+    fn parse_reporting(
+        settings: Settings,
+        problems: &mut Vec<ParseThemeError>,
+    ) -> Result<ThemeItem, ParseThemeError> {
         let mut obj = match settings {
             Settings::Object(obj) => obj,
             _ => return Err(ColorShemeScopeIsNotObject),
@@ -245,15 +252,37 @@ impl ParseSettings for ThemeItem {
             Some(_) => return Err(ColorShemeScopeIsNotObject),
             None => return Err(IncorrectSettings),
         };
-        let selection_foreground = match settings.remove("selectionForeground") {
-            Some(value) => Some(Color::parse_settings(value)?),
+        let font_style = match settings.remove("fontStyle") {
+            Some(Settings::String(words)) => {
+                let mut style = FontStyle::empty();
+                for word in words.split_whitespace() {
+                    match FontStyle::from_str(word) {
+                        Ok(known) => style.insert(known),
+                        Err(problem) => problems.push(problem),
+                    }
+                }
+                Some(style)
+            }
+            Some(other) => {
+                problems.push(IncorrectFontStyle(other.to_string()));
+                None
+            }
             None => None,
         };
-        let style = StyleModifier::parse_settings(Settings::Object(settings))?;
+        let mut color = |key: &str| {
+            taken(&mut settings, key).unwrap_or_else(|problem| {
+                problems.push(problem);
+                None
+            })
+        };
         Ok(ThemeItem {
             scope,
-            style,
-            selection_foreground,
+            style: StyleModifier {
+                foreground: color("foreground"),
+                background: color("background"),
+                font_style,
+            },
+            selection_foreground: color("selectionForeground"),
         })
     }
 }
@@ -500,16 +529,18 @@ impl ParseSettings for Theme {
         }
         let mut scopes = Vec::new();
         for json in iter {
-            // Best effort: a rule that does not read is left out, and said.
+            // Best effort: what does not read is left out, and said.
             let scope = json
                 .get("scope")
                 .and_then(Settings::as_str)
                 .unwrap_or("(no scope)")
                 .to_owned();
-            match ThemeItem::parse_settings(json) {
+            let mut problems = Vec::new();
+            match ThemeItem::parse_reporting(json, &mut problems) {
                 Ok(item) => scopes.push(item),
-                Err(err) => warnings.push(format!("`{scope}`: {err}")),
+                Err(err) => problems.push(err),
             }
+            warnings.extend(problems.iter().map(|err| format!("`{scope}`: {err}")));
         }
         Ok(Theme {
             name,
@@ -556,5 +587,29 @@ mod tests {
                 a: 0xff,
             }
         );
+    }
+
+    /// Asked of Sublime Text: a `fontStyle` word it does not know leaves the
+    /// rest of the rule as it is.
+    #[test]
+    fn a_rule_keeps_what_of_it_reads() {
+        let rule = serde_json::json!({
+            "scope": "string",
+            "settings": { "fontStyle": "bold wobbly", "foreground": "#112233", "background": "?" },
+        });
+        let mut problems = Vec::new();
+        let item = ThemeItem::parse_reporting(rule, &mut problems).unwrap();
+        assert_eq!(item.style.font_style, Some(FontStyle::BOLD));
+        assert_eq!(
+            item.style.foreground,
+            Some(Color {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+                a: 255
+            })
+        );
+        assert_eq!(item.style.background, None);
+        assert_eq!(problems.len(), 2);
     }
 }

@@ -1,5 +1,5 @@
 use super::line_ops::LineOps;
-use super::regex::{GaveUp, Regex, Region};
+use super::regex::{ByteSet, GaveUp, Needs, Regex, Region};
 use super::scope::*;
 use super::syntax_definition::*;
 use crate::parsing::syntax_definition::ContextId;
@@ -308,7 +308,7 @@ pub struct ParseState {
     replay_pending: Option<ReplayRequest>,
     /// Corrected ops produced by a cross-line `fail` replay, to be returned
     /// as `ParseLineOutput::replayed` at the end of `parse_line`.
-    /// each correction says which line it is for — the
+    /// Each correction says which line it is for — the
     /// parser's own 1-based `line_number` — instead of being positional.
     ///
     /// This used to be appended to, with the comment "in case multiple cross-line
@@ -532,9 +532,8 @@ fn mcs_replaced_by_embed_scope(
 /// alternative an embed escape left standing — and a later `fail` naming it
 /// then silently does nothing.
 ///
-/// That is the same failure as and the same predicate class as
-/// #660: three ways of asking one question, one of which quietly
-/// says no. So there is one place to ask it, and both callers ask here.
+/// That is #660's failure again: three ways of asking one question, one of
+/// which quietly says no. So there is one place to ask it, and both callers ask here.
 fn branch_point_is_live(bp: &BranchPoint, stack_len: usize) -> bool {
     stack_len > bp.stack_depth.saturating_sub(bp.pop_count)
 }
@@ -619,6 +618,8 @@ struct SearchCache {
     entries: Filing,
     /// The walk this cache serves. See [`Filed`].
     walk: u64,
+    /// The bytes of the walk's line.
+    held: ByteSet,
     /// Patterns the engine could not compile, or gave up on, that the walk
     /// skipped, as the warnings they become. See [`ParseState::ignore_bad_patterns`].
     skipped: Vec<String>,
@@ -632,6 +633,8 @@ struct Filing {
     /// By syntax, then by context, the base of its slots, or `NO_BASE`.
     bases: Vec<Vec<usize>>,
     slots: Vec<Filed>,
+    /// What each slot's pattern needs of a line, once it has been searched for.
+    needs: Vec<Needs>,
     /// Each slot's match, apart so that the slots a token passes over stay small.
     regions: Vec<Region>,
     /// The last regex a backreferencing slot was compiled to: the captures it
@@ -667,6 +670,7 @@ impl Filing {
         if bases[index] == NO_BASE {
             bases[index] = self.slots.len();
             self.slots.resize(bases[index] + patterns, Filed::default());
+            self.needs.resize(bases[index] + patterns, Needs::default());
             self.regions
                 .resize_with(bases[index] + patterns, Region::new);
         }
@@ -694,18 +698,22 @@ impl Filing {
 }
 
 /// One pattern's answer in a [`SearchCache`]: searched from `origin`, and the
-/// match `start..end` when `matched`, whose groups are in the slot's region.
-/// Filed by the walk numbered `walk`; under any other walk the entry is stale
-/// and only the region's storage is used, as the place the next search writes into.
+/// match `start..end`, whose groups are in the slot's region, or `start` past
+/// any line where there is none. Filed under `key`; under any other the entry
+/// is stale and only the region's storage is used, as the place the next
+/// search writes into. A token reads one of these per pattern in reach, so
+/// they are as small as they can be: `filing_key` answers for the `u32`s.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Filed {
     /// The walk and the cut of the line it was filed under: see `filing_key`.
-    walk: u64,
-    origin: usize,
-    start: usize,
-    end: usize,
-    matched: bool,
+    key: u64,
+    origin: u32,
+    start: u32,
+    end: u32,
 }
+
+/// The `start` of a [`Filed`] that matched nothing.
+const NO_MATCH: u32 = u32::MAX;
 
 /// What a search is filed under: the walk, and where the line was cut for it —
 /// its end, or an escape's start. One number, so that telling a current answer
@@ -716,10 +724,21 @@ fn filing_key(walk: u64, within: usize) -> Option<u64> {
 }
 
 impl Filed {
+    /// No match from `origin` on.
+    fn nothing(key: u64, origin: u32) -> Filed {
+        Filed {
+            key,
+            origin,
+            start: NO_MATCH,
+            end: 0,
+        }
+    }
+
     /// Searched from at or before `start` under this key, and not passed
     /// since: still the first match from there.
-    fn answers(&self, walk: u64, start: usize) -> bool {
-        self.walk == walk && self.origin <= start && (!self.matched || self.start >= start)
+    #[inline]
+    fn answers(&self, key: u64, start: u32) -> bool {
+        self.key == key && self.origin <= start && self.start >= start
     }
 }
 
@@ -735,9 +754,12 @@ struct Scratch {
     ops: usize,
 }
 
+/// The most room a line's list starts with.
+const MOST_OPS_AHEAD: usize = 256;
+
 impl Scratch {
     /// A cache for a new walk, numbered apart from every walk before it.
-    fn take(&mut self) -> SearchCache {
+    fn take(&mut self, line: &str) -> SearchCache {
         self.walks += 1;
         // Room up front for the patterns a few lines reach, so a fresh state
         // does not regrow and copy its slots as each context comes into reach.
@@ -749,6 +771,7 @@ impl Scratch {
         SearchCache {
             entries,
             walk: self.walks,
+            held: ByteSet::of(line.as_bytes()),
             skipped: Vec::new(),
         }
     }
@@ -1019,8 +1042,8 @@ impl TokenBudget<'_> {
 /// its regex `regions`. Captures can appear in arbitrary source order
 /// (e.g. `((bob)|(hi))*` matching `hibob` — the outer group must Push
 /// before any inner group). Empty captures are skipped because they'd
-/// otherwise sort a Pop before its Push. The returned ops are already
-/// position-ordered and safe to append to a parser ops vec.
+/// otherwise sort a Pop before its Push. The ops go onto `ops` in the order
+/// of their positions.
 ///
 /// A group is coloured only where it overlaps the match, as Sublime Text
 /// does: one inside a lookahead that runs past the match's end stops there,
@@ -1029,7 +1052,8 @@ fn build_capture_ops(
     capture_map: &CaptureMapping,
     regions: &Region,
     version: u32,
-) -> Vec<(usize, ScopeStackOp)> {
+    ops: &mut Vec<(usize, ScopeStackOp)>,
+) {
     // In a version 1 syntax a capture that goes
     // *backwards* gets no scope at all, and this applied every one of them.
     //
@@ -1057,16 +1081,23 @@ fn build_capture_ops(
     // capture index rather than trusting it, and only the groups that carry
     // scopes take part — an unscoped group is not something ST could report a
     // position for either.
-    let mut ordered: Vec<&(usize, Vec<Scope>)> = capture_map.iter().collect();
-    if version < 2 {
-        ordered.sort_by_key(|(cap_index, _)| *cap_index);
-    }
+    let sorted;
+    let in_order = version >= 2 || capture_map.is_sorted_by_key(|(cap_index, _)| *cap_index);
+    let ordered = match in_order {
+        true => capture_map,
+        false => {
+            let mut by_index = capture_map.clone();
+            by_index.sort_by_key(|(cap_index, _)| *cap_index);
+            sorted = by_index;
+            &sorted
+        }
+    };
     let Some((match_start, match_end)) = regions.pos(0) else {
-        return Vec::new();
+        return;
     };
     let mut last_start = 0;
     let mut map: Vec<((usize, i32), ScopeStackOp)> = Vec::new();
-    for &(cap_index, ref scopes) in ordered.into_iter() {
+    for &(cap_index, ref scopes) in ordered {
         if let Some((cap_start, cap_end)) = regions.pos(cap_index) {
             let (cap_start, cap_end) = (cap_start.max(match_start), cap_end.min(match_end));
             if cap_start >= cap_end {
@@ -1088,7 +1119,7 @@ fn build_capture_ops(
         }
     }
     map.sort_by_key(|(at, _)| *at);
-    map.into_iter().map(|((i, _), op)| (i, op)).collect()
+    ops.extend(map.into_iter().map(|((i, _), op)| (i, op)));
 }
 
 // To understand the implementation of this, here's an introduction to how
@@ -1489,11 +1520,24 @@ impl ParseState {
         let replayed = std::mem::take(&mut self.flushed_ops);
 
         // Keep the line string for potential future cross-line replay.
-        if !self.branch_points.is_empty() {
-            self.pending_lines.push(line.to_string());
-        } else {
-            // No active branch points: any buffered strings are stale.
-            self.pending_lines.clear();
+        // Those before the oldest branch still open are past being read again,
+        // and with one opening before another closes there may be no end of them.
+        let oldest = self
+            .branch_points
+            .iter()
+            .map(|bp| bp.pending_lines_snapshot_len)
+            .min();
+        match oldest {
+            Some(settled) => {
+                self.pending_lines.push(line.to_string());
+                if settled > 0 {
+                    self.pending_lines.drain(..settled);
+                    for bp in &mut self.branch_points {
+                        bp.pending_lines_snapshot_len -= settled;
+                    }
+                }
+            }
+            None => self.pending_lines.clear(),
         }
 
         let warnings = std::mem::take(&mut self.warnings);
@@ -1517,6 +1561,13 @@ impl ParseState {
     /// last of them.
     pub(crate) fn line_number(&self) -> usize {
         self.line_number
+    }
+
+    /// How many of `held`, the lines a caller kept while this was speculative,
+    /// no later line can correct any more.
+    pub(crate) fn settled_of<S>(&self, held: &[Held<S>]) -> usize {
+        let first_pending = self.line_number - self.pending_lines.len() + 1;
+        held.partition_point(|line| line.number < first_pending)
     }
 
     /// Returns `true` when `self` and `other` will parse any further input into
@@ -1642,8 +1693,9 @@ impl ParseState {
         skip: Option<(usize, String)>,
         budget: &mut TokenBudget<'_>,
     ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
-        // As many as the last line had, so a line rarely grows its list.
-        let mut res = Vec::with_capacity(self.scratch.ops);
+        // As many as the last line had, so a line rarely grows its list. Not
+        // after a line of thousands: the caller may keep what this one asks for.
+        let mut res = Vec::with_capacity(self.scratch.ops.min(MOST_OPS_AHEAD));
 
         if start_at == 0 && self.first_line {
             let cur_level = &self.stack[self.stack.len() - 1];
@@ -1670,7 +1722,7 @@ impl ParseState {
 
         let walk = LineWalk {
             match_start: start_at,
-            search_cache: self.scratch.take(),
+            search_cache: self.scratch.take(line),
             escape_cache: Vec::new(),
             regions: Region::new(),
             // Used for detecting loops with push/pop, see long comment above.
@@ -1736,6 +1788,7 @@ impl ParseState {
             SearchCache {
                 entries: Filing::default(),
                 walk: 0,
+                held: ByteSet::default(),
                 skipped: Vec::new(),
             },
         ));
@@ -2155,7 +2208,10 @@ impl ParseState {
         // Where the best match's groups are: its slot, or a copy of `regions`.
         let mut best: Option<(Result<usize, Region>, &'a Context, usize, bool)> = None;
         let mut pop_would_loop = false;
-        let key = filing_key(search_cache.walk, search_end);
+        // A key says the line is short enough for its positions to be `u32`s.
+        let key = filing_key(search_cache.walk, search_end).map(|key| (key, start as u32));
+        // A match has to start before this to beat the best so far.
+        let mut bar = NO_MATCH;
         let found = |best: Option<(Result<usize, Region>, &'a Context, usize, bool)>,
                      pop_would_loop: bool,
                      search_cache: &'r SearchCache| {
@@ -2190,13 +2246,19 @@ impl ParseState {
                 for pat_index in run.from as usize..run.to as usize {
                     // An answer already filed that cannot beat the best so far
                     // is passed over without reading the pattern at all.
-                    if let (None, Some(key)) = (captures, key) {
-                        let filed = &search_cache.entries.slots[base + pat_index];
-                        if filed.answers(key, start)
-                            && (!filed.matched
-                                || filed.start > min_start
-                                || (filed.start == min_start && !pop_would_loop))
+                    if let (None, Some((key, start))) = (captures, key) {
+                        let slot = base + pat_index;
+                        let filed = &mut search_cache.entries.slots[slot];
+                        // Nor is one the line lacks a letter for, now or later. A
+                        // debug build goes on, to check it with the engine.
+                        if filed.key == key {
+                            if filed.start >= bar && filed.answers(key, start) {
+                                continue;
+                            }
+                        } else if !cfg!(debug_assertions)
+                            && !search_cache.entries.needs[slot].met_by(search_cache.held)
                         {
+                            *filed = Filed::nothing(key, 0);
                             continue;
                         }
                     }
@@ -2261,16 +2323,9 @@ impl ParseState {
                                     _ => false,
                                 };
 
-                            let push_too_deep = matches!(
-                                match_pat.operation,
-                                MatchOperation::Push { .. }
-                                    | MatchOperation::Branch { .. }
-                                    | MatchOperation::Embed { .. }
-                            ) && self.stack.len() >= 100;
-
-                            if push_too_deep {
-                                return Ok(None);
-                            }
+                            // A looping pop gives way to a match where it is.
+                            bar = u32::try_from(min_start + usize::from(pop_would_loop))
+                                .unwrap_or(NO_MATCH);
 
                             // An uncached match is in `regions`, which the next
                             // uncached search overwrites, so it alone is copied.
@@ -2403,28 +2458,44 @@ impl ParseState {
             // A stale entry, or one passed or searched from past `start` before
             // a rewind: searched again from here, into its own region.
             let SearchCache {
-                entries, skipped, ..
+                entries,
+                skipped,
+                held,
+                ..
             } = search_cache;
             let filed = &mut entries.slots[slot];
             let region = &mut entries.regions[slot];
-            if !filed.answers(key, start) {
-                filed.matched = self.search_or_skip(
-                    regex,
-                    (haystack, start, search_end),
-                    Some(region),
-                    allow_empty,
-                    skipped,
-                )?;
-                if filed.matched {
-                    (filed.start, filed.end) = region.pos(0).unwrap();
+            // As for the key: the line is short enough.
+            if !filed.answers(key, start as u32) {
+                let needs = &mut entries.needs[slot];
+                *needs = regex.needs(allow_empty);
+                let met = needs.met_by(*held);
+                debug_assert!(
+                    met || !matches!(
+                        regex.try_search(haystack, start, search_end, None, allow_empty),
+                        Ok(Ok(true))
+                    ),
+                    "a line without what a pattern needs matches it: {:?}",
+                    regex.regex_str()
+                );
+                let matched = met
+                    && self.search_or_skip(
+                        regex,
+                        (haystack, start, search_end),
+                        Some(region),
+                        allow_empty,
+                        skipped,
+                    )?;
+                *filed = Filed::nothing(key, start as u32);
+                if matched {
+                    let (from, to) = region.pos(0).unwrap();
+                    (filed.start, filed.end) = (from as u32, to as u32);
                 }
-                filed.walk = key;
-                filed.origin = start;
             }
-            if !filed.matched {
+            if filed.start == NO_MATCH {
                 return Ok(None);
             }
-            (filed.start, filed.end, Some(slot))
+            (filed.start as usize, filed.end as usize, Some(slot))
         } else {
             let matched = self.search_or_skip(
                 regex,
@@ -2446,7 +2517,7 @@ impl ParseState {
             MatchOperation::Push { .. }
             | MatchOperation::Branch { .. }
             | MatchOperation::Embed { .. } => self.stack.len() < 100,
-            // Other half. An unresolvable
+            // The other half of `fail_that_resolves`. An unresolvable
             // `fail` is let through to `perform_op` as an ordinary rule
             // rather than stopping the line — and a rule that changes
             // nothing must not match empty, or the parser sits at the same
@@ -2480,10 +2551,15 @@ impl ParseState {
         let (match_start, match_end) = reg_match.regions.pos(0).unwrap();
         let context = reg_match.context;
         let pat = context.match_at(reg_match.pat_index)?;
-        // which version's rules the captures of this match
-        // follow — the same question `push_meta_ops` asks, and asked the same
-        // way, off the context on top of the stack. See `build_capture_ops`.
-        let version = self.current_syntax_version(syntax_set);
+        // Which version's rules the captures of this match follow — the same
+        // question `push_meta_ops` asks, off the context on top of the stack.
+        // See `build_capture_ops`.
+        let capture_ops = |ops: &mut Vec<(usize, ScopeStackOp)>, state: &ParseState| {
+            if let Some(captures) = &pat.captures {
+                let version = state.current_syntax_version(syntax_set);
+                build_capture_ops(captures, &reg_match.regions, version, ops);
+            }
+        };
 
         // Handle Fail: attempt backtracking.
         //
@@ -2564,11 +2640,11 @@ impl ParseState {
                         depth: self.call_depth,
                         len: self.ops_base() + ops.len(),
                     },
-                    capture_ops: pat
-                        .captures
-                        .as_ref()
-                        .map(|m| build_capture_ops(m, &reg_match.regions, version))
-                        .unwrap_or_default(),
+                    capture_ops: {
+                        let mut own = Vec::new();
+                        capture_ops(&mut own, self);
+                        own
+                    },
                 };
                 self.branch_points.push(bp);
                 // `pop: N + branch:` is a lookahead, like
@@ -2601,9 +2677,7 @@ impl ParseState {
         for s in &pat.scope {
             ops.push((match_start, ScopeStackOp::Push(*s)));
         }
-        if let Some(captures) = &pat.captures {
-            ops.extend(build_capture_ops(captures, &reg_match.regions, version));
-        }
+        capture_ops(ops, self);
         if !pat.scope.is_empty() {
             ops.push((match_end, ScopeStackOp::Pop(pat.scope.len())));
         }
@@ -2618,11 +2692,7 @@ impl ParseState {
         )
     }
 
-    /// Handle a `fail` operation by rewinding to the named branch point.
-    /// Returns Ok(true) if backtracking happened (caller should continue from rewound position).
-    /// Returns Ok(false) if the fail had no effect.
-    /// whether a `fail` naming this branch point has
-    /// anywhere to rewind to.
+    /// Whether a `fail` naming this branch point has anywhere to rewind to.
     ///
     /// The same test `handle_fail` makes before it does anything, asked before
     /// the rule is routed there at all — see the site in `parse_next_token`
@@ -2634,6 +2704,9 @@ impl ParseState {
             .any(|bp| bp.name == name && branch_point_is_live(bp, stack_len))
     }
 
+    /// Handle a `fail` operation by rewinding to the named branch point.
+    /// Returns Ok(true) if backtracking happened (caller should continue from rewound position).
+    /// Returns Ok(false) if the fail had no effect.
     #[allow(clippy::too_many_arguments)]
     fn handle_fail(
         &mut self,
@@ -2680,11 +2753,8 @@ impl ParseState {
         }
 
         // Check validity: the alternative's frame is still on the stack.
-        // the fourth place this was asked and the second that
-        // got it wrong — `stack.len() < stack_depth` ignores the `pop_count`
-        // that the `rposition` above had just accounted for, so a `pop: N +
-        // branch:` with N >= 2 found its branch point and then threw it away
-        // one line later. Asked the one way now; see `branch_point_is_live`.
+        // Asked as the `rposition` above asks it, `pop_count` included: see
+        // `branch_point_is_live`.
         if !branch_point_is_live(bp, self.stack.len()) {
             self.branch_points.remove(bp_index);
             return Ok(false);
@@ -3049,12 +3119,7 @@ impl ParseState {
         Ok(true)
     }
 
-    /// Which line the parser is on, counting from 0.
-    ///
-    /// `line_number` is a count of `parse_line` calls, which
-    /// a cross-line replay does not make. Everything that compares a branch
-    /// point's line against "now" has to ask this instead. See `replay_line`.
-    /// run cross-line replays until no more are asked for.
+    /// Run cross-line replays until no more are asked for.
     ///
     /// One round re-reads `pending_lines[req.from..]` under whatever reading
     /// the caller has just put on the stack, and stops early if a `fail` on one
@@ -3148,6 +3213,11 @@ impl ParseState {
         Ok(out)
     }
 
+    /// Which line the parser is on, counting from 0.
+    ///
+    /// `line_number` is a count of `parse_line` calls, which
+    /// a cross-line replay does not make. Everything that compares a branch
+    /// point's line against "now" has to ask this instead. See `replay_line`.
     fn cur_line_number(&self) -> usize {
         match &self.replay_line {
             Some(replay) => replay.line_number,
@@ -3190,8 +3260,8 @@ impl ParseState {
     /// The count is a *lookahead* — "the match will not receive the
     /// `meta_scope` of the contexts that are popped" — so the frames come off
     /// in the initial phase, where a `set` leaves the same work until after.
-    /// Each cleared frame's Restore goes out before the totals are counted, for
-    /// reason: `clear_scopes` "is applied before `meta_scope` and
+    /// Each cleared frame's Restore goes out before the totals are counted,
+    /// since `clear_scopes` "is applied before `meta_scope` and
     /// `meta_content_scope`", and what is counted here is what each frame
     /// pushed on the way in.
     ///
@@ -3474,6 +3544,10 @@ impl ParseState {
         syntax_set: &SyntaxSet,
         ops: &mut Vec<(usize, ScopeStackOp)>,
     ) -> Result<(), ParsingError> {
+        // Most rules only give their text a scope.
+        if matches!(match_op, MatchOperation::None | MatchOperation::Fail(_)) {
+            return Ok(());
+        }
         let version = self.current_syntax_version(syntax_set);
         let file_level = self.file_level_meta_content(syntax_set)?;
         // println!("metas ops for {:?}, initial: {}",
@@ -3504,7 +3578,7 @@ impl ParseState {
                     // v2: if the context immediately below the top has
                     // embed_scope_replaces, cur_context's meta_content_scope
                     // was never pushed, so don't generate a Pop for it.
-                    // from the frame, not from the stack
+                    // Read from the frame, not from the stack
                     // below it, and only what was actually pushed. See
                     // `StateLevel::mcs_skipped`.
                     let skipped = self
@@ -3540,7 +3614,7 @@ impl ParseState {
                     // interpolation close, where `f-string-replacement-end`
                     // fires `pop: 2` that also pops
                     // `f-string-replacement-meta`.
-                    // and cur's own `clear_scopes` is
+                    // And the top context's own `clear_scopes` is
                     // restored here, before the frames underneath are unwound —
                     // not after them, which is where it used to be.
                     //
@@ -3560,10 +3634,9 @@ impl ParseState {
                     // stack`. The line after an unterminated continuation then
                     // stayed inside `meta.string.haskell`.
                     //
-                    // This is ordering — "clear_scopes is applied
-                    // before meta_scope and meta_content_scope", so it is undone
-                    // after them — for a plain `pop: N`, where did it
-                    // for `pop: N + set:`. `pop: 1` is unaffected either way:
+                    // "clear_scopes is applied before meta_scope and
+                    // meta_content_scope", so it is undone after them, for a
+                    // plain `pop: N` as for `pop: N + set:`. `pop: 1` is unaffected either way:
                     // the loop below is empty, so the two positions coincide.
                     if pop_count > 1 && cur_context.clear_scopes.is_some() {
                         ops.push((index, ScopeStackOp::Restore));
@@ -3820,11 +3893,9 @@ impl ParseState {
                 if pop_count > 0 {
                     self.pop_frames(pop_count, false);
                     let final_len = self.stack.len() + ctx_refs.len();
-                    // see `branch_point_is_live`. This is
-                    // where a `pop: N + branch:` threw away the branch point it
-                    // had just created — makes that a synthetic `Push`,
-                    // and `stack_depth <= final_len` reads the pre-pop depth as
-                    // if it were the alternative's.
+                    // A `pop: N + branch:` comes through here as a synthetic
+                    // `Push`, with the branch point it has just made: its depth
+                    // is from before the pop. See `branch_point_is_live`.
                     self.branch_points
                         .retain(|bp| branch_point_is_live(bp, final_len));
                     self.escape_stack.retain(|e| e.stack_depth < final_len);
@@ -3977,7 +4048,6 @@ impl ParseState {
                     regex: resolved_regex,
                     captures: escape.escape_captures.clone(),
                     stack_depth: stack_depth_before,
-                    // .
                     holder: embed_holder,
                 });
             }
@@ -4126,7 +4196,7 @@ impl ParseState {
         // Escape captures never took version 1's capture-order cursor, which
         // version 2's rules leave out.
         if let Some(ref capture_map) = escape_captures {
-            ops.extend(build_capture_ops(capture_map, regions, 2));
+            build_capture_ops(capture_map, regions, 2, ops);
         }
 
         // — and off again after the token.
@@ -9435,5 +9505,21 @@ contexts:
         let ss = link(syntax);
         let mut state = ParseState::new(&ss.syntaxes()[0]);
         state.parse_line("a\n", &ss).expect("zero-width pop 0");
+    }
+
+    /// This file opens a branch before the last one closes for hundreds of
+    /// lines on end: those before every open branch are let go of.
+    #[test]
+    fn lines_past_every_open_branch_are_not_kept() {
+        let ss = &*testdata::PACKAGES_SYN_SET;
+        let path = "testdata/Packages/Makefile/tests/syntax_test_scope_bash.mak";
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut state = ParseState::new(ss.find_syntax_by_extension("mak").unwrap());
+        let mut most = 0;
+        for line in crate::util::LinesWithEndings::from(&text) {
+            state.parse_line(line, ss).unwrap();
+            most = most.max(state.pending_lines.len());
+        }
+        assert!(most <= 130, "{most} lines kept");
     }
 }

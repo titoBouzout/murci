@@ -677,7 +677,8 @@ impl SyntaxSet {
         let s = s.strip_prefix("\u{feff}").unwrap_or(s); // Strip UTF-8 BOM
         let cache = self.first_line_cache();
         for &(ref reg, i) in cache.regexes.iter().rev() {
-            if reg.search(s, 0, s.len(), None, true) {
+            // One the engine cannot compile, out of a dump made with another, is no match.
+            if matches!(reg.try_search(s, 0, s.len(), None, true), Ok(Ok(true))) {
                 return Some(&self.syntaxes[i]);
             }
         }
@@ -737,11 +738,10 @@ impl SyntaxSet {
             .find_syntax_by_extension(file_name)
             .or_else(|| self.find_syntax_by_extension(extension));
         let line_syntax = if ext_syntax.is_none() {
-            let mut line = String::new();
-            let f = File::open(path)?;
-            let mut line_reader = BufReader::new(&f);
-            line_reader.read_line(&mut line)?;
-            self.find_syntax_by_first_line(&line)
+            let mut line = Vec::new();
+            BufReader::new(File::open(path)?).read_until(b'\n', &mut line)?;
+            // A shebang is read whatever encoding the rest of its line is in.
+            self.find_syntax_by_first_line(&String::from_utf8_lossy(&line))
         } else {
             None
         };
@@ -1487,7 +1487,10 @@ impl SyntaxSetBuilder {
                 if entry.path().extension() == Some("tmPreferences".as_ref()) {
                     match RawMetadataEntry::load(entry.path()) {
                         Ok(meta) => self.raw_metadata.add_raw(meta),
-                        Err(_err) => (),
+                        Err(err) => {
+                            self.warnings
+                                .push(format!("skipping {:?}: {}", entry.path(), err))
+                        }
                     }
                 }
             }
@@ -1581,7 +1584,7 @@ impl SyntaxSetBuilder {
             Self::resolve_extends(syntax_definitions, &path_syntaxes);
         warnings.extend(extends_warnings);
 
-        // What each syntax packs ahead of its contexts: its variables and newline mode.
+        // What each syntax packs ahead of its contexts.
         let mut heads = Vec::new();
         let mut syntaxes = Vec::with_capacity(syntax_definitions.len());
         let mut all_context_ids = Vec::new();
@@ -1705,8 +1708,8 @@ impl SyntaxSetBuilder {
 
         #[cfg(feature = "metadata")]
         let metadata = match existing_metadata {
-            Some(existing) => existing.merged_with_raw(raw_metadata),
-            None => raw_metadata.into(),
+            Some(existing) => existing.merged_with_raw(raw_metadata, &mut warnings),
+            None => raw_metadata.into_metadata(&mut warnings),
         };
 
         // The combination of
@@ -1866,7 +1869,7 @@ impl SyntaxSetBuilder {
 
         // Track which syntaxes need extends resolution
         let mut unresolved: HashSet<usize> = HashSet::new();
-        // — the syntaxes whose `extends` was
+        // The syntaxes whose `extends` was
         // refused for a reason other than a missing parent. See the pass at
         // the end that gives them a `main`.
         let mut broken: HashSet<usize> = HashSet::new();
@@ -1905,7 +1908,9 @@ impl SyntaxSetBuilder {
         while made_progress && !unresolved.is_empty() {
             made_progress = false;
 
-            let still_unresolved: Vec<usize> = unresolved.iter().copied().collect();
+            // In order, so that the warnings come out the same on every build.
+            let mut still_unresolved: Vec<usize> = unresolved.iter().copied().collect();
+            still_unresolved.sort_unstable();
             for child_idx in still_unresolved {
                 let extends_paths = syntax_definitions[child_idx].extends.clone();
                 if extends_paths.is_empty() {
@@ -2076,48 +2081,25 @@ impl SyntaxSetBuilder {
                 let mut inherited_at: HashMap<String, usize> = HashMap::new();
                 for (ctx_name, (depth, parent_ctx)) in merged_contexts {
                     if let Some(child_ctx) = child.contexts.get_mut(&ctx_name) {
-                        match child_ctx.merge_mode {
-                            ContextMergeMode::Replace => {
-                                // Child's version wins, keep as-is
+                        if child_ctx.merge_mode != ContextMergeMode::Replace {
+                            let own = std::mem::take(&mut child_ctx.patterns);
+                            let (first, then) = match child_ctx.merge_mode {
+                                ContextMergeMode::Prepend => (own, parent_ctx.patterns),
+                                _ => (parent_ctx.patterns, own),
+                            };
+                            child_ctx.patterns = first;
+                            child_ctx.patterns.extend(then);
+                            if child_ctx.meta_scope.is_empty() {
+                                child_ctx.meta_scope = parent_ctx.meta_scope;
                             }
-                            ContextMergeMode::Prepend => {
-                                // child patterns + parent patterns
-                                let mut merged_patterns = child_ctx.patterns.clone();
-                                merged_patterns.extend(parent_ctx.patterns);
-                                child_ctx.patterns = merged_patterns;
-                                if child_ctx.meta_scope.is_empty() {
-                                    child_ctx.meta_scope = parent_ctx.meta_scope;
-                                }
-                                if child_ctx.meta_content_scope.is_empty() {
-                                    child_ctx.meta_content_scope = parent_ctx.meta_content_scope;
-                                }
-                                if child_ctx.clear_scopes.is_none() {
-                                    child_ctx.clear_scopes = parent_ctx.clear_scopes;
-                                }
-                                if child_ctx.meta_include_prototype.is_none() {
-                                    child_ctx.meta_include_prototype =
-                                        parent_ctx.meta_include_prototype;
-                                }
+                            if child_ctx.meta_content_scope.is_empty() {
+                                child_ctx.meta_content_scope = parent_ctx.meta_content_scope;
                             }
-                            ContextMergeMode::Append => {
-                                // parent patterns + child patterns
-                                let child_patterns = child_ctx.patterns.clone();
-                                child_ctx.patterns = parent_ctx.patterns;
-                                child_ctx.patterns.extend(child_patterns);
-                                if child_ctx.meta_scope.is_empty() {
-                                    child_ctx.meta_scope = parent_ctx.meta_scope;
-                                }
-                                if child_ctx.meta_content_scope.is_empty() {
-                                    child_ctx.meta_content_scope = parent_ctx.meta_content_scope;
-                                }
-                                if child_ctx.clear_scopes.is_none() {
-                                    child_ctx.clear_scopes = parent_ctx.clear_scopes;
-                                }
-                                if child_ctx.meta_include_prototype.is_none() {
-                                    child_ctx.meta_include_prototype =
-                                        parent_ctx.meta_include_prototype;
-                                }
-                            }
+                            child_ctx.clear_scopes =
+                                child_ctx.clear_scopes.or(parent_ctx.clear_scopes);
+                            child_ctx.meta_include_prototype = child_ctx
+                                .meta_include_prototype
+                                .or(parent_ctx.meta_include_prototype);
                         }
                         // Whatever the merge mode, the child has a say in this
                         // one: nothing is nearer than declared here.
@@ -2144,7 +2126,6 @@ impl SyntaxSetBuilder {
                 // text.html.rails). Always regenerate so the child's scope
                 // is used.
                 if child.contexts.contains_key("main") {
-                    let mut scope_repo = crate::parsing::scope::lock_global_scope_repo();
                     let top_level_scope = child.scope;
 
                     // A child that does not declare `main`
@@ -2180,7 +2161,6 @@ impl SyntaxSetBuilder {
                     SyntaxDefinition::add_initial_contexts(
                         &mut child.contexts,
                         &mut crate::parsing::yaml_load::ParserState {
-                            scope_repo: &mut scope_repo,
                             variables: child.variables.clone(),
                             backref_regex: Regex::new(r"\\\d".into()),
                             version: child.version,
@@ -2288,12 +2268,10 @@ impl SyntaxSetBuilder {
                         .insert("main".to_string(), Context::new(None));
                 }
                 if !syntax.contexts.contains_key("__start") {
-                    let mut scope_repo = crate::parsing::scope::lock_global_scope_repo();
                     let top_level_scope = syntax.scope;
                     SyntaxDefinition::add_initial_contexts(
                         &mut syntax.contexts,
                         &mut crate::parsing::yaml_load::ParserState {
-                            scope_repo: &mut scope_repo,
                             variables: syntax.variables.clone(),
                             backref_regex: Regex::new(r"\\\d".into()),
                             version: syntax.version,

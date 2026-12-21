@@ -109,6 +109,51 @@ pub struct MetadataItems {
     pub block_comment: Option<(String, String)>,
 }
 
+impl MetadataItems {
+    /// These, and what `under` says where they say nothing.
+    fn over(self, under: MetadataItems) -> MetadataItems {
+        let mut shell_variables = under.shell_variables;
+        shell_variables.extend(self.shell_variables);
+        let mut items = MetadataItems {
+            increase_indent_pattern: self
+                .increase_indent_pattern
+                .or(under.increase_indent_pattern),
+            decrease_indent_pattern: self
+                .decrease_indent_pattern
+                .or(under.decrease_indent_pattern),
+            bracket_indent_next_line_pattern: self
+                .bracket_indent_next_line_pattern
+                .or(under.bracket_indent_next_line_pattern),
+            disable_indent_next_line_pattern: self
+                .disable_indent_next_line_pattern
+                .or(under.disable_indent_next_line_pattern),
+            unindented_line_pattern: self
+                .unindented_line_pattern
+                .or(under.unindented_line_pattern),
+            indent_parens: self.indent_parens.or(under.indent_parens),
+            indent_square_brackets: self.indent_square_brackets.or(under.indent_square_brackets),
+            preserve_indent: self.preserve_indent.or(under.preserve_indent),
+            indent_on_paste: self.indent_on_paste.or(under.indent_on_paste),
+            shell_variables: BTreeMap::new(),
+            line_comment: None,
+            line_comment_disables_indent: false,
+            block_comment: None,
+        };
+        items.read_comments(|key| shell_variables.get(key).map(|value| Some(value.as_str())));
+        items.shell_variables = shell_variables;
+        items
+    }
+
+    /// Fills in the comments the shell variables declare. `var` is as for `comments`.
+    fn read_comments<'a>(&mut self, var: impl Fn(&str) -> Option<Option<&'a str>>) {
+        let line = comments(&var).find(|comment| comment.end.is_none());
+        self.line_comment_disables_indent = line.as_ref().is_some_and(|c| c.disable_indent);
+        self.line_comment = line.map(|c| c.start.to_string());
+        self.block_comment =
+            comments(&var).find_map(|c| Some((c.start.to_string(), c.end?.to_string())));
+    }
+}
+
 /// A type that can be deserialized from a `.tmPreferences` file.
 /// Since multiple files can refer to the same scope, we merge them while loading.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,14 +205,22 @@ impl LoadMetadata {
         let mut loaded = Self::default();
         let raw = RawMetadataEntry::load(path)?;
         loaded.add_raw(raw);
-        let mut metadata: Metadata = loaded.into();
+        let mut metadata = loaded.into_metadata(&mut Vec::new());
         Ok(metadata.scoped_metadata.pop().unwrap())
     }
 }
 
-impl From<LoadMetadata> for Metadata {
-    fn from(src: LoadMetadata) -> Metadata {
-        let LoadMetadata { mut loaded } = src;
+impl LoadMetadata {
+    /// The metadata of every file added, with what could not be read said in
+    /// `warnings`.
+    pub(crate) fn into_metadata(self, warnings: &mut Vec<String>) -> Metadata {
+        let LoadMetadata { mut loaded } = self;
+        // Most `.tmPreferences` are symbol lists and folds, which are not read.
+        loaded.retain(|raw| {
+            KEYS_WE_USE
+                .iter()
+                .any(|key| raw.settings.contains_key(*key))
+        });
         loaded.sort_unstable_by(|a, b| a.path.cmp(&b.path));
 
         let mut scoped_metadata: BTreeMap<SelectorString, Dict> = BTreeMap::new();
@@ -193,7 +246,7 @@ impl From<LoadMetadata> for Metadata {
                 }
 
                 if key.as_str() == "shellVariables" {
-                    append_vars(scoped_settings, value, &scope);
+                    append_vars(scoped_settings, value, &scope, warnings);
                 } else {
                     scoped_settings.insert(key, value);
                 }
@@ -202,13 +255,13 @@ impl From<LoadMetadata> for Metadata {
 
         let scoped_metadata = scoped_metadata
             .into_iter()
-            .flat_map(|r| MetadataSet::from_raw(r).map_err(|e| eprintln!("{}", e)))
+            .filter_map(|r| MetadataSet::from_raw(r).map_err(|e| warnings.push(e)).ok())
             .collect();
         Metadata { scoped_metadata }
     }
 }
 
-fn append_vars(obj: &mut Dict, vars: Settings, scope: &str) {
+fn append_vars(obj: &mut Dict, vars: Settings, scope: &str, warnings: &mut Vec<String>) {
     #[derive(Deserialize)]
     struct KeyPair {
         name: String,
@@ -228,7 +281,7 @@ fn append_vars(obj: &mut Dict, vars: Settings, scope: &str) {
                 shell_vars.insert(name, value);
             }
         }
-        Err(e) => eprintln!("malformed shell variables for scope {}, {:}", scope, e),
+        Err(e) => warnings.push(format!("malformed shell variables for scope {scope}, {e}")),
     }
 }
 
@@ -255,7 +308,9 @@ impl Metadata {
         }
     }
 
-    pub(crate) fn merged_with_raw(self, raw: LoadMetadata) -> Metadata {
+    /// These with `raw` over them, setting by setting where both speak of one
+    /// scope, as files loaded together merge.
+    pub(crate) fn merged_with_raw(self, raw: LoadMetadata, warnings: &mut Vec<String>) -> Metadata {
         let Metadata {
             mut scoped_metadata,
         } = self;
@@ -263,8 +318,11 @@ impl Metadata {
             .drain(..)
             .map(|ms| (ms.selector_string.clone(), ms))
             .collect();
-        let Metadata { scoped_metadata } = raw.into();
-        for item in scoped_metadata {
+        let Metadata { scoped_metadata } = raw.into_metadata(warnings);
+        for mut item in scoped_metadata {
+            if let Some(under) = final_items.remove(&item.selector_string) {
+                item.items = item.items.over(under.items);
+            }
             final_items.insert(item.selector_string.clone(), item);
         }
 
@@ -317,11 +375,6 @@ fn comments<'a>(
     })
 }
 
-/// The first line comment shell variables declare.
-fn line_comment<'a>(var: impl Fn(&str) -> Option<Option<&'a str>>) -> Option<Comment<'a>> {
-    comments(var).find(|comment| comment.end.is_none())
-}
-
 impl MetadataSet {
     /// # Errors
     ///
@@ -338,15 +391,9 @@ impl MetadataSet {
             return Err(format!("skipping {}", path));
         }
 
-        let line = settings
-            .get("shellVariables")
-            .and_then(|v| v.as_object())
-            .and_then(|vars| line_comment(|key| vars.get(key).map(Settings::as_str)))
-            .map(|c| (c.start.to_string(), c.disable_indent));
-        let block_comment = settings
-            .get("shellVariables")
-            .and_then(|v| v.as_object())
-            .and_then(MetadataSet::get_block_comment_markers);
+        // Read before the values that are not strings go, which say that a
+        // comment is neither kind.
+        let declared = settings.get("shellVariables").cloned();
         // `shell_variables` is a string map. A number or bool is not a
         // marker; drop it here so that one value does not reject the set.
         if let Some(vars) = settings
@@ -358,9 +405,7 @@ impl MetadataSet {
 
         let mut items: MetadataItems =
             serde_json::from_value(settings.into()).map_err(|e| format!("{}: {:?}", path, e))?;
-        items.line_comment_disables_indent = line.as_ref().is_some_and(|(_, at_margin)| *at_margin);
-        items.line_comment = line.map(|(start, _)| start);
-        items.block_comment = block_comment;
+        items.read_comments(|key| Some(declared.as_ref()?.get(key)?.as_str()));
         for pattern in [
             items.increase_indent_pattern.as_ref(),
             items.decrease_indent_pattern.as_ref(),
@@ -388,11 +433,6 @@ impl MetadataSet {
             selector,
             items,
         })
-    }
-
-    fn get_block_comment_markers(vars: &Dict) -> Option<(String, String)> {
-        comments(|key| vars.get(key).map(Settings::as_str))
-            .find_map(|c| Some((c.start.to_string(), c.end?.to_string())))
     }
 }
 
@@ -672,7 +712,7 @@ mod tests {
         let raw = RawMetadataEntry::load(comment_file).expect("failed to load comment metadata");
         loaded.add_raw(raw);
 
-        let metadata: Metadata = loaded.into();
+        let metadata = loaded.into_metadata(&mut Vec::new());
         assert_eq!(metadata.scoped_metadata.len(), 1);
 
         let rust_meta = metadata.scoped_metadata.first().unwrap();
@@ -913,5 +953,42 @@ mod tests {
         let items = items.as_object().cloned().unwrap();
         let set = MetadataSet::from_raw(("source.example".into(), items)).unwrap();
         assert_eq!(set.items.line_comment.as_deref(), Some("//"));
+    }
+
+    /// A file added to a built set speaks over what it had, not instead of it.
+    #[test]
+    fn metadata_merged_into_a_set_keeps_what_it_does_not_say() {
+        let raw = |settings: serde_json::Value| {
+            let settings = settings.as_object().cloned().unwrap();
+            let (path, scope) = (PathBuf::from("a.tmPreferences"), "source.x".to_string());
+            let loaded = vec![RawMetadataEntry {
+                path,
+                scope,
+                settings,
+            }];
+            LoadMetadata { loaded }
+        };
+        let mut warnings = Vec::new();
+        let built = raw(serde_json::json!({
+            "increaseIndentPattern": "one",
+            "shellVariables": [{ "name": "TM_COMMENT_START", "value": "# " }],
+        }));
+        let added = raw(serde_json::json!({
+            "decreaseIndentPattern": "two",
+            "shellVariables": [
+                { "name": "TM_COMMENT_START_2", "value": "/*" },
+                { "name": "TM_COMMENT_END_2", "value": "*/" },
+            ],
+        }));
+        let merged = built
+            .into_metadata(&mut warnings)
+            .merged_with_raw(added, &mut warnings);
+        let items = &merged.scoped_metadata[0].items;
+        assert!(items.increase_indent_pattern.is_some() && items.decrease_indent_pattern.is_some());
+        assert_eq!(items.line_comment.as_deref(), Some("# "));
+        assert_eq!(items.block_comment, Some(("/*".into(), "*/".into())));
+        // One with nothing to read, as a symbol list is, is no news.
+        raw(serde_json::json!({ "showInSymbolList": 1 })).into_metadata(&mut warnings);
+        assert_eq!(warnings, Vec::<String>::new());
     }
 }

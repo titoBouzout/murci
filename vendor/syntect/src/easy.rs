@@ -15,10 +15,7 @@ use std::path::Path;
 
 /// Simple way to go directly from lines of text to colored tokens.
 ///
-/// Depending on how you load the syntaxes (see the [`SyntaxSet`] docs), this can either take
-/// strings with trailing `\n`s or without.
-///
-/// [`SyntaxSet`]: ../parsing/struct.SyntaxSet.html
+/// Each line keeps its trailing `\n`.
 ///
 /// # Examples
 ///
@@ -39,7 +36,7 @@ use std::path::Path;
 /// let syntax = ps.find_syntax_by_extension("rs").unwrap();
 /// let mut h = HighlightLines::new(syntax, &ts.themes["base16-ocean.dark"]);
 /// let s = "pub struct Wow { hi: u64 }\nfn blah() -> u64 {}";
-/// for line in LinesWithEndings::from(s) { // LinesWithEndings enables use of newlines mode
+/// for line in LinesWithEndings::from(s) { // a line keeps its `\n`
 ///     let ranges: Vec<(Style, &str)> = h.highlight_line(line, &ps).unwrap();
 ///     let escaped = as_24_bit_terminal_escaped(&ranges[..], true);
 ///     print!("{}", escaped);
@@ -148,8 +145,8 @@ impl<'a> HighlightLines<'a> {
     }
 
     /// Highlights a line of a file, and hands back the lines no later line can
-    /// change any more: none while a `branch_point` is open, then every line
-    /// since it opened, read as it was settled, with this one last.
+    /// change any more: none since the oldest `branch_point` still open, and
+    /// this one last when there is none.
     ///
     /// Call [`finish`](Self::finish) after the last line for any still held.
     ///
@@ -162,17 +159,17 @@ impl<'a> HighlightLines<'a> {
         syntax_set: &SyntaxSet,
     ) -> Result<Vec<FinalLine>, Error> {
         let (regions, settled) = self.step(line, syntax_set)?;
-        if self.parse_state.is_speculative() {
-            return Ok(Vec::new());
-        }
+        let open = self.parse_state.is_speculative();
         let mut lines: Vec<FinalLine> = settled
             .into_iter()
             .map(|held| self.final_line(held))
             .collect();
-        lines.push(FinalLine {
-            text: line.to_owned(),
-            ranges: ranges_of(&regions),
-        });
+        if !open {
+            lines.push(FinalLine {
+                text: line.to_owned(),
+                ranges: ranges_of(&regions),
+            });
+        }
         Ok(lines)
     }
 
@@ -215,19 +212,16 @@ impl<'a> HighlightLines<'a> {
         let regions =
             HighlightIterator::new(&mut self.highlight_state, &out.ops, line, &self.highlighter)
                 .collect();
-        let settled = match before {
-            Some(before) => {
-                self.held.push(Held {
-                    number: self.parse_state.line_number(),
-                    text: line.to_owned(),
-                    before,
-                    ops: out.ops,
-                });
-                Vec::new()
-            }
-            None => std::mem::take(&mut self.held),
-        };
-        Ok((regions, settled))
+        if let Some(before) = before {
+            self.held.push(Held {
+                number: self.parse_state.line_number(),
+                text: line.to_owned(),
+                before,
+                ops: out.ops,
+            });
+        }
+        let settled = self.parse_state.settled_of(&self.held);
+        Ok((regions, self.held.drain(..settled).collect()))
     }
 
     fn final_line(&self, held: Held<HighlightState>) -> FinalLine {
@@ -287,8 +281,7 @@ impl<'a> HighlightFile<'a> {
     ///
     /// # Examples
     ///
-    /// Using the `newlines` mode is a bit involved but yields more robust and glitch-free highlighting,
-    /// as well as being slightly faster since it can re-use a line buffer.
+    /// Lines are read with their `\n`, into one buffer.
     ///
     /// ```
     /// # #[cfg(all(feature = "default-syntaxes", feature = "default-themes"))]

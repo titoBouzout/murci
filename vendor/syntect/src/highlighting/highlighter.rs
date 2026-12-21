@@ -55,6 +55,9 @@ pub struct Highlighter<'a> {
 pub struct HighlightState {
     styles: Vec<Style>,
     single_caches: Vec<ScoredStyle>,
+    /// What the selectors of more than one scope give at each depth, apart
+    /// from the others': most scopes pushed leave it as it was.
+    multi_caches: Vec<ScoredStyle>,
     pub path: ScopeStack,
 }
 
@@ -103,16 +106,20 @@ impl HighlightState {
     pub fn new(highlighter: &Highlighter<'_>, initial_stack: ScopeStack) -> HighlightState {
         let mut styles = vec![highlighter.get_default()];
         let mut single_caches = vec![ScoredStyle::from_style(styles[0])];
+        let mut multi_caches = vec![highlighter.multis(&[])];
         for i in 0..initial_stack.len() {
             let prefix = initial_stack.bottom_n(i + 1);
-            let new_cache = highlighter.update_single_cache_for_push(&single_caches[i], prefix);
-            styles.push(highlighter.finalize_style_with_multis(&new_cache, prefix));
-            single_caches.push(new_cache);
+            let single = highlighter.update_single_cache_for_push(&single_caches[i], prefix);
+            let multi = highlighter.update_multi_cache_for_push(&multi_caches[i], prefix);
+            styles.push(single.with(&multi).to_style());
+            single_caches.push(single);
+            multi_caches.push(multi);
         }
 
         HighlightState {
             styles,
             single_caches,
+            multi_caches,
             path: initial_stack,
         }
     }
@@ -162,6 +169,7 @@ impl<'b> Iterator for RangedHighlightIterator<'_, 'b> {
             let m_path = &mut self.state.path;
             let m_styles = &mut self.state.styles;
             let m_caches = &mut self.state.single_caches;
+            let m_multis = &mut self.state.multi_caches;
             let highlighter = &self.highlighter;
             m_path
                 .apply_with_hook(&command, |op, cur_stack| {
@@ -179,14 +187,20 @@ impl<'b> Iterator for RangedHighlightIterator<'_, 'b> {
                                     )
                                 }
                             };
-                            m_styles.push(
-                                highlighter.finalize_style_with_multis(&new_cache, cur_stack),
-                            );
+                            let new_multi = match m_multis.last() {
+                                Some(prev) => {
+                                    highlighter.update_multi_cache_for_push(prev, cur_stack)
+                                }
+                                None => highlighter.multis(cur_stack),
+                            };
+                            m_styles.push(new_cache.with(&new_multi).to_style());
                             m_caches.push(new_cache);
+                            m_multis.push(new_multi);
                         }
                         BasicScopeStackOp::Pop => {
                             m_styles.pop();
                             m_caches.pop();
+                            m_multis.pop();
                         }
                     }
                 })
@@ -262,6 +276,22 @@ impl ScoredStyle {
         update_scored(&mut self.font_style, &other.font_style, rank);
     }
 
+    /// The stronger of the two, part by part.
+    fn with(&self, other: &ScoredStyle) -> ScoredStyle {
+        fn stronger<T: Copy>(
+            a: &(MatchPower, u32, T),
+            b: &(MatchPower, u32, T),
+        ) -> (MatchPower, u32, T) {
+            let b_wins = b.0 .0 > a.0 .0 || (b.0 .0 == a.0 .0 && b.1 > a.1);
+            *if b_wins { b } else { a }
+        }
+        ScoredStyle {
+            foreground: stronger(&self.foreground, &other.foreground),
+            background: stronger(&self.background, &other.background),
+            font_style: stronger(&self.font_style, &other.font_style),
+        }
+    }
+
     fn to_style(&self) -> Style {
         Style {
             foreground: self.foreground.2,
@@ -316,16 +346,22 @@ impl<'a> Highlighter<'a> {
         new_style
     }
 
-    fn finalize_style_with_multis(&self, cur: &ScoredStyle, path: &[Scope]) -> Style {
-        let mut new_style = cur.clone();
+    fn update_multi_cache_for_push(&self, cur: &ScoredStyle, path: &[Scope]) -> ScoredStyle {
+        match self.index.others_name(path[path.len() - 1]) {
+            true => self.multis(path),
+            false => cur.clone(),
+        }
+    }
 
+    /// What the selectors of more than one scope give `path`.
+    fn multis(&self, path: &[Scope]) -> ScoredStyle {
+        let mut given = ScoredStyle::from_style(self.get_default());
         for (sel, rule, style) in self.index.others() {
             if let Some(score) = sel.does_match(path) {
-                new_style.apply(style, (score, *rule));
+                given.apply(style, (score, *rule));
             }
         }
-
-        new_style.to_style()
+        given
     }
 
     /// Returns the fully resolved style for the given stack.
@@ -337,7 +373,7 @@ impl<'a> Highlighter<'a> {
         for i in 0..stack.len() {
             single_cache = self.update_single_cache_for_push(&single_cache, &stack[0..i + 1]);
         }
-        self.finalize_style_with_multis(&single_cache, stack)
+        single_cache.with(&self.multis(stack)).to_style()
     }
 
     /// Returns a [`StyleModifier`] which, if applied to the default style,

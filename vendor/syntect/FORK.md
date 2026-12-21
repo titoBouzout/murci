@@ -210,6 +210,16 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     2.3 MB line with lines under it peaked at 205 MB in this editor and
     peaks at 47, one that is all inside `(function(){` at 310 and 47.
     `make bench` within its noise, `make conformance` the same.
+  - What characters a line holds is gathered once (`ByteSet`), and a pattern
+    that needs one it lacks (`Needs`) is passed over without being read; the
+    empty pattern and a lookahead for one character are answered without the
+    engine (`Plain`). `make bench` Rust 17.9 -> 14.8 µs a line, TypeScript
+    13.8 -> 10.4, jsdoc 24.1 -> 21.6, HTML 7.7 -> 6.8.
+  - A prefilter turned away lines the engine matches for `[+--]`,
+    `[[:space:]]` past ASCII, `.` under `(?m:)`, and an optional start before
+    a lookaround. Every pattern of Packages and `bat`, searched with and
+    without its prefilter on made-up text, now answers the same.
+  - `Regex::is_match` is of the text's start on every engine.
   - A clone of a `ParseState` goes on numbering its lines' searches where
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a

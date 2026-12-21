@@ -4,7 +4,6 @@ use super::scope::*;
 use super::syntax_definition::*;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::ops::DerefMut;
 use std::path::Path;
 use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Yaml, YamlLoader};
@@ -92,14 +91,19 @@ fn get_key<'a, R, F: FnOnce(&'a Yaml) -> Option<R>>(
         .and_then(|x| f(x).ok_or(ParseSyntaxError::TypeMismatch))
 }
 
-fn str_to_scopes(s: &str, repo: &mut ScopeRepository) -> Result<Vec<Scope>, ParseSyntaxError> {
-    s.split_whitespace()
-        .map(|scope| repo.build(scope).map_err(ParseSyntaxError::InvalidScope))
-        .collect()
+fn str_to_scopes(s: &str) -> Result<Vec<Scope>, ParseSyntaxError> {
+    with_scope_repo(|repo| {
+        s.split_whitespace()
+            .map(|scope| repo.build(scope).map_err(ParseSyntaxError::InvalidScope))
+            .collect()
+    })
 }
 
-pub(crate) struct ParserState<'a> {
-    pub(crate) scope_repo: &'a mut ScopeRepository,
+fn str_to_scope(s: &str) -> Result<Scope, ParseSyntaxError> {
+    with_scope_repo(|repo| repo.build(s)).map_err(ParseSyntaxError::InvalidScope)
+}
+
+pub(crate) struct ParserState {
     pub(crate) variables: HashMap<String, String>,
     pub(crate) backref_regex: Regex,
     pub(crate) version: u32,
@@ -153,13 +157,11 @@ impl SyntaxDefinition {
             return Err(ParseSyntaxError::EmptyFile);
         }
         let doc = &docs[0];
-        let mut scope_repo = lock_global_scope_repo();
-        SyntaxDefinition::parse_top_level(doc, scope_repo.deref_mut(), fallback_name)
+        SyntaxDefinition::parse_top_level(doc, fallback_name)
     }
 
     fn parse_top_level(
         doc: &Yaml,
-        scope_repo: &mut ScopeRepository,
         fallback_name: Option<&str>,
     ) -> Result<SyntaxDefinition, ParseSyntaxError> {
         let h = doc.as_hash().ok_or(ParseSyntaxError::TypeMismatch)?;
@@ -182,13 +184,10 @@ impl SyntaxDefinition {
             Err(_) if has_extends => &empty_contexts,
             Err(e) => return Err(e),
         };
-        let top_level_scope = scope_repo
-            .build(get_key(h, "scope", |x| x.as_str())?)
-            .map_err(ParseSyntaxError::InvalidScope)?;
+        let top_level_scope = str_to_scope(get_key(h, "scope", |x| x.as_str())?)?;
         let version = get_key(h, "version", |x| x.as_i64()).unwrap_or(1) as u32;
 
         let mut state = ParserState {
-            scope_repo,
             variables,
             backref_regex: Regex::new(r"\\\d".into()),
             version,
@@ -261,7 +260,7 @@ impl SyntaxDefinition {
 
     fn parse_contexts(
         map: &Hash,
-        state: &mut ParserState<'_>,
+        state: &mut ParserState,
     ) -> Result<HashMap<String, Context>, ParseSyntaxError> {
         let mut contexts = HashMap::new();
         for (key, value) in map.iter() {
@@ -276,8 +275,7 @@ impl SyntaxDefinition {
 
     fn parse_context(
         vec: &[Yaml],
-        // TODO: Maybe just pass the scope repo if that's all that's needed?
-        state: &mut ParserState<'_>,
+        state: &mut ParserState,
         contexts: &mut HashMap<String, Context>,
         namer: &mut ContextNamer,
     ) -> Result<String, ParseSyntaxError> {
@@ -295,11 +293,11 @@ impl SyntaxDefinition {
 
             let mut is_special = false;
             if let Ok(x) = get_key(map, "meta_scope", |x| x.as_str()) {
-                context.meta_scope = str_to_scopes(x, state.scope_repo)?;
+                context.meta_scope = str_to_scopes(x)?;
                 is_special = true;
             }
             if let Ok(x) = get_key(map, "meta_content_scope", |x| x.as_str()) {
-                context.meta_content_scope = str_to_scopes(x, state.scope_repo)?;
+                context.meta_content_scope = str_to_scopes(x)?;
                 is_special = true;
             }
             if let Ok(x) = get_key(map, "meta_include_prototype", |x| x.as_bool()) {
@@ -348,7 +346,7 @@ impl SyntaxDefinition {
 
     fn parse_reference(
         y: &Yaml,
-        state: &mut ParserState<'_>,
+        state: &mut ParserState,
         contexts: &mut HashMap<String, Context>,
         namer: &mut ContextNamer,
         with_escape: bool,
@@ -362,10 +360,7 @@ impl SyntaxDefinition {
             };
             if parts[0].starts_with("scope:") {
                 Ok(ContextReference::ByScope {
-                    scope: state
-                        .scope_repo
-                        .build(&parts[0][6..])
-                        .map_err(ParseSyntaxError::InvalidScope)?,
+                    scope: str_to_scope(&parts[0][6..])?,
                     sub_context,
                     with_escape,
                 })
@@ -392,7 +387,7 @@ impl SyntaxDefinition {
 
     fn parse_match_pattern(
         map: &Hash,
-        state: &mut ParserState<'_>,
+        state: &mut ParserState,
         contexts: &mut HashMap<String, Context>,
         namer: &mut ContextNamer,
     ) -> Result<MatchPattern, ParseSyntaxError> {
@@ -402,11 +397,11 @@ impl SyntaxDefinition {
 
         let scope = get_key(map, "scope", |x| x.as_str())
             .ok()
-            .map(|s| str_to_scopes(s, state.scope_repo))
+            .map(str_to_scopes)
             .unwrap_or_else(|| Ok(vec![]))?;
 
         let captures = if let Ok(map) = get_key(map, "captures", |x| x.as_hash()) {
-            Some(Self::parse_captures(map, state)?)
+            Some(Self::parse_captures(map)?)
         } else {
             None
         };
@@ -519,7 +514,7 @@ impl SyntaxDefinition {
 
     fn parse_embed_op(
         map: &Hash,
-        state: &mut ParserState<'_>,
+        state: &mut ParserState,
         contexts: &mut HashMap<String, Context>,
         namer: &mut ContextNamer,
         pop_count: usize,
@@ -537,7 +532,7 @@ impl SyntaxDefinition {
 
         let escape_captures = if let Ok(cap_map) = get_key(map, "escape_captures", |x| x.as_hash())
         {
-            Some(Self::parse_captures(cap_map, state)?)
+            Some(Self::parse_captures(cap_map)?)
         } else {
             None
         };
@@ -599,7 +594,7 @@ impl SyntaxDefinition {
 
     fn parse_pushargs(
         y: &Yaml,
-        state: &mut ParserState<'_>,
+        state: &mut ParserState,
         contexts: &mut HashMap<String, Context>,
         namer: &mut ContextNamer,
     ) -> Result<Vec<ContextReference>, ParseSyntaxError> {
@@ -623,10 +618,7 @@ impl SyntaxDefinition {
         }
     }
 
-    fn parse_regex(
-        raw_regex: &str,
-        state: &mut ParserState<'_>,
-    ) -> Result<String, ParseSyntaxError> {
+    fn parse_regex(raw_regex: &str, state: &mut ParserState) -> Result<String, ParseSyntaxError> {
         let regex = rewrite::resolve(raw_regex, &state.variables)?;
         if !state.defer_regex_validation {
             validate_once(&regex, &mut state.validated)?;
@@ -634,10 +626,7 @@ impl SyntaxDefinition {
         Ok(regex)
     }
 
-    fn resolve_variables(
-        raw_regex: &str,
-        state: &ParserState<'_>,
-    ) -> Result<String, ParseSyntaxError> {
+    fn resolve_variables(raw_regex: &str, state: &ParserState) -> Result<String, ParseSyntaxError> {
         Ok(rewrite::Expanded::new(&state.variables).expand_variables(raw_regex)?)
     }
 
@@ -656,14 +645,11 @@ impl SyntaxDefinition {
     // Every group's captures are kept, a lookaround's included: Sublime Text
     // colours the part of each group inside the match (`build_capture_ops`).
     #[allow(clippy::unnecessary_wraps)]
-    fn parse_captures(
-        map: &Hash,
-        state: &mut ParserState<'_>,
-    ) -> Result<CaptureMapping, ParseSyntaxError> {
+    fn parse_captures(map: &Hash) -> Result<CaptureMapping, ParseSyntaxError> {
         let mut captures = Vec::new();
         for (key, value) in map.iter() {
             if let (Some(key_int), Some(val_str)) = (key.as_i64(), value.as_str()) {
-                captures.push((key_int as usize, str_to_scopes(val_str, state.scope_repo)?));
+                captures.push((key_int as usize, str_to_scopes(val_str)?));
             }
         }
         Ok(captures)
@@ -677,7 +663,7 @@ impl SyntaxDefinition {
     /// See <https://github.com/trishume/syntect/issues/58> for more.
     pub(crate) fn add_initial_contexts(
         contexts: &mut HashMap<String, Context>,
-        state: &mut ParserState<'_>,
+        state: &mut ParserState,
         top_level_scope: Scope,
     ) {
         let yaml_docs = YamlLoader::load_from_str(START_CONTEXT).unwrap();

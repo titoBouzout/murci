@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::mem;
 use std::str::FromStr;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::de::{Deserialize, Deserializer, Error, Visitor};
 use serde::ser::{Serialize, Serializer};
@@ -31,12 +31,17 @@ static SCOPE_REPO: LazyLock<Mutex<ScopeRepository>> =
     LazyLock::new(|| Mutex::new(ScopeRepository::new()));
 
 pub(crate) fn lock_global_scope_repo() -> MutexGuard<'static, ScopeRepository> {
-    SCOPE_REPO.lock().unwrap()
+    // An atom is a push and an insert, so what a panic elsewhere left is whole.
+    SCOPE_REPO.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `f` with the repository every [`Scope`] is interned in, held for the
 /// whole call: building or reading back many scopes takes it once rather than
 /// once each, which is what `SCOPE_REPO` was public for (#575, #626).
+///
+/// `f` has to go through the repository it is given: anything else that builds
+/// or prints a scope, [`Scope::new`] and its `Debug` included, takes the same
+/// lock and would wait for `f` forever.
 ///
 /// ```
 /// use syntect::parsing::with_scope_repo;
@@ -77,7 +82,8 @@ pub struct Scope {
 #[non_exhaustive]
 pub enum ParseScopeError {
     /// Due to a limitation of the current optimized internal representation
-    /// scopes can be at most 8 atoms long
+    /// scopes can be at most 8 atoms long. No longer given: a longer one is
+    /// cut to its first 8.
     #[error("Too long scope. Scopes can be at most 8 atoms long.")]
     TooLong,
     /// The internal representation uses 16 bits per atom, so if all scopes ever
@@ -183,7 +189,7 @@ impl ScopeRepository {
 
     /// # Errors
     ///
-    /// `ParseScopeError::TooLong` for a scope of more than 8 atoms, and `ParseScopeError::TooManyAtoms` once the repository holds 2^16-2 distinct atoms.
+    /// `ParseScopeError::TooManyAtoms` once the repository holds 2^16-2 distinct atoms. A scope of more than 8 atoms keeps its first 8.
     pub fn build(&mut self, s: &str) -> Result<Scope, ParseScopeError> {
         if s.is_empty() {
             return Ok(Scope { a: 0, b: 0 });
@@ -263,7 +269,7 @@ impl Scope {
     ///
     /// # Errors
     ///
-    /// `ParseScopeError::TooLong` for a scope of more than 8 atoms, and `ParseScopeError::TooManyAtoms` once the repository holds 2^16-2 distinct atoms.
+    /// `ParseScopeError::TooManyAtoms` once the repository holds 2^16-2 distinct atoms. A scope of more than 8 atoms keeps its first 8.
     pub fn new(s: &str) -> Result<Scope, ParseScopeError> {
         let mut repo = lock_global_scope_repo();
         repo.build(s.trim())
@@ -909,5 +915,18 @@ mod tests {
                 .does_match(ScopeStack::from_str("a.b c.d e.f.g").unwrap().as_slice()),
             None
         );
+    }
+
+    #[test]
+    fn a_panic_with_the_repository_held_leaves_it_usable() {
+        let held = std::panic::catch_unwind(|| with_scope_repo(|_| panic!("a caller's own")));
+        assert!(held.is_err());
+        assert!(Scope::new("still.here").is_ok());
+    }
+
+    #[test]
+    fn a_scope_keeps_its_first_eight_atoms() {
+        let scope = Scope::new("a.b.c.d.e.f.g.h.i").unwrap();
+        assert_eq!(scope.build_string(), "a.b.c.d.e.f.g.h");
     }
 }
