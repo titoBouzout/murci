@@ -3117,6 +3117,26 @@
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
+    /// A file another process holds is not opened here, and the text the
+    /// session kept for it is still nowhere else.
+    #[test]
+    fn unsaved_text_of_a_file_held_elsewhere_comes_back_as_a_buffer() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = PathBuf::from("/p/a.txt");
+        let window = state.window;
+        state.opening.insert(path.clone(), vec![window]);
+        state.restoring.insert(path.clone(), "mine, unsaved\n".into());
+        state.apply(Action::PathClaimed { path: path.clone(), elsewhere: true }, &w);
+
+        assert!(state.doc_by_path(&path).is_none(), "that file is the other process's");
+        assert!(state.restoring.is_empty() && state.opening.is_empty());
+        let view = state.win().active_tab_id().expect("a tab holds the text");
+        let doc = &state.docs[state.views[&view].doc];
+        assert_eq!(doc.text.to_string(), "mine, unsaved\n");
+        assert!(doc.path.is_none() && doc.is_dirty());
+    }
+
     /// The note Paste And Indent leaves is spent by the next edit, whatever it
     /// turns out to be.
     ///

@@ -381,7 +381,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, state.scheme().globals().background);
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        egui::RichText::new("No tabs open — Ctrl+N or Ctrl+O")
+                        egui::RichText::new(no_tabs(&state.keymaps, ui.ctx()))
                             .color(state.scheme().globals().gutter_foreground),
                     );
                 });
@@ -517,6 +517,19 @@ pub struct Ghost {
     /// `GhostPayload`.
     #[cfg(target_os = "linux")]
     pub payload: GhostPayload,
+}
+
+/// What an empty window says: the keys that fill it, as the keymap has them.
+fn no_tabs(keymaps: &crate::keymap::Keymaps, ctx: &egui::Context) -> String {
+    use crate::keymap::{command::Target, Command};
+    let keys: Vec<String> = [Command::NewFile, Command::OpenFile]
+        .iter()
+        .filter_map(|command| Some(keymaps.chord_for(command, &Target::None)?.text(ctx)))
+        .collect();
+    match keys.is_empty() {
+        true => "No tabs open".to_string(),
+        false => format!("No tabs open — {}", keys.join(" or ")),
+    }
 }
 
 /// The one ghost. Two things cannot be in one hand, so there is one of these
@@ -755,6 +768,13 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_window_names_the_keys_the_keymap_has() {
+        let ctx = egui::Context::default();
+        let said = super::no_tabs(&crate::keymap::Keymaps::default(), &ctx);
+        assert!(said.starts_with("No tabs open — ") && said.contains(" or "), "{said}");
+    }
+
     /// The Wayland half of `dropped`, which is a patch rather than a feature:
     /// upstream winit's Wayland backend has no `wl_data_device` at all, so a
     /// file dragged out of a file manager is refused by the compositor and

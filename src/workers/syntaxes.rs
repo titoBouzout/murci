@@ -104,24 +104,23 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
         .find(|path| path.is_dir())
         .ok_or_else(|| "the archive unpacked to nothing".to_string())?;
 
-    let destination = dir.join("Packages");
-    // Replaced wholesale rather than merged: a definition deleted upstream
-    // that lingers here would go on shadowing the built-in one forever.
-    let _ = crate::workers::delete::dir_all(&destination);
+    // Written beside the last ones, which stand until all of these are here.
+    let fresh = staging.join("fresh");
     let Report {
         copied,
         taken,
         skipped,
-    } = copy_syntaxes(&root, &destination)?;
-    let _ = crate::workers::delete::dir_all(&staging);
-
+    } = copy_syntaxes(&root, &fresh)?;
     if copied == 0 {
-        let _ = crate::workers::delete::dir_all(&destination);
+        let _ = crate::workers::delete::dir_all(&staging);
         return Err(format!(
             "none of these {} packages can be read by this editor",
             skipped.len()
         ));
     }
+    put_in_place(&fresh, &dir.join("Packages"))?;
+    let _ = crate::workers::delete::dir_all(&staging);
+
     say(
         actions,
         format!(
@@ -141,6 +140,16 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
         );
     }
     Ok(copied)
+}
+
+/// Replaced wholesale rather than merged: a definition deleted upstream that
+/// lingers would go on shadowing the built-in one forever.
+fn put_in_place(fresh: &Path, destination: &Path) -> Result<(), String> {
+    let said = |e: std::io::Error| format!("{}: {e}", destination.display());
+    if destination.exists() {
+        crate::workers::delete::dir_all(destination).map_err(said)?;
+    }
+    std::fs::rename(fresh, destination).map_err(said)
 }
 
 /// What the copy did, package by package.
@@ -378,6 +387,11 @@ mod tests {
         assert_eq!(report.copied, 1);
         assert!(root.join("out/Whole/A.sublime-syntax").exists());
         assert!(!root.join("out/Half").exists(), "half a package was taken");
+
+        std::fs::create_dir_all(root.join("Packages/Gone")).unwrap();
+        put_in_place(&root.join("out"), &root.join("Packages")).unwrap();
+        assert!(root.join("Packages/Whole/A.sublime-syntax").exists());
+        assert!(!root.join("Packages/Gone").exists(), "a package dropped upstream stayed");
 
         let _ = crate::workers::delete::dir_all(&root);
     }

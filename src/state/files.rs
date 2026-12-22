@@ -1181,13 +1181,21 @@ impl AppState {
                     }
                     return;
                 }
-                // That window has the file; the text we were going to put in
-                // it is not ours to place there.
-                self.restoring.remove(&path);
-                // Another window has it. Nothing to open here — and nothing
-                // waiting on it either, or a jump would sit pending forever.
+                // Text the session held unsaved is nowhere else: it comes back
+                // as a buffer of its own, in the window that asked for it.
+                let text = self.restoring.remove(&path);
+                let window = self.opening.get(&path).and_then(|asked| asked.first()).copied();
+                // Nothing to open here, and nothing may go on waiting for it.
                 self.abandon_open(&path);
-                self.set_status(format!("{} is open in another window", path.display()));
+                let mut said = format!("{} is open in another window", path.display());
+                if let Some(text) = text {
+                    let here = self.window;
+                    self.window = window.filter(|id| self.win_by(*id).is_some()).unwrap_or(here);
+                    self.apply(Action::RestoreBuffer { path: None, text }, w);
+                    self.window = here;
+                    said.push_str(": what was unsaved here is in a tab of its own");
+                }
+                self.set_status(said);
                 self.replace_when_ready(w);
     }
 
