@@ -35,8 +35,11 @@
   // Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise.
   "show_line_numbers": true,
 
-  // Whether the lines heading the blocks the top of the view is inside — the function, the class around it — stay pinned above the text as it scrolls, up to three of them. Clicking one goes there. Per view once a view says otherwise.
+  // Whether the lines heading the blocks the top of the view is inside — the function, the class around it — stay pinned above the text as it scrolls, up to sticky_header_lines of them. Clicking one goes there. Per view once a view says otherwise.
   "sticky_headers": true,
+
+  // How many lines sticky_headers pins at most. In a block nested deeper than this the innermost ones are pinned. Never more than half the view.
+  "sticky_header_lines": 5,
 
   // Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise.
   "folding": true,

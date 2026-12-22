@@ -83,6 +83,8 @@ pub struct Settings {
     /// Whether the lines heading the blocks the top of a view is inside stay
     /// pinned above the text.
     pub sticky_headers: bool,
+    /// How many of those lines are pinned at most, the innermost ones.
+    pub sticky_header_lines: usize,
     /// Whether the gutter carries a mark, left of the line number, for each
     /// line the language server has complained about — an error or a warning
     /// icon in that severity's colour.
@@ -532,6 +534,7 @@ impl Default for Settings {
             show_line_numbers: true,
             folding: true,
             sticky_headers: true,
+            sticky_header_lines: 5,
             gutter_diagnostics: true,
             color_scheme: super::color_scheme::DEFAULT.to_string(),
             warm_syntaxes: ["JavaScript", "CSS"].map(String::from).to_vec(),
@@ -1048,6 +1051,8 @@ impl Settings {
         // is what "centre" is for. The view bounds it again by half its own
         // height, since a margin taller than the window has no answer at all.
         self.scroll_off = self.scroll_off.min(100);
+        // None at all is `sticky_headers` turned off.
+        self.sticky_header_lines = self.sticky_header_lines.clamp(1, 50);
         self
     }
 }
@@ -1137,7 +1142,8 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("indent_guides", "Rule a hairline down each level of indentation. Per view once a view says otherwise."),
     ("show_gutter", "Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code. Per view once a view says otherwise."),
     ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise."),
-    ("sticky_headers", "Whether the lines heading the blocks the top of the view is inside — the function, the class around it — stay pinned above the text as it scrolls, up to three of them. Clicking one goes there. Per view once a view says otherwise."),
+    ("sticky_headers", "Whether the lines heading the blocks the top of the view is inside — the function, the class around it — stay pinned above the text as it scrolls, up to sticky_header_lines of them. Clicking one goes there. Per view once a view says otherwise."),
+    ("sticky_header_lines", "How many lines sticky_headers pins at most. In a block nested deeper than this the innermost ones are pinned. Never more than half the view."),
     ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise."),
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
     ("color_scheme", "The color scheme, as Sublime Text means one: what the code and the page it is on are drawn in — caret, selection, gutter, guides. The name of a .tmTheme or .sublime-color-scheme in color-schemes/, or of one built in. Followed by \" (original)\", the scheme as shipped, without the user's customization or replacement of it. The window around the page is theme/colors.json, which no scheme reaches."),

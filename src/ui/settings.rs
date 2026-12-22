@@ -309,6 +309,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "place_lines" => (1.0, 100_000.0),
         "place_dwell_ms" => (0.0, 3_600_000.0),
         "scroll_off" => (0.0, 100.0),
+        "sticky_header_lines" => (1.0, 50.0),
         "context_lines" => (0.0, crate::user::find::MAX_CONTEXT as f64),
         "sidebar_width" => (140.0, 800.0),
         "minimap_width" => (30.0, 600.0),
@@ -1769,7 +1770,7 @@ mod tests {
     fn the_ranges_are_the_editors() {
         use crate::user::settings::Settings;
         let defaults = serde_json::to_value(Settings::default()).unwrap();
-        for name in ["font_size", "tab_width", "zoom", "scroll_off", "place_lines"] {
+        for name in ["font_size", "tab_width", "zoom", "scroll_off", "place_lines", "sticky_header_lines"] {
             let (min, max) = range(Group::Settings, name).unwrap();
             assert!(min <= max);
             let mut over = defaults.clone();

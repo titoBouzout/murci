@@ -213,9 +213,6 @@ struct Cluster {
     text: String,
 }
 
-/// How many lines heading blocks a view pins above its text at most.
-const STICKY_MOST: usize = 3;
-
 /// Stands in `chars` for the columns a [`Cluster`] covers: not a blank, so
 /// the line still starts where it starts, and drawn as one by the text pass.
 const CLUSTERED: char = '\u{fffc}';
@@ -960,11 +957,13 @@ fn draw(
             // Kept per view against what it was read from: a still frame or a
             // caret moving costs no walk back up the file.
             let key = ui.scope_id().with(("sticky", tab));
-            let from = (first_line, doc.version, tab_stop);
-            match ui.data(|d| d.get_temp::<((usize, u64, u32), Vec<usize>)>(key)) {
+            // Never more than half the view, so a short one still shows its text.
+            let most = state.settings().sticky_header_lines.min((rows_fit / 2).max(1));
+            let from = (first_line, doc.version, tab_stop, most);
+            match ui.data(|d| d.get_temp::<((usize, u64, u32, usize), Vec<usize>)>(key)) {
                 Some((was, heads)) if was == from => heads,
                 _ => {
-                    let heads = crate::state::fold::heads(&doc.text, tab_stop as usize, first_line, STICKY_MOST);
+                    let heads = crate::state::fold::heads(&doc.text, tab_stop as usize, first_line, most);
                     ui.data_mut(|d| d.insert_temp(key, (from, heads.clone())));
                     heads
                 }
