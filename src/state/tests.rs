@@ -11419,7 +11419,8 @@ fn main(el: DOMElement)
             line: 0,
             start: at as u32,
             end: (at + "searchValue".len()) as u32,
-            url: "file:///usr/lib/typescript/lib.es5.d.ts#L1234%2C33".into(),
+            // Whole on Windows only with its drive, as a server there writes it.
+            url: format!("file://{}/usr/lib/typescript/lib.es5.d.ts#L1234%2C33", if cfg!(windows) { "/C:" } else { "" }),
         }];
         state.open_doc_tab(answer);
         let view = state.active_tab_id().unwrap();

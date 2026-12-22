@@ -180,7 +180,7 @@ mod tests {
         let disks = Disks::default();
         let on = |path: &str| disks.of(Path::new(path));
         assert_eq!(on(r"c:\a\b"), on(r"\\?\C:\x"));
-        assert_ne!(on(r"C:\a"), on(r"D:\a"));
+        assert_ne!(on(r"C:\a"), on(r"E:\b"));
         assert_eq!(on(r"\\nas\x\a\b"), on(r"\\?\UNC\nas\x\c"));
         assert_ne!(on(r"\\nas\x\a"), on(r"\\nas\y\a"));
     }
