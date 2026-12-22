@@ -154,8 +154,8 @@ pub struct Server {
     /// Environment for it, on top of what it already needs.
     pub env: BTreeMap<String, String>,
     /// What it is told at startup (`initializationOptions`), in whatever shape
-    /// that server documents. Read once, when it starts: a change here reaches
-    /// it the next time it does.
+    /// that server documents. Read once, when it starts: a change here starts
+    /// it again.
     pub initialization_options: Value,
     /// What it is configured with while it runs. Pushed at it once it is
     /// listening and answered whenever it asks — a server asking for a section
@@ -165,6 +165,14 @@ pub struct Server {
     /// Unlike the options above, a change here reaches a server that is
     /// already running.
     pub settings: Value,
+}
+
+impl Server {
+    /// Whether this starts a server the same way: what else there is reaches
+    /// one that is running.
+    pub fn starts_as(&self, other: &Server) -> bool {
+        (&self.args, &self.env, &self.initialization_options) == (&other.args, &other.env, &other.initialization_options)
+    }
 }
 
 /// Characters that open the completion list where a selector matches.
@@ -220,6 +228,9 @@ impl Default for Lsp {
 /// the machine, though: past free memory the kernel kills, after swapping the
 /// desktop to a halt, before node ever reaches it. Everything else starts with
 /// nothing said about it, which is what "the server's defaults" means.
+///
+/// Nor its second tsserver, which answers while a big project loads and holds
+/// that project again for as long as it is open.
 fn default_servers() -> BTreeMap<String, Server> {
     // Every one of these is off until said otherwise.
     let hints = serde_json::json!({ "inlayHints": {
@@ -230,7 +241,10 @@ fn default_servers() -> BTreeMap<String, Server> {
         (
             "typescript-language-server".to_string(),
             Server {
-                initialization_options: serde_json::json!({ "maxTsServerMemory": 4096 }),
+                initialization_options: serde_json::json!({
+                    "maxTsServerMemory": 4096,
+                    "tsserver": { "useSyntaxServer": "never" },
+                }),
                 settings: serde_json::json!({ "typescript": hints, "javascript": hints }),
                 ..Server::default()
             },
@@ -261,8 +275,8 @@ fn default_servers() -> BTreeMap<String, Server> {
 impl Lsp {
     /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
-    pub fn load() -> (Lsp, Vec<String>) {
-        let (read, errors) = super::read_answers::<Lsp>(LSP, super::lsp_path());
+    pub fn load(last: &Lsp) -> (Lsp, Vec<String>) {
+        let (read, errors) = super::read_answers::<Lsp>(LSP, super::lsp_path(), last);
         (read.clamped(), errors)
     }
 
@@ -273,7 +287,7 @@ impl Lsp {
     /// sixth rule).
     pub fn save(&self) -> Result<String, String> {
         super::save_answers(LSP, super::lsp_path(), self, &Lsp::default(), DOCS, |text| {
-            super::answers_in::<Lsp>(LSP, text).0.clamped()
+            super::answers_in::<Lsp>(LSP, text, &Lsp::default()).0.clamped()
         })
     }
 
@@ -330,7 +344,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
     ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
     ("generated_line_length", "The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file."),
-    ("native_typescript", "TypeScript 7 and later has a language server of its own: quicker and smaller, with fewer quick fixes and no refactorings yet. \"never\" uses typescript-language-server for every project; \"projects\" uses the new one in projects that have that version; \"always\" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives."),
+    ("native_typescript", "TypeScript has a language server of its own, used from 7.1 on: quicker and smaller, with fewer quick fixes and no refactorings yet. \"never\" uses typescript-language-server for every project; \"projects\" uses the new one in projects that have such a version; \"always\" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives."),
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 

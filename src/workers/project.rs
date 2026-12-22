@@ -81,7 +81,8 @@ fn tiers(language: Language) -> &'static [Tier] {
         Language::Ruby => const { &[nearest(&[Named("Gemfile.lock"), Named("Gemfile")]), nearest(&[Named(".git")])] },
         Language::Php => const { &[nearest(&[Named("composer.json")]), nearest(&[Named(".git")])] },
         Language::Lua => const { &[nearest(&[Named(".luarc.json"), Named(".luarc.jsonc")]), nearest(&[Named(".git")])] },
-        Language::Markdown => const { &[nearest(&[Named(".marksman.toml")]), nearest(&[Named(".git")])] },
+        // One for a whole folder otherwise, and notes link across repositories.
+        Language::Markdown => const { &[nearest(&[Named(".marksman.toml")])] },
         Language::PlainText | Language::Json | Language::Toml | Language::Html | Language::Css | Language::Bash | Language::Yaml => &[],
     }
 }

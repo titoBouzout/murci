@@ -1588,6 +1588,42 @@ impl AppState {
         self.windows.iter().find(|win| shows(win)).map(|win| win.id)
     }
 
+    /// The window a server's word is about: one showing a file it has, the one
+    /// the user is in before any other, else the one they are in or came from.
+    fn window_of_server(&self, by: &crate::workers::lsp::Key) -> WindowId {
+        let of_server = |id: &WindowId| {
+            self.win_by(*id).is_some_and(|win| {
+                let mut docs = win.tabs.iter().filter_map(|tab| self.doc_of(tab.id));
+                docs.any(|doc| doc.is_served_by(by))
+            })
+        };
+        std::iter::once(self.window)
+            .chain(self.focus_order.iter().copied())
+            .chain(self.windows.iter().map(|win| win.id))
+            .find(of_server)
+            .or_else(|| self.work_window().filter(|_| self.win().settings.is_some()))
+            .unwrap_or(self.window)
+    }
+
+    /// Whether this window's sidebar is shown.
+    pub fn sidebar_visible(&self) -> bool {
+        self.win().sidebar.visible.unwrap_or(self.settings().sidebar_visible)
+    }
+
+    /// How wide it is.
+    pub fn sidebar_width(&self) -> f32 {
+        let range = crate::user::theme::SIDEBAR_WIDTH;
+        self.win().sidebar.width.unwrap_or(self.metrics().sidebar_width).clamp(range.min, range.max)
+    }
+
+    fn set_sidebar_visible(&mut self, visible: bool) {
+        self.win_mut().sidebar.visible = session::opinion(visible, self.settings().sidebar_visible);
+    }
+
+    fn show_sidebar(&mut self) {
+        self.set_sidebar_visible(true);
+    }
+
     /// The status line is a window's, so a message about what just happened
     /// appears in the window it happened in.
     pub fn set_status(&mut self, status: impl Into<String>) {
@@ -2473,7 +2509,7 @@ impl AppState {
     fn apply_inner(&mut self, action: Action, w: &Workers) {
         match action {
             // ---- shell ---------------------------------------------------
-            Action::ToggleSidebar => self.settings_mut().sidebar_visible = !self.settings().sidebar_visible,
+            Action::ToggleSidebar => self.set_sidebar_visible(!self.sidebar_visible()),
             // How a view draws is the view's, so a toggle lands on the one the
             // keyboard is in and leaves every other view of that document —
             // clones, second windows, popups — exactly as they were. And it is
@@ -2558,9 +2594,12 @@ impl AppState {
             }
             Action::SetSidebarSide(side) => {
                 self.settings_mut().sidebar_side = side;
-                self.settings_mut().sidebar_visible = true;
+                self.show_sidebar();
             }
-            Action::SetSidebarWidth(width) => self.metrics_mut().sidebar_width = width.clamp(140.0, 800.0),
+            Action::SetSidebarWidth(width) => {
+                let range = crate::user::theme::SIDEBAR_WIDTH;
+                self.win_mut().sidebar.width = Some(width.clamp(range.min, range.max));
+            }
             // The same range `Settings::clamped` uses, so a drag and a
             // hand-edited file cannot disagree about the limits.
             Action::SetMinimapWidth(width) => self.metrics_mut().minimap_width = width.clamp(30.0, 600.0),
@@ -3082,7 +3121,7 @@ impl AppState {
                     // Asking for the sidebar is asking to see it: the tree is
                     // what is in it, and there is nothing else it could be
                     // showing instead.
-                    self.settings_mut().sidebar_visible = true;
+                    self.show_sidebar();
                 }
                 self.win_mut().pane = pane;
             }
@@ -3362,7 +3401,7 @@ impl AppState {
                     self.complete_in_scope(doc, version, view, at, &scopes, typed, letters, w)
                 }
             },
-            Action::Diagnostics { path, version, said, items } => self.diagnostics(path, version, said, items),
+            Action::Diagnostics { by, path, version, said, items } => self.diagnostics(&by, path, version, said, items),
             Action::Corrections { doc, version, items } => {
                 if let Some(document) = self.docs.get_mut(doc) {
                     document.corrections.accept(version, items);
@@ -3427,6 +3466,16 @@ impl AppState {
             }
             Action::AcceptCompletion { index } => self.accept_completion(index, w),
             Action::CloseCompletion => self.win_mut().completion = None,
+            Action::LspSaid { by, text } => self.lsp_said(&by, text),
+            // A manifest may have been made meanwhile, and anything else a
+            // server reads.
+            Action::Returned => {
+                let shown: Vec<DocId> = self.shown_told.keys().copied().collect();
+                for doc in shown {
+                    self.project_again(doc, w);
+                }
+                w.lsp.returned();
+            }
             Action::LspNotOpened(path) => self.lsp_not_opened(&path),
             Action::LspServerLost { language, root, reopen } => self.lsp_server_lost(language, root, reopen, w),
             Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),

@@ -8,8 +8,8 @@ impl AppState {
     /// first frame, which has nothing to draw until they are in.
     pub fn load_settings(&mut self, w: &Workers) {
         for kind in crate::user::UserFile::ALL {
-            if let Some(read) = kind.read() {
-                self.put_user_read(read, w);
+            if let Some(last) = self.in_force(kind) {
+                self.put_user_read(last.again(), w);
             }
         }
         self.settings_reloaded(None, w);
@@ -60,6 +60,7 @@ impl AppState {
             self.reload_scheme();
             return;
         }
+        let Some(last) = self.in_force(kind) else { return };
         if let Some(reading) = self.user_reads.get_mut(&kind) {
             reading.again = true;
             return;
@@ -69,9 +70,32 @@ impl AppState {
         std::thread::spawn(move || {
             // A read that panics must still answer, or that file would never be
             // read again.
-            let read = std::panic::catch_unwind(|| kind.read()).ok().flatten().map(Box::new);
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| last.again())).ok().map(Box::new);
             let _ = tx.send(Action::UserFileRead { kind, read });
         });
+    }
+
+    /// A file's answers as they stand, for a read of it to start from: what
+    /// cannot be read stays as it is. `None` for a scheme, which is read by name.
+    fn in_force(&self, kind: crate::user::UserFile) -> Option<crate::user::Read> {
+        use crate::user::{Read, UserFile};
+        let none = Vec::new;
+        Some(match kind {
+            UserFile::Settings => {
+                Read::Settings(crate::user::settings::Read { settings: self.settings.clone(), errors: none(), unreadable: Vec::new() })
+            }
+            UserFile::Theme => Read::Theme(self.theme.metrics.clone(), none()),
+            UserFile::Colors => Read::Colors(self.theme.colors.clone(), none()),
+            UserFile::Keymap => Read::Keymap(self.keymaps.clone()),
+            UserFile::Menus => Read::Menus(self.menus.clone()),
+            UserFile::LanguageTool => Read::LanguageTool((*self.language_tool).clone(), none()),
+            UserFile::Lsp => Read::Lsp((*self.lsp_settings).clone(), none()),
+            UserFile::Git => Read::Git((*self.git_settings).clone(), none()),
+            UserFile::Find => Read::Find((*self.find_settings).clone(), none()),
+            UserFile::Format => Read::Format((*self.format_settings).clone(), none()),
+            UserFile::Folders => Read::Folders(self.folders.clone(), none()),
+            UserFile::ColorScheme => return None,
+        })
     }
 
     /// What a read of `kind` would replace, as it stands now.
@@ -168,7 +192,9 @@ impl AppState {
             Read::Settings(read) => {
                 self.settings_errors = read.errors;
                 self.settings_unreadable = read.unreadable;
+                let was = self.settings.clone();
                 self.apply_settings(read.settings);
+                self.recolour_since(&was, w);
             }
             Read::Theme(metrics, errors) => self.put_metrics(metrics, errors),
             Read::Colors(colors, errors) => self.put_colors(colors, errors),
@@ -285,6 +311,7 @@ impl AppState {
         let rev = self.scheme_rev;
         self.scheme_loading = true;
         let tx = w.actions.clone();
+        let last = self.scheme.clone();
         std::thread::spawn(move || {
             if let Some((was, file)) = flush {
                 match file.save(&was) {
@@ -296,7 +323,7 @@ impl AppState {
             }
             // A load that panics must still answer, or none would ever be
             // read again: it answers with the default, and says why.
-            let (scheme, errors) = std::panic::catch_unwind(|| ColorScheme::load(&name, rev))
+            let (scheme, errors) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ColorScheme::load(&name, rev, Some(&last))))
                 .unwrap_or_else(|_| (ColorScheme::default(), vec![format!("{name}: reading it failed")]));
             let _ = tx.send(Action::SchemeLoaded { asked: name, scheme: Box::new(scheme), errors, announce });
         });
@@ -558,6 +585,15 @@ impl AppState {
     /// it happens without the user asking for anything at all.
     pub fn settings_unreadable(&self) -> &[PathBuf] {
         &self.settings_unreadable
+    }
+
+    /// Colour every document again where what the colourer is asked has changed
+    /// since `was`: nothing about their text did, so nothing else would.
+    pub(super) fn recolour_since(&mut self, was: &Settings, w: &Workers) {
+        let asked = |s: &Settings| (s.embeds(), s.color_preview, s.color_scopes.clone());
+        if asked(was) != asked(&self.settings) {
+            self.recolour_all(w);
+        }
     }
 
     pub(super) fn apply_settings(&mut self, settings: Settings) {
@@ -857,7 +893,7 @@ impl AppState {
     /// keyboards, and they are in front.
     pub fn tree_has_keyboard(&self) -> bool {
         self.win().pane == Pane::Sidebar
-            && self.settings().sidebar_visible
+            && self.sidebar_visible()
             && self.win().palette.is_none()
             && self.win().dialog.is_none()
     }
@@ -989,7 +1025,7 @@ impl AppState {
 
     pub(super) fn open_user_folder(&mut self, w: &Workers) {
                 // Show the tree straight away; the folder arrives as an action.
-                self.settings_mut().sidebar_visible = true;
+                self.show_sidebar();
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(match crate::user::ensure() {

@@ -312,7 +312,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "scroll_off" => (0.0, 100.0),
         "sticky_header_lines" => (1.0, 50.0),
         "context_lines" => (0.0, crate::user::find::MAX_CONTEXT as f64),
-        "sidebar_width" => (140.0, 800.0),
+        "sidebar_width" => (crate::user::theme::SIDEBAR_WIDTH.min as f64, crate::user::theme::SIDEBAR_WIDTH.max as f64),
         "minimap_width" => (30.0, 600.0),
         "picker_width" => (160.0, 900.0),
         "dialog_paths_height" => (40.0, 2000.0),

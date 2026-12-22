@@ -126,8 +126,12 @@ scheme) and lives in `settings.json`, `editor.json`, `theme.json`,
 gutter, whitespace, folding, …) belongs to that view and is never written there.
 
 - **`AppState::settings()`** is the only way to read a preference
-  (`metrics()` and `theme()` likewise). A `Window` has no settings; changing
-  one in any window changes it everywhere.
+  (`metrics()` and `theme()` likewise). Changing one in any window
+  changes it everywhere.
+- **A window has one answer of its own: its sidebar's**, shown or not and how
+  wide (`Window::sidebar`, kept in `session.json`). `None` follows the
+  settings, which toggling and dragging never write. Read with
+  `AppState::sidebar_visible()` and `sidebar_width()`.
 - **A view's answers are `EditorView::prefs`** (`ViewPrefs`, all `Option`s).
   `None` means "follow the settings". Read with
   `view.prefs.word_wrap(state.settings())`, never `settings().word_wrap` when a

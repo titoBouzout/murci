@@ -80,6 +80,7 @@ impl MenuId {
 /// The caption that means "ask the command what it is about to do here".
 pub const ACTION: &str = "{action}";
 
+#[derive(Clone)]
 pub enum Entry {
     Separator,
     Item {
@@ -92,7 +93,7 @@ pub enum Entry {
     },
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Menus {
     pub tab: Vec<Entry>,
     pub editor: Vec<Entry>,
@@ -118,25 +119,25 @@ struct RawEntry {
 }
 
 impl Menus {
-    /// Built-in menus, each replaced by the user's file when there is one.
-    pub fn load() -> Menus {
+    /// Built-in menus, each replaced by the user's file when there is one. One
+    /// that cannot be read is what it was in `last`, or the built-in.
+    pub fn load(last: &Menus) -> Menus {
         let mut menus = Menus::default();
         for id in MenuId::ALL {
-            let user = super::dir()
-                .map(|d| d.join(id.file_name()))
-                .and_then(|path| match std::fs::read_to_string(&path) {
-                    Ok(text) => Some((text, path.display().to_string())),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(err) => {
-                        menus.errors.push(format!("{}: {err}", path.display()));
-                        None
-                    }
-                });
-            let (text, origin) = match user {
-                Some(user) => user,
-                None => (id.default_json().to_string(), format!("built-in {}", id.file_name())),
+            let built_in = |errors: &mut Vec<String>| parse(id.default_json(), &format!("built-in {}", id.file_name()), errors).unwrap_or_default();
+            let path = super::dir().map(|d| d.join(id.file_name()));
+            let entries = match path.as_ref().map(|path| (path, std::fs::read_to_string(path))) {
+                Some((path, Ok(text))) => parse(&text, &path.display().to_string(), &mut menus.errors),
+                Some((path, Err(err))) if err.kind() != std::io::ErrorKind::NotFound => {
+                    menus.errors.push(format!("{}: {err}", path.display()));
+                    None
+                }
+                _ => Some(built_in(&mut menus.errors)),
             };
-            let entries = parse(&text, &origin, &mut menus.errors);
+            let entries = entries.unwrap_or_else(|| match last.get(*id) {
+                [] => built_in(&mut menus.errors),
+                held => held.to_vec(),
+            });
             *menus.get_mut(*id) = entries;
         }
         menus
@@ -161,7 +162,8 @@ impl Menus {
     }
 }
 
-pub(crate) fn parse(text: &str, origin: &str, errors: &mut Vec<String>) -> Vec<Entry> {
+/// `None` for a text that cannot be read as a whole.
+pub(crate) fn parse(text: &str, origin: &str, errors: &mut Vec<String>) -> Option<Vec<Entry>> {
     parse_within(text, origin, errors, &mut Vec::new())
 }
 
@@ -170,15 +172,15 @@ fn parse_within(
     origin: &str,
     errors: &mut Vec<String>,
     open: &mut Vec<String>,
-) -> Vec<Entry> {
+) -> Option<Vec<Entry>> {
     let raw: Vec<RawEntry> = match super::jsonc::from_str(text) {
         Ok(raw) => raw,
         Err(err) => {
             errors.push(format!("{origin}: {err}"));
-            return Vec::new();
+            return None;
         }
     };
-    convert(raw, origin, errors, open)
+    Some(convert(raw, origin, errors, open))
 }
 
 /// The entries of an included file, or nothing at all.
@@ -217,7 +219,11 @@ fn include(name: &str, errors: &mut Vec<String>, open: &mut Vec<String>) -> Vec<
         },
     };
     open.push(name.to_string());
-    let entries = parse_within(&text, &origin, errors, open);
+    // The built-in one while the user's cannot be read: the menu that includes
+    // it is not to lose it over a comma.
+    let entries = parse_within(&text, &origin, errors, open)
+        .or_else(|| parse_within(super::built_in(name)?.text, name, errors, open))
+        .unwrap_or_default();
     open.pop();
     entries
 }
@@ -280,13 +286,13 @@ mod tests {
     fn defaults_parse_cleanly() {
         for id in MenuId::ALL {
             let mut errors = Vec::new();
-            let entries = parse(id.default_json(), "test", &mut errors);
+            let entries = parse(id.default_json(), "test", &mut errors).expect("a whole menu");
             assert!(errors.is_empty(), "{:?}: {:?}", id, errors);
             assert!(!entries.is_empty(), "{id:?} is empty");
         }
         for included in [DEFAULT_GIT, DEFAULT_LSP] {
             let mut errors = Vec::new();
-            let entries = parse(included, "test", &mut errors);
+            let entries = parse(included, "test", &mut errors).expect("a whole menu");
             assert!(errors.is_empty(), "{errors:?}");
             assert!(!entries.is_empty(), "an included menu is empty");
         }
@@ -304,7 +310,7 @@ mod tests {
             ]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(entries.len(), 1);
         assert!(matches!(entries[0], Entry::Item { .. }));
@@ -319,7 +325,7 @@ mod tests {
             r#"[{ "caption": "Git", "file": "menus/git.json" }]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         let [Entry::Submenu { caption, children }] = &entries[..] else {
             panic!("expected one submenu, got {} entries", entries.len());
@@ -353,7 +359,7 @@ mod tests {
             ]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         assert!(matches!(entries[0], Entry::Item { .. }));
         assert!(matches!(entries[1], Entry::Separator));
@@ -377,7 +383,7 @@ mod tests {
             ]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert_eq!(entries.len(), 2);
         assert_eq!(errors.len(), 1);
     }

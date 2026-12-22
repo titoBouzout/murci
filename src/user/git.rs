@@ -132,8 +132,8 @@ impl Default for Git {
 impl Git {
     /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
-    pub fn load() -> (Git, Vec<String>) {
-        let (read, errors) = super::read_answers::<Git>(GIT, super::git_settings_path());
+    pub fn load(last: &Git) -> (Git, Vec<String>) {
+        let (read, errors) = super::read_answers::<Git>(GIT, super::git_settings_path(), last);
         (read.filled(), errors)
     }
 
@@ -211,7 +211,7 @@ impl Git {
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
         super::save_answers(GIT, super::git_settings_path(), self, &Git::default(), DOCS, |text| {
-            super::answers_in::<Git>(GIT, text).0.filled()
+            super::answers_in::<Git>(GIT, text, &Git::default()).0.filled()
         })
     }
 }

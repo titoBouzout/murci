@@ -1304,6 +1304,11 @@ impl Document {
         self.text.char_to_line(char_idx.min(self.len_chars()))
     }
 
+    /// Whether this server is the one this document was announced to.
+    pub fn is_served_by(&self, (server, root): &crate::workers::lsp::Key) -> bool {
+        self.lsp_open && self.lsp_root == *root && crate::workers::lsp::server_of(self.language).as_ref() == Some(server)
+    }
+
     /// Take this document off the server it was announced to, along with what
     /// that server said about it.
     pub fn withdraw(&mut self, w: &crate::workers::Workers) {

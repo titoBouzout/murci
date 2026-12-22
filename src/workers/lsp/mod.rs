@@ -24,7 +24,7 @@ mod transport;
 pub mod typescript;
 
 pub use install::{install_plans, Plan, PlanStep};
-pub use registry::{candidates, serves};
+pub use registry::{candidates, serves, server_of};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -60,6 +60,10 @@ pub struct ServerQuestion {
 }
 
 impl ServerQuestion {
+    /// The server that asked.
+    pub fn by(&self) -> Key {
+        (self.server.clone(), self.root.clone())
+    }
     /// Whether this was asked by the process with this pid.
     pub fn asked_by(&self, pid: u32) -> bool {
         self.pid == pid
@@ -574,7 +578,7 @@ pub type Root = Option<PathBuf>;
 /// The key travels with every message, and a document's is decided once — when
 /// it is announced — so the file that was opened keeps talking to the server it
 /// was opened on.
-type Key = (ServerId, Root);
+pub type Key = (ServerId, Root);
 
 /// Whether a project is one of those the sidebar shows: in a folder there, or
 /// what a folder there is a part of.
@@ -583,7 +587,7 @@ pub fn on_sidebar(root: &Path, folders: &[PathBuf]) -> bool {
 }
 
 /// Which server, as [`Registry::key`] spells it — the argv, not the language.
-type ServerId = String;
+pub type ServerId = String;
 
 pub enum LspMessage {
     /// Every root still worth a server, declared rather than diffed: the
@@ -671,6 +675,12 @@ pub enum LspMessage {
     },
     /// Paths the filesystem worker saw change, for the servers to hear about.
     Watched(Vec<(PathBuf, Touch)>),
+    /// The user is back from another program, which may have changed anything:
+    /// said to the servers that do not look for themselves.
+    Returned,
+    /// A server asked for has started, or why it has not. The number is the
+    /// attempt's: one called off since is nobody's.
+    Launched { key: Key, attempt: u64, outcome: Result<Box<Started>, LspStatus> },
     /// Stop working on a question whose answer nobody will read: the pointer
     /// has moved on, or the document has. Dropping the reply is not enough —
     /// the server is still doing the work, and for the servers that hurt, the
@@ -682,11 +692,9 @@ pub enum LspMessage {
     /// with, what they are told at startup, and the settings they ask for
     /// while running.
     ///
-    /// A server already running is not restarted for a change here: what it
-    /// was started with, it was started with. What it *pulls*
-    /// (`workspace/configuration`) is answered from whatever is current, so
-    /// that half reaches it at once. The exception is `native_typescript`,
-    /// which is about which server it is.
+    /// What a running server *pulls* (`workspace/configuration`) is answered
+    /// from whatever is current, so that half reaches it at once. What it is
+    /// started with starts it again, once the changing stops.
     Settings {
         answer_timeout_ms: u64,
         native_typescript: crate::user::lsp::NativeTypescript,
@@ -746,6 +754,11 @@ pub enum Said {
     Pulled { path: PathBuf, version: u64, outcome: Pulled },
     /// What it said about every file may have changed: ask again.
     Repull,
+    /// What a file lent to it says, or that it cannot be read, and the number
+    /// of that read: one asked for again since is about an older file.
+    Read { path: PathBuf, read: u64, text: Option<Rope> },
+    /// What would be started in its place now.
+    Looked(Basis),
     /// It asks for edits to be made, by the id its request waits under.
     Apply(Value, Vec<Fix>),
     /// It is asking what it has been configured with
@@ -819,6 +832,10 @@ impl LspHandle {
         if !paths.is_empty() {
             let _ = self.tx.send(LspMessage::Watched(paths));
         }
+    }
+    /// The user is back in the editor.
+    pub fn returned(&self) {
+        let _ = self.tx.send(LspMessage::Returned);
     }
     /// Nobody is waiting for this answer any more.
     pub fn cancel(&self, request: u64) {
@@ -2140,6 +2157,34 @@ while True:
         Some((spawn(tx), dir.join("x"), wait))
     }
 
+    /// A server is started off the worker, and what is said to it meanwhile is
+    /// kept for it in order; its arguments changed, it is another server.
+    #[test]
+    fn what_is_asked_while_a_server_starts_reaches_it_and_new_arguments_start_another() {
+        let body = FAKE_SERVER
+            .replace("while True:\n    msg = read()", "import time; time.sleep(0.3)\nopened, args = 0, len(sys.argv)\nwhile True:\n    msg = read()")
+            .replace("    if method == 'initialize':", "    if method == 'textDocument/didOpen': opened += 1\n    if method == 'initialize':")
+            .replace("'```lua\\nfunction f()\\n```'", "'opened %d args %d' % (opened, args)");
+        let Some((handle, path, wait)) = stand_in(Language::CSharp, "murci-lsp-held", &body) else { return };
+        let hover = |request, want: &str| {
+            handle.query(request, Ask::Hover, path.clone(), Language::CSharp, None, 0, 0, Detail::None, None);
+            let reply = wait(20_000, &|action| matches!(action, Action::LspReply { request: r, .. } if *r == request));
+            let Some(Action::LspReply { reply: LspReply::Hover(said), .. }) = reply else { panic!("no answer: {want}") };
+            assert!(said.contains(want), "{want}: {said}");
+        };
+        handle.did_open(path.clone(), Language::CSharp, None, 1, Rope::from_str("x\n"));
+        hover(1, "opened 1 args 1");
+
+        let named = server_of(Language::CSharp).expect("the stand-in");
+        let command = named.split_whitespace().next().unwrap_or_default().to_string();
+        let args = vec![path.with_file_name("server.py").display().to_string(), "more".into()];
+        let mine = crate::user::lsp::Server { args, ..Default::default() };
+        handle.settings(20_000, crate::user::lsp::NativeTypescript::Never, Arc::new([(command, mine)].into()));
+        wait(20_000, &|action| matches!(action, Action::LspNotOpened(_) | Action::LspServerLost { .. })).expect("its files handed back");
+        handle.did_open(path.clone(), Language::CSharp, None, 2, Rope::from_str("x\n"));
+        hover(2, "opened 1 args 2");
+    }
+
     /// Several questions sharing one silence are one silence, and a wait cut
     /// short by whoever asked is none: neither gets a server killed.
     #[test]
@@ -2222,12 +2267,12 @@ while True:
             .replace("    msg = read()\n", &format!("    msg = read()\n    open({:?}, 'a').write(msg.get('method', '?') + ' ')\n", told.display().to_string()))
             .replace("elif method == 'shutdown':", "elif method == 'exit': exit()\n    elif method == 'shutdown':\n        import time; time.sleep(0.2)\n        open(TOLD, 'a').write('answered ')")
             .replace("TOLD", &format!("{:?}", told.display().to_string()));
-        let Some((handle, path, wait)) = stand_in(Language::Json, "murci-lsp-leaving", &body) else { return };
+        let Some((handle, path, wait)) = stand_in(Language::Bash, "murci-lsp-leaving", &body) else { return };
         crate::workers::delete::file(&told).ok();
-        handle.did_open(path.clone(), Language::Json, None, 1, Rope::from_str("{}\n"));
+        handle.did_open(path.clone(), Language::Bash, None, 1, Rope::from_str("{}\n"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
-        handle.did_close(path.with_file_name("never-opened"), Language::Json, None);
-        handle.server(ServerOp::Stop, Language::Json, None);
+        handle.did_close(path.with_file_name("never-opened"), Language::Bash, None);
+        handle.server(ServerOp::Stop, Language::Bash, None);
         let until = std::time::Instant::now() + Duration::from_secs(5);
         let mut heard = String::new();
         while !heard.contains("exit") && std::time::Instant::now() < until {

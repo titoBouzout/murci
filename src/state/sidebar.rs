@@ -68,6 +68,7 @@ impl AppState {
         {
             self.window = to;
             self.should_raise = Some(to);
+            self.show_sidebar();
         }
         self.show_tree_root(path, true, true, w);
         true
@@ -302,7 +303,7 @@ impl AppState {
     }
 
     pub(super) fn reveal_in_tree(&mut self, path: PathBuf, w: &Workers) {
-                self.settings_mut().sidebar_visible = true;
+                self.show_sidebar();
                 // Nothing in the sidebar contains it, by this name: rather than
                 // fail to locate what the user asked for, its folder becomes a
                 // root of its own. One added row, no walk.

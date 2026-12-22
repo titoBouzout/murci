@@ -132,6 +132,24 @@ impl Colors {
     }
 
 
+    /// The defaults, then `colors.json` over them. One that will not parse
+    /// leaves `last` standing.
+    pub fn load(last: &Colors) -> (Colors, Vec<String>) {
+        let mut colors = Colors::default();
+        let text = match super::colors_path().map(std::fs::read_to_string) {
+            Some(Ok(text)) => text,
+            Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return (last.clone(), vec![format!("colors.json: {err}")]),
+            _ => return (colors, Vec::new()),
+        };
+        match rules(&text) {
+            Ok((named, errors)) => {
+                colors.with(&named);
+                (colors, errors)
+            }
+            Err(err) => (last.clone(), vec![err]),
+        }
+    }
+
     /// Write it back, and hand back what was written so the caller can record
     /// it: the watcher is about to report this write, and recognising it by
     /// its contents is what keeps the editor from reading its own answer back
@@ -141,40 +159,22 @@ impl Colors {
         let defaults = Colors::default();
         let text = super::save_answers(super::COLORS, Some(path.clone()), self, &defaults, Colors::DOCS, |text| {
             let mut held = Colors::default();
-            held.with(&rules(text).0);
+            if let Ok((named, _)) = rules(text) {
+                held.with(&named);
+            }
             held
         })?;
         Ok((path, text))
     }
 }
 
-/// What `colors.json` says, and what is wrong with it.
-///
-/// What went wrong is reported rather than swallowed: a file that will not
-/// parse, a name nothing answers to, a value that is not a colour. Serde
-/// would drop an unknown key in silence, which is the worst possible answer
-/// to a typo — you change `sidbar` and nothing moves and nothing is said.
-pub fn read() -> (Vec<(String, Color32)>, Vec<String>) {
-    let Some(path) = super::colors_path() else {
-        return (Vec::new(), Vec::new());
-    };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return (Vec::new(), Vec::new());
-    };
-    rules(&text)
-}
-
-/// The same, out of text already in hand.
-pub fn rules(text: &str) -> (Vec<(String, Color32)>, Vec<String>) {
+/// The colours a text names, and what is wrong with the rest of it. `Err` when
+/// it cannot be read as a whole.
+#[allow(clippy::type_complexity)]
+fn rules(text: &str) -> Result<(Vec<(String, Color32)>, Vec<String>), String> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
-    let map: std::collections::BTreeMap<String, String> = match super::jsonc::from_str(text) {
-        Ok(map) => map,
-        Err(err) => {
-            errors.push(format!("colors.json: {err}"));
-            return (out, errors);
-        }
-    };
+    let map: std::collections::BTreeMap<String, String> = super::jsonc::from_str(text).map_err(|err| format!("colors.json: {err}"))?;
     for (key, value) in map {
         // The name first: a typo in it is the more useful complaint, and a
         // line with two things wrong is worth one answer, not the second one.
@@ -188,7 +188,7 @@ pub fn rules(text: &str) -> (Vec<(String, Color32)>, Vec<String>) {
         };
         out.push((key, color));
     }
-    (out, errors)
+    Ok((out, errors))
 }
 
 /// `#rgb`, `#rrggbb` or `#rrggbbaa`. The leading `#` is optional, because half
@@ -274,7 +274,7 @@ mod tests {
             DEFAULT_COLORS,
             &crate::user::documented(&Colors::default(), Colors::DOCS).unwrap(),
         );
-        let (named, errors) = rules(DEFAULT_COLORS);
+        let (named, errors) = rules(DEFAULT_COLORS).unwrap();
         assert!(errors.is_empty(), "{errors:?}");
         let mut colors = Colors::default();
         colors.with(&named);
@@ -285,7 +285,7 @@ mod tests {
     /// what it does not name is the table, not black.
     #[test]
     fn a_file_says_only_what_it_names() {
-        let (named, errors) = rules("{ \"sidebar\": \"#101010\" }");
+        let (named, errors) = rules("{ \"sidebar\": \"#101010\" }").unwrap();
         assert!(errors.is_empty(), "{errors:?}");
         let mut colors = Colors::default();
         colors.with(&named);
@@ -300,7 +300,8 @@ mod tests {
     fn a_file_names_colours_and_a_typo_is_reported() {
         let (named, errors) = rules(
             "{ \"bg\": \"#102030\", \"sidbar\": \"#000\", \"border\": \"nope\" }",
-        );
+        )
+        .expect("the file is whole");
         let mut colors = Colors::default();
         colors.with(&named);
         assert_eq!(colors.bg, Color32::from_rgb(0x10, 0x20, 0x30));

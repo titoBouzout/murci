@@ -99,6 +99,9 @@ impl<'de> Deserialize<'de> for Edges {
     }
 }
 
+/// How narrow and how wide the sidebar may be.
+pub const SIDEBAR_WIDTH: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Metrics {
@@ -545,22 +548,19 @@ impl Metrics {
         points.round().clamp(0.0, 255.0) as u8
     }
 
-    /// The defaults, then the user's file on top of them. A file that will not
-    /// parse loses only itself — the built-in geometry still stands, because
-    /// an editor that will not lay itself out is an editor you cannot use to
-    /// fix the file.
+    /// The defaults, then the user's file on top of them. One that will not
+    /// parse leaves `last` standing.
     /// What went wrong is reported rather than swallowed: a file that will not
     /// parse, and a name nothing answers to. Serde would drop an unknown key
     /// in silence, which is the worst possible answer to a typo — you change
     /// `raw_height` and nothing moves and nothing is said.
-    pub fn load() -> (Metrics, Vec<String>) {
-        let Some(path) = super::theme_path() else {
-            return Default::default();
+    pub fn load(last: &Metrics) -> (Metrics, Vec<String>) {
+        let text = match super::theme_path().map(std::fs::read_to_string) {
+            Some(Ok(text)) => text,
+            Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return (last.clone(), vec![format!("theme.json: {err}")]),
+            _ => return Default::default(),
         };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Default::default();
-        };
-        let (metrics, mut errors) = super::answers_in::<Metrics>(super::THEME, &text);
+        let (metrics, mut errors) = super::answers_in::<Metrics>(super::THEME, &text, last);
         // Bounded by the file, and only when it is read.
         if let Ok(raw) = super::jsonc::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(&text) {
             for key in raw.keys() {
@@ -581,7 +581,7 @@ impl Metrics {
     /// Hands back what it wrote, for the same reason `Settings::save` does.
     pub fn save(&self) -> Result<String, String> {
         super::save_answers(super::THEME, super::theme_path(), self, &Metrics::default(), DOCS, |text| {
-            super::answers_in::<Metrics>(super::THEME, text).0.clamped()
+            super::answers_in::<Metrics>(super::THEME, text, &Metrics::default()).0.clamped()
         })
     }
 
@@ -644,7 +644,7 @@ impl Metrics {
         self.icon_button = self.icon_button.clamp(10.0, 80.0);
         self.icon_size = self.icon_size.clamp(6.0, 60.0);
 
-        self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
+        self.sidebar_width = self.sidebar_width.clamp(SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max);
         self.sidebar_padding = edges(self.sidebar_padding);
         self.row_height = self.row_height.clamp(10.0, 80.0);
         self.row_padding = edges(self.row_padding);
@@ -749,7 +749,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("tabbar_grip", "Blank kept at the end of the tab bar, before the corner buttons, to drag the window by."),
     ("icon_button", "The square one icon button occupies, wherever one is drawn in the chrome."),
     ("icon_size", "The glyph inside an icon button."),
-    ("sidebar_width", "How wide the sidebar opens, in points. Dragged by its inner edge."),
+    ("sidebar_width", "How wide the sidebar is, in points, in a window where its inner edge has not been dragged."),
     ("sidebar_padding", "Air between the sidebar's edge and what is in it."),
     ("row_height", "Height of one row of any sidebar list — a file, a search hit, a diagnostic."),
     ("row_padding", "Air inside one of those rows, around its label."),

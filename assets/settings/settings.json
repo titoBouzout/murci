@@ -5,7 +5,7 @@
   // Which edge the sidebar sits on: "left" or "right".
   "sidebar_side": "right",
 
-  // Whether the sidebar is shown at all.
+  // Whether the sidebar is shown, in a window where it has not been shown or hidden by hand.
   "sidebar_visible": true,
 
   // Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch.

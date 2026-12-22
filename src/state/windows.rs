@@ -211,7 +211,8 @@ impl AppState {
         // Nothing about how the editor looks or behaves is copied, because
         // there is nothing to copy: preferences are the program's, and a
         // window is a place you are working rather than an opinion about the
-        // editor. What a *view* draws is the view's, and a new window has no
+        // editor. Its sidebar is the one thing it has a say about, and starts
+        // as this one's. What a *view* draws is the view's, and a new window has no
         // views yet.
         let mut window = Window::new(id);
         // And showing the same folders, opened the same way: a second window
@@ -220,6 +221,7 @@ impl AppState {
         // is not carried — what is picked is a gesture, not a place, and the
         // new window has had no gestures. Nothing is read: the listings are
         // shared, so this is two windows over one set of watches.
+        window.sidebar = self.win().sidebar;
         window.tree = self.win().tree.clone();
         window.tree.set_selection(Vec::new());
         window.tree.set_anchor(None);
@@ -357,15 +359,8 @@ impl AppState {
                     return;
                 };
                 let scheme = next.color_scheme != self.settings.color_scheme;
-                let colourer = |s: &Settings| (s.embeds(), s.color_preview, s.color_scopes.clone());
-                let recolour = colourer(&next) != colourer(&self.settings);
-                self.settings = next.clamped();
-                // What the colourer is asked changed, and nothing about the
-                // text did: without this the map on screen stays the old
-                // answer until the next edit.
-                if recolour {
-                    self.recolour_all(w);
-                }
+                let was = std::mem::replace(&mut self.settings, next.clamped());
+                self.recolour_since(&was, w);
                 // Which scheme the code is coloured with is a preference like
                 // any other, and it is the one that has something behind it to
                 // re-read.
@@ -834,14 +829,14 @@ impl AppState {
                 until: std::time::Instant::now() + std::time::Duration::from_secs(2),
             });
         }
-        // The project this window was working in may be nobody's now: a server
-        // rooted where no window is and no open file came from is a subprocess
-        // indexing a folder for nothing.
-        self.sync_lsp_roots(w);
         self.window = match closing == id {
             true => to,
             false => closing,
         };
+        // The folders this window was working in may be nobody's now: the files
+        // that had one of them for a project are in another, and a server
+        // rooted there is indexing a folder for nothing.
+        self.resync_lsp_roots(w);
         self.ask_server_questions();
         // A file was open in this window and nowhere else: nobody watches its
         // folder for it any more.

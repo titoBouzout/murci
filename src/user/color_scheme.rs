@@ -207,11 +207,20 @@ impl ColorScheme {
     /// A name nothing answers to, or a file that will not parse, leaves the
     /// default in force and says so — the editor has to stay readable enough
     /// to fix whichever of the two it was.
-    pub fn load(name: &str, rev: u64) -> (ColorScheme, Vec<String>) {
-        let (name, base, laid, mut errors) = base_source(name);
+    ///
+    /// Where a file of it is there and cannot be read, `last` stands, if that
+    /// is this scheme: it is most often being edited.
+    pub fn load(name: &str, rev: u64, last: Option<&ColorScheme>) -> (ColorScheme, Vec<String>) {
+        let mut broken = false;
+        let asked = name;
+        let (name, base, laid, mut errors) = base_source(name, &mut broken);
         // Said for the original too: a change made to it is written there.
         let (custom, more) = SchemeFile::read(custom_name_of(&name, laid));
+        broken |= !more.is_empty();
         errors.extend(more);
+        if let Some(last) = last.filter(|last| broken && last.name == asked) {
+            return (last.clone(), errors);
+        }
         let own_file = base.is_none();
         // Its complaints are made once, by the merge in `from_source`.
         let base = base.unwrap_or_else(|| Arc::new(Source::default().with(&custom, "", &mut Vec::new())));
@@ -393,18 +402,18 @@ fn resolve(source: &Source, name: &str, errors: &mut Vec<String>) -> (Globals, R
 /// The scheme this name asks for, before any customization, the name it
 /// answers to, and whether its customization is laid over it. `None` is a
 /// `.sublime-color-scheme` that is the scheme itself.
-fn base_source(name: &str) -> (String, Option<Arc<Source>>, bool, Vec<String>) {
+fn base_source(name: &str, broken: &mut bool) -> (String, Option<Arc<Source>>, bool, Vec<String>) {
     let mut errors = Vec::new();
     // As shipped first, under a `.tmTheme` of the user's of the same name: that
     // is what "original" asks for. A stem nothing answers to is a plain name.
     if let Some(stem) = name.strip_suffix(ORIGINAL)
-        && let Some(source) = shipped(stem).or_else(|| user_theme(stem, &mut errors))
+        && let Some(source) = shipped(stem).or_else(|| user_theme(stem, &mut errors, broken))
     {
         return (name.to_string(), Some(source), false, errors);
     }
     // The user's first, so dropping `Dracula.tmTheme` in is how you replace a
     // built-in rather than having to invent a name.
-    if let Some(source) = user_theme(name, &mut errors).or_else(|| shipped(name)) {
+    if let Some(source) = user_theme(name, &mut errors, broken).or_else(|| shipped(name)) {
         return (name.to_string(), Some(source), true, errors);
     }
     // A `.sublime-color-scheme` with no scheme under it is a scheme itself.
@@ -424,7 +433,8 @@ fn shipped(name: &str) -> Option<Arc<Source>> {
 }
 
 /// The user's `.tmTheme` of this name, read, and what was wrong with it.
-fn user_theme(name: &str, errors: &mut Vec<String>) -> Option<Arc<Source>> {
+/// `broken` when all of it was.
+fn user_theme(name: &str, errors: &mut Vec<String>, broken: &mut bool) -> Option<Arc<Source>> {
     let path = user_path(name)?;
     match Source::read_tmtheme(&path) {
         Ok((source, complaints)) => {
@@ -432,6 +442,7 @@ fn user_theme(name: &str, errors: &mut Vec<String>) -> Option<Arc<Source>> {
             Some(Arc::new(source))
         }
         Err(err) => {
+            *broken = true;
             errors.push(format!("{}: {err}", path.display()));
             None
         }
@@ -1108,14 +1119,14 @@ mod tests {
     /// made to it is a change to the customized scheme.
     #[test]
     fn a_change_to_the_original_is_made_to_the_customized_scheme() {
-        let (original, errors) = ColorScheme::load("Nord (original)", 0);
+        let (original, errors) = ColorScheme::load("Nord (original)", 0, None);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(original.name, "Nord (original)");
         assert_eq!(original.custom_name(), "Nord");
         let (changed, _) = original.with_rule("string", [1, 2, 3, 255], 1);
         assert_eq!(changed.name, "Nord");
         assert_eq!(changed.of_scopes(&stack_of("string")).fg, Color32::from_rgb(1, 2, 3));
-        let (unknown, errors) = ColorScheme::load("no such (original)", 0);
+        let (unknown, errors) = ColorScheme::load("no such (original)", 0, None);
         assert_eq!(unknown.name, DEFAULT);
         assert!(!errors.is_empty());
     }
@@ -1132,7 +1143,7 @@ mod tests {
     #[test]
     fn the_default_scheme_is_one_of_the_built_ins() {
         assert!(built_in(DEFAULT).is_some());
-        let (scheme, errors) = ColorScheme::load(DEFAULT, 0);
+        let (scheme, errors) = ColorScheme::load(DEFAULT, 0, None);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(scheme.name, DEFAULT);
     }
@@ -1160,7 +1171,7 @@ mod tests {
         assert_eq!(scheme.globals().find_highlight_foreground.a(), 0);
         assert_eq!(scheme.globals().selection_border.a(), 0, "no line round a selection");
         // And the scheme under it is left as its author wrote it.
-        let (under, _) = ColorScheme::load(OWN[0].1, 0);
+        let (under, _) = ColorScheme::load(OWN[0].1, 0, None);
         assert_ne!(under.globals().background, scheme.globals().background);
     }
 
@@ -1195,7 +1206,7 @@ mod tests {
 
     #[test]
     fn a_name_nothing_answers_to_is_reported_not_obeyed() {
-        let (scheme, errors) = ColorScheme::load("no such scheme", 0);
+        let (scheme, errors) = ColorScheme::load("no such scheme", 0, None);
         assert_eq!(scheme.name, DEFAULT);
         assert_eq!(errors.len(), 1);
     }
@@ -1204,7 +1215,7 @@ mod tests {
     /// editor says the word `diff`.
     #[test]
     fn a_patch_is_green_and_red_because_the_scheme_says_so() {
-        let (scheme, _) = ColorScheme::load(DEFAULT, 0);
+        let (scheme, _) = ColorScheme::load(DEFAULT, 0, None);
         let stacks = [
             stack("source.diff"),
             stack("source.diff markup.inserted.diff"),
@@ -1232,7 +1243,7 @@ mod tests {
             0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
         };
         for entry in list() {
-            let (scheme, errors) = ColorScheme::load(&entry.name, 0);
+            let (scheme, errors) = ColorScheme::load(&entry.name, 0, None);
             assert!(errors.is_empty(), "{}: {errors:?}", entry.name);
             let globals = scheme.globals();
             assert!(
@@ -1253,12 +1264,12 @@ mod tests {
 
     #[test]
     fn the_key_says_which_scheme_and_when() {
-        let (first, _) = ColorScheme::load(DEFAULT, 7);
-        let (again, _) = ColorScheme::load(DEFAULT, 7);
+        let (first, _) = ColorScheme::load(DEFAULT, 7, None);
+        let (again, _) = ColorScheme::load(DEFAULT, 7, None);
         assert_eq!(first.key, again.key, "one scheme, one column");
-        let (later, _) = ColorScheme::load(DEFAULT, 8);
+        let (later, _) = ColorScheme::load(DEFAULT, 8, None);
         assert_ne!(first.key, later.key, "a re-read is not the same colours");
-        let (other, _) = ColorScheme::load("Nord", 7);
+        let (other, _) = ColorScheme::load("Nord", 7, None);
         assert_ne!(first.key, other.key, "two schemes are two columns");
     }
 
@@ -1288,11 +1299,11 @@ mod tests {
     /// The interface's own scopes are ones a scheme can answer.
     #[test]
     fn the_named_scopes_are_answered() {
-        let (scheme, _) = ColorScheme::load("TwoDark", 0);
+        let (scheme, _) = ColorScheme::load("TwoDark", 0, None);
         for scope in NAMED {
             assert!(scheme.of_named(scope).is_some(), "{scope} has no colour");
         }
-        let (default, _) = ColorScheme::load(DEFAULT, 0);
+        let (default, _) = ColorScheme::load(DEFAULT, 0, None);
         assert!(
             NAMED.iter().filter(|s| default.of_named(s).is_some()).count() > NAMED.len() / 2,
             "the scheme we come up in answers hardly any of them"

@@ -31,6 +31,10 @@ pub fn wants_restart() -> bool {
     RESTART.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// How long the focus has to be elsewhere for the user to have been: going from
+/// one window of ours to another it is briefly nobody's.
+const ELSEWHERE: std::time::Duration = std::time::Duration::from_secs(1);
+
 pub struct App {
     state: AppState,
     workers: Workers,
@@ -55,6 +59,8 @@ pub struct App {
     /// this is what says whether asking for attention instead is the honest
     /// answer or a taskbar left flashing on a window already in front.
     wayland: bool,
+    /// Since when no window of ours has had the focus.
+    away: Option<std::time::Instant>,
     /// A drag the compositor is carrying for us.
     ///
     /// On Wayland the ghost cannot be a window of ours — a client is never
@@ -126,6 +132,7 @@ impl App {
             applied_scheme: (0, 0),
             applied_ui_font: 0.0,
             wayland: on_wayland(cc),
+            away: None,
         };
 
         // The user's maps, layered over the built-in ones.
@@ -663,6 +670,7 @@ impl eframe::App for App {
             applied_scheme,
             applied_ui_font,
             wayland,
+            away,
             #[cfg(target_os = "linux")]
             compositor_drag,
         } = self;
@@ -867,8 +875,16 @@ impl eframe::App for App {
 
         // 3. Leave the focused window named, so the replies drained at the top
         //    of the next frame open their files where the user is working.
-        if let Some(id) = focused {
-            state.apply(Action::FocusWindow(id), workers);
+        match focused {
+            Some(id) => {
+                state.apply(Action::FocusWindow(id), workers);
+                if away.take().is_some_and(|since| since.elapsed() >= ELSEWHERE) {
+                    state.apply(Action::Returned, workers);
+                }
+            }
+            None => {
+                away.get_or_insert_with(std::time::Instant::now);
+            }
         }
         if dirty {
             ctx.request_repaint();

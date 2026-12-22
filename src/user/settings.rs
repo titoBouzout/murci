@@ -707,6 +707,7 @@ pub const DEFAULT_WORD_SEPARATORS: &str = "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?";
 /// `settings.json` plus one Ctrl+= would rewrite the whole file in our own
 /// format with every preference in it gone. So a file the editor could not
 /// read is a file the editor does not touch, and it says why on the way past.
+#[derive(Clone)]
 pub struct Read {
     pub settings: Settings,
     pub errors: Vec<String>,
@@ -883,11 +884,11 @@ impl Settings {
     /// struct; the only thing that knows is the pair of tables at the bottom
     /// of this file, which is also what writes them back.
     ///
-    /// A file that will not parse loses only itself: the defaults still stand,
+    /// A file that will not parse says nothing new: its half of `last` stands,
     /// and so does the other file — and see [`Read::unreadable`] for the half
     /// of that sentence which is about not losing the file as well. A *value*
     /// that will not parse loses only itself — see `super::salvage`.
-    pub fn load() -> Read {
+    pub fn load(last: &Settings) -> Read {
         // The IO, and nothing else: what each of the two files holds, or the
         // reason it could not be said. Everything that decides anything is in
         // `from_files`, which takes text and no paths — so what happens to a
@@ -910,6 +911,7 @@ impl Settings {
             [read(super::settings_path()), read(super::editor_path())]
                 .into_iter()
                 .flatten(),
+            last,
         )
     }
 
@@ -921,6 +923,7 @@ impl Settings {
     /// IO.
     pub fn from_files(
         files: impl IntoIterator<Item = (std::path::PathBuf, Result<String, String>)>,
+        last: &Settings,
     ) -> Read {
         // The file's own name, which is what the user has open in front of
         // them — never the whole path, which says where the install is and
@@ -932,27 +935,25 @@ impl Settings {
         };
         let mut errors = Vec::new();
         let mut unreadable = Vec::new();
-        let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(Settings::default())
+        let (Ok(serde_json::Value::Object(mut base)), Ok(last)) = (serde_json::to_value(Settings::default()), serde_json::to_value(last))
         else {
             return Read { settings: Settings::default(), errors, unreadable };
         };
         for (path, text) in files {
             let name = name_of(&path);
-            let user = match text.map(|text| super::jsonc::from_str(&text)) {
-                Ok(Ok(serde_json::Value::Object(user))) => user,
-                Ok(Ok(_)) => {
-                    errors.push(format!("{name}: not a set of settings"));
+            let user = match text.and_then(|text| super::jsonc::from_str(&text).map_err(|err| err.to_string())) {
+                Ok(serde_json::Value::Object(user)) => Ok(user),
+                Ok(_) => Err("not a set of settings".to_string()),
+                Err(err) => Err(err),
+            };
+            let user = match user {
+                Ok(user) => user,
+                Err(why) => {
+                    errors.push(format!("{name}: {why}"));
                     unreadable.push(path);
-                    continue;
-                }
-                Ok(Err(err)) => {
-                    errors.push(format!("{name}: {err}"));
-                    unreadable.push(path);
-                    continue;
-                }
-                Err(err) => {
-                    errors.push(format!("{name}: {err}"));
-                    unreadable.push(path);
+                    let docs = if super::file_name(super::EDITOR) == name { EDITOR_DOCS } else { APP_DOCS };
+                    let held = docs.iter().filter_map(|(field, _)| Some((field.to_string(), last.get(*field)?.clone())));
+                    base.extend(held);
                     continue;
                 }
             };
@@ -1018,7 +1019,7 @@ impl Settings {
                 continue;
             }
             let text = super::save_answers(name, Some(path.clone()), self, &defaults, docs, |text| {
-                Settings::from_files([(path.clone(), Ok(text.to_string()))]).settings
+                Settings::from_files([(path.clone(), Ok(text.to_string()))], &defaults).settings
             })?;
             wrote.push((path, text));
         }
@@ -1121,7 +1122,7 @@ impl Tool {
 pub const APP_DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
-    ("sidebar_visible", "Whether the sidebar is shown at all."),
+    ("sidebar_visible", "Whether the sidebar is shown, in a window where it has not been shown or hidden by hand."),
     ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
     ("tree_sticky_parents", "Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside."),
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
@@ -1410,7 +1411,7 @@ mod tests {
         let read = Settings::from_files([
             (std::path::PathBuf::from("settings.json"), Ok(app)),
             (std::path::PathBuf::from("editor.json"), Ok(editor)),
-        ]);
+        ], &Settings::default());
         assert!(read.errors.is_empty(), "{:?}", read.errors);
         assert_eq!(read.settings, mine);
     }
@@ -1453,7 +1454,7 @@ mod tests {
         let read = Settings::from_files([
             (bad.clone(), Ok("{ \"zoom\": 1.5   \"font_size\": 20 }".to_string())),
             (good.clone(), Ok("{ \"font_size\": 20 }".to_string())),
-        ]);
+        ], &Settings::default());
 
         assert_eq!(read.unreadable, std::slice::from_ref(&bad), "and only that one");
         assert!(
@@ -1466,9 +1467,14 @@ mod tests {
         // also being lost.
         assert_eq!(read.settings.font_size, 20.0);
 
+        // Its own answers are what they were, not the defaults.
+        let was = Settings { zoom: 1.75, font_size: 30.0, ..Settings::default() };
+        let read = Settings::from_files([(bad.clone(), Ok("{ \"zoom\": 1.5 ".to_string())), (good.clone(), Ok("{ }".to_string()))], &was);
+        assert_eq!((read.settings.zoom, read.settings.font_size), (1.75, Settings::default().font_size));
+
         // A file that could not be opened at all is the same answer: not ours
         // to rewrite either.
-        let read = Settings::from_files([(bad.clone(), Err("permission denied".into()))]);
+        let read = Settings::from_files([(bad.clone(), Err("permission denied".into()))], &Settings::default());
         assert_eq!(read.unreadable, std::slice::from_ref(&bad));
 
         // And nothing wrong is nothing to keep back: both files are written
@@ -1476,7 +1482,7 @@ mod tests {
         let read = Settings::from_files([
             (std::path::PathBuf::from("/u/settings.json"), Ok("{ \"zoom\": 1.5 }".to_string())),
             (std::path::PathBuf::from("/u/editor.json"), Ok("// a comment\n{ }".to_string())),
-        ]);
+        ], &Settings::default());
         assert!(read.unreadable.is_empty());
         assert!(read.errors.is_empty(), "{:?}", read.errors);
         assert_eq!(read.settings.zoom, 1.5);
@@ -1493,7 +1499,7 @@ mod tests {
         let read = Settings::from_files([(
             std::path::PathBuf::from("/u/settings.json"),
             Ok("{ \"zoom\": \"big\", \"font_size\": 20 }".to_string()),
-        )]);
+        )], &Settings::default());
         assert!(read.unreadable.is_empty(), "the file is ours to write again");
         assert!(!read.errors.is_empty(), "but the user is told which value");
         assert_eq!(read.settings.font_size, 20.0);

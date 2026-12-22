@@ -1128,7 +1128,8 @@ pub enum Action {
     /// was about — `None` from a server that does not say. Versioned like
     /// everything else derived: an opinion about text that has been typed over
     /// since must not replace one about the text that is there.
-    Diagnostics { path: PathBuf, version: Option<u64>, said: Channel, items: Vec<Diagnostic> },
+    /// By the server that has the file, or it is dropped.
+    Diagnostics { by: crate::workers::lsp::Key, path: PathBuf, version: Option<u64>, said: Channel, items: Vec<Diagnostic> },
 
     // ---- spelling and grammar --------------------------------------------
     /// What the prose checker made of the window it was given. Versioned like
@@ -1257,6 +1258,10 @@ pub enum Action {
     /// respawn loop, and the file is left for the next query to announce.
     /// An announcement no server was there to take.
     LspNotOpened(PathBuf),
+    /// Something a server wants the user to know.
+    LspSaid { by: crate::workers::lsp::Key, text: String },
+    /// The user is back from another program.
+    Returned,
     LspServerLost { language: Language, root: Option<PathBuf>, reopen: bool },
     /// A language server answered a query. The request id is what says which
     /// document and which version it was about — an answer whose document has

@@ -34,8 +34,8 @@ pub struct Find {
 pub const MAX_CONTEXT: usize = 20;
 
 impl Find {
-    pub fn load() -> (Find, Vec<String>) {
-        let (read, errors) = super::read_answers::<Find>(FIND, super::find_settings_path());
+    pub fn load(last: &Find) -> (Find, Vec<String>) {
+        let (read, errors) = super::read_answers::<Find>(FIND, super::find_settings_path(), last);
         (read, errors)
     }
 
@@ -83,7 +83,7 @@ impl Find {
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
         super::save_answers(FIND, super::find_settings_path(), self, &Find::default(), DOCS, |text| {
-            super::answers_in::<Find>(FIND, text).0
+            super::answers_in::<Find>(FIND, text, &Find::default()).0
         })
     }
 }

@@ -324,32 +324,32 @@ fn indented(text: &str) -> String {
 }
 
 /// A file of answers over its defaults, and what is wrong with it. A value the
-/// struct will not take costs that value; text that will not parse costs the
-/// whole reading, and `save_answers` leaves such a file alone.
-pub fn read_answers<T>(name: &str, path: Option<PathBuf>) -> (T, Vec<String>)
+/// struct will not take costs that value; a file that cannot be read at all
+/// says nothing new, so `last` stands, and `save_answers` leaves it alone.
+pub fn read_answers<T>(name: &str, path: Option<PathBuf>, last: &T) -> (T, Vec<String>)
 where
-    T: Default + serde::Serialize + serde::de::DeserializeOwned,
+    T: Clone + Default + serde::Serialize + serde::de::DeserializeOwned,
 {
     match path.map(std::fs::read_to_string) {
-        Some(Ok(text)) => answers_in(name, &text),
+        Some(Ok(text)) => answers_in(name, &text, last),
         Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => {
-            (T::default(), vec![format!("{}: {err}", file_name(name))])
+            (last.clone(), vec![format!("{}: {err}", file_name(name))])
         }
         _ => (T::default(), Vec::new()),
     }
 }
 
-fn answers_in<T>(name: &str, text: &str) -> (T, Vec<String>)
+fn answers_in<T>(name: &str, text: &str, last: &T) -> (T, Vec<String>)
 where
-    T: Default + serde::Serialize + serde::de::DeserializeOwned,
+    T: Clone + Default + serde::Serialize + serde::de::DeserializeOwned,
 {
     use serde_json::Value;
     let name = file_name(name);
     let user = match jsonc::from_str::<Value>(text) {
         Ok(Value::Object(user)) => user,
-        Ok(_) => return (T::default(), vec![format!("{name}: not a set of settings")]),
+        Ok(_) => return (last.clone(), vec![format!("{name}: not a set of settings")]),
         Err(_) if jsonc::strip(text).trim().is_empty() => return Default::default(),
-        Err(err) => return (T::default(), vec![format!("{name}: {err}")]),
+        Err(err) => return (last.clone(), vec![format!("{name}: {err}")]),
     };
     match serde_json::from_value(Value::Object(user.clone())) {
         Ok(answers) => (answers, Vec::new()),
@@ -847,53 +847,10 @@ impl UserFile {
         UserFile::ColorScheme,
     ];
 
-    /// Read and parse this file: the IO half of a reload, for a worker. `None`
-    /// for a scheme, which is read by name (`ColorScheme::load`).
-    pub fn read(self) -> Option<Read> {
-        Some(match self {
-            UserFile::Settings => Read::Settings(settings::Settings::load()),
-            UserFile::Theme => {
-                let (metrics, errors) = theme::Metrics::load();
-                Read::Theme(metrics, errors)
-            }
-            UserFile::Colors => {
-                let (rules, errors) = colors::read();
-                let mut colors = colors::Colors::default();
-                colors.with(&rules);
-                Read::Colors(colors, errors)
-            }
-            UserFile::ColorScheme => return None,
-            UserFile::Keymap => Read::Keymap(crate::keymap::Keymaps::load()),
-            UserFile::Menus => Read::Menus(menus::Menus::load()),
-            UserFile::LanguageTool => {
-                let (read, errors) = language_tool::LanguageTool::load();
-                Read::LanguageTool(read, errors)
-            }
-            UserFile::Lsp => {
-                let (read, errors) = lsp::Lsp::load();
-                Read::Lsp(read, errors)
-            }
-            UserFile::Git => {
-                let (read, errors) = git::Git::load();
-                Read::Git(read, errors)
-            }
-            UserFile::Find => {
-                let (read, errors) = find::Find::load();
-                Read::Find(read, errors)
-            }
-            UserFile::Format => {
-                let (read, errors) = format::Format::load();
-                Read::Format(read, errors)
-            }
-            UserFile::Folders => {
-                let (read, errors) = folders::load();
-                Read::Folders(read, errors)
-            }
-        })
-    }
 }
 
 /// One of the user's files as read, ready to be put in force.
+#[derive(Clone)]
 pub enum Read {
     Settings(settings::Read),
     Theme(theme::Metrics, Vec<String>),
@@ -906,6 +863,30 @@ pub enum Read {
     Find(find::Find, Vec<String>),
     Format(format::Format, Vec<String>),
     Folders(Vec<PathBuf>, Vec<String>),
+}
+
+impl Read {
+    /// Read and parse the same file again: the IO half of a reload, for a
+    /// worker. What cannot be read, halfway through being typed most often,
+    /// is what it was.
+    pub fn again(self) -> Read {
+        fn with<T>((read, errors): (T, Vec<String>), of: fn(T, Vec<String>) -> Read) -> Read {
+            of(read, errors)
+        }
+        match self {
+            Read::Settings(last) => Read::Settings(settings::Settings::load(&last.settings)),
+            Read::Theme(last, _) => with(theme::Metrics::load(&last), Read::Theme),
+            Read::Colors(last, _) => with(colors::Colors::load(&last), Read::Colors),
+            Read::Keymap(last) => Read::Keymap(crate::keymap::Keymaps::load(&last)),
+            Read::Menus(last) => Read::Menus(menus::Menus::load(&last)),
+            Read::LanguageTool(last, _) => with(language_tool::LanguageTool::load(&last), Read::LanguageTool),
+            Read::Lsp(last, _) => with(lsp::Lsp::load(&last), Read::Lsp),
+            Read::Git(last, _) => with(git::Git::load(&last), Read::Git),
+            Read::Find(last, _) => with(find::Find::load(&last), Read::Find),
+            Read::Format(last, _) => with(format::Format::load(&last), Read::Format),
+            Read::Folders(last, _) => with(folders::load(&last), Read::Folders),
+        }
+    }
 }
 
 /// The file this path is, if the editor holds its contents in memory and would
@@ -1105,6 +1086,21 @@ pub fn path_for(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file half typed says nothing new: what was in force stays, where the
+    /// defaults used to come back until the comma did.
+    #[test]
+    fn a_file_that_will_not_parse_leaves_its_answers_standing() {
+        let last = find::Find { ignore: vec!["mine".into()], ..find::Find::default() };
+        for text in ["{ \"exclude\": [", "[]"] {
+            let (read, errors) = answers_in::<find::Find>(find::FIND, text, &last);
+            assert_eq!(read.ignore, last.ignore, "{text}");
+            assert_eq!(errors.len(), 1, "{text}");
+        }
+        let (read, errors) = answers_in::<find::Find>(find::FIND, "{}", &last);
+        assert_eq!(read.ignore, find::Find::default().ignore, "a file that says nothing is the defaults");
+        assert!(errors.is_empty());
+    }
 
     /// Which file a path *is* decides what gets re-read when it is saved, and
     /// re-reading the wrong one is the sixth rule broken: the settings coming

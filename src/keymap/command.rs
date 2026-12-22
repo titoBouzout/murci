@@ -1421,7 +1421,7 @@ impl Command {
                 };
                 crate::user::session::ViewPrefs::default().word_wrap(state.settings(), Some(&syntax))
             }
-            Command::ToggleSidebar => state.settings().sidebar_visible,
+            Command::ToggleSidebar => state.sidebar_visible(),
             Command::ToggleFolding => Self::view_pref(state, view, crate::user::session::ViewPrefs::folding)?,
             Command::ToggleStickyHeaders => {
                 Self::view_pref(state, view, crate::user::session::ViewPrefs::sticky_headers)?
@@ -2669,7 +2669,7 @@ impl Command {
                 true => Action::ClosePalette,
                 false => Action::OpenPalette(crate::state::palette::Kind::ProjectSymbol {
                     view: view?,
-                    sent: None,
+                    asked: Vec::new(),
                 }),
             },
 

@@ -1,6 +1,7 @@
 //! Asking the language server, and what its answers do.
 
 use super::*;
+use crate::workers::lsp::Key;
 
 /// Whether an answer is TypeScript not saying what a type is. It does so for
 /// one in a JSDoc comment of a file it has not had a reason to check yet.
@@ -103,6 +104,8 @@ impl AppState {
             .asks
             .iter()
             .filter(|(_, ask)| ask.kind == kind && ask.view == view)
+            // Each server is asked for its own part of what is declared.
+            .filter(|(_, ask)| kind != Ask::Named || ask.asked.as_ref().is_none_or(|asked| asked.root == root))
             .map(|(id, _)| *id)
             .collect();
         for id in superseded {
@@ -383,60 +386,93 @@ impl AppState {
         }
     }
 
-    /// Ask what the project declares under what is typed in this window's
-    /// project-symbol palette, if that is what is up. One question in flight:
-    /// what is typed meanwhile is asked when its answer lands.
+    /// Ask what is declared under what is typed in this window's project-symbol
+    /// palette, if that is what is up: the server of the file it was opened
+    /// from, then every other one running. A question in flight for each: what
+    /// is typed meanwhile is asked when its answer lands.
     pub(super) fn ask_project_symbols(&mut self, auto: bool, w: &Workers) {
         let Some(palette) = self.win().palette.as_ref() else { return };
-        let palette::Kind::ProjectSymbol { view, sent } = &palette.kind else { return };
+        let palette::Kind::ProjectSymbol { view, asked } = &palette.kind else { return };
         let (view, query) = (*view, palette.query().to_string());
-        let in_flight = self
-            .asks
-            .values()
-            .any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none());
-        if in_flight || sent.as_deref() == Some(query.as_str()) {
-            return;
+        let answered = |by: &Key| asked.iter().any(|answer| answer.by == *by && answer.sent == query);
+        let own = self.served(view).and_then(|(language, root)| Some((crate::workers::lsp::server_of(language)?, root)));
+        let mut others: Vec<(Key, Language)> = self
+            .lsp
+            .iter()
+            .filter(|(_, status)| matches!(status, LspStatus::Running(_) | LspStatus::Working(_)))
+            .filter_map(|((language, root), _)| Some(((crate::workers::lsp::server_of(*language)?, root.clone()), *language)))
+            .filter(|(by, _)| Some(by) != own.as_ref())
+            .collect();
+        others.sort_by(|(a, _), (b, _)| a.cmp(b));
+        others.dedup_by(|(a, _), (b, _)| a == b);
+        let due = |state: &AppState, by: &Key| !answered(by) && !state.asking_symbols(view, by);
+                let others: Vec<(Key, Language)> = others.into_iter().filter(|(by, _)| due(self, by)).collect();
+        // With no server of its own, that is only worth saying where nobody
+        // else can answer.
+        let own_due = own.as_ref().map_or(asked.is_empty() && others.is_empty(), |by| due(self, by));
+        let sent = own.iter().filter(|_| own_due).chain(others.iter().map(|(by, _)| by)).cloned().collect::<Vec<_>>();
+        if let Some(palette::Kind::ProjectSymbol { asked, .. }) = self.win_mut().palette.as_mut().map(|p| &mut p.kind) {
+            for by in sent {
+                match asked.iter_mut().find(|answer| answer.by == by) {
+                    Some(answer) => answer.sent = query.clone(),
+                    None => asked.push(palette::SymbolsOf { by, sent: query.clone(), declared: Vec::new() }),
+                }
+            }
         }
-        if let Some(palette::Kind::ProjectSymbol { sent, .. }) =
-            self.win_mut().palette.as_mut().map(|p| &mut p.kind)
-        {
-            *sent = Some(query.clone());
+        let Some(doc) = self.views.get(&view).map(|view| view.doc) else { return };
+        if own_due {
+            let question = Question { auto, detail: Detail::Name(query.clone()), ..Question::about(Ask::Named) };
+            self.lsp_query(view, question, w);
         }
-        let question = Question { auto, detail: Detail::Name(query), ..Question::about(Ask::Named) };
-        self.lsp_query(view, question, w);
+        for ((_, root), language) in others {
+            // No place in it: the root is there only to say whose server is asked.
+            let sent = popup::Asked { path: root.clone().unwrap_or_default(), line: 0, character: 0, language, root };
+            let request = self.file_ask(Ask::Named, &sent, Asking { view, anchor: 0, doc, chase: None }, true);
+            w.lsp.query(request, Ask::Named, sent.path, language, sent.root, 0, 0, Detail::Name(query.clone()), None);
+        }
     }
 
-    /// The project's answer for the palette that asked, in whichever window
+    /// Whether a server still owes this view an answer about what it declares.
+    fn asking_symbols(&self, view: TabId, by: &Key) -> bool {
+        self.asks.values().any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none() && answerer(ask).as_ref() == Some(by))
+    }
+
+    /// One server's answer for the palette that asked, in whichever window
     /// it is up; then the query typed since, if any.
     pub(super) fn project_symbols_answered(&mut self, ask: &PendingAsk, reply: LspReply, w: &Workers) {
-        let declared = match reply {
-            LspReply::Named(declared) => declared,
-            LspReply::Failed(err) => {
-                self.set_status(format!("{}: {err}", Ask::Named.label()));
-                Vec::new()
-            }
-            _ => Vec::new(),
-        };
-        let showing = |win: &Window| {
-            matches!(
-                win.palette.as_ref().map(|p| &p.kind),
-                Some(palette::Kind::ProjectSymbol { view, .. }) if *view == ask.view
-            )
-        };
-        let Some(window) = self.windows.iter().find(|win| showing(win)).map(|win| win.id) else {
-            return;
+        let (found, failed) = match reply {
+            LspReply::Named(found) => (found, None),
+            LspReply::Failed(err) => (Vec::new(), Some(err)),
+            _ => (Vec::new(), None),
         };
         let folders = self.folders();
-        let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
-        let rows = palette::Palette::declared_rows(&declared, &folders, from.as_deref());
-        if let Some(palette) = self.win_by_mut(window).and_then(|win| win.palette.as_mut()) {
-            palette.set_rows(rows);
+        let by = answerer(ask);
+        let still = self.asks.values().any(|other| other.kind == Ask::Named && other.view == ask.view && other.chase.is_none());
+        let showing = self.windows.iter_mut().find_map(|win| match win.palette.as_mut() {
+            Some(palette) if matches!(palette.kind, palette::Kind::ProjectSymbol { view, .. } if view == ask.view) => Some((win.id, palette)),
+            _ => None,
+        });
+        let Some((window, palette)) = showing else { return };
+        let palette::Kind::ProjectSymbol { asked, .. } = &mut palette.kind else { return };
+        match (asked.iter_mut().find(|answer| Some(&answer.by) == by.as_ref()), by) {
+            (Some(answer), _) => answer.declared = found,
+            // Asked before its project was known, it went somewhere else.
+            (None, Some(by)) => asked.push(palette::SymbolsOf { by, sent: String::new(), declared: found }),
+            (None, None) => {}
         }
-        if !ask.auto {
-            self.set_status(String::new());
+        let nothing = asked.iter().all(|answer| answer.declared.is_empty());
+        let rows = asked
+            .iter()
+            .flat_map(|answer| palette::Palette::declared_rows(&answer.declared, &folders, answer.by.1.as_deref()))
+            .collect();
+        palette.set_rows(rows);
+        let was = std::mem::replace(&mut self.window, window);
+        // One that cannot say is only news where nobody else could either.
+        match failed {
+            Some(err) if nothing && !still => self.set_status(format!("{}: {err}", Ask::Named.label())),
+            _ if !ask.auto => self.set_status(String::new()),
+            _ => {}
         }
-        let was = self.window;
-        self.window = window;
         self.ask_project_symbols(true, w);
         self.window = was;
     }
@@ -2166,11 +2202,11 @@ impl AppState {
                 }
     }
 
-    pub(super) fn diagnostics(&mut self, path: PathBuf, version: Option<u64>, said: document::Channel, items: Vec<document::Diagnostic>) {
-                // Not once the file has left its server: one on its way then
+    pub(super) fn diagnostics(&mut self, by: &crate::workers::lsp::Key, path: PathBuf, version: Option<u64>, said: document::Channel, items: Vec<document::Diagnostic>) {
+                // Not once the file has left that server: one on its way then
                 // would never be taken back.
                 if let Some(id) = self.doc_by_path(&path)
-                    && let Some(doc) = self.docs.get_mut(id).filter(|doc| doc.lsp_open) {
+                    && let Some(doc) = self.docs.get_mut(id).filter(|doc| doc.is_served_by(by)) {
                         // The version the server was talking about, when it
                         // said: `Derived` then drops the answer that lost a
                         // race — a publish for text three keystrokes ago
@@ -2423,4 +2459,10 @@ impl AppState {
                     }
                 }
     }
+}
+
+/// The server a question went to.
+fn answerer(ask: &PendingAsk) -> Option<Key> {
+    let asked = ask.asked.as_ref()?;
+    Some((crate::workers::lsp::server_of(asked.language)?, asked.root.clone()))
 }

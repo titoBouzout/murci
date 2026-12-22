@@ -164,14 +164,30 @@ impl AppState {
         self.ask_server_questions();
     }
 
-    /// Put the oldest waiting server question up, if the dialog is free.
+    /// Put the waiting server questions up, oldest first, each in a window its
+    /// server's files are in, where no dialog is up there.
     pub(super) fn ask_server_questions(&mut self) {
-        if self.win().dialog.is_some() {
-            return;
+        let here = self.window;
+        let mut waiting = std::mem::take(&mut self.server_questions);
+        while let Some(question) = waiting.pop_front() {
+            self.window = self.window_of_server(&question.0.by());
+            match self.win().dialog.is_some() {
+                true => self.server_questions.push_back(question),
+                false => self.ask_server_question(question),
+            }
         }
-        let Some((asked, message, choices)) = self.server_questions.pop_front() else {
-            return;
-        };
+        self.window = here;
+    }
+
+    /// What a server wants known, where its files are.
+    pub(super) fn lsp_said(&mut self, by: &crate::workers::lsp::Key, text: String) {
+        let about = self.window_of_server(by);
+        let here = std::mem::replace(&mut self.window, about);
+        self.set_status(text);
+        self.window = here;
+    }
+
+    fn ask_server_question(&mut self, (asked, message, choices): (ServerQuestion, String, Vec<String>)) {
         let answer = |choice: Option<String>| Action::LspAnswer { asked: asked.clone(), choice };
         let mut buttons: Vec<dialog::Button> = choices
             .iter()

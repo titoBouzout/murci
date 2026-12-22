@@ -177,17 +177,22 @@ const SKIPPED_FILES_DOC: &str =
 
 /// Read a list of strings out of one of those files. A file that is not there
 /// is an empty list — the same answer as a file holding `[]`, which is what
-/// the editor starts with — and one that will not parse loses only itself.
-fn load_list(name: &str, errors: &mut Vec<String>) -> Vec<String> {
-    let Some(Ok(text)) = super::dir().map(|d| std::fs::read_to_string(d.join(name))) else {
-        return Vec::new();
+/// the editor starts with — and one that will not parse is what it was.
+fn load_list(name: &str, last: &[String], errors: &mut Vec<String>) -> Vec<String> {
+    let text = match super::dir().map(|d| std::fs::read_to_string(d.join(name))) {
+        Some(Ok(text)) => text,
+        Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => {
+            errors.push(format!("{}: {err}", super::file_name(name)));
+            return last.to_vec();
+        }
+        _ => return Vec::new(),
     };
     if super::jsonc::strip(&text).trim().is_empty() {
         return Vec::new();
     }
     super::jsonc::from_str(&text).unwrap_or_else(|err| {
         errors.push(format!("{}: {err}", super::file_name(name)));
-        Vec::new()
+        last.to_vec()
     })
 }
 
@@ -382,13 +387,13 @@ impl LanguageTool {
     /// The defaults, then the user's file on top of them, then the two lists
     /// that are files of their own. A file that will not parse loses only
     /// itself.
-    pub fn load() -> (LanguageTool, Vec<String>) {
+    pub fn load(last: &LanguageTool) -> (LanguageTool, Vec<String>) {
         let (mut config, mut errors) =
-            super::read_answers::<LanguageTool>(LANGUAGE_TOOL, super::language_tool_path());
+            super::read_answers::<LanguageTool>(LANGUAGE_TOOL, super::language_tool_path(), last);
         // The two lists are files of their own — the fields they land in are
         // `skip`ped, so nothing in the file above can have filled them.
-        config.ignored_words = load_list(IGNORED_WORDS, &mut errors);
-        config.skipped_files = load_list(SKIPPED_FILES, &mut errors);
+        config.ignored_words = load_list(IGNORED_WORDS, &last.ignored_words, &mut errors);
+        config.skipped_files = load_list(SKIPPED_FILES, &last.skipped_files, &mut errors);
         (config.clamped(), errors)
     }
 
@@ -400,7 +405,7 @@ impl LanguageTool {
     /// Hands back what it wrote, for the same reason `Settings::save` does.
     pub fn save(&self) -> Result<String, String> {
         super::save_answers(LANGUAGE_TOOL, super::language_tool_path(), self, &LanguageTool::default(), DOCS, |text| {
-            super::answers_in::<LanguageTool>(LANGUAGE_TOOL, text).0.clamped()
+            super::answers_in::<LanguageTool>(LANGUAGE_TOOL, text, &LanguageTool::default()).0.clamped()
         })
     }
 

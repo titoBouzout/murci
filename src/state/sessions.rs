@@ -38,6 +38,7 @@ impl AppState {
             last_dir: first.last_dir,
             picked: first.picked,
             tab_scroll: first.tab_scroll,
+            sidebar: first.sidebar,
             places: first.places,
             // The first window's, at the top level like the rest of its shape.
             // `main` reads this one before there is a window to ask.
@@ -287,6 +288,7 @@ impl AppState {
             active,
             tabs,
             tree_roots: win.tree.roots().to_vec(),
+            sidebar: win.sidebar,
             open,
             // What this window shut lately, so "reopen closed tab" is still
             // there in the morning. Already bounded where it is kept.
@@ -465,6 +467,7 @@ impl AppState {
                 last_dir: session.last_dir,
                 picked: session.picked,
                 tab_scroll: session.tab_scroll,
+                sidebar: session.sidebar,
                 places: session.places,
                 geometry: session.geometry,
             },
@@ -529,6 +532,7 @@ impl AppState {
             // to matter here — a reset that had to happen before the roots
             // were added back — is gone with it.
             self.restore_tree(&window, w);
+            self.win_mut().sidebar = window.sidebar;
             // Where its dialogs open.
             self.win_mut().last_dir = window.last_dir.clone();
             // What its sidebar had picked, after the roots are back — only the

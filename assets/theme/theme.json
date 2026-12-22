@@ -59,7 +59,7 @@
   // The glyph inside an icon button.
   "icon_size": 15.0,
 
-  // How wide the sidebar opens, in points. Dragged by its inner edge.
+  // How wide the sidebar is, in points, in a window where its inner edge has not been dragged.
   "sidebar_width": 260.0,
 
   // Air between the sidebar's edge and what is in it.

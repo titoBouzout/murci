@@ -27,7 +27,7 @@ use crate::state::action::Action;
 /// Not `Copy`: the git kinds carry the operation waiting on the answer and the
 /// paths it was asked about, because "type a commit message" is not a question
 /// on its own — it is the middle of a commit.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Kind {
     Command,
     ColorScheme,
@@ -83,11 +83,10 @@ pub enum Kind {
     /// to pick from, and therefore this widget.
     Actions,
     /// What the project declares under what is typed, asked of the server of
-    /// `view`'s file as it is typed. `sent` is the query the answer in flight
-    /// is for, so a query typed meanwhile is asked once that answer lands.
+    /// `view`'s file, and of the others running, as it is typed.
     ProjectSymbol {
         view: crate::state::tab::TabId,
-        sent: Option<String>,
+        asked: Vec<SymbolsOf>,
     },
     /// The user's tools, to run on these files.
     Tools { paths: Vec<std::path::PathBuf> },
@@ -96,6 +95,16 @@ pub enum Kind {
     Anything { generation: u64, walked: String },
     /// An encoding to read this view's file again in, or to save it in.
     Encoding { view: crate::state::tab::TabId, reopen: bool },
+}
+
+/// One server's part in a list of what is declared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SymbolsOf {
+    pub by: crate::workers::lsp::Key,
+    /// The query last put to it: one typed meanwhile is asked once that answer
+    /// lands.
+    pub sent: String,
+    pub declared: Vec<crate::workers::lsp::Declared>,
 }
 
 impl Kind {
@@ -762,7 +771,7 @@ impl Palette {
     /// The field the project's symbols are asked for in, empty until the
     /// first answer.
     pub fn project_symbols(view: crate::state::tab::TabId) -> Palette {
-        Palette::new(Kind::ProjectSymbol { view, sent: None }, Vec::new(), String::new(), 0, None)
+        Palette::new(Kind::ProjectSymbol { view, asked: Vec::new() }, Vec::new(), String::new(), 0, None)
     }
 
     /// What the project declares, one row each: the name, what it is inside,

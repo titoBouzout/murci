@@ -10,6 +10,7 @@ use crate::user::lsp::NativeTypescript;
 
 
 /// The plugin registry: one row per language server.
+#[derive(Clone)]
 pub struct ServerSpec {
     pub command: String,
     pub args: Vec<String>,
@@ -126,9 +127,9 @@ pub fn candidates(language: Language) -> &'static [Known] {
             Known {
                 command: "tsc",
                 args: &["--lsp", "--stdio"],
-                install: &[step!(&["npm", "install", "--prefix", "{root}/typescript", "typescript@^7.0"])],
+                install: &[step!(&["npm", "install", "--prefix", "{root}/typescript", "typescript@^7.1"])],
                 env: &[],
-                hint: "TypeScript 7's own server; needs npm",
+                hint: "TypeScript's own server, from 7.1 on; needs npm",
                 found: Found::Typescript,
             },
             row!("vtsls", &["--stdio"], npm!("@vtsls/language-server"), "needs npm"),
@@ -351,6 +352,31 @@ pub(super) struct Launch<'a> {
     pub(super) program: Option<PathBuf>,
 }
 
+/// What would be started for a project now, and the TypeScript there where that
+/// is what its server is about. Another than a server was started on makes it
+/// the wrong one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Basis {
+    command: Option<String>,
+    pub(super) program: Option<PathBuf>,
+    typescript: Option<(PathBuf, String)>,
+}
+
+/// Asks the disk, for a language whose server depends on it.
+pub(super) fn basis(specs: &[ServerSpec], root: Option<&Path>, servers: Option<&Path>, native: NativeTypescript) -> Basis {
+    let first = launches(specs, root, servers, native).into_iter().next();
+    Basis {
+        command: first.as_ref().map(|launch| launch.spec.command.clone()),
+        program: first.and_then(|launch| launch.program),
+        typescript: root.filter(|_| is_typescript(specs)).and_then(typescript::installed_for),
+    }
+}
+
+/// Whether what serves a language depends on the TypeScript of its project.
+pub(super) fn is_typescript(specs: &[ServerSpec]) -> bool {
+    specs.iter().any(|spec| spec.found == Found::Typescript)
+}
+
 /// What to try for a project, best first. TypeScript's own server goes before
 /// everything where `native` asks for it: the project's, then the one under
 /// `servers`. Not asked for, ours is still there for want of the others.
@@ -409,6 +435,12 @@ fn id_of(spec: &ServerSpec) -> ServerId {
         .chain(spec.args.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The server a language is served by, as everything here is keyed by it. Read
+/// on the UI thread, like [`serves`].
+pub fn server_of(language: Language) -> Option<ServerId> {
+    specs_for(language).first().map(id_of)
 }
 
 /// Every language's servers, worked out once when the worker starts: the

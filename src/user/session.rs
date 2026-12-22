@@ -112,6 +112,8 @@ pub struct Session {
     /// And the selection as rows, for the reason `open` gives.
     pub picked: Vec<(PathBuf, PathBuf)>,
     pub tab_scroll: f32,
+    /// See `WindowSession::sidebar`.
+    pub sidebar: SidebarPrefs,
     /// The first window's trail; see `WindowSession::places`.
     pub places: Vec<(PathBuf, usize, bool)>,
     /// Where the first window was and how big; see `WindowSession::geometry`.
@@ -140,6 +142,17 @@ pub struct Session {
     /// mapped. Handed to `winit` before the event loop exists, because the
     /// session has to be asked for before the first window is made.
     pub wayland_session: Option<String>,
+}
+
+/// What a window has said about its own sidebar. `None` follows the settings,
+/// like a view's answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarPrefs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
 }
 
 /// One more window, and what it was showing — its tabs *and* its sidebar.
@@ -186,6 +199,9 @@ pub struct WindowSession {
     /// non-zero once the tabs no longer fit, and clamped to what fits on the
     /// first frame back — a strip that fits comes back at zero either way.
     pub tab_scroll: f32,
+    /// Whether this window's sidebar was shown and how wide, where that is not
+    /// what the settings say.
+    pub sidebar: SidebarPrefs,
     /// Where this window was on the desktop and how big it was. Per window
     /// for the reason everything here is: two windows are two places you are
     /// working, and one of them is the tall one on the second screen.

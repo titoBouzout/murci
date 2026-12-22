@@ -121,6 +121,9 @@ pub struct Window {
     /// anything. What the disk said is *not* here — that is one shared cache
     /// and one shared set of watches, in `AppState.tree_cache`.
     pub tree: FileTree,
+    /// Whether that sidebar is shown and how wide, where this window has said:
+    /// a wide screen's is no answer for the narrow one beside it.
+    pub sidebar: crate::user::session::SidebarPrefs,
     pub status: String,
     /// The chords of a key sequence struck so far here, waiting for the next
     /// one (`keymap`); empty when none is under way.
@@ -266,6 +269,7 @@ impl Window {
             active_tab: None,
             popups: Vec::new(),
             tree: FileTree::default(),
+            sidebar: Default::default(),
             status: String::new(),
             pending_keys: Vec::new(),
             fullscreen: false,

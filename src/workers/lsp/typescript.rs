@@ -3,8 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
-/// The first release with a server of its own.
-pub(super) const FROM: (u32, u32) = (7, 0);
+/// The first release whose own server is used: the one before it had no way to
+/// be told that a folder changed, and answered from what it had read once.
+pub(super) const FROM: (u32, u32) = (7, 1);
+
+/// Whether a file of this name coming, going or changing means packages were
+/// installed: what is under `node_modules` is watched by nobody.
+pub(super) fn is_install(name: &str) -> bool {
+    matches!(name, "node_modules" | "package-lock.json" | "npm-shrinkwrap.json" | "yarn.lock" | "pnpm-lock.yaml" | "bun.lock" | "bun.lockb")
+}
 
 const MANIFEST: &str = "package.json";
 

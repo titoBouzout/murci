@@ -349,8 +349,8 @@ fn prettier_config() -> Vec<String> {
 impl Format {
     /// The defaults, then the user's file on top of them. A file that will not
     /// parse loses only itself.
-    pub fn load() -> (Format, Vec<String>) {
-        let (read, errors) = super::read_answers::<Format>(FORMAT, super::format_settings_path());
+    pub fn load(last: &Format) -> (Format, Vec<String>) {
+        let (read, errors) = super::read_answers::<Format>(FORMAT, super::format_settings_path(), last);
         (read.clamped(), errors)
     }
 
@@ -417,7 +417,7 @@ impl Format {
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
         super::save_answers(FORMAT, super::format_settings_path(), self, &Format::default(), DOCS, |text| {
-            super::answers_in::<Format>(FORMAT, text).0.clamped()
+            super::answers_in::<Format>(FORMAT, text, &Format::default()).0.clamped()
         })
     }
 }

@@ -7312,6 +7312,14 @@
         state.apply(Action::ProjectFound { path, language, root }, w);
     }
 
+    /// The server a document would be announced to; for a language with none,
+    /// one made up.
+    fn server(state: &AppState, doc: DocId) -> crate::workers::lsp::Key {
+        let doc = &state.docs[doc];
+        let of = crate::workers::lsp::server_of(doc.language).or_else(|| crate::workers::lsp::server_of(Language::Rust));
+        (of.expect("rust has one"), state.served_root(doc))
+    }
+
     fn with_a_file() -> (AppState, Workers, TabId) {
         let (workers, _rx) = Workers::new();
         let mut state = AppState::default();
@@ -11695,11 +11703,11 @@ fn main(el: DOMElement)
         };
 
         state.apply(
-            Action::Diagnostics { path: path.clone(), version: Some(5), said: Default::default(), items: vec![complaint("now")] },
+            Action::Diagnostics { by: server(&state, doc), path: path.clone(), version: Some(5), said: Default::default(), items: vec![complaint("now")] },
             &w,
         );
         state.apply(
-            Action::Diagnostics { path: path.clone(), version: Some(3), said: Default::default(), items: vec![complaint("then")] },
+            Action::Diagnostics { by: server(&state, doc), path: path.clone(), version: Some(3), said: Default::default(), items: vec![complaint("then")] },
             &w,
         );
         let items = state.docs[doc].diagnostics.get().expect("something was said");
@@ -11709,7 +11717,7 @@ fn main(el: DOMElement)
         // The newer one still lands, and a server that names no version at all
         // is taken at its word, as it always has been.
         state.apply(
-            Action::Diagnostics { path: path.clone(), version: Some(6), said: Default::default(), items: vec![complaint("later")] },
+            Action::Diagnostics { by: server(&state, doc), path: path.clone(), version: Some(6), said: Default::default(), items: vec![complaint("later")] },
             &w,
         );
         assert_eq!(state.docs[doc].diagnostics.get().unwrap()[0].message, "later");
@@ -11801,18 +11809,16 @@ fn main(el: DOMElement)
         // query gets no further than the complaint.
         let path = crate::testing::temp_root().join("does-not-need-to-exist.txt");
         let doc = state.docs.insert(Document::new(
-            Some(path.clone()),
+            Some(path),
             Rope::from_str("teh cat sat\n"),
         ));
-        state.docs[doc].lsp_open = true;
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
-        state.apply(
-            Action::Diagnostics {
-                said: Default::default(),
-                path,
-                version: None,
-                items: vec![document::Diagnostic {
+        let version = state.docs[doc].version;
+        state.docs[doc].accept_diagnostics(
+            version,
+            Default::default(),
+            vec![document::Diagnostic {
                     said: Default::default(),
                     line: 0,
                     start_u16: 0,
@@ -11825,8 +11831,6 @@ fn main(el: DOMElement)
                     deprecated: false,
                     related: Vec::new(),
                 }],
-            },
-            &workers,
         );
 
         state.apply(
@@ -12767,7 +12771,7 @@ fn main(el: DOMElement)
         let out = |state: &AppState| -> Vec<u64> {
             state.asks.iter().filter(|(_, a)| a.kind == Ask::Named).map(|(id, _)| *id).collect()
         };
-        state.apply(Action::OpenPalette(palette::Kind::ProjectSymbol { view: tab, sent: None }), &w);
+        state.apply(Action::OpenPalette(palette::Kind::ProjectSymbol { view: tab, asked: Vec::new() }), &w);
         let first = out(&state);
         assert_eq!(first.len(), 1, "opening it asks");
         state.apply(Action::SetPaletteQuery("ma".into()), &w);
@@ -12791,6 +12795,166 @@ fn main(el: DOMElement)
         state.apply(Action::LspReply { request: again[0], reply: LspReply::Empty }, &w);
         assert!(out(&state).is_empty(), "the answer is for what is typed now");
         assert!(state.win().palette.as_ref().unwrap().rows().is_empty());
+    }
+
+    /// What is declared is asked of every server running, each about its own
+    /// project, and one that cannot say is no news where another could.
+    #[test]
+    fn project_symbols_come_from_every_server_running() {
+        let (mut state, w, tab) = with_a_file();
+        let other = Some(PathBuf::from("/www/other"));
+        // Two languages of one server are one server.
+        for language in [Language::TypeScript, Language::JavaScript] {
+            state.lsp.insert((language, other.clone()), LspStatus::Running("tls".into()));
+        }
+        state.lsp.insert((Language::Go, other.clone()), LspStatus::Stopped);
+        state.apply(Action::OpenPalette(palette::Kind::ProjectSymbol { view: tab, asked: Vec::new() }), &w);
+        let out = |state: &AppState, root: &Root| {
+            let of = |a: &PendingAsk| a.kind == Ask::Named && a.asked.as_ref().is_some_and(|asked| asked.root == *root);
+            state.asks.iter().filter(|(_, a)| of(a)).map(|(id, _)| *id).collect::<Vec<u64>>()
+        };
+        let mine = server(&state, state.views[&tab].doc).1;
+        let (own, theirs) = (out(&state, &mine), out(&state, &other));
+        assert_eq!((own.len(), theirs.len()), (1, 1));
+
+        let found = |name: &str| crate::workers::lsp::Declared {
+            name: name.into(),
+            kind: 12,
+            container: String::new(),
+            loc: crate::workers::lsp::Loc { path: "/www/other/a.ts".into(), line: 0, character: 0 },
+        };
+        state.apply(Action::LspReply { request: theirs[0], reply: LspReply::Named(vec![found("there")]) }, &w);
+        state.apply(Action::LspReply { request: own[0], reply: LspReply::Failed("no".into()) }, &w);
+        assert_eq!(state.win().palette.as_ref().map(|p| p.rows().len()), Some(1));
+        assert!(!state.win().status.contains("no"), "{}", state.win().status);
+
+        // One that answers first leaves what the other said before in place.
+        state.apply(Action::SetPaletteQuery("t".into()), &w);
+        let own = out(&state, &mine);
+        state.apply(Action::LspReply { request: own[0], reply: LspReply::Named(vec![found("two")]) }, &w);
+        assert_eq!(state.win().palette.as_ref().map(|p| p.rows().len()), Some(2));
+    }
+
+    /// What a server says is about a file for as long as the file is with
+    /// that server, in that project.
+    #[test]
+    fn a_complaint_from_a_server_the_file_is_not_with_is_not_taken() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].lsp_open = true;
+        let path = state.docs[doc].path.clone().unwrap();
+        let own = server(&state, doc).0;
+        for by in [(own.clone(), Some(PathBuf::from("/elsewhere"))), ("another".into(), None)] {
+            assert!(!state.docs[doc].is_served_by(&by));
+            state.apply(Action::Diagnostics { by, path: path.clone(), version: None, said: Default::default(), items: Vec::new() }, &w);
+            assert!(state.docs[doc].diagnostics.get().is_none(), "taken");
+        }
+        state.apply(Action::Diagnostics { by: (own, None), path, version: None, said: Default::default(), items: Vec::new() }, &w);
+        assert!(state.docs[doc].diagnostics.get().is_some());
+    }
+
+    /// A server's word goes to the window its files are in, whichever window
+    /// the user has gone to; and a question there leaves a dialog here alone.
+    #[test]
+    fn a_server_speaks_in_the_window_its_files_are_in() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].lsp_open = true;
+        let by = server(&state, doc);
+        let first = state.window;
+        let second = state.open_window();
+        state.window = second;
+        state.apply(Action::LspSaid { by: by.clone(), text: "out of disk".into() }, &w);
+        assert_eq!(state.window, second);
+        assert_eq!(state.win_by(first).map(|win| win.status.as_str()), Some("out of disk"));
+        assert_ne!(state.win().status, "out of disk");
+
+        let question = |message: &str| {
+            let mut asked = ServerQuestion::about(&by.0);
+            asked.root = by.1.clone();
+            Action::LspQuestion { asked, message: message.into(), choices: Vec::new() }
+        };
+        state.apply(question("one"), &w);
+        state.apply(question("two"), &w);
+        assert!(state.win().dialog.is_none());
+        assert_eq!(state.win_by(first).and_then(|win| win.dialog.as_ref()).map(|d| d.message.as_str()), Some("one"));
+        assert_eq!(state.server_questions.len(), 1);
+    }
+
+    /// A sidebar shown, hidden or dragged is one window's: the other keeps its
+    /// own, no setting moves, and each comes back as it was left.
+    #[test]
+    fn each_window_has_a_sidebar_of_its_own() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let (settings, width) = (state.settings().clone(), state.metrics().sidebar_width);
+        let first = state.window;
+        state.apply(Action::SetSidebarWidth(333.0), &w);
+        state.apply(Action::NewWindow, &w);
+        let second = state.window;
+        assert_eq!(state.sidebar_width(), 333.0, "a new window starts as the one it came from");
+        state.apply(Action::ToggleSidebar, &w);
+        state.apply(Action::SetSidebarWidth(9999.0), &w);
+        assert!(!state.sidebar_visible());
+        assert_eq!(state.sidebar_width(), crate::user::theme::SIDEBAR_WIDTH.max);
+        state.window = first;
+        assert!(state.sidebar_visible());
+        assert_eq!(state.sidebar_width(), 333.0);
+        assert_eq!(*state.settings(), settings);
+        assert_eq!(state.metrics().sidebar_width, width);
+
+        let text = serde_json::to_string(&state.session()).unwrap();
+        let mut back = AppState::default();
+        back.restore_session(serde_json::from_str(&text).unwrap(), &w);
+        let answers = |state: &AppState, id| state.win_by(id).map(|win| win.sidebar);
+        assert_eq!(back.windows[0].sidebar, answers(&state, first).unwrap());
+        assert_eq!(back.windows[1].sidebar, answers(&state, second).unwrap());
+
+        // Back to what the settings say is no answer at all.
+        state.window = second;
+        state.apply(Action::ToggleSidebar, &w);
+        assert_eq!(state.win().sidebar.visible, None);
+    }
+
+    /// What a settings file changes about the colouring colours what is open
+    /// again, however it was changed: nothing about the text did.
+    #[test]
+    fn a_hand_edited_answer_about_colouring_colours_again() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].highlights.inflight = false;
+        let read = |settings: Settings| {
+            crate::user::Read::Settings(crate::user::settings::Read { settings, errors: Vec::new(), unreadable: Vec::new() })
+        };
+        state.put_user_read(read(Settings { font_size: 20.0, ..state.settings().clone() }), &w);
+        assert!(!state.docs[doc].highlights.inflight, "nothing about the colouring moved");
+        let preview = !state.settings().color_preview;
+        state.put_user_read(read(Settings { color_preview: preview, ..state.settings().clone() }), &w);
+        assert!(state.docs[doc].highlights.inflight);
+    }
+
+    /// A window that goes takes its folders with it, and a file still open
+    /// under one of them is with the server of where it is now.
+    #[test]
+    fn closing_a_window_moves_its_files_to_the_project_they_are_in_now() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let first = state.window;
+        state.apply(shown_root("/www"), &w);
+        let second = state.open_window();
+        state.window = second;
+        state.apply(shown_root("/www/lib"), &w);
+        let doc = opened(&mut state, "/www/lib/a.py");
+        no_project(&mut state, doc);
+        state.notify_lsp_open(doc, &w);
+        let was = state.docs[doc].lsp_root.clone();
+        state.window = first;
+        state.open_doc_tab(doc);
+        state.close_window(second, &w);
+        let now = state.root_of(&state.docs[doc]);
+        assert_ne!(was, now, "the test closes a folder that was the project");
+        assert_eq!((state.docs[doc].lsp_open, &state.docs[doc].lsp_root), (true, &now));
+        assert_eq!(state.window, first);
     }
 
     /// Several places is a list to choose from; one place is a jump.
@@ -16501,7 +16665,7 @@ fn main(el: DOMElement)
             deprecated: false,
             related: Vec::new(),
         };
-        state.apply(Action::Diagnostics { path: path.clone(), version: None, said: Default::default(), items: vec![late] }, &w);
+        state.apply(Action::Diagnostics { by: server(&state, doc), path: path.clone(), version: None, said: Default::default(), items: vec![late] }, &w);
         assert!(state.docs[doc].diagnostics.get().is_none_or(|items| items.is_empty()));
 
         // An announcement nobody took is made again by the next question.

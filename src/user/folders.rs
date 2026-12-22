@@ -29,21 +29,23 @@ pub fn is_folders_file(candidate: &Path) -> bool {
 }
 
 /// The list as it is on disk: sorted, without duplicates, and without the
-/// entries that are not absolute paths, and what is wrong with it. A file that
-/// will not parse is an empty list here and is never written over (`save`).
+/// entries that are not absolute paths, and what is wrong with it. One that
+/// cannot be read is `last`, and is never written over (`save`).
 ///
 /// Sorted here rather than at each place that shows it, so the file, the menu
 /// and what gets written back all agree on one order.
-pub fn load() -> (Vec<PathBuf>, Vec<String>) {
-    let Some(Ok(text)) = path().map(std::fs::read_to_string) else {
-        return Default::default();
+pub fn load(last: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+    let text = match path().map(std::fs::read_to_string) {
+        Some(Ok(text)) => text,
+        Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return (last.to_vec(), vec![format!("folders.json: {err}")]),
+        _ => return Default::default(),
     };
     if super::jsonc::strip(&text).trim().is_empty() {
         return Default::default();
     }
     let raw: Vec<String> = match super::jsonc::from_str(&text) {
         Ok(raw) => raw,
-        Err(err) => return (Vec::new(), vec![format!("folders.json: {err}")]),
+        Err(err) => return (last.to_vec(), vec![format!("folders.json: {err}")]),
     };
     let mut out: Vec<PathBuf> = raw
         .into_iter()
@@ -68,11 +70,17 @@ pub fn save(folders: &[PathBuf]) -> Result<(), String> {
     super::save_list(path(), &lines, &format!("{text}\n")).map(|_| ())
 }
 
+/// The list as its file has it, or why nothing may be decided from it.
+fn readable() -> Result<Vec<PathBuf>, String> {
+    let (folders, errors) = load(&[]);
+    errors.into_iter().next().map_or(Ok(folders), Err)
+}
+
 /// Add a folder and hand back the list as it now stands. Already there means
 /// nothing is written — this runs on every folder that is opened, and the
 /// common case is one that has been opened before.
 pub fn remember(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
-    let (mut folders, _) = load();
+    let mut folders = readable()?;
     if folders.contains(&folder) {
         return Ok(folders);
     }
@@ -86,7 +94,7 @@ pub fn remember(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
 /// disk that is not mounted. One `is_dir` per entry, on a worker thread, and
 /// only when the user asks for it.
 pub fn clear_missing() -> Result<Vec<PathBuf>, String> {
-    let (folders, _) = load();
+    let folders = readable()?;
     let kept: Vec<PathBuf> = folders.iter().filter(|p| p.is_dir()).cloned().collect();
     if kept.len() != folders.len() {
         save(&kept)?;

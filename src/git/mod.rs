@@ -1572,7 +1572,7 @@ mod tests {
         // offers.
         for id in [MenuId::Editor, MenuId::Tree] {
             let mut errors = Vec::new();
-            let entries = parse(id.default_json(), "test", &mut errors);
+            let entries = parse(id.default_json(), "test", &mut errors).expect("a whole menu");
             assert!(errors.is_empty(), "{id:?}: {errors:?}");
             let git: Vec<&Entry> = entries
                 .iter()

@@ -385,7 +385,7 @@ impl Listener {
                 let level = params.get("type").and_then(Value::as_u64);
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default().trim();
                 if matches!(level, Some(1 | 2)) && !text.is_empty() {
-                    self.act(Action::Error(format!("{}: {text}", self.ears.command)));
+                    self.act(Action::LspSaid { by: self.ears.key.clone(), text: format!("{}: {text}", self.ears.command) });
                 }
             }
             _ => {}

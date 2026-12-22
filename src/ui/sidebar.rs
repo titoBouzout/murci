@@ -1,12 +1,9 @@
 use crate::panels::Panel;
 use crate::state::action::{Action, Side};
 use crate::state::AppState;
+use crate::user::theme::SIDEBAR_WIDTH as WIDTH_RANGE;
 
 use super::Ctx;
-
-/// How narrow and how wide the sidebar may be — the same range the stored
-/// width is clamped to, so a fit and a drag cannot disagree about the limits.
-const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
 
 /// Whether the editor draws the window's buttons at all.
 ///
@@ -24,7 +21,7 @@ pub fn window_buttons_shown(state: &AppState) -> bool {
 /// it is identical either way.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
-    if !state.settings().sidebar_visible {
+    if !state.sidebar_visible() {
         return actions;
     }
 
@@ -52,10 +49,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .resizable(false)
         .show_separator_line(false)
         .exact_size(
-            state
-                .metrics()
-                .sidebar_width
-                .clamp(WIDTH_RANGE.min, WIDTH_RANGE.max),
+            state.sidebar_width(),
         )
         .frame(
             egui::Frame::NONE
@@ -124,7 +118,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     if handle.hovered() || handle.dragged() {
         // Which way it can still go, so the cursor is never an arrow pointing
         // at a direction the width is already at the end of.
-        let width = state.metrics().sidebar_width;
+        let width = state.sidebar_width();
         let (grow, shrink) = match state.settings().sidebar_side {
             Side::Left => (egui::CursorIcon::ResizeEast, egui::CursorIcon::ResizeWest),
             Side::Right => (egui::CursorIcon::ResizeWest, egui::CursorIcon::ResizeEast),
@@ -142,7 +136,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         && let Some(pointer) = handle.interact_pointer_pos()
     {
         let width = (sign * (pointer.x - fixed)).clamp(WIDTH_RANGE.min, WIDTH_RANGE.max);
-        if (width - state.metrics().sidebar_width).abs() > 0.5 {
+        if (width - state.sidebar_width()).abs() > 0.5 {
             actions.push(Action::SetSidebarWidth(width));
         }
     }

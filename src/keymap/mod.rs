@@ -304,9 +304,9 @@ impl Default for Keymaps {
 
 impl Keymaps {
     /// Built-ins, then the user folder's files layered on top.
-    pub fn load() -> Keymaps {
+    pub fn load(last: &Keymaps) -> Keymaps {
         Keymaps {
-            maps: Layer::ALL.map(Keymap::load),
+            maps: Layer::ALL.map(|layer| Keymap::load(layer, last.get(layer))),
         }
     }
 
@@ -394,28 +394,41 @@ impl Keymap {
 
     /// Built-ins, then the user folder's files layered on top. A few small
     /// reads of files the user wrote by hand; none is proportional to anything.
-    pub fn load(layer: Layer) -> Keymap {
+    ///
+    /// With one of them unreadable, what they all came to in `last` stands: the
+    /// shortcuts must not go while a comma is missing.
+    pub fn load(layer: Layer, last: &Keymap) -> Keymap {
         let mut keymap = Keymap::built_in(layer);
+        let mut whole = true;
         for path in layer.files().iter().filter_map(|(name, _)| user::path_for(name)) {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    keymap.extend_from_json(&text, &path.display().to_string());
-                    keymap.sources.push(path);
+                    match keymap.extend_from_json(&text, &path.display().to_string()) {
+                        true => keymap.sources.push(path),
+                        false => whole = false,
+                    }
                 }
                 // Not having a user file is the normal case, not an error.
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => keymap.errors.push(format!("{}: {err}", path.display())),
+                Err(err) => {
+                    whole = false;
+                    keymap.errors.push(format!("{}: {err}", path.display()));
+                }
             }
         }
-        keymap
+        match whole || last.sources.is_empty() {
+            true => keymap,
+            false => Keymap { errors: keymap.errors, ..last.clone() },
+        }
     }
 
-    fn extend_from_json(&mut self, text: &str, origin: &str) {
+    /// Whether the text could be read as a whole.
+    fn extend_from_json(&mut self, text: &str, origin: &str) -> bool {
         let raw: Vec<Value> = match crate::user::jsonc::from_str(text) {
             Ok(raw) => raw,
             Err(err) => {
                 self.errors.push(format!("{origin}: {err}"));
-                return;
+                return false;
             }
         };
         // One entry at a time, so a mistyped one costs itself and not the file.
@@ -448,6 +461,7 @@ impl Keymap {
                     .push(format!("{origin}: `{}`: {err}", entry.keys)),
             }
         }
+        true
     }
 
     pub fn bindings(&self) -> &[Binding] {
@@ -1003,6 +1017,17 @@ fn key_from_name(name: &str) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a text that cannot be read whole says of itself, for the maps it
+    /// was laid over to stand.
+    #[test]
+    fn a_map_half_typed_is_told_from_one_bad_binding() {
+        let mut map = Keymap::built_in(Layer::ALL[0]);
+        let known = map.bindings().len();
+        assert!(!map.extend_from_json("[{ \"keys\": ", "mine"));
+        assert!(map.extend_from_json("[{ \"keys\": 3 }]", "mine"));
+        assert_eq!((map.bindings().len(), map.errors.len()), (known, 2));
+    }
 
     #[test]
     fn defaults_parse_cleanly() {

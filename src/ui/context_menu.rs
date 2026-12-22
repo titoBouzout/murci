@@ -245,7 +245,7 @@ mod tests {
             ]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         let shown = resolve(&state, &entries, &Target::None);
         assert_eq!(shape(&shown), vec!["item", "-", "item"]);
@@ -266,7 +266,7 @@ mod tests {
             ]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         let shown = resolve(&state, &entries, &Target::None);
         assert_eq!(shape(&shown), vec!["item"]);
@@ -296,7 +296,7 @@ mod tests {
             ]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         let shown = resolve(&state, &entries, &Target::Char { view, pos: 0 });
         assert_eq!(shape(&shown), vec!["item"], "the block row is still there");
@@ -332,7 +332,7 @@ mod tests {
             ]"#,
             "test",
             &mut errors,
-        );
+        ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         let target = Target::Char { view, pos: 0 };
         let captions: Vec<String> = resolve(&state, &entries, &target)

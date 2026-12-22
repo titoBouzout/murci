@@ -29,7 +29,7 @@
   // The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file.
   "generated_line_length": 1000,
 
-  // TypeScript 7 and later has a language server of its own: quicker and smaller, with fewer quick fixes and no refactorings yet. "never" uses typescript-language-server for every project; "projects" uses the new one in projects that have that version; "always" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives.
+  // TypeScript has a language server of its own, used from 7.1 on: quicker and smaller, with fewer quick fixes and no refactorings yet. "never" uses typescript-language-server for every project; "projects" uses the new one in projects that have such a version; "always" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives.
   "native_typescript": "projects",
 
   // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before.
@@ -57,7 +57,10 @@
       "args": [],
       "env": {},
       "initialization_options": {
-        "maxTsServerMemory": 4096
+        "maxTsServerMemory": 4096,
+        "tsserver": {
+          "useSyntaxServer": "never"
+        }
       },
       "settings": {
         "javascript": {
