@@ -1,6 +1,7 @@
 use egui::{Color32, Sense, Vec2};
 
-use crate::keymap::command::Target;
+use crate::keymap::command::{Command, Target};
+use crate::state::AppState;
 use crate::state::filetree::Ask;
 use crate::state::action::Action;
 use crate::ui::Ctx;
@@ -153,16 +154,7 @@ impl Panel for FileTreePanel {
         // Empty because no folder was opened, or because the user closed every
         // root: either way there is nothing to show but the way back.
         if state.tree().roots().is_empty() {
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new("No folder open")
-                    .color(theme.text_dim)
-                    .size(cx.state.ui_font_size()),
-            );
-            ui.add_space(6.0);
-            if ui.button("Open Folder…").clicked() {
-                actions.push(Action::OpenFolderDialog);
-            }
+            actions.extend(nothing_open(state, ui));
             return actions;
         }
 
@@ -1420,6 +1412,59 @@ fn paint_carried(
     }
 }
 
+/// An empty sidebar: what it is for, and the ways to put a folder in it, one
+/// block in the middle of the space there is.
+fn nothing_open(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    let theme = state.theme();
+    let metrics = &theme.metrics;
+    let size = state.ui_font_size();
+    let space = ui.available_rect_before_wrap();
+    let centered = |text: &str, size: f32, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), egui::FontId::proportional(size), color, space.width());
+        job.halign = egui::Align::Center;
+        ui.painter().layout_job(job)
+    };
+    let icon = centered(crate::ui::icon::FOLDER_OPEN, metrics.icon_size * 2.5, theme.text_dim);
+    let title = centered("No folder open", size, theme.text);
+    let hint = centered("Open one, or drop it here", state.note_font_size().min(size), theme.text_dim);
+    let mut ways = vec![(Command::OpenFolder, "Open Folder…")];
+    if !state.folders.is_empty() {
+        ways.push((Command::RecentFolders, "Recent Folders…"));
+    }
+    let gap = metrics.dialog_gap;
+    let near = gap * 0.5;
+    let button = egui::vec2((metrics.dialog_button_width * 2.0).min(space.width()), title.size().y + 2.0 * near.max(metrics.button_padding.vertical() * 0.5));
+    let height = icon.size().y
+        + near
+        + title.size().y
+        + near * 0.5
+        + hint.size().y
+        + gap
+        + ways.len() as f32 * (button.y + near)
+        - near;
+
+    let middle = space.center().x;
+    let mut y = space.top() + ((space.height() - height) * 0.5).max(0.0);
+    for (galley, after) in [(icon, near), (title, near * 0.5), (hint, gap)] {
+        let tall = galley.size().y;
+        ui.painter().galley(egui::pos2(middle, y), galley, theme.text);
+        y += tall + after;
+    }
+    let mut actions = Vec::new();
+    for (nth, (command, caption)) in ways.into_iter().enumerate() {
+        let rect = egui::Rect::from_min_size(egui::pos2(middle - button.x * 0.5, y), button);
+        let mut look = egui::Button::new(egui::RichText::new(caption).size(size).color(theme.text));
+        if nth == 0 {
+            look = look.stroke(egui::Stroke::new(1.0, theme.accent));
+        }
+        if ui.put(rect, look).clicked() {
+            actions.extend(command.to_action(state));
+        }
+        y += button.y + near;
+    }
+    actions
+}
+
 /// Where a drag out of the tree would land if the pointer let go of it now.
 ///
 /// One question with one answer, because three things read it and they must not
@@ -1472,6 +1517,46 @@ fn end_drag(ctx: &egui::Context, drag_id: egui::Id, scroll_id: egui::Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty sidebar is one block in the middle of it, whole at any width it
+    /// can be dragged to, and offers the recent folders once there are some.
+    #[test]
+    fn an_empty_sidebar_is_centered_and_fits() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_string(), text.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        for (width, height, recent) in [(140.0, 700.0, true), (260.0, 700.0, false), (800.0, 400.0, true)] {
+            let mut state = AppState::default();
+            if recent {
+                state.folders = vec!["/somewhere".into()];
+            }
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let draw = || {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                crate::testing::frame(&ctx, input, |ui| {
+                    nothing_open(&state, ui);
+                })
+            };
+            draw();
+            let mut found = Vec::new();
+            draw().shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut found));
+            assert_eq!(found.len(), if recent { 5 } else { 4 }, "{found:?}");
+            let block = found.iter().fold(egui::Rect::NOTHING, |all, (_, rect)| all.union(*rect));
+            for (text, rect) in &found {
+                assert!((rect.center().x - width * 0.5).abs() < 2.0, "{text:?} at {rect:?} of {width}");
+                assert!(rect.left() >= 0.0 && rect.right() <= width, "{text:?} at {rect:?} of {width}");
+            }
+            for pair in found.windows(2) {
+                assert!(pair[0].1.bottom() <= pair[1].1.top() + 1.0, "{pair:?}");
+            }
+            assert!((block.center().y - height * 0.5).abs() < 12.0, "{block:?} of {height}");
+        }
+    }
 
     /// Ten rows of 20 in a list 100 tall: five rows fit at a time.
     fn list(sticky: bool) -> Viewport {

@@ -80,6 +80,7 @@ pub enum Priority {
     Behind,
 }
 
+#[derive(Clone)]
 pub struct HighlightRequest {
     pub doc: DocId,
     pub version: u64,
@@ -132,6 +133,8 @@ pub struct HighlightRequest {
     pub segments: Vec<Segment>,
     /// What is read as embedded code (`Settings::embeds`).
     pub embeds: Embeds,
+    /// How wide a tab is, which says what lines head a block (`state::fold`).
+    pub tab_width: usize,
 }
 
 /// Which lines of a document changed since the colourer was last sent it.
@@ -401,6 +404,17 @@ struct DocCache {
     /// The line the last pass stopped inside, at the edge of what the editor
     /// draws: a wider window goes on from there rather than from its start.
     mid: Option<MidLine>,
+    /// The lines last pinned above the window: [`HighlightMap::above`].
+    heads: Vec<Head>,
+}
+
+/// A line above the window, coloured to be pinned over it.
+struct Head {
+    line: usize,
+    /// The first line that was not read for it: a change from there on is none of its.
+    until: usize,
+    spans: Box<[Span]>,
+    stacks: Vec<Box<[Scope]>>,
 }
 
 /// A line read part-way: the state before it, and the parser paused inside it.
@@ -431,6 +445,7 @@ impl DocCache {
             shown_table: Vec::new(),
             shown_with: Default::default(),
             mid: None,
+            heads: Vec::new(),
         });
         if cache.embeds != *embeds {
             cache.embeds = embeds.clone();
@@ -438,6 +453,7 @@ impl DocCache {
             cache.candidates.clear();
             cache.shown.clear();
             cache.mid = None;
+            cache.heads.clear();
             cache.generation += 1;
         }
         if cache.syntax != syntax.name {
@@ -447,6 +463,7 @@ impl DocCache {
             cache.candidates.clear();
             cache.shown.clear();
             cache.mid = None;
+            cache.heads.clear();
             cache.generation += 1;
             // And what it was read through before is not what it is read
             // through now. Kept, this document would go on holding Perl
@@ -479,6 +496,7 @@ impl DocCache {
         if self.mid.as_ref().is_some_and(|mid| mid.before.line >= dirty.from) {
             self.mid = None;
         }
+        self.heads.retain(|head| head.until <= dirty.from);
         let kept = self.checkpoints.partition_point(|at| at.line <= dirty.from).max(1);
         if kept < self.checkpoints.len() {
             self.generation += 1;
@@ -701,7 +719,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                     if actions.send(preview).is_err() {
                         return;
                     }
-                    queue(&mut jobs, Job { req, walk: Some(walk) });
+                    queue(&mut jobs, Job { req, walk });
                 }
                 Pass::Done(map, syntax, rules) => {
                     if actions
@@ -942,13 +960,14 @@ enum Pass {
     More(Box<HighlightRequest>, Box<Walk>),
     /// [`Pass::More`], with what the window has come to so far: the walk is
     /// inside a long line with lines asked for below it, and has read as much
-    /// of it as the editor draws. The rest of it takes as long as it takes.
+    /// of it as the editor draws. The rest of it takes as long as it takes. Or
+    /// the window is whole, with no walk left, and lines above it are not.
     Preview {
         map: HighlightMap,
         syntax: std::sync::Arc<str>,
         rules: std::sync::Arc<SyntaxRules>,
         req: Box<HighlightRequest>,
-        walk: Box<Walk>,
+        walk: Option<Box<Walk>>,
     },
 }
 
@@ -1013,14 +1032,136 @@ fn resolve<'s>(syntaxes: &'s Syntaxes, req: &HighlightRequest) -> Resolved<'s> {
     syntaxes.resolve(req.syntax_choice.as_deref(), req.language, req.path.as_deref(), &first_line(&req.text))
 }
 
-/// One pass of the colourer: the window `req` asks for, or as much of the way
-/// there as fits before `out_of_time` says so — asked between lines, after one
-/// at least, so every pass gets somewhere.
+/// One pass of the colourer: the window `req` asks for with the lines pinned
+/// over it, or as much of the way there as fits before `out_of_time` says so.
 fn highlight(
     syntaxes: &Syntaxes,
     docs: &mut HashMap<DocId, DocCache>,
     req: Box<HighlightRequest>,
     walk: Option<Box<Walk>>,
+    out_of_time: &mut dyn FnMut() -> bool,
+) -> Pass {
+    let line_count = req.text.len_lines();
+    let lines = (
+        req.window.0.saturating_sub(MARGIN).min(line_count),
+        req.window.1.saturating_add(MARGIN).min(line_count),
+    );
+    let again = req.clone();
+    match window(syntaxes, docs, req, walk, lines, out_of_time) {
+        Pass::Done(mut map, Some(syntax), Some(rules)) => {
+            match pin(syntaxes, docs, &again, &mut map, out_of_time) {
+                true => Pass::Done(map, Some(syntax), Some(rules)),
+                // The window is kept line by line: the next pass takes it as it is.
+                false => Pass::Preview { map, syntax, rules, req: again, walk: None },
+            }
+        }
+        pass => pass,
+    }
+}
+
+/// How much text is read to colour one line pinned above the window. A line
+/// under a minified one keeps its plain text rather than hold the thread.
+const HEAD_BYTES: usize = 32 * 1024;
+
+/// Put the lines that can be pinned over `map` in it, kept from pass to pass.
+/// `false` when time ran out first, after one at least.
+fn pin(
+    syntaxes: &Syntaxes,
+    docs: &mut HashMap<DocId, DocCache>,
+    req: &HighlightRequest,
+    map: &mut HighlightMap,
+    out_of_time: &mut dyn FnMut() -> bool,
+) -> bool {
+    let above = crate::state::fold::heads_above(&req.text, req.tab_width, map.first);
+    let Some(cache) = docs.get_mut(&req.doc) else { return true };
+    cache.heads.retain(|head| above.contains(&head.line));
+    let missing: Vec<usize> = above.iter().copied().filter(|line| !cache.heads.iter().any(|head| head.line == *line)).collect();
+    let mut whole = true;
+    for (nth, &line) in missing.iter().enumerate() {
+        if nth > 0 && out_of_time() {
+            whole = false;
+            break;
+        }
+        let head = head(syntaxes, docs, req, line);
+        if let Some(cache) = docs.get_mut(&req.doc) {
+            cache.heads.push(head);
+        }
+    }
+    let Some(cache) = docs.get_mut(&req.doc) else { return true };
+    cache.heads.sort_unstable_by_key(|head| head.line);
+    for head in &cache.heads {
+        let mut spans = head.spans.clone();
+        for span in spans.iter_mut() {
+            let stack = &head.stacks[span.scope as usize];
+            let at = map.stacks.iter().position(|known| known == stack).unwrap_or_else(|| {
+                map.stacks.push(stack.clone());
+                map.stacks.len() - 1
+            });
+            span.scope = at as u32;
+        }
+        map.above.push((head.line, spans));
+    }
+    whole
+}
+
+/// Colour one line above the window as a window of its own, with the lines
+/// under it that may still settle how it reads.
+fn head(syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, line: usize) -> Head {
+    let text = &req.text;
+    let until = (line + 1 + MARGIN).min(text.len_lines());
+    let plain = Head { line, until, spans: Box::from([]), stacks: Vec::new() };
+    let Some(cache) = docs.get_mut(&req.doc) else { return plain };
+    if text.line_to_byte(line) - text.line_to_byte(cache.resume(line).line) > HEAD_BYTES {
+        return plain;
+    }
+    // What the document's own window left, which this one is not to replace.
+    let shown = (
+        std::mem::take(&mut cache.shown),
+        std::mem::take(&mut cache.shown_table),
+        std::mem::take(&mut cache.shown_with),
+        cache.mid.take(),
+    );
+    let mut asked = Box::new(HighlightRequest {
+        dirty: Dirty::CLEAN,
+        window: (line, line + 1),
+        prose_scopes: String::new(),
+        skip_scopes: String::new(),
+        color_scopes: String::new(),
+        ..req.clone()
+    });
+    let mut walk = None;
+    let map = loop {
+        match window(syntaxes, docs, asked, walk, (line, until), &mut || false) {
+            Pass::Done(map, ..) => break map,
+            Pass::More(req, more) => (asked, walk) = (req, Some(more)),
+            Pass::Preview { req, walk: more, .. } => (asked, walk) = (req, more),
+        }
+    };
+    if let Some(cache) = docs.get_mut(&req.doc) {
+        (cache.shown, cache.shown_table, cache.shown_with, cache.mid) = shown;
+    }
+    let mut stacks: Vec<Box<[Scope]>> = Vec::new();
+    let mut spans: Box<[Span]> = map.line(line).into();
+    for span in spans.iter_mut() {
+        let stack = &map.stacks[span.scope as usize];
+        let at = stacks.iter().position(|known| known == stack).unwrap_or_else(|| {
+            stacks.push(stack.clone());
+            stacks.len() - 1
+        });
+        span.scope = at as u32;
+    }
+    Head { spans, stacks, ..plain }
+}
+
+/// The lines from `first` to `last`, or as much of the way there as fits before
+/// `out_of_time` says so — asked between lines, after one at least, so every
+/// pass gets somewhere.
+fn window(
+    syntaxes: &Syntaxes,
+    docs: &mut HashMap<DocId, DocCache>,
+    req: Box<HighlightRequest>,
+    walk: Option<Box<Walk>>,
+    (first, last): (usize, usize),
     out_of_time: &mut dyn FnMut() -> bool,
 ) -> Pass {
     let doc = req.doc;
@@ -1062,10 +1203,6 @@ fn highlight(
             // The edits that led here were applied to the checkpoints when the
             // request arrived (`arrived`).
             let line_count = text.len_lines();
-            let (first, last) = (
-                req.window.0.saturating_sub(MARGIN).min(line_count),
-                (req.window.1 + MARGIN).min(line_count),
-            );
             let selectors = [&req.prose_scopes, &req.skip_scopes, &req.color_scopes];
             if cache.shown_with.iter().zip(selectors).any(|(was, is)| was != is) {
                 cache.shown.clear();
@@ -1283,7 +1420,7 @@ fn highlight(
                     };
                     walk.generation = cache.generation;
                     cache.used(own, &walk.unpacked_before, syntaxes);
-                    return Pass::Preview { map, syntax: name, rules, req, walk };
+                    return Pass::Preview { map, syntax: name, rules, req, walk: Some(walk) };
                 }
                 walk.generation = cache.generation;
                 cache.used(own, &walk.unpacked_before, syntaxes);
@@ -2307,6 +2444,7 @@ mod queue_tests {
     fn job(doc: DocId, version: u64) -> Job {
         Job {
             req: Box::new(HighlightRequest {
+                tab_width: 4,
                 doc,
                 version,
                 language: Language::PlainText,
@@ -2443,7 +2581,7 @@ mod tests {
     fn slice_of(lines: usize) -> impl FnMut() -> bool {
         let mut left = lines;
         move || {
-            left -= 1;
+            left = left.saturating_sub(1);
             left == 0
         }
     }
@@ -2468,7 +2606,7 @@ mod tests {
                 Pass::More(more, part) => (req, walk) = (more, Some(part)),
                 Pass::Preview { map, req: more, walk: part, .. } => {
                     previews.push(map);
-                    (req, walk) = (more, Some(part));
+                    (req, walk) = (more, part);
                 }
             }
         }
@@ -2538,7 +2676,8 @@ mod tests {
             slices += 1;
             match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice_of(7)) {
                 Pass::Done(map, ..) => break map,
-                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, part),
             }
         };
         assert!(slices > 10, "{slices} slices");
@@ -2604,6 +2743,7 @@ mod tests {
         /// What the editor would send for `window` of `source`.
         pub(super) fn request(&self, source: &str, language: Language, window: (usize, usize)) -> Box<HighlightRequest> {
             Box::new(HighlightRequest {
+                tab_width: 4,
                 doc: self.doc,
                 version: 1,
                 language,
@@ -2648,7 +2788,8 @@ mod tests {
             for pass in 1..=64 {
                 match highlight(&self.syntaxes, &mut self.docs, req, walk, &mut slice()) {
                     Pass::Done(map, ..) => return (map, pass),
-                    Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
+                    Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, part),
                 }
             }
             panic!("the walk never reached {window:?}")
@@ -2829,6 +2970,7 @@ mod tests {
             language: Language,
         ) {
             let mut req = Box::new(HighlightRequest {
+                tab_width: 4,
                 doc,
                 version: 1,
                 language,
@@ -2850,7 +2992,8 @@ mod tests {
             loop {
                 match highlight(syntaxes, docs, req, walk, &mut slice()) {
                     Pass::Done(..) => return,
-                    Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
+                    Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, part),
                 }
             }
         }
@@ -2911,6 +3054,7 @@ mod tests {
         // for as long as it stayed open.
         let was = docs[&rust].uses.clone();
         let mut req = Box::new(HighlightRequest {
+                tab_width: 4,
             doc: rust,
             version: 2,
             language: Language::Rust,
@@ -2933,7 +3077,8 @@ mod tests {
         loop {
             match highlight(&syntaxes, &mut docs, req, walk, &mut slice()) {
                 Pass::Done(..) => break,
-                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, part),
             }
         }
         let now = docs[&rust].uses.clone();
@@ -3275,7 +3420,8 @@ mod tests {
         let map = loop {
             match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice()) {
                 Pass::Done(map, ..) => break map,
-                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, part),
             }
         };
         assert!(map.prose.is_empty(), "{:?}", map.prose);
@@ -3615,7 +3761,8 @@ mod tests {
         for _ in 0..64 {
             match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut slice()) {
                 Pass::Done(map, ..) => return map,
-                Pass::More(more, part) | Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, Some(part)),
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                    Pass::Preview { req: more, walk: part, .. } => (req, walk) = (more, part),
             }
         }
         panic!("the walk never reached {window:?}")
@@ -4170,6 +4317,8 @@ mod tests {
                         assert_eq!(worker.scope(&source, language, at), fresh.scope(&source, language, at), "{language:?} step {step}, caret on {caret}");
                     }
                     let map = after_edit_in(&mut worker, language, &source, Dirty::CLEAN, window);
+                    let pinned = |map: &HighlightMap| map.above.iter().map(|(at, _)| (*at, per_char(map, *at))).collect::<Vec<_>>();
+                    assert_eq!(pinned(&map), pinned(&whole), "{language:?} step {step}, over {window:?}");
                     for at in map.first..window.1 {
                         assert_eq!(per_char(&map, at), per_char(&whole, at), "{language:?} step {step}, line {at} of {window:?} in\n{}", text[at.saturating_sub(12)..(at + 6).min(text.len())].concat());
                     }
@@ -4190,6 +4339,66 @@ mod tests {
         let Pass::Done(map, ..) = highlight(&worker.syntaxes, &mut worker.docs, req, None, &mut || false) else { panic!("cut") };
         assert!(has(&map, 1, "meta.sequence.json") && has(&map, 1, "string.quoted.double.json"), "{:?}", runs(&map, 1));
         assert!(!has(&map, 2, "meta.sequence.json"), "{:?}", runs(&map, 2));
+    }
+
+    /// The lines pinned over a view are coloured wherever they are, as they are
+    /// when they are on screen: after a jump, a scroll, and an edit around them.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_line_pinned_over_the_window_has_its_colours() {
+        let body = |lines: usize| "        call(\"a\", 1); // b\n".repeat(lines);
+        let source = format!("impl A {{\n    fn first(&self) {{\n{}    }}\n    fn second(\n        a: u8) {{\n{}\n{}    }}\n}}\n", body(300), body(300), body(300));
+        let lines = source.lines().count();
+        let mut whole = Worker::new();
+        let whole = whole.ask(&source, Language::Rust, (0, lines), 0);
+        let mut worker = Worker::new();
+        let pinned = |map: &HighlightMap| map.above.iter().map(|(line, _)| *line).collect::<Vec<_>>();
+        for (top, heads) in [(800, vec![0, 303]), (250, vec![0, 1]), (605, vec![0, 303]), (0, vec![])] {
+            let map = worker.ask(&source, Language::Rust, (top, top + 40), usize::MAX);
+            assert_eq!(pinned(&map), heads, "{top}");
+            for line in heads {
+                assert!(!per_char(&map, line).is_empty());
+                assert_eq!(per_char(&map, line), per_char(&whole, line), "line {line} over {top}");
+            }
+            let window = map.first..top + 40;
+            for line in window {
+                assert_eq!(per_char(&map, line), per_char(&whole, line), "line {line}");
+            }
+        }
+        // Kept while nothing they were read from changes, and read again when it does.
+        let edited = source.replacen("fn second(", "fn third(", 1);
+        let mut dirty = Dirty::CLEAN;
+        dirty.edited(303, 1, 1);
+        worker.ask(&source, Language::Rust, (800, 840), usize::MAX);
+        let map = after_edit(&mut worker, &edited, dirty, (800, 840));
+        assert_eq!(map.line(303).iter().map(|span| span.end).max(), Some("    fn third(".len() as u32));
+    }
+
+    /// The first pass to finish the window shows it, and those after bring the
+    /// lines pinned over it, one at least each.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn lines_pinned_are_brought_in_bounded_passes() {
+        let source = format!("impl A {{\n    fn b() {{\n        if c {{\n{}        }}\n    }}\n}}\n", "            d();\n".repeat(400));
+        let mut worker = Worker::new();
+        // The checkpoints on the way there are laid before.
+        worker.ask(&source, Language::Rust, (300, 340), 0);
+        worker.docs.get_mut(&worker.doc).unwrap().heads.clear();
+        let req = worker.request(&source, Language::Rust, (300, 340));
+        let mut previews = 0;
+        let (mut req, mut walk) = (req, None);
+        let map = loop {
+            match highlight(&worker.syntaxes, &mut worker.docs, req, walk, &mut || true) {
+                Pass::Done(map, ..) => break map,
+                Pass::More(more, part) => (req, walk) = (more, Some(part)),
+                Pass::Preview { map, req: more, walk: part, .. } => {
+                    previews += 1;
+                    assert_eq!(map.above.len(), previews);
+                    (req, walk) = (more, part);
+                }
+            }
+        };
+        assert_eq!((previews, map.above.len()), (2, 3));
     }
 
     /// A file's line ending is not part of what its definition reads.

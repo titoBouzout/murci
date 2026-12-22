@@ -3914,6 +3914,7 @@ impl AppState {
         let prose_syntaxes = prose.syntaxes.clone();
         let color_scopes = self.color_scopes();
         let results = self.results_segments(doc);
+        let tab_width = self.docs.get(doc).map_or(1, |document| self.tab_width(document).max(1));
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -3957,6 +3958,7 @@ impl AppState {
             drawn,
             color_scopes,
             embeds: self.settings.embeds(),
+            tab_width,
         });
     }
 

@@ -146,6 +146,9 @@ pub struct HighlightMap {
     /// stopped inside it: it reads a long line only as far as the editor draws.
     /// `None` when every line is whole.
     pub cut: Option<usize>,
+    /// The lines above `first` that head a block going on into the window,
+    /// ascending: a view pins them over its top (`fold::heads_above`).
+    pub above: Vec<(usize, Box<[Span]>)>,
 }
 
 /// A run of characters inside a single line that was written for a person to
@@ -224,10 +227,11 @@ impl HighlightMap {
     }
 
     pub fn line(&self, line: usize) -> &[Span] {
-        line.checked_sub(self.first)
-            .and_then(|i| self.lines.get(i))
-            .map(|l| &l[..])
-            .unwrap_or(&[])
+        let spans = match line.checked_sub(self.first) {
+            Some(i) => self.lines.get(i),
+            None => self.above.iter().find(|(at, _)| *at == line).map(|(_, spans)| spans),
+        };
+        spans.map(|l| &l[..]).unwrap_or(&[])
     }
 
     /// Whether the two answer for any line in common.

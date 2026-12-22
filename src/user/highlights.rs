@@ -47,7 +47,7 @@ pub const HIGHLIGHTS: &str = "session/highlights.bin";
 
 /// Magic and version in one: a file laid out by a different build reads as
 /// "not ours" and is skipped rather than misparsed.
-const MAGIC: &[u8; 8] = b"TECOLOR4";
+const MAGIC: &[u8; 8] = b"TECOLOR5";
 
 /// The whole file, which the colourer's state for the files that were open
 /// has to fit in. An ordinary window is a few kilobytes; one of a minified
@@ -197,19 +197,47 @@ fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved<&HighlightMap>) {
             put(out, names[scope]);
         }
     }
-    // Spans are sorted and disjoint, so each is the gap since the last one and
-    // its length: small numbers, which is what a varint is for.
     put(out, map.lines.len() as u64);
     for line in &map.lines {
-        put(out, line.len() as u64);
-        let mut end = 0;
-        for span in line.iter() {
-            put(out, u64::from(span.start.saturating_sub(end)));
-            put(out, u64::from(span.end.saturating_sub(span.start)));
-            put(out, u64::from(span.scope));
-            end = span.end;
-        }
+        put_spans(out, line);
     }
+    put(out, map.above.len() as u64);
+    for (line, spans) in &map.above {
+        put(out, *line as u64);
+        put_spans(out, spans);
+    }
+}
+
+/// Spans are sorted and disjoint, so each is the gap since the last one and
+/// its length: small numbers, which is what a varint is for.
+fn put_spans(out: &mut Vec<u8>, spans: &[Span]) {
+    put(out, spans.len() as u64);
+    let mut end = 0;
+    for span in spans {
+        put(out, u64::from(span.start.saturating_sub(end)));
+        put(out, u64::from(span.end.saturating_sub(span.start)));
+        put(out, u64::from(span.scope));
+        end = span.end;
+    }
+}
+
+/// One line's, each naming one of `stacks` stacks.
+fn read_spans(r: &mut Reader<'_>, stacks: usize) -> Option<Box<[Span]>> {
+    let count = r.counted()?;
+    let mut spans = Vec::with_capacity(count);
+    let mut end = 0u32;
+    for _ in 0..count {
+        let start = end.checked_add(u32::try_from(r.varint()?).ok()?)?;
+        end = start.checked_add(u32::try_from(r.varint()?).ok()?)?;
+        let scope = u32::try_from(r.varint()?).ok()?;
+        // An index past the table is a file that is not what it claims,
+        // and painting it would index out of bounds.
+        if scope as usize >= stacks {
+            return None;
+        }
+        spans.push(Span { start, end, scope });
+    }
+    Some(spans.into_boxed_slice())
 }
 
 /// Reads until the bytes run out, keeping every entry that was whole.
@@ -269,25 +297,12 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
         stacks.push(stack.into_boxed_slice());
     }
     let count = r.counted()?;
-    let mut lines = Vec::with_capacity(count);
-    for _ in 0..count {
-        let spans = r.counted()?;
-        let mut line = Vec::with_capacity(spans);
-        let mut end = 0u32;
-        for _ in 0..spans {
-            let start = end.checked_add(u32::try_from(r.varint()?).ok()?)?;
-            end = start.checked_add(u32::try_from(r.varint()?).ok()?)?;
-            let scope = u32::try_from(r.varint()?).ok()?;
-            // An index past the table is a file that is not what it claims,
-            // and painting it would index out of bounds.
-            if scope as usize >= stacks.len() {
-                return None;
-            }
-            line.push(Span { start, end, scope });
-        }
-        lines.push(line.into_boxed_slice());
-    }
-    let map = HighlightMap { first, lines, stacks, ..HighlightMap::default() };
+    let lines = (0..count).map(|_| read_spans(r, stacks.len())).collect::<Option<Vec<_>>>()?;
+    let count = r.counted()?;
+    let above = (0..count)
+        .map(|_| Some((usize::try_from(r.varint()?).ok()?, read_spans(r, stacks.len())?)))
+        .collect::<Option<Vec<_>>>()?;
+    let map = HighlightMap { first, lines, stacks, above, ..HighlightMap::default() };
     Some((path, Saved { mark, syntaxes, choice, color_scopes, embeds, swatches, map }))
 }
 
@@ -311,7 +326,13 @@ mod tests {
             color_scopes: "constant.other.color".into(),
             embeds: crate::user::settings::Settings::default().embeds(),
             swatches: vec![(40, 3, 10), (40, 12, 16), (52, 0, 4)],
-            map: HighlightMap { first: 40, lines, stacks, ..HighlightMap::default() },
+            map: HighlightMap {
+                first: 40,
+                lines,
+                stacks,
+                above: vec![(3, Box::from([Span { start: 4, end: 6, scope: 1 }]))],
+                ..HighlightMap::default()
+            },
         }
     }
 
@@ -338,6 +359,8 @@ mod tests {
         let a = back.take(Path::new("/a.rs")).unwrap();
         assert_eq!((a.mark, a.syntaxes, a.choice.as_deref()), (1, 7, Some("Rust")));
         assert_eq!((a.color_scopes.as_str(), a.swatches.as_slice()), ("constant.other.color", saved(1).swatches.as_slice()));
+        let [pinned] = a.map.line(3) else { panic!("{:?}", a.map.above) };
+        assert_eq!((pinned.start, pinned.end, pinned.scope), (4, 6, 1));
         assert_eq!(a.map.first, 40);
         let spans = |map: &HighlightMap| map.line(40).iter().map(|s| (s.start, s.end, s.scope)).collect::<Vec<_>>();
         assert_eq!(spans(&a.map), spans(&saved(1).map));

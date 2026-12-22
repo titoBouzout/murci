@@ -216,6 +216,19 @@ pub fn heads(text: &Rope, tab_width: usize, line: usize, most: usize) -> Vec<usi
     out
 }
 
+/// Every line above `first` that [`heads`] could pin over a view whose top is
+/// at `first` or anywhere below it, outermost first: what heads a block going
+/// on past `first` heads the first line there that is not blank.
+pub fn heads_above(text: &Rope, tab_width: usize, first: usize) -> Vec<usize> {
+    let end = text.len_lines().min(first.saturating_add(ENCLOSING_SCAN));
+    let Some(line) = (first..end).find(|&line| indent(text, line, tab_width).is_some()) else {
+        return Vec::new();
+    };
+    let mut out = heads(text, tab_width, line, usize::MAX);
+    out.retain(|&head| head < first);
+    out
+}
+
 /// Where a line's text ends, its terminator not counted.
 pub fn line_end(text: &Rope, line: usize) -> usize {
     if line >= text.len_lines() {
