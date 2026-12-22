@@ -1,5 +1,5 @@
 {
-  // Names that Find in Files and Find Files Named walk past, folders and files alike — for example ["node_modules", "dist", ".git"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. Empty means nothing is skipped.
+  // Names that Find in Files and Find Files Named walk past, folders and files alike — for example ["node_modules", "dist", ".git"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. What `.gitignore` names in a repository is always walked past, whatever is here.
   "ignore": [],
 
   // Lines shown above and below each match in a Find in Files tab. They can be edited and saved back like the matches.

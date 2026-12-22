@@ -69,13 +69,14 @@ fn a_file_that_is_not_utf8_is_saved_in_what_it_was_written_in() {
 fn quitting_keeps_every_unsaved_tab_and_asks_about_what_it_cannot() {
     let (w, _rx) = Workers::new();
     let mut state = AppState::default();
-    for i in 0..session::MAX_FILES + 6 {
+    const TABS: usize = 70;
+    for i in 0..TABS {
         state.apply(Action::NewFile, &w);
         let tab = state.active_tab_id().unwrap();
         type_in(&mut state, &w, tab, &format!("work {i}"));
     }
     let unsaved = |state: &AppState| state.session().tabs.iter().filter(|tab| tab.text.is_some()).count();
-    assert!(unsaved(&state) >= session::MAX_FILES + 6);
+    assert!(unsaved(&state) >= TABS);
 
     let tab = state.active_tab_id().unwrap();
     type_in(&mut state, &w, tab, &"x".repeat(session::MAX_UNSAVED + 1));
@@ -88,6 +89,28 @@ fn quitting_keeps_every_unsaved_tab_and_asks_about_what_it_cannot() {
     state.apply(Action::Quit, &w);
     state.apply(Action::AnswerDialog(0), &w);
     assert!(state.should_quit);
+}
+
+#[test]
+fn every_tab_of_a_session_comes_back_in_its_place() {
+    let names: Vec<String> = (0..70).map(|i| format!("many-{i}")).collect();
+    let texts: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), b"a\n".as_slice())).collect();
+    let (mut state, w, _rx, paths) = opened(&texts);
+    let last = view_of(&state, paths.last().unwrap());
+    type_in(&mut state, &w, last, "mine ");
+    let session = state.session();
+    assert_eq!(session.tabs.len(), paths.len());
+
+    let (w, rx) = Workers::new();
+    let mut back = AppState::default();
+    back.restore_session(session, &w);
+    until(&mut back, &w, &rx, "the tabs", |state| state.opening.is_empty());
+    let order: Vec<PathBuf> =
+        back.win().tabs.iter().map(|tab| back.docs[back.views[&tab.id].doc].path.clone().unwrap()).collect();
+    assert_eq!(order, paths);
+    let last = back.doc_by_path(paths.last().unwrap()).unwrap();
+    assert_eq!(back.docs[last].text.to_string(), "mine a\n");
+    assert!(back.docs[last].is_dirty());
 }
 
 #[test]

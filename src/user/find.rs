@@ -6,11 +6,9 @@
 //! handful that were being looked for. This file is the list of names those
 //! folders go by, and both walks read it.
 //!
-//! **Empty by default, on purpose.** A search that quietly skipped somewhere
-//! would be a search whose answer cannot be trusted — "it is not in the
-//! project" and "it is somewhere I was told not to look" would read the same.
-//! So nothing is left out until the user says what to leave out, and the shelf
-//! says when something was.
+//! **Empty by default.** What a repository's `.gitignore` names is walked past
+//! already, and that is most of it; this list is for what git keeps and a
+//! search should not.
 //!
 //! Nothing in it is changed by a chord or a menu; the settings window is the
 //! one place the editor writes it, and then it writes exactly what that window
@@ -93,7 +91,7 @@ impl Find {
 pub const DOCS: &[(&str, &str)] = &[
     (
         "ignore",
-        "Names that Find in Files and Find Files Named walk past, folders and files alike — for example [\"node_modules\", \"dist\", \".git\"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. Empty means nothing is skipped.",
+        "Names that Find in Files and Find Files Named walk past, folders and files alike — for example [\"node_modules\", \"dist\", \".git\"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. What `.gitignore` names in a repository is always walked past, whatever is here.",
     ),
     (
         "context_lines",
@@ -142,7 +140,7 @@ mod tests {
         );
     }
 
-    /// Nothing is skipped until somebody says so.
+    /// The list adds nothing of its own until somebody writes in it.
     #[test]
     fn an_empty_list_skips_nothing() {
         let find = Find::default();

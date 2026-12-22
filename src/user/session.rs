@@ -467,9 +467,8 @@ pub const MAX_CARETS: usize = 512;
 /// are all remembered, so it is here.
 pub const MAX_FOLDS: usize = 512;
 
-/// Restoring must never cost more than opening the same things by hand would,
-/// so the two unbounded lists are capped.
-pub const MAX_FILES: usize = 64;
+/// Restoring must never cost more than opening the same things by hand would.
+/// Tabs are not capped: every one was opened by hand.
 pub const MAX_EXPANDED: usize = 256;
 /// Roots are one listing and one watch each, and a sidebar of them is a
 /// sidebar nobody can read anyway.

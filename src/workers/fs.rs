@@ -2271,8 +2271,8 @@ fn search(search: Search, actions: Sender<Action>) {
     });
 }
 
-/// Every file under `root`, past the names `ignore` says to walk past. A
-/// folder named there is not gone into at all.
+/// Every file under `root`, past what `.gitignore` names and the names in
+/// `ignore`. A folder named in either is not gone into at all.
 pub(super) fn files_under(root: &Path, ignore: &[String]) -> impl Iterator<Item = PathBuf> + use<> {
     let skip = crate::user::find::Find { ignore: ignore.to_vec(), ..Default::default() };
     WalkBuilder::new(root)
@@ -3188,6 +3188,22 @@ mod tests {
 
         // Most of the filesystem is not a repository, and that is not news.
         assert_eq!(git_branch(&root.join("nowhere")), None);
+        let _ = delete::dir_all(&root);
+    }
+
+    #[test]
+    fn a_search_walks_past_what_git_ignores() {
+        let root = crate::testing::temp_root().join(format!("te-walk-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        for dir in [".git", "target", "src"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "target\n").unwrap();
+        std::fs::write(root.join("target/built.rs"), "").unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        let found: Vec<PathBuf> = files_under(&root, &[]).collect();
+        assert!(found.contains(&root.join("src/a.rs")));
+        assert!(!found.contains(&root.join("target/built.rs")));
         let _ = delete::dir_all(&root);
     }
 

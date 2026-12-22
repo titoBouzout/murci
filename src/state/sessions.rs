@@ -193,11 +193,6 @@ impl AppState {
                     },
                 ))
             })
-            // The cap is on files, which can be opened again. Work that is
-            // nowhere else is kept however many tabs it is in.
-            .enumerate()
-            .filter(|(at, (_, tab))| *at < session::MAX_FILES || tab.text.is_some())
-            .map(|(_, tab)| tab)
             .collect();
         // What was typed through a tab of results is in files nothing else
         // shows, and comes back as tabs of those files.
@@ -562,12 +557,7 @@ impl AppState {
             // Only meaningful once the strip has overflowed, which it cannot
             // do before the tabs are back — so it waits with `pending_active`.
             self.win_mut().pending_tab_scroll = (window.tab_scroll > 0.0).then_some(window.tab_scroll);
-            let kept = window
-                .tabs
-                .into_iter()
-                .enumerate()
-                .filter(|(at, tab)| *at < session::MAX_FILES || tab.text.is_some());
-            for (_, tab) in kept {
+            for tab in window.tabs {
                 let before = self.win().tabs.len();
                 let path = tab.path.clone();
                 self.restore_tab(tab, w);
