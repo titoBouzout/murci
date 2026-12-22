@@ -228,6 +228,8 @@ pub enum FsRequest {
         from: usize,
         word: String,
     },
+    /// The documentation comment of the name at a place, for an answer about it.
+    CommentAbove { request: u64, path: PathBuf, line: usize, character: usize },
     /// The undo histories kept from last time. One bounded read, one decode
     /// and one `stat` per entry, asked for by the first undo in a tab whose
     /// stack is empty — never at startup, and never twice.
@@ -400,6 +402,9 @@ impl FsHandle {
     pub fn locate(&self, request: u64, path: PathBuf, from: usize, word: String) {
         let _ = self.io.send(FsRequest::Locate { request, path, from, word });
     }
+    pub fn comment_above(&self, request: u64, path: PathBuf, line: usize, character: usize) {
+        let _ = self.io.send(FsRequest::CommentAbove { request, path, line, character });
+    }
     pub fn undo_history(&self) {
         let _ = self.io.send(FsRequest::UndoHistory);
     }
@@ -561,6 +566,7 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
                 | FsRequest::CheckFile { path, .. }
                 | FsRequest::MarkFile { path, .. }
                 | FsRequest::DiffDisk { path, .. }
+                | FsRequest::CommentAbove { path, .. }
                 | FsRequest::Locate { path, .. } => vec![disks.of(path)],
                 FsRequest::ReadFont(name) if Path::new(name).is_absolute() => vec![disks.of(Path::new(name))],
                 // Off to a thread of their own from there.
@@ -1158,6 +1164,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                     });
                     let _ = actions.send(Action::WordLocated { request, path, at });
                 }
+                FsRequest::CommentAbove { request, path, line, character } => {
+                    let comment = text_above(&path, line, character)
+                        .and_then(|text| crate::syntax::jsdoc::above(&text).map(str::to_string));
+                    let _ = actions.send(Action::CommentFound { request, comment });
+                }
                 FsRequest::UndoHistory => {
                     // Read here and asked nothing else: whether an entry still
                     // describes its file is answered by the mark the buffer
@@ -1697,6 +1708,29 @@ fn read_window(path: &Path, from: usize) -> Option<String> {
         window.push('\n');
     }
     Some(window)
+}
+
+/// The text up to a place, from as far above it as a comment is looked for.
+/// Read in passing up to there, and only that much of it held.
+fn text_above(path: &Path, line: usize, character: usize) -> Option<String> {
+    use std::io::BufRead;
+    let mut lines = std::io::BufReader::new(std::fs::File::open(path).ok()?).lines();
+    let mut held = std::collections::VecDeque::new();
+    for _ in 0..line {
+        if held.len() == crate::syntax::jsdoc::LINES_ABOVE {
+            held.pop_front();
+        }
+        held.push_back(lines.next()?.ok()?);
+    }
+    let mut left = character;
+    let on_it = lines.next()?.ok()?;
+    let before = on_it.chars().take_while(|c| {
+        let fits = left >= c.len_utf16();
+        left = left.saturating_sub(c.len_utf16());
+        fits
+    });
+    held.push_back(before.collect());
+    Some(Vec::from(held).join("\n"))
 }
 
 /// Where a word is written in a window of lines: how far down it is, and the
@@ -3656,5 +3690,14 @@ mod resolve_tests {
         // An emoji is two of the units a server counts in, and the column
         // after it says so.
         assert_eq!(word_place("// 🙂 fn thing()", "thing"), Some((0, 9)));
+    }
+
+    #[test]
+    fn the_text_above_a_place_stops_at_it() {
+        let path = crate::testing::temp_path("above.js");
+        std::fs::write(&path, "one\n/** é */ let 😀name = 1\nthree\n").unwrap();
+        assert_eq!(text_above(&path, 1, 15).as_deref(), Some("one\n/** é */ let 😀"));
+        assert_eq!(text_above(&path, 9, 0), None);
+        crate::workers::delete::file(&path).unwrap();
     }
 }

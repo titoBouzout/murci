@@ -125,6 +125,7 @@ impl AppState {
                 save,
                 chase,
                 asked: Some(sent),
+                hovered: None,
             },
         );
         // A server that never answers must not leave a growing map behind.
@@ -577,6 +578,7 @@ impl AppState {
                 save: false,
                 chase,
                 asked: Some(sent.clone()),
+                hovered: None,
             },
         );
         request
@@ -608,6 +610,10 @@ impl AppState {
             self.save_anyway(&ask, w);
             return;
         }
+        // Where the name a hover is about was declared, or that nobody knows.
+        if let Some(markdown) = ask.hovered.take() {
+            return self.read_comment(ask, markdown, reply, w);
+        }
         // A step of a chase is not an answer to show: it says where to ask the
         // next question, and only the hover at the end of it becomes a popup.
         if ask.chase.is_some() {
@@ -636,7 +642,7 @@ impl AppState {
             return;
         }
         match reply {
-            LspReply::Hover(markdown) => self.show_answer(ask, markdown, w),
+            LspReply::Hover(markdown) => self.look_for_comment(ask, markdown, w),
             LspReply::Locations(locations) => match locations.as_slice() {
                 // One place is not a list to choose from; go there.
                 [loc] => self.apply(
@@ -780,7 +786,7 @@ impl AppState {
             // the word may be under a squiggle, and that complaint is the
             // answer. `open_hover` falls back to the status line when there is
             // no complaint either, which is what this used to do always.
-            LspReply::Empty if ask.kind == Ask::Hover => self.open_hover(ask, String::new(), w),
+            LspReply::Empty if ask.kind == Ask::Hover => self.open_hover(ask, String::new(), None, w),
             LspReply::Empty => self.set_status(format!("no {} found", ask.kind.label())),
             LspReply::Failed(err) => {
                 if ask.kind == Ask::Hover && self.complain_at(ask.view, ask.anchor, ask.auto, w) {
@@ -797,6 +803,45 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// Show a hover, once the comment it was made from has been looked for:
+    /// TypeScript leaves out some of what the tags in one say.
+    fn look_for_comment(&mut self, mut ask: PendingAsk, markdown: String, w: &Workers) {
+        let script = self.docs.get(ask.doc).is_some_and(|doc| {
+            matches!(doc.language, Language::JavaScript | Language::TypeScript | Language::Tsx)
+        });
+        let documented = markdown.splitn(3, "```").nth(2).is_some_and(|prose| !prose.trim().is_empty());
+        let Some(at) = ask.asked.clone().filter(|_| script && documented) else {
+            return self.show_answer(ask, markdown, w);
+        };
+        // Still a hover to everything else: what calls one off calls this off.
+        ask.hovered = Some(markdown);
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(request, ask);
+        w.lsp.query(request, Ask::Definition, at.path, at.language, at.root, at.line, at.character, Detail::None, None);
+    }
+
+    /// Read the comment above where a hover's name is declared, from the buffer
+    /// where the file is open and from the disk where it is not.
+    fn read_comment(&mut self, mut ask: PendingAsk, markdown: String, reply: LspReply, w: &Workers) {
+        let place = match reply {
+            LspReply::Locations(places) => places.into_iter().next(),
+            _ => None,
+        };
+        let Some(place) = place else { return self.show_answer(ask, markdown, w) };
+        if let Some(doc) = self.doc_by_path(&place.path).and_then(|id| self.docs.get(id)) {
+            let to = doc.char_of_lsp(place.line, place.character);
+            let first = doc.line_of(to).saturating_sub(crate::syntax::jsdoc::LINES_ABOVE);
+            let text = doc.text.slice(doc.text.line_to_char(first)..to).to_string();
+            return self.open_hover(ask, markdown, crate::syntax::jsdoc::above(&text), w);
+        }
+        ask.hovered = Some(markdown);
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(request, ask);
+        w.fs.comment_above(request, place.path, place.line, place.character);
     }
 
     /// Run one of the offers a server made.
@@ -844,6 +889,7 @@ impl AppState {
                 save: false,
                 chase: None,
                 asked: None,
+                hovered: None,
             },
         );
         let root = self.query_root(doc_id, &path);
@@ -1880,6 +1926,7 @@ impl AppState {
                 save: false,
                 chase: None,
                 asked: None,
+                hovered: None,
                 footing: Footing::Alone,
             },
         );
@@ -1951,9 +1998,10 @@ impl AppState {
             save: false,
             chase: None,
             asked: None,
+            hovered: None,
             footing: Footing::Alone,
         };
-        self.open_hover(ask, String::new(), w);
+        self.open_hover(ask, String::new(), None, w);
         true
     }
 

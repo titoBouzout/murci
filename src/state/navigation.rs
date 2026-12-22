@@ -834,6 +834,15 @@ impl AppState {
                 }
     }
 
+    /// The comment an answer was waiting for, or that it has none.
+    pub(super) fn comment_found(&mut self, request: u64, comment: Option<String>, w: &Workers) {
+        if let Some(mut ask) = self.asks.remove(&request)
+            && let Some(markdown) = ask.hovered.take()
+        {
+            self.open_hover(ask, markdown, comment.as_deref(), w);
+        }
+    }
+
     pub(super) fn paths_resolved(&mut self, found: Vec<action::Resolved>, missed: Vec<String>, w: &Workers) {
                 // Say what did not resolve rather than letting a typo look
                 // like the key did nothing — and say it first, so that a

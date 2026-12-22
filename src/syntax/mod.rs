@@ -13,6 +13,7 @@
 pub mod conformance;
 pub mod color;
 pub mod embed;
+pub mod jsdoc;
 pub mod markdown;
 pub mod signature;
 pub mod sublime;

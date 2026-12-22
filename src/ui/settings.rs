@@ -257,7 +257,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // moment it is applied, so a field committed per keystroke could never
         // be typed past `http:/`.
         "server" => Kind::TextOnBlur,
-        "popup_width" => Kind::MaybeFloat,
+        "popup_width" | "popup_height" => Kind::MaybeFloat,
         "rulers" => Kind::Numbers,
         _ => match value {
             Value::Bool(_) => Kind::Bool,

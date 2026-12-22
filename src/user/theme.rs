@@ -295,14 +295,16 @@ pub struct Metrics {
     /// hover opened at the width of a paragraph would be mostly blank, which
     /// is the thing the drag was trying to fix.
     ///
-    /// There is no matching height. A popup is as tall as its answer, held
-    /// back by whatever is left of the screen below the word it points at, and
-    /// past that it scrolls.
     pub popup_width: Option<f32>,
+    /// The tallest one may open, the same way: a ceiling, `null` until the
+    /// bottom edge of one is dragged. Past it the answer scrolls.
+    pub popup_height: Option<f32>,
     /// The ceiling when nothing has been dragged: a popup is a glance at
     /// something, not a second window, and past this it wraps exactly as a tab
     /// does.
     pub popup_max_width: f32,
+    /// The same for the height.
+    pub popup_max_height: f32,
     /// Floors. A popup with a title bar has to be wide enough for the bar — a
     /// caption and a close button in eight points of space is unreadable
     /// chrome around readable text. One with no bar has nothing to be wide
@@ -472,7 +474,9 @@ impl Default for Metrics {
             popup_padding: Edges::all(6.0),
             popup_fade: 16.0,
             popup_width: None,
+            popup_height: None,
             popup_max_width: 760.0,
+            popup_max_height: 400.0,
             popup_min_width: 80.0,
             popup_margin: 4.0,
             palette_width: 560.0,
@@ -633,6 +637,7 @@ impl Metrics {
         self.minimap_column = self.minimap_column.clamp(0.5, 12.0);
         self.popup_min_width = self.popup_min_width.clamp(20.0, 2400.0);
         self.popup_max_width = self.popup_max_width.clamp(self.popup_min_width, 4000.0);
+        self.popup_max_height = self.popup_max_height.clamp(40.0, 4000.0);
         self.popup_margin = self.popup_margin.clamp(0.0, 200.0);
         self.palette_icon_width = self.palette_icon_width.clamp(0.0, 120.0);
 
@@ -678,6 +683,7 @@ impl Metrics {
         // A popup narrower than a few words, or bigger than any screen, is a
         // number that came from a file rather than from a drag.
         self.popup_width = self.popup_width.map(|w| w.clamp(120.0, 2400.0));
+        self.popup_height = self.popup_height.map(|h| h.clamp(40.0, 4000.0));
         self.palette_width = self.palette_width.clamp(200.0, 1600.0);
         self.palette_rows = self.palette_rows.clamp(3, 40);
         self.palette_row_height = self.palette_row_height.clamp(12.0, 60.0);
@@ -773,8 +779,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_rounding", "Corner radius of a popup's frame."),
     ("popup_padding", "Air between a popup's frame and the text inside it."),
     ("popup_fade", "How tall the fade is where a popup's text runs on under the row of buttons along the bottom — the page's own colour, solid where it meets the row and gone by the top of the strip. Drawn only while there is text below to scroll to, so it never lies over the last line of an answer. 0 leaves the text cut off square."),
-    ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
+    ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge."),
+    ("popup_height", "The tallest a popup may open, in points. null until one is dragged by its bottom edge or its corner. A shorter answer opens shorter, and a longer one scrolls."),
     ("popup_max_width", "The widest a popup opens when nothing has been dragged, in points. A popup is a glance at something, not a second window: past this it wraps, exactly as a tab does."),
+    ("popup_max_height", "The tallest a popup opens when nothing has been dragged, in points. Past this it scrolls."),
     ("popup_min_width", "The narrowest a popup may be, in points. A popup has nothing to be wide enough for but the words in it, so this is a floor rather than a size."),
     ("popup_margin", "Air between a popup and the edge of the screen it is nearest, in points."),
     ("palette_width", "How wide the command palette opens."),

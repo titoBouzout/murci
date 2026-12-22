@@ -52,13 +52,12 @@ pub struct Popup {
     /// sizes itself around what it shows, and stops doing so the moment
     /// somebody says otherwise.
     ///
-    /// Width only. How *tall* a popup is was never a choice worth keeping — it
-    /// is what the answer comes to, held back by whatever is left of the screen
-    /// below the word it points at, and past that the editor inside scrolls the
-    /// way it scrolls anything taller than its window. A remembered height only
-    /// ever meant a two-line hover in a box sized for a fifty-line one, or a
-    /// long one cut short with room going spare underneath it.
+    /// Width only: how tall one is, is what the answer comes to, and a drag of
+    /// that edge says how tall *any* may get (`Metrics::popup_height`).
     pub width: Option<f32>,
+    /// Which side of its word it is on, once its height was dragged: made short
+    /// enough to fit the other side, it would jump there from under the pointer.
+    pub above: Option<bool>,
 }
 
 /// What the prose checker had to say about one word, while it is on screen.

@@ -37,7 +37,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let font = egui::FontId::monospace(state.settings().font_size);
     let (row_h, char_w) = ui.ctx().fonts_mut(|f| {
         (
-            f.row_height(&font).max(1.0),
+            // As tall as the editor inside draws one.
+            (f.row_height(&font) + theme.metrics.line_spacing).max(1.0),
             f.glyph_width(&font, 'M').max(1.0),
         )
     });
@@ -169,6 +170,11 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             .min(m.popup_width.unwrap_or(m.popup_max_width))
             .clamp(floor, screen.width()),
     };
+    let below = (screen.bottom() - anchor.y - m.popup_margin).max(0.0);
+    let above = (anchor.y - row_h - screen.top() - m.popup_margin).max(0.0);
+    let tallest = m.popup_height.unwrap_or(m.popup_max_height);
+    // Rows past the tallest box there could be change nothing, and are not laid out.
+    let enough = (below.max(above).min(tallest) / row_h).ceil() as usize + 1;
     let rows_in = |w: f32, rail_w: f32| -> usize {
         let Some(doc) = doc else { return 1 };
         if !wraps {
@@ -177,21 +183,21 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         let cols = ((w - gutter_w - rail_w - pad.horizontal() - 2.0) / char_w)
             .floor()
             .max(1.0) as usize;
-        // Everything past `MEASURED` is worth one row, because the height is
-        // capped long before that many rows fit.
-        (0..line_count.min(MEASURED))
-            .map(|line| crate::tabs::editor::wrap_ranges(doc, state.tab_width(doc), cols, line).len())
-            .sum::<usize>()
-            + doc.len_lines().saturating_sub(MEASURED)
+        let mut rows = 0;
+        for line in 0..line_count {
+            rows += crate::tabs::editor::wrap_ranges(doc, state.tab_width(doc), cols, line).len();
+            if rows > enough {
+                break;
+            }
+        }
+        rows
     };
 
-    // How tall it gets is not a choice and never was: below the character it
-    // points at, or above when there is more room there, and as much of that
-    // room as the answer needs. What does not fit is not cut off — the editor
+    // Below the character it points at, or above when there is more room there,
+    // and as much of that room as the answer needs, up to the tallest one may be. What does not fit is not cut off — the editor
     // inside grows the same rail it grows for any document taller than its
     // window, and the popup scrolls.
-    let below = (screen.bottom() - anchor.y - m.popup_margin).max(0.0);
-    let above = (anchor.y - row_h - screen.top() - m.popup_margin).max(0.0);
+    let mut whole = true;
     let (mut rail_w, mut w, mut h, mut flip) = (0.0, 0.0, 0.0, false);
     for _ in 0..2 {
         w = width_for(rail_w);
@@ -199,10 +205,11 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             + chrome_h
             + pad.vertical()
             + if bare { 0.0 } else { m.editor_padding.top };
-        flip = wanted_h > below && above > below;
-        let room = if flip { above } else { below };
+        flip = popup.above.unwrap_or(wanted_h.min(tallest) > below && above > below);
+        let room = if flip { above } else { below }.min(tallest);
         h = wanted_h.min(room).max((row_h + chrome_h).min(room.max(row_h)));
-        let rail = if wanted_h > h { m.scrollbar_width } else { 0.0 };
+        whole = wanted_h <= h;
+        let rail = if !whole { m.scrollbar_width } else { 0.0 };
         if rail == rail_w {
             break;
         }
@@ -278,7 +285,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                         }
                     });
                 });
-            actions.extend(resize_grip(ui, popup, size, m.grip));
+            actions.extend(resize_grips(ui, popup, size, &m, Drag { flip, whole, tallest, shortest: row_h + chrome_h }));
         });
 
     actions
@@ -447,46 +454,62 @@ fn ask_bar(
     actions
 }
 
-/// The edge you drag to make a popup wider or narrower.
+/// What the height of a popup is dragged from.
+struct Drag {
+    /// It is over its word, so the edge that moves is the top one.
+    flip: bool,
+    /// All of the answer is on screen.
+    whole: bool,
+    tallest: f32,
+    shortest: f32,
+}
+
+/// The edges you drag: the right one is how wide this popup is, the one away
+/// from its word is how tall any may get, and the corner between them is both.
 ///
-/// The right edge, not the corner: height is not a thing anybody sets here, so
-/// a corner grip and its diagonal cursor would be offering a gesture half of
-/// which does nothing. The same edge handle the sidebar and the minimap have,
-/// for the same reason and at the same width.
-///
-/// The width it produces is state, not a widget's memory: the popup is redrawn
-/// from `AppState` every frame like everything else, so a width kept in egui
-/// would be forgotten the moment the popup was reopened — and a width the frame
-/// measured would undo the drag as fast as it was made.
-fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2, grip_width: f32) -> Vec<Action> {
+/// What they produce is state, not a widget's memory: the popup is redrawn
+/// from `AppState` every frame like everything else, so a size kept in egui
+/// would be forgotten the moment the popup was reopened.
+fn resize_grips(ui: &egui::Ui, popup: &Popup, size: Vec2, metrics: &crate::user::theme::Metrics, drag: Drag) -> Vec<Action> {
     let mut actions = Vec::new();
     let frame = ui.min_rect();
-    let grip = Rect::from_min_max(
-        Pos2::new(frame.right() - grip_width * 0.5, frame.top()),
-        Pos2::new(frame.right() + grip_width * 0.5, frame.bottom()),
-    );
-    let response = ui.interact(
-        grip,
-        Id::unique(("popup_grip", popup.id)),
-        egui::Sense::drag(),
-    );
-    if response.hovered() || response.dragged() {
-        // The cursor and nothing else, as at the sidebar's edge and the
-        // minimap's: an edge lit up under the pointer says a second time what
-        // the pointer has already said, and this one would say it in the
-        // selection colour, over the popup's own border.
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    if response.drag_started() {
-        // Resizing one is using it: it stops being something that vanishes
-        // when the pointer moves on.
-        actions.push(Action::PinPopup { view: popup.id });
-    }
-    if response.dragged() {
-        actions.push(Action::ResizePopup {
-            view: popup.id,
-            w: size.x + response.drag_delta().x,
+    let grip = Vec2::splat(metrics.grip);
+    let (corner, far, diagonal) = match drag.flip {
+        true => (frame.right_top(), frame.left_top(), egui::CursorIcon::ResizeNeSw),
+        false => (frame.right_bottom(), frame.left_bottom(), egui::CursorIcon::ResizeNwSe),
+    };
+    let near = Pos2::new(frame.right(), frame.top() + frame.bottom() - corner.y);
+    // The corner last: it lies over the ends of both edges.
+    for (name, rect, cursor, wide, tall) in [
+        ("popup_grip", Rect::from_two_pos(near, corner).expand2(Vec2::new(grip.x * 0.5, 0.0)), egui::CursorIcon::ResizeHorizontal, true, false),
+        ("popup_grip_height", Rect::from_two_pos(far, corner).expand2(Vec2::new(0.0, grip.y * 0.5)), egui::CursorIcon::ResizeVertical, false, true),
+        ("popup_grip_corner", Rect::from_center_size(corner, grip * 2.0), diagonal, true, true),
+    ] {
+        let response = ui.interact(rect, Id::unique((name, popup.id)), egui::Sense::drag());
+        if response.hovered() || response.dragged() {
+            // The cursor and nothing else, as at the sidebar's edge and the
+            // minimap's: a lit edge would say again what the pointer has said.
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        if response.drag_started() {
+            // Resizing one is using it: it stops being something that vanishes
+            // when the pointer moves on.
+            actions.push(Action::PinPopup { view: popup.id });
+        }
+        let moved = response.drag_delta();
+        if !response.dragged() || moved == Vec2::ZERO {
+            continue;
+        }
+        let h = response.interact_pointer_pos().filter(|_| tall && moved.y != 0.0).map(|at| {
+            let to = if drag.flip { frame.bottom() - at.y } else { at.y - frame.top() };
+            // Pulled past the end of an answer, it asks for more room and never less.
+            let least = if drag.whole && to >= size.y { drag.tallest } else { drag.shortest };
+            to.max(least)
         });
+        let w = (wide && moved.x != 0.0).then_some(size.x + moved.x);
+        if w.is_some() || h.is_some() {
+            actions.push(Action::ResizePopup { view: popup.id, w, h, above: drag.flip });
+        }
     }
     actions
 }

@@ -6665,6 +6665,7 @@
         state.asks.insert(
             request,
             PendingAsk {
+                hovered: None,
                 footing: Footing::Alone,
                 kind: Ask::Hover,
                 view: tab,
@@ -8875,6 +8876,7 @@ fn main() { pri
         state.asks.insert(
             request,
             PendingAsk {
+                hovered: None,
                 footing: Footing::Alone,
                 kind: Ask::Complete,
                 view,
@@ -9539,9 +9541,93 @@ fn main() { pri
                 save: false,
                 chase: None,
                 asked,
+                hovered: None,
             },
         );
         request
+    }
+
+    /// What TypeScript leaves out of a hover is read from the comment above the
+    /// declaration: out of the buffer where that is open, or off the disk.
+    #[test]
+    fn a_hover_says_what_the_comment_it_came_from_says() {
+        let said = "```typescript\nfunction f(a?: number): void\n```\nDoes.\n\n*@param* `a` — one";
+        let source = "/**\n * Does.\n * @param {number} [a=1] one\n */\nexport function f(a) {}\n";
+        let elsewhere = crate::testing::temp_path("declared-elsewhere.js");
+        for open in [true, false] {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].language = Language::JavaScript;
+            state.docs[doc].text = Rope::from_str(source);
+            let here = state.docs[doc].path.clone().unwrap();
+            let request = ask(&mut state, tab, Ask::Hover);
+            state.apply(Action::LspReply { request, reply: LspReply::Hover(said.into()) }, &w);
+            assert!(state.win().popups.is_empty(), "shown before the comment was looked for");
+            let waiting = |state: &AppState| *state.asks.iter().find(|(_, a)| a.hovered.is_some()).expect("nothing is waiting").0;
+            let path = if open { here } else { elsewhere.clone() };
+            let request = waiting(&state);
+            state.apply(Action::LspReply { request, reply: LspReply::Locations(vec![crate::workers::lsp::Loc { path, line: 4, character: 16 }]) }, &w);
+            if !open {
+                let comment = Some("\n * Does.\n * @param {number} [a=1] one\n ".to_string());
+                let request = waiting(&state);
+                state.apply(Action::CommentFound { request, comment }, &w);
+            }
+            let popup = state.win().popups[0].id;
+            let text = state.docs[state.views[&popup].doc].text.to_string();
+            assert!(text.ends_with("\n\n@param {number} [a=1] one"), "{text}");
+            assert!(state.asks.is_empty());
+        }
+        // A server that does not know where it is still said what it is.
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].language = Language::JavaScript;
+        let request = ask(&mut state, tab, Ask::Hover);
+        state.apply(Action::LspReply { request, reply: LspReply::Hover(said.into()) }, &w);
+        let request = *state.asks.keys().next().unwrap();
+        state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+        assert_eq!(state.win().popups.len(), 1);
+    }
+
+    /// A popup is as tall as its answer up to the tallest one may be, however
+    /// far down the lines that wrap are and whatever air a line is given.
+    #[test]
+    fn a_popup_is_no_taller_than_its_answer_or_the_limit() {
+        let height = |answer: &str, limit: Option<f32>, spacing: f32| {
+            let (mut state, w, tab) = with_a_file();
+            let request = ask(&mut state, tab, Ask::Hover);
+            state.apply(Action::LspReply { request, reply: LspReply::Hover(answer.into()) }, &w);
+            state.metrics_mut().line_spacing = spacing;
+            state.metrics_mut().popup_max_height = 300.0;
+            state.metrics_mut().popup_height = limit;
+            let (actions, ctx) = render_with(&state, Vec::new());
+            let popup = state.win().popups[0].id;
+            for action in actions {
+                state.apply(action, &w);
+            }
+            let area = ctx.memory(|m| m.area_rect(egui::Id::unique(("popup", popup)))).unwrap();
+            (area.height(), state.max_scroll_line(popup) > 0.0)
+        };
+        let code = format!("```rust\n{}```\n\n{}", "a\n".repeat(45), "some words that wrap ".repeat(40));
+        let (tall, scrolls) = height(&code, None, 0.0);
+        assert!((299.0..=303.0).contains(&tall) && scrolls, "{tall}");
+        let (taller, scrolls) = height(&code, Some(500.0), 0.0);
+        assert!((499.0..=503.0).contains(&taller) && scrolls, "{taller}");
+        let few = "one\n\ntwo\n\nthree";
+        let (short, scrolls) = height(few, Some(500.0), 0.0);
+        assert!(short < 200.0 && !scrolls, "{short}");
+        let (airy, scrolls) = height(few, None, 6.0);
+        assert!((airy - short - 5.0 * 6.0).abs() < 1.0 && !scrolls, "{airy} {short}");
+    }
+
+    #[test]
+    fn dragging_a_popup_says_how_big_any_may_get() {
+        let (mut state, w, _, view, _) = with_an_answer("words", "words");
+        state.apply(Action::ResizePopup { view, w: None, h: Some(210.0), above: true }, &w);
+        let popup = &state.win().popups[0];
+        assert_eq!((popup.width, popup.above), (None, Some(true)));
+        assert_eq!((state.metrics().popup_width, state.metrics().popup_height), (None, Some(210.0)));
+        state.apply(Action::ResizePopup { view, w: Some(300.0), h: None, above: true }, &w);
+        assert_eq!((state.metrics().popup_width, state.metrics().popup_height), (Some(300.0), Some(210.0)));
     }
 
     /// A hover answer becomes a popup: a read-only document of its own, a view
@@ -11801,6 +11887,7 @@ fn main(el: DOMElement)
         state.asks.insert(
             request,
             PendingAsk {
+                hovered: None,
                 footing: Footing::Alone,
                 kind: Ask::Hover,
                 view: tab,
@@ -11928,6 +12015,7 @@ fn main(el: DOMElement)
         state.asks.insert(
             request,
             PendingAsk {
+                hovered: None,
                 footing: Footing::Alone,
                 kind: Ask::Occurrences,
                 view: tab,
@@ -12011,6 +12099,7 @@ fn main(el: DOMElement)
             state.asks.insert(
                 request,
                 PendingAsk {
+                    hovered: None,
                     footing: Footing::Alone,
                     kind: Ask::Hover,
                     view: tab,

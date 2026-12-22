@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 
 use pulldown_cmark::{Alignment, BrokenLink, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use super::jsdoc::{Head, unmargined};
 use unicode_width::UnicodeWidthStr;
 
 use super::{Emphasis, Inline, Language, Link, Segment, signature};
@@ -54,10 +55,16 @@ pub struct Rendered {
 /// it is — the box it lands in decides where it breaks — and code is read by
 /// its shape: broken at its brackets. `None` leaves code exactly as it arrived.
 pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> Rendered {
+    render_beside(markdown, default, code_width, None)
+}
+
+/// The same, with the tags of the comment the answer came from, where it was
+/// found.
+pub fn render_beside(markdown: &str, default: Language, code_width: Option<usize>, written: Option<&[Head]>) -> Rendered {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     // `[`Vec`]` with nothing to say where it points is a name in brackets.
     let names = |link: BrokenLink| link.reference.starts_with('`').then(|| (CowStr::from(""), CowStr::from("")));
-    let markdown = as_commented(markdown, default, code_width);
+    let markdown = as_commented(markdown, default, code_width, written);
     let events: Vec<Event> = Parser::new_with_broken_link_callback(&markdown, options, Some(names)).collect();
     let mut page = Page { default, code_width, ..Page::default() };
     for (at, event) in events.iter().enumerate() {
@@ -86,21 +93,22 @@ const MAX_SAID: usize = 60;
 /// TypeScript takes them apart: a `@param` loses its type, a `@template`'s goes
 /// after the name, a `@returns` that is only a type leaves an empty paragraph,
 /// and a type over lines keeps the comment's ` * ` before each, which Markdown
-/// makes a list of. In JavaScript the types lost are the signature's, which got
-/// them from the comment.
-fn as_commented(markdown: &str, default: Language, width: Option<usize>) -> Cow<'_, str> {
+/// makes a list of. What was lost is in the comment, `written`; without it, a
+/// JavaScript signature has the types, which it got from there.
+fn as_commented<'m>(markdown: &'m str, default: Language, width: Option<usize>, written: Option<&[Head]>) -> Cow<'m, str> {
     let script = matches!(default, Language::JavaScript | Language::TypeScript | Language::Tsx);
-    if !script || !markdown.contains("*@") {
+    if !script || (written.is_none() && !markdown.contains("*@")) {
         return Cow::Borrowed(markdown);
     }
     let signature = markdown.split("```").nth(1).and_then(|block| block.split_once('\n')).map_or("", |(_, code)| code);
     let declared = match default {
-        Language::JavaScript => signature::declared(signature),
+        Language::JavaScript if written.is_none() => signature::declared(signature),
         _ => signature::Declared::default(),
     };
     let worth_saying = |is: &&String| is.as_str() != "any" && is.chars().count() <= MAX_SAID;
     let returns = declared.returns.as_ref().filter(worth_saying);
     let mut out = String::with_capacity(markdown.len() * 2);
+    let mut unsaid = written.unwrap_or_default();
     let (mut in_code, mut at) = (false, 0);
     while at < markdown.len() {
         let end = markdown[at..].find('\n').map_or(markdown.len(), |n| at + n + 1);
@@ -117,6 +125,16 @@ fn as_commented(markdown: &str, default: Language, width: Option<usize>) -> Cow<
             at = end;
             continue;
         };
+        let mut head = None;
+        if written.is_some() {
+            let Some(found) = unsaid.iter().position(|head| head.word == word) else {
+                // Another comment than the one the answer is from.
+                return as_commented(markdown, default, width, None);
+            };
+            put_returns(&mut out, &unsaid[..found], width);
+            head = Some(&unsaid[found]);
+            unsaid = &unsaid[found + 1..];
+        }
         let mut rest = &markdown[at + word.len() + 3..];
         let mut name = None;
         if let Some((named, after)) = rest.strip_prefix(" `").and_then(|rest| rest.split_once('`'))
@@ -132,9 +150,10 @@ fn as_commented(markdown: &str, default: Language, width: Option<usize>) -> Cow<
         };
         let mut is = None;
         if let Some(close) = close {
-            let lines: Vec<String> = markdown[from..close].lines().enumerate().map(|(n, line)| uncommented(line, n == 0)).collect();
-            is = Some(lines.join("\n"));
+            is = Some(unmargined(&markdown[from..close]));
             rest = &markdown[close + 1..];
+        } else if let Some(head) = head {
+            is = head.is.clone();
         } else if word == "param"
             && let Some((_, optional, says)) = declared.arguments.iter().find(|(argument, ..)| Some(argument) == name.as_ref())
         {
@@ -142,6 +161,9 @@ fn as_commented(markdown: &str, default: Language, width: Option<usize>) -> Cow<
             name = name.map(|name| if *optional && is.is_some() { format!("[{name}]") } else { name });
         } else if matches!(word, "returns" | "return") {
             is = returns.cloned();
+        }
+        if let Some(bracketed) = head.and_then(|head| head.bracketed.as_ref()) {
+            name = name.map(|_| bracketed.clone());
         }
         // A long type is not worth reading twice.
         if word != "type" || !is.as_ref().is_some_and(|is| is.contains('\n') && says(signature, is)) {
@@ -159,7 +181,18 @@ fn as_commented(markdown: &str, default: Language, width: Option<usize>) -> Cow<
         out.push_str(&markdown[at..end]);
         at = end;
     }
+    put_returns(&mut out, unsaid, width);
     Cow::Owned(out)
+}
+
+/// Write the `@returns {T}` among tags the answer went past: one with no words
+/// is left out of it.
+fn put_returns(out: &mut String, passed: &[Head], width: Option<usize>) {
+    for head in passed.iter().filter(|head| matches!(head.word.as_str(), "returns" | "return")) {
+        if let Some(is) = &head.is {
+            put_head(out, &format!("@{} {{{is}}}", head.word), width);
+        }
+    }
 }
 
 /// Write the head of a tag as Markdown will hand it back, a paragraph's start.
@@ -176,17 +209,6 @@ fn put_head(out: &mut String, head: &str, width: Option<usize>) {
         true => out.push_str(&format!("```{COMMENT_FENCE}\n{head}\n```\n\n")),
         false => out.push_str(&format!("``{HEAD}{head} ``")),
     }
-}
-
-/// A line of a type without the comment's marker, and indented with spaces.
-fn uncommented(line: &str, first: bool) -> String {
-    let bare = match line.trim_start().strip_prefix('*').filter(|_| !first) {
-        Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
-        None => line,
-    };
-    let code = bare.trim_start();
-    let indent: usize = bare[..bare.len() - code.len()].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
-    format!("{}{}", " ".repeat(indent), code.trim_end())
 }
 
 /// Whether a signature gives its name this very type, however either is laid out.
@@ -1192,6 +1214,25 @@ mod tests {
         // thousand would sail past a per-line cap without touching it.
         assert!(text.lines().all(|l| l.chars().count() <= 2 * MAX_PARAGRAPH));
         assert!(text.chars().count() <= MAX_CHARS + 2 * MAX_PARAGRAPH);
+    }
+
+    /// With the comment at hand, nothing is worked out: long types, defaults
+    /// and types that are not there are all as it says.
+    #[test]
+    fn a_comment_that_was_found_is_what_the_tags_say() {
+        let long = "Map<string, { one: Alpha, two: Beta }> | Set<Gamma> | Array<Delta>";
+        let heads = super::super::jsdoc::heads(&format!(
+            "\n * Does.\n * @param {{{long}}} a one\n * @param {{number}} [b=1]\n * @param c three\n * @returns {{R}}\n * @url x\n "
+        ));
+        let said = "```typescript\nf(a: X, b?: number, c: C): R\n```\nDoes.\n\n*@param* `a` — one  \n\n*@param* `b`  \n\n*@param* `c` — three  \n\n  \n\n*@url* — x";
+        let shown = |said: &str, heads: &[Head]| render_beside(said, Language::JavaScript, Some(60), Some(heads)).text;
+        let text = shown(said, &heads);
+        let tags = text.split_once("Does.\n\n").unwrap().1;
+        assert_eq!(tags, format!("@param {{{long}}} a one\n@param {{number}} [b=1]\n@param c three\n@returns {{R}}\n@url x"));
+        // Only a bare `@returns`, which leaves the answer no tag at all.
+        assert!(shown("```typescript\nf(): R\n```\nDoes.", &heads[3..4]).ends_with("Does.\n\n@returns {R}"));
+        // Another name's comment is not used.
+        assert_eq!(shown(said, &heads[1..]), render(said, Language::JavaScript, Some(60)).text);
     }
 
     /// The tags of a JSDoc comment are put back as they were written.

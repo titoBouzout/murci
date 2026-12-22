@@ -489,6 +489,8 @@ pub enum Action {
     /// a language server's answer to a real position, which the state started
     /// by asking where the answer came from.
     WordLocated { request: u64, path: PathBuf, at: Option<(usize, usize)> },
+    /// The comment of the name an answer is about, where there is one.
+    CommentFound { request: u64, comment: Option<String> },
     OpenFileDialog,
     /// Pick the folder to work in *instead* of what the sidebar shows: the
     /// reply is [`Action::OpenFolder`], which closes the roots first. The
@@ -688,9 +690,9 @@ pub enum Action {
     /// Keep a popup the pointer opened: clicking in one means it is being
     /// read, not passed over.
     PinPopup { view: TabId },
-    /// The size a popup was dragged to by its corner. From then on it is that
-    /// size, whatever it holds.
-    ResizePopup { view: TabId, w: f32 },
+    /// What a popup was dragged to: the width it now is, and the tallest one
+    /// may be. `above` is which side of its word it is on, which it keeps.
+    ResizePopup { view: TabId, w: Option<f32>, h: Option<f32>, above: bool },
     /// Offer to install the language server this view's file would use: a
     /// popup saying what is missing and exactly what would be run.
     OfferInstall { view: TabId },

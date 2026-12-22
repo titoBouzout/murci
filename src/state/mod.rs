@@ -291,6 +291,8 @@ struct PendingAsk {
     /// and that is what makes the popup after it possible. `None` for the
     /// questions that are not about a place in a file.
     asked: Option<popup::Asked>,
+    /// The answer to a hover, held while the comment it came from is looked for.
+    hovered: Option<String>,
     footing: Footing,
 }
 
@@ -2849,6 +2851,7 @@ impl AppState {
                         probe.found = Some(found);
                     }
             }
+            Action::CommentFound { request, comment } => self.comment_found(request, comment, w),
             Action::WordLocated { request, path, at } => self.word_located(request, path, at, w),
             Action::PathsResolved { found, missed } => self.paths_resolved(found, missed, w),
             Action::OpenInNewWindow(path) => self.open_in_new_window(path, w),
@@ -2968,17 +2971,17 @@ impl AppState {
                     popup.transient = false;
                 }
             }
-            Action::ResizePopup { view, w } => {
+            Action::ResizePopup { view, w, h, above } => {
                 if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| p.id == view) {
-                    popup.width = Some(w);
+                    popup.width = w.or(popup.width);
+                    popup.above = h.map(|_| above).or(popup.above);
                 }
-                // How wide a popup may get is a preference, not a property of
-                // the one that happened to be dragged: `settings.json`
-                // remembers it, and the next hover opens no wider than this —
-                // narrower whenever it has less to show. There is no height to
-                // remember: a popup is as tall as its answer, or as tall as the
-                // screen leaves room for.
-                self.metrics_mut().popup_width = Some(w);
+                // How big a popup may get is a preference, not a property of
+                // the one that happened to be dragged: the next opens no
+                // bigger than this, and smaller whenever it has less to show.
+                let metrics = self.metrics_mut();
+                metrics.popup_width = w.or(metrics.popup_width);
+                metrics.popup_height = h.or(metrics.popup_height);
             }
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.win().popups.iter().position(|p| p.origin == view) {
@@ -4532,14 +4535,17 @@ impl AppState {
     fn show_answer(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         match ask.kind {
             Ask::Signature => self.open_signature(&ask, markdown, w),
-            _ => self.open_hover(ask, markdown, w),
+            _ => self.open_hover(ask, markdown, None, w),
         }
     }
 
     /// Build the popup a hover answer becomes.
     ///
     /// The document can have moved on while the server was thinking.
-    fn open_hover(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
+    ///
+    /// `comment` is the documentation comment the answer was made from, where
+    /// that was found.
+    fn open_hover(&mut self, ask: PendingAsk, markdown: String, comment: Option<&str>, w: &Workers) {
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
             return;
         }
@@ -4570,10 +4576,12 @@ impl AppState {
             .unwrap_or_default();
         // Code is laid out as it is composed; the prose beside it is left alone
         // to take the width of the box.
-        let rendered = crate::syntax::markdown::render(
+        let heads = comment.map(crate::syntax::jsdoc::heads);
+        let rendered = crate::syntax::markdown::render_beside(
             &markdown,
             language,
             Some(self.lsp_settings.popup_code_width),
+            heads.as_deref(),
         );
         if rendered.text.trim().is_empty() {
             self.nothing_to_say(&ask);
@@ -5240,6 +5248,7 @@ impl AppState {
             transient,
             asked,
             width: None,
+            above: None,
         });
         self.request_highlight(doc, w);
     }
