@@ -12645,6 +12645,22 @@ fn main(el: DOMElement)
         assert!(session.windows[0].tree_roots.is_empty());
     }
 
+    /// A row of the folder list puts its folder in the sidebar, though nothing
+    /// here has listed it yet; one already there, or a file, does nothing.
+    #[test]
+    fn a_folder_picked_from_the_list_is_shown() {
+        use crate::keymap::command::{Command, Target};
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let folder = PathBuf::from("/somewhere/never-listed");
+        state.folders = vec![folder.clone()];
+        let click = |state: &AppState, path: &Path| Command::Promote.to_action_for(state, &Target::Paths(vec![path.to_path_buf()]));
+        assert!(matches!(click(&state, &folder), Some(Action::AddTreeRoot(path)) if path == folder));
+        assert!(click(&state, Path::new("/somewhere/a-tab.rs")).is_none());
+        state.apply(shown_root(folder.clone()), &w);
+        assert!(click(&state, &folder).is_none());
+    }
+
     /// A root the user shut comes back shut. Roots arrive expanded — asking to
     /// see a folder is asking to see what is in it — so the session saying
     /// nothing about one has to mean "closed", not "however it happens to

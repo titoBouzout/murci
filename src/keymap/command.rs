@@ -2087,10 +2087,12 @@ impl Command {
         };
         // Where a "new file here" lands: the folder itself, or the folder the
         // clicked file is in.
-        // A row on screen was listed by its folder, unless it is a root. What
-        // nothing here has listed is a file: a tab's, or a line's.
+        // A row on screen was listed by its folder, unless it is a root or one
+        // of the folder list. What nothing here knows is a file: a tab's, or a line's.
         let is_folder = |path: &std::path::Path| {
-            state.tree().is_root(path) || state.tree_cache.is_listed_dir(path) == Some(true)
+            state.tree().is_root(path)
+                || state.tree_cache.is_listed_dir(path) == Some(true)
+                || state.folders.iter().any(|folder| folder == path)
         };
         let dir = || -> Option<PathBuf> {
             let path = path()?;
