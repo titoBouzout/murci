@@ -534,10 +534,6 @@ copy of tables most patterns share. Every pattern of the syntaxes in
 `testdata/Packages` compiled: 89.8 MiB before and 66.3 after, JavaScript's own
 3.5 and 1.5, in the same time.
 
-A shared table's memory goes when the list of them is next swept rather than
-with its last user, so a little stays after a language is given back: under a
-megabyte after all of them.
-
 ## Moving it forward
 
 When a release has #526, drop the folder and the `[patch]` line, and
