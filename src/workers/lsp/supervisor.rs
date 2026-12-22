@@ -252,7 +252,7 @@ impl Default for Tuning {
     fn default() -> Tuning {
         Tuning {
             timeout: Some(Duration::from_secs(30)),
-            native_typescript: NativeTypescript::Never,
+            native_typescript: NativeTypescript::default(),
             servers: Arc::new(BTreeMap::new()),
         }
     }

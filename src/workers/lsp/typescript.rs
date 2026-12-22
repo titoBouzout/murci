@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// The first release whose server runs a project's content mappers.
-pub(super) const FROM: (u32, u32) = (7, 1);
+/// The first release with a server of its own.
+pub(super) const FROM: (u32, u32) = (7, 0);
 
 const MANIFEST: &str = "package.json";
 
@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(release("7.1.0-beta"), Some((7, 1)));
         assert_eq!(release("10.0.0"), Some((10, 0)));
         assert_eq!(release("next"), None);
-        assert!(release("7.0.2") < Some(FROM) && release("10.0.0") > Some(FROM));
+        assert!(release("6.9.3") < Some(FROM) && release("10.0.0") > Some(FROM));
     }
 
     /// The install row spells the folder and the release for itself.

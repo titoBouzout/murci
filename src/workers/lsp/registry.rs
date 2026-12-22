@@ -126,7 +126,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
             Known {
                 command: "tsc",
                 args: &["--lsp", "--stdio"],
-                install: &[step!(&["npm", "install", "--prefix", "{root}/typescript", "typescript@^7.1"])],
+                install: &[step!(&["npm", "install", "--prefix", "{root}/typescript", "typescript@^7.0"])],
                 env: &[],
                 hint: "TypeScript 7's own server; needs npm",
                 found: Found::Typescript,

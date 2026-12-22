@@ -125,10 +125,11 @@ pub struct Lsp {
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NativeTypescript {
-    /// It has fewer quick fixes and no refactorings, so it is asked for.
-    #[default]
+    /// It has fewer quick fixes and no refactorings.
     Never,
-    /// Where the project has a TypeScript with one.
+    /// Where the project has a TypeScript with one, whose errors are then the
+    /// ones its build gives.
+    #[default]
     Projects,
     /// Everywhere, though its errors may not be those of the project's build.
     Always,
@@ -204,7 +205,7 @@ impl Default for Lsp {
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
             generated_line_length: 1_000,
-            native_typescript: NativeTypescript::Never,
+            native_typescript: NativeTypescript::default(),
             servers: default_servers(),
         }
     }
@@ -329,7 +330,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
     ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
     ("generated_line_length", "The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file."),
-    ("native_typescript", "TypeScript 7.1 and later has a language server of its own: quicker and smaller, with fewer quick fixes and no refactorings yet. \"never\" uses typescript-language-server for every project; \"projects\" uses the new one in projects that have that version; \"always\" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives."),
+    ("native_typescript", "TypeScript 7 and later has a language server of its own: quicker and smaller, with fewer quick fixes and no refactorings yet. \"never\" uses typescript-language-server for every project; \"projects\" uses the new one in projects that have that version; \"always\" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives."),
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 
