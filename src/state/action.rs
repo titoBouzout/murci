@@ -1042,7 +1042,6 @@ pub enum Action {
     PathFound { asked: PathBuf, path: PathBuf, folder: bool, elsewhere: bool },
     /// Bring this window to the front: another one sent us a file it does not
     /// hold, and the user is looking at that other window.
-    #[cfg(unix)]
     RaiseWindow,
     FsChanged(Vec<PathBuf>),
     /// Files that hold the query, with their lines, in walk order.

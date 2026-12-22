@@ -633,9 +633,13 @@ pub fn subprocess_dir() -> Option<PathBuf> {
         "murci-{}",
         std::env::var("USER").unwrap_or_else(|_| "anon".into())
     ));
-    let mut make = std::fs::DirBuilder::new();
+    let make = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    let make = {
+        let mut private = make;
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private
+    };
     match make.create(&path) {
         Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return None,
         _ => {}

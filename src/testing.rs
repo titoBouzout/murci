@@ -50,6 +50,9 @@ pub fn temp_root() -> &'static Path {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         let base = std::env::temp_dir();
+        // The name a file opened from there goes by: a Mac's is through a link.
+        #[cfg(unix)]
+        let base = base.canonicalize().unwrap_or(base);
         sweep(&base);
         let root = base.join(format!("murci-tests-{}", std::process::id()));
         // Whatever a previous process with this pid left — pids are reused —

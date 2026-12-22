@@ -619,13 +619,17 @@ mod tests {
         let (tx, rx) = unbounded();
         let live = dir.join("w-10.sock");
         assert!(listen(&live, tx));
-        // And one left behind by a process that crashed, which is found first
-        // or second depending on the order the directory reads back.
+        // One left behind by a process that crashed is passed over, and swept
+        // when it is met: before the live one or not at all, as the directory reads.
         let ghost = dir.join("w-11.sock");
         std::fs::write(&ghost, b"").unwrap();
 
         let peer = live_peer(&dir).expect("the process that answers");
         assert_eq!(peer, live);
+        let dead = temp_dir("handoff-dead");
+        let ghost = dead.join("w-12.sock");
+        std::fs::write(&ghost, b"").unwrap();
+        assert_eq!(live_peer(&dead), None);
         assert!(!ghost.exists(), "the socket of a dead process is swept");
 
         // A folder: a window of its own, showing it.

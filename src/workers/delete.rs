@@ -90,7 +90,8 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
 }
 
 /// The directories one level under which a folder is a whole account.
-const HOLDS_AN_ACCOUNT: [&str; 3] = ["/home", "/Users", "/var/home"];
+/// The last is what `/home` is a link to on a Mac.
+const HOLDS_AN_ACCOUNT: [&str; 4] = ["/home", "/Users", "/var/home", "/System/Volumes/Data/home"];
 
 /// And the ones under which a folder is a whole disk — refused whether or not
 /// anything is mounted there right now, because an unmounted mount point is

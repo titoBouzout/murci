@@ -1297,8 +1297,10 @@ mod tests {
         let state = AppState::default();
         let ctx = egui::Context::default();
 
+        // Alt alone types letters on a Mac, so its map asks for Control too.
         let alt = Modifiers {
             alt: true,
+            ctrl: cfg!(target_os = "macos"),
             ..Modifiers::NONE
         };
         let mut input = egui::RawInput::default();
@@ -1610,13 +1612,14 @@ mod tests {
         let state = editing();
         let none = command::Target::None;
         let one = |k: Key, m: Modifiers| fire(&keymap, &state, vec![key(k, k, m)], &none, false).0;
+        let by_word = if cfg!(target_os = "macos") { Modifiers::ALT } else { PRIMARY };
 
         assert!(matches!(
             one(Key::ArrowLeft, Modifiers::NONE).as_slice(),
             [Action::MoveCursor { motion: Motion::Left, extend: false, .. }]
         ));
         assert!(matches!(
-            one(Key::ArrowRight, PRIMARY.plus(Modifiers::SHIFT)).as_slice(),
+            one(Key::ArrowRight, by_word.plus(Modifiers::SHIFT)).as_slice(),
             [Action::MoveCursor { motion: Motion::WordRight, extend: true, .. }]
         ));
         assert!(matches!(

@@ -3171,7 +3171,6 @@ impl AppState {
                 self.replace_when_ready(w);
             }
             Action::FileIsBinary { path } => self.file_is_binary(path, w),
-            #[cfg(unix)]
             Action::RaiseWindow => self.should_raise = Some(self.window),
             Action::FileLoaded { path, text, disk } => self.file_loaded(path, text, disk, w),
             Action::GitRun { op, paths, confirmed } => {

@@ -1626,8 +1626,7 @@ while True:
         let lost = wait(&|a| matches!(a, Action::LspServerLost { .. }));
         assert!(matches!(lost, Action::LspServerLost { language: Language::Go, reopen: true, .. }));
         // The killed process is reaped, not left in the process table.
-        #[cfg(target_os = "linux")]
-        {
+        if cfg!(target_os = "linux") {
             let stat = std::path::PathBuf::from(format!("/proc/{pid}/stat"));
             let until = std::time::Instant::now() + Duration::from_secs(5);
             while stat.exists() && std::time::Instant::now() < until {

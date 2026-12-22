@@ -14438,6 +14438,10 @@ fn main(el: DOMElement)
             let _ = crate::workers::delete::dir_all(&root);
             return None;
         }
+        // For the commits the editor makes, on a machine that says no name.
+        for (key, value) in [("user.name", "t"), ("user.email", "t@e"), ("commit.gpgsign", "false")] {
+            git(&["config", key, value]);
+        }
         git(&["add", "a.txt"]);
         git(&["commit", "-qm", "first"]);
         Some(root)
