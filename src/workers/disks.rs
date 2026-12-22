@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 /// How many links are followed in one path, as the kernel bounds it.
 const LINKS: usize = 40;
@@ -38,9 +38,6 @@ impl Disks {
     /// link to a share is that share, but only those kept on a local disk:
     /// reading one asks the disk it is on.
     pub fn of(&self, path: &Path) -> PathBuf {
-        if self.mounts.is_empty() {
-            return by_name(path);
-        }
         let mut at = PathBuf::new();
         let mut left: VecDeque<OsString> = parts(path).collect();
         let mut links = 0;
@@ -54,8 +51,8 @@ impl Disks {
                 // An absolute one takes the place of what there was.
                 Some(_) => at.push(&part),
             }
-            let (_, remote) = self.mount_of(&at);
-            if remote || self.mounts.contains_key(&at) || links == LINKS {
+            let (mount, remote) = self.mount_of(&at);
+            if remote || mount == at || links == LINKS {
                 continue;
             }
             if let Ok(target) = std::fs::read_link(&at) {
@@ -70,6 +67,9 @@ impl Disks {
     }
 
     fn mount_of(&self, path: &Path) -> (PathBuf, bool) {
+        if self.mounts.is_empty() {
+            return by_name(path);
+        }
         let found = path.ancestors().find_map(|dir| self.mounts.get_key_value(dir));
         found.map_or_else(Default::default, |(dir, remote)| (dir.clone(), *remote))
     }
@@ -108,16 +108,29 @@ fn is_remote(kind: &str) -> bool {
     kinds.iter().any(|remote| kind.starts_with(remote))
 }
 
-fn by_name(path: &Path) -> PathBuf {
+/// The disk a path says it is on, and whether that may be a network's: a share
+/// is, and so may be anything under `/Volumes`, and any letter but the system's:
+/// one mapped to a share looks like a drive.
+fn by_name(path: &Path) -> (PathBuf, bool) {
     let mut parts = path.components();
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(drive @ Component::Prefix(_)), ..) => PathBuf::from(drive.as_os_str()),
+        (Some(Component::Prefix(drive)), ..) => match drive.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                let drive = PathBuf::from(format!("{}:", letter as char));
+                let system = std::env::var_os("SystemDrive").is_some_and(|system| Path::new(&system) == drive);
+                (drive, !system)
+            }
+            Prefix::UNC(machine, share) | Prefix::VerbatimUNC(machine, share) => {
+                (PathBuf::from(r"\\").join(machine).join(share), true)
+            }
+            _ => (drive.as_os_str().into(), true),
+        },
         (Some(Component::RootDir), Some(Component::Normal(volumes)), Some(Component::Normal(_)))
             if volumes == "Volumes" =>
         {
-            path.components().take(3).collect()
+            (path.components().take(3).collect(), true)
         }
-        _ => PathBuf::from("/"),
+        _ => (PathBuf::from("/"), false),
     }
 }
 
@@ -147,13 +160,38 @@ mod tests {
         assert_eq!(disks.of(Path::new("/Users/a")), Path::new("/"));
     }
 
+    /// The same where a path only says its volume, which is not asked.
+    #[cfg(unix)]
+    #[test]
+    fn without_a_table_a_link_is_followed_too() {
+        let root = crate::testing::temp_path("volume-links");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("/Volumes/Nas/deep", root.join("work")).unwrap();
+        std::os::unix::fs::symlink("work/more", root.join("within")).unwrap();
+        let disks = Disks::default();
+        for (path, disk) in [("work/a", "/Volumes/Nas"), ("within/a", "/Volumes/Nas"), ("a", "/")] {
+            assert_eq!(disks.of(&root.join(path)), Path::new(disk), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_is_one_disk_however_it_is_written() {
+        let disks = Disks::default();
+        let on = |path: &str| disks.of(Path::new(path));
+        assert_eq!(on(r"c:\a\b"), on(r"\\?\C:\x"));
+        assert_ne!(on(r"C:\a"), on(r"D:\a"));
+        assert_eq!(on(r"\\nas\x\a\b"), on(r"\\?\UNC\nas\x\c"));
+        assert_ne!(on(r"\\nas\x\a"), on(r"\\nas\y\a"));
+    }
+
     /// A folder linked from home to a share is the share.
     #[cfg(unix)]
     #[test]
     fn a_link_is_on_the_disk_it_points_at() {
         let root = crate::testing::temp_path("disk-links");
         std::fs::create_dir_all(root.join("share/deep")).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = dunce::canonicalize(&root).unwrap();
         std::os::unix::fs::symlink(root.join("share"), root.join("whole")).unwrap();
         std::os::unix::fs::symlink("whole/deep", root.join("within")).unwrap();
         std::os::unix::fs::symlink("round", root.join("round")).unwrap();

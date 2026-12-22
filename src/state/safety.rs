@@ -32,7 +32,7 @@ fn opened(texts: &[(&str, &[u8])]) -> (AppState, Workers, Replies, Vec<PathBuf>)
     for (name, bytes) in texts {
         let path = temp_path(name);
         std::fs::write(&path, bytes).unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
         state.apply(Action::OpenPath(path.clone()), &w);
         until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&path).is_some());
         paths.push(path);
@@ -457,7 +457,7 @@ fn tabs_still_being_read_are_in_the_session() {
         tabs.sort();
         tabs
     };
-    let wanted = [(None, Some("work".into())), (Some(path.canonicalize().unwrap()), None), (Some(unsaved.canonicalize().unwrap()), Some("mine".into()))];
+    let wanted = [(None, Some("work".into())), (Some(dunce::canonicalize(&path).unwrap()), None), (Some(dunce::canonicalize(&unsaved).unwrap()), Some("mine".into()))];
     let Ok(session) = state.journal_due() else { panic!("due") };
     assert_eq!(kept(&session), wanted, "before they land");
     until(&mut state, &w, &rx, "the files", |state| state.opening.is_empty());
@@ -517,7 +517,7 @@ fn a_new_file_named_through_a_link_is_named_as_an_open_one_is() {
     let folder = temp_path("named");
     std::fs::create_dir_all(folder.join("real")).unwrap();
     std::os::unix::fs::symlink(folder.join("real"), folder.join("link")).unwrap();
-    let real = folder.canonicalize().unwrap().join("real");
+    let real = dunce::canonicalize(&folder).unwrap().join("real");
     for (named, is) in [("link/new.txt", "new.txt"), ("link/deep/new.txt", "deep/new.txt")] {
         let Action::OpenNew(path) = crate::app::open_named(folder.join(named)) else { panic!("it is not there") };
         assert_eq!(path, real.join(is));
@@ -679,7 +679,7 @@ fn a_file_asked_for_by_another_name_is_the_buffer_there_is() {
     let folder = temp_path("aliases");
     std::fs::create_dir_all(folder.join("real")).unwrap();
     std::os::unix::fs::symlink(folder.join("real"), folder.join("link")).unwrap();
-    let folder = folder.canonicalize().unwrap();
+    let folder = dunce::canonicalize(&folder).unwrap();
     let (real, link) = (folder.join("real/a.txt"), folder.join("link/a.txt"));
     std::fs::write(&real, "one\ntwo\nthree\n").unwrap();
     let (w, rx) = Workers::new();

@@ -229,7 +229,7 @@ impl App {
         // Backwards, because a root is added at the *top*: put the last one up
         // first and the sidebar reads in the order they were typed.
         for root in roots.into_iter().rev() {
-            let path = root.canonicalize().unwrap_or(root);
+            let path = dunce::canonicalize(&root).unwrap_or(root);
             app.state.apply(Action::ShowTreeRoot { path, window: None, reveal: None }, &app.workers);
         }
 
@@ -257,7 +257,7 @@ pub fn open_named(path: std::path::PathBuf) -> Action {
 /// A path to something not there yet, under the name an open file of it would
 /// have: the folders that do exist without their links and dots.
 fn real(path: std::path::PathBuf) -> std::path::PathBuf {
-    let Some((held, there)) = path.ancestors().skip(1).find_map(|up| Some((up, up.canonicalize().ok()?))) else {
+    let Some((held, there)) = path.ancestors().skip(1).find_map(|up| Some((up, dunce::canonicalize(up).ok()?))) else {
         return path;
     };
     path.strip_prefix(held).map_or_else(|_| path.clone(), |rest| there.join(rest))
@@ -290,10 +290,7 @@ pub fn path_arg(arg: &str) -> std::path::PathBuf {
     if !rest.starts_with('/') {
         return std::path::PathBuf::from(arg);
     }
-    match crate::state::paths::unescape(rest) {
-        Some(path) => std::path::PathBuf::from(path),
-        None => std::path::PathBuf::from(arg),
-    }
+    crate::state::paths::of_uri(arg).unwrap_or_else(|| std::path::PathBuf::from(arg))
 }
 
 

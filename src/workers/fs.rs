@@ -1885,6 +1885,12 @@ fn move_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
 }
 
 fn copy_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
+    copy_through(from, to, task, &mut Vec::new())
+}
+
+/// [`copy_path`], inside the folders of `led`: those links led to that are
+/// being copied in place of the link.
+fn copy_through(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathBuf>) -> std::io::Result<()> {
     // What is at this name, not what it leads to: a link is copied as a link,
     // or one pointing up its own folder would be copied until the path is full.
     let kind = std::fs::symlink_metadata(from)?.file_type();
@@ -1893,32 +1899,62 @@ fn copy_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
             std::fs::create_dir_all(parent)?;
         }
         if kind.is_symlink() {
-            return copy_link(from, to, task);
+            return copy_link(from, to, task, led);
         }
         return copy_file(from, to, task);
     }
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
-        copy_path(&entry.path(), &to.join(entry.file_name()), task)?;
+        copy_through(&entry.path(), &to.join(entry.file_name()), task, led)?;
     }
     Ok(())
 }
 
-fn copy_link(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        // Over whatever is there, as the copy of a file is.
-        if to.symlink_metadata().is_ok_and(|there| !there.is_dir()) {
-            delete::file(to)?;
-        }
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
-        task.advance(0, || from.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        Ok(())
+/// A link is copied as one where the system lets us make it; Windows asks a
+/// privilege for that, and without it what the link leads to is copied.
+fn copy_link(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    // Over whatever is there, as the copy of a file is.
+    if to.symlink_metadata().is_ok_and(|there| !there.is_dir()) {
+        delete::file(to)?;
     }
-    // Making a link takes a privilege on Windows, so what it leads to is copied.
-    #[cfg(not(unix))]
-    copy_file(from, to, task)
+    match make_link(from, to) {
+        Ok(()) => {
+            task.advance(0, || from.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            Ok(())
+        }
+        Err(_) if cfg!(windows) => copy_led_to(from, to, task, led),
+        Err(refused) => Err(refused),
+    }
+}
+
+/// Another link to where `from` leads.
+fn make_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, to);
+    #[cfg(windows)]
+    return match from.is_dir() {
+        true => std::os::windows::fs::symlink_dir(target, to),
+        false => std::os::windows::fs::symlink_file(target, to),
+    };
+}
+
+/// What a link leads to, copied in its place. One that leads back to a folder
+/// it is in, or that is being copied, would be copied for ever.
+fn copy_led_to(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let real = dunce::canonicalize(from).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", from.display())))?;
+    if !real.is_dir() {
+        return copy_file(&real, to, task);
+    }
+    let under = |path: &Path| path.parent().and_then(|dir| dunce::canonicalize(dir).ok()).is_some_and(|dir| dir.starts_with(&real));
+    if led.contains(&real) || under(from) || under(to) {
+        return Err(std::io::Error::other(format!("{}: a link to a folder it is in", from.display())));
+    }
+    led.push(real.clone());
+    let copied = copy_through(&real, to, task, led);
+    led.pop();
+    copied
 }
 
 /// One file, reporting the bytes as they land.
@@ -2062,7 +2098,7 @@ fn search(search: Search, actions: Sender<Action>) {
                 // Canonical, as the editor names an open file: a hit is linked
                 // to the buffer of that name.
                 let files = roots.iter().flat_map(|root| {
-                    files_under(&root.canonicalize().unwrap_or_else(|_| root.clone()), ignore)
+                    files_under(&dunce::canonicalize(root).unwrap_or_else(|_| root.clone()), ignore)
                 });
                 for file in files.enumerate() {
                     if !current() || named.send(file).is_err() {
@@ -2469,7 +2505,7 @@ mod tests {
         fn new(pipe: &str) -> Mounted {
             let root = crate::testing::temp_path("two-disks");
             std::fs::create_dir_all(&root).unwrap();
-            let root = root.canonicalize().unwrap();
+            let root = dunce::canonicalize(&root).unwrap();
             let (dead, live) = (root.join("dead"), root.join("live"));
             let pipe = dead.join(pipe);
             std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
@@ -3091,6 +3127,44 @@ mod tests {
         assert_eq!(names, [".hidden", "bichos"]);
 
         let _ = delete::dir_all(&root);
+    }
+
+    /// Where a link cannot be made, what it leads to is copied, and one that
+    /// leads round to itself is refused rather than followed.
+    #[test]
+    fn what_a_link_leads_to_can_be_copied_in_its_place() {
+        let root = crate::testing::temp_path("led-to");
+        std::fs::create_dir_all(root.join("real/deep")).unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::write(root.join("real/deep/a.txt"), "a").unwrap();
+        #[cfg(unix)]
+        use std::os::unix::fs::{symlink as link_dir, symlink as link_file};
+        #[cfg(windows)]
+        use std::os::windows::fs::{symlink_dir as link_dir, symlink_file as link_file};
+        let made = link_dir(root.join("real"), root.join("work/folder"))
+            .and_then(|()| link_file(root.join("real/deep/a.txt"), root.join("work/file")))
+            .and_then(|()| link_dir(&root, root.join("work/round")))
+            .and_then(|()| link_dir(root.join("nowhere"), root.join("work/lost")));
+        if made.is_err() {
+            return;
+        }
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut task = Reporter::after(&tx, "Copying", 0);
+        let mut copy = |from: &str, to: &str, led: &mut Vec<PathBuf>| copy_led_to(&root.join("work").join(from), &root.join(to), &mut task, led);
+        copy("folder", "copied", &mut Vec::new()).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("copied/deep/a.txt")).unwrap(), "a");
+        copy("file", "copied.txt", &mut Vec::new()).unwrap();
+        assert!(!root.join("copied.txt").is_symlink());
+        assert!(copy("round", "work/again", &mut Vec::new()).is_err());
+        assert!(copy("folder", "real/deep/again", &mut Vec::new()).is_err());
+        assert!(copy("folder", "twice", &mut vec![root.join("real")]).is_err());
+        assert!(copy("lost", "lost", &mut Vec::new()).is_err());
+        // Copied whole, with links wherever they can be made.
+        std::fs::create_dir_all(root.join("pair")).unwrap();
+        link_dir(root.join("real"), root.join("pair/folder")).unwrap();
+        copy_path(&root.join("pair"), &root.join("pair-copy"), &mut task).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("pair-copy/folder/deep/a.txt")).unwrap(), "a");
+        assert!(root.join("pair-copy/folder").is_symlink());
     }
 
     /// A link to a folder opens like a folder, and says it is a link.

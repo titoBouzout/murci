@@ -52,7 +52,7 @@ Ubuntu Light, Hack and egui's icons — are declared
 
 ## Crates
 
-432 crates, grouped by the SPDX expression each declares in its own manifest.
+433 crates, grouped by the SPDX expression each declares in its own manifest.
 
 ### `MIT OR Apache-2.0` — 208
 
@@ -185,6 +185,12 @@ Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [MIT](http
 Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [GPL-2.0-only](https://spdx.org/licenses/GPL-2.0-only.html)
 
 `self_cell 1.3.0`
+
+### `CC0-1.0 OR MIT-0 OR Apache-2.0` — 1
+
+Licence text: [CC0-1.0](https://spdx.org/licenses/CC0-1.0.html) [MIT-0](https://spdx.org/licenses/MIT-0.html) [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html)
+
+`dunce 1.0.5`
 
 ### `CC0-1.0` — 1
 

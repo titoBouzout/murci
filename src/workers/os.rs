@@ -284,7 +284,7 @@ fn real_name(program: &str) -> String {
             .find(|candidate| candidate.is_file())
             .unwrap_or_else(|| written.to_path_buf())
     };
-    let resolved = found.canonicalize().unwrap_or(found);
+    let resolved = dunce::canonicalize(&found).unwrap_or(found);
     resolved
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

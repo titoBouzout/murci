@@ -7159,11 +7159,11 @@ fn resolve_motion(
 /// where it does already exist, which is the overwrite that has just been
 /// agreed to in the dialog.
 fn canonical_target(path: PathBuf) -> PathBuf {
-    if let Ok(there) = path.canonicalize() {
+    if let Ok(there) = dunce::canonicalize(&path) {
         return there;
     }
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(dir) = parent.canonicalize()
+        && let Ok(dir) = dunce::canonicalize(parent)
     {
         return dir.join(name);
     }
@@ -7197,12 +7197,7 @@ fn canonical_target(path: PathBuf) -> PathBuf {
 /// Two string comparisons and no filesystem call: it is asked on the UI thread,
 /// once per launch and once per file opened under no folder.
 pub fn worth_showing(dir: &Path) -> bool {
-    // The environment's, not a crate's idea of it: `$HOME` is what the shell
-    // that launched us was in, which is the thing being refused.
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    dir.parent().is_some() && Some(dir) != home.as_deref()
+    dir.parent().is_some() && Some(dir) != paths::home().as_deref()
 }
 
 fn short_root(root: &Path, roots: &[PathBuf]) -> String {

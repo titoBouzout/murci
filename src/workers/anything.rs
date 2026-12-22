@@ -125,7 +125,10 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
         };
         if let Some(ask) = next {
             // The last of a burst: the ones before it are names typed past.
-            asked = Some(rx.try_iter().last().unwrap_or(ask));
+            let (generation, name) = rx.try_iter().last().unwrap_or(ask);
+            // Typed with either slash, on a system whose paths have the other.
+            let name = if cfg!(windows) { name.replace('/', "\\") } else { name };
+            asked = Some((generation, name));
             best.clear();
             scored = 0;
         }
@@ -190,7 +193,7 @@ mod tests {
             }
         };
         let found = ask(1, "main.rs");
-        assert_eq!(found.first().map(String::as_str), root.join("deep/er/main.rs").to_str());
+        assert_eq!(found.first().map(Path::new), Some(root.join("deep/er/main.rs").as_path()));
         assert_eq!(found.len(), ROWS);
         std::fs::write(root.join("later-main.rs"), "").unwrap();
         assert_eq!(ask(2, "er/main").len(), 1);

@@ -41,9 +41,9 @@ impl AppState {
     fn find_tree_root(&mut self, path: PathBuf, reveal: Option<PathBuf>, w: &Workers) {
         let (tx, window) = (w.actions.clone(), Some(self.window));
         std::thread::spawn(move || {
-            let reveal = reveal.map(|file| file.canonicalize().unwrap_or(file));
+            let reveal = reveal.map(|file| dunce::canonicalize(&file).unwrap_or(file));
             let folder = reveal.as_deref().and_then(Path::parent).map_or(path, Path::to_path_buf);
-            let path = folder.canonicalize().unwrap_or(folder);
+            let path = dunce::canonicalize(&folder).unwrap_or(folder);
             let _ = tx.send(Action::ShowTreeRoot { path, window, reveal });
         });
     }

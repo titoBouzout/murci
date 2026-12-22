@@ -49,7 +49,7 @@ fn main() -> eframe::Result<()> {
         .collect();
     let absolute: Vec<std::path::PathBuf> = args
         .iter()
-        .map(|path| std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.clone()))
+        .map(|path| dunce::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.clone()))
         .collect();
     if workers::ipc::handoff(&absolute) {
         return Ok(());

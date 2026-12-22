@@ -72,7 +72,7 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
             _ => {}
         }
     }
-    if std::env::home_dir().is_some_and(|home| home.canonicalize().is_ok_and(|h| h == *real)) {
+    if std::env::home_dir().is_some_and(|home| dunce::canonicalize(&home).is_ok_and(|h| h == *real)) {
         return looks_wrong("that is your home directory");
     }
     if let Some(parent) = real.parent() {
@@ -112,12 +112,11 @@ const HOLDS_A_DISK: [&str; 3] = ["/mnt", "/media", "/run/media"];
 /// filter and the operation are answering about the same file.
 fn resolve(path: &Path) -> std::path::PathBuf {
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => parent
-            .canonicalize()
+        (Some(parent), Some(name)) => dunce::canonicalize(parent)
             .unwrap_or_else(|_| parent.to_path_buf())
             .join(name),
         // No name to keep: the root itself, or a path ending in `..`.
-        _ => path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+        _ => dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
     }
 }
 

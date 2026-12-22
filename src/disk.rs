@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// a hard link, another owner, an access list, a device. And where the folder
 /// refuses a new file, or the name cannot be renamed over (a bind mount).
 pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
-    let target = match std::fs::canonicalize(path) {
+    let target = match dunce::canonicalize(path) {
         Ok(real) => real,
         // A link to nothing: writing through it makes the file it names.
         Err(_) if path.symlink_metadata().is_ok() => return in_place(path, &write),

@@ -865,9 +865,9 @@ fn resolve(program: &str, from: &std::path::Path) -> Option<std::path::PathBuf> 
     // write it in a shell, and nothing else here would expand that — this is
     // an argv, not a command line, and there is no shell to do it.
     if let Some(rest) = program.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = crate::state::paths::home()
     {
-        let path = std::path::PathBuf::from(home).join(rest);
+        let path = home.join(rest);
         return path.is_file().then_some(path);
     }
     if program.contains('/') || program.contains('\\') {

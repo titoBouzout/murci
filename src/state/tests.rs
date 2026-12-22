@@ -8,8 +8,10 @@
 
     /// What `AddTreeRoot` comes to, with the folder's real name found here.
     fn shown_root(path: impl Into<PathBuf>) -> Action {
+        // One made up is what it says, whatever this machine has by the name.
         let path = path.into();
-        Action::ShowTreeRoot { path: path.canonicalize().unwrap_or(path), window: None, reveal: None }
+        let real = path.starts_with(crate::testing::temp_root()).then(|| dunce::canonicalize(&path).ok()).flatten();
+        Action::ShowTreeRoot { path: real.unwrap_or(path), window: None, reveal: None }
     }
 
     /// What goes to the prose checker is every character of the window, in
@@ -1749,7 +1751,7 @@
         let mut state = AppState::default();
         state.apply(
             Action::FileLoaded {
-                path: crate::testing::temp_root().canonicalize().unwrap().join("split-lines.rs"),
+                path: dunce::canonicalize(crate::testing::temp_root()).unwrap().join("split-lines.rs"),
                 text: "one\ntwo\nthree\nfour\n".into(),
                 disk: None,
             },
@@ -1781,8 +1783,7 @@
     fn a_line_moved_past_its_twin_still_moves() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = crate::testing::temp_root()
-            .canonicalize()
+        let path = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join("move-lines-twins.rs");
         state.apply(
@@ -1831,8 +1832,7 @@
     fn one_file_is_one_buffer_however_many_views_it_has() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = crate::testing::temp_root()
-            .canonicalize()
+        let path = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join("one-buffer-test.rs");
 
@@ -2567,7 +2567,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
         std::fs::write(&path, "on disk\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -2609,7 +2609,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
         std::fs::write(&path, "on disk\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -2657,7 +2657,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
         std::fs::write(&path, "on disk\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -2731,7 +2731,7 @@
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("one.txt"), "one\n").unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -2775,7 +2775,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("gone.txt");
         std::fs::write(&path, "here\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -2803,7 +2803,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("gone.txt");
         std::fs::write(&path, "here\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -2994,7 +2994,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
         std::fs::write(&path, "on disk\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let (mut state, _, _) = with_a_file();
@@ -3046,7 +3046,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
         std::fs::write(&path, "on disk\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -3144,7 +3144,7 @@
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("notes.txt");
         std::fs::write(&path, "on disk\n").unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = dunce::canonicalize(&path).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -3327,7 +3327,7 @@
         let (w, _rx) = Workers::new();
         let dir = crate::testing::temp_root().join("murci-undo-restart");
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let path = dir.join("a.rs");
         std::fs::write(&path, "hello\n").unwrap();
 
@@ -3388,7 +3388,7 @@
         let (w, _rx) = Workers::new();
         let dir = crate::testing::temp_root().join("murci-kept-colours");
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let (same, edited, rebuilt) = (dir.join("same.rs"), dir.join("edited.rs"), dir.join("rebuilt.rs"));
         let map = || crate::syntax::HighlightMap {
             first: 0,
@@ -3497,7 +3497,7 @@
         let (w, _rx) = Workers::new();
         let dir = crate::testing::temp_root().join("murci-undo-two-tabs");
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let (one, two) = (dir.join("one.rs"), dir.join("two.rs"));
 
         let mut state = AppState::default();
@@ -3998,8 +3998,7 @@
     #[test]
     fn a_window_closing_leaves_the_histories_of_its_last_views() {
         let (w, _rx) = Workers::new();
-        let dir = crate::testing::temp_root()
-            .canonicalize()
+        let dir = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join(format!("te-undo-window-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -4175,7 +4174,7 @@
         let (w, _rx) = Workers::new();
         let dir = crate::testing::temp_root().join("murci-undo-reload");
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let path = dir.join("a.rs");
         std::fs::write(&path, "hello\n").unwrap();
 
@@ -4238,7 +4237,7 @@
         let (w, _rx) = Workers::new();
         let dir = crate::testing::temp_root().join("murci-undo-reload-kept");
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let path = dir.join("a.rs");
         std::fs::write(&path, "hello\n").unwrap();
 
@@ -4297,7 +4296,7 @@
         let (w, _rx) = Workers::new();
         let dir = crate::testing::temp_root().join("murci-undo-asking");
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let path = dir.join("a.rs");
         std::fs::write(&path, "hello\n").unwrap();
 
@@ -4369,7 +4368,7 @@
         let (w, rx) = Workers::new();
         let dir = crate::testing::temp_root().join(format!("te-undo-save-run-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let path = dir.join("a.rs");
         std::fs::write(&path, "\n").unwrap();
 
@@ -4492,7 +4491,7 @@
         let (w, rx) = Workers::new();
         let dir = crate::testing::temp_root().join(format!("te-undo-save-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let path = dir.join("a.rs");
         std::fs::write(&path, "hello\n").unwrap();
 
@@ -4550,7 +4549,7 @@
         let (w, rx) = Workers::new();
         let dir = crate::testing::temp_root().join(format!("te-undo-conflict-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
         let path = dir.join("a.rs");
         std::fs::write(&path, "hello\n").unwrap();
 
@@ -5947,8 +5946,7 @@
     fn a_second_window_shows_a_clone_not_a_second_buffer() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = crate::testing::temp_root()
-            .canonicalize()
+        let path = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join("one-buffer-window-test.rs");
         state.apply(
@@ -5989,8 +5987,7 @@
         // get a view of it — the second must not quietly take the first's.
         let pending = state.windows()[0].id;
         let other = state.windows()[1].id;
-        let waiting = crate::testing::temp_root()
-            .canonicalize()
+        let waiting = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join("one-buffer-race-test.rs");
         state.apply(Action::FocusWindow(pending), &w);
@@ -12751,7 +12748,7 @@ fn main(el: DOMElement)
     fn locating_a_file_says_where_it_is_without_picking_it() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let here = crate::testing::temp_root().canonicalize().unwrap();
+        let here = dunce::canonicalize(crate::testing::temp_root()).unwrap();
         let picked = here.join("what-the-user-was-doing.rs");
         let wanted = here.join("where-is-this.rs");
         state.win_mut().tree.add_root(here.clone(), true);
@@ -13540,7 +13537,7 @@ fn main(el: DOMElement)
         // `open_path` asks the disk whether it is a folder.
         let dropped = crate::testing::temp_root().join("murci-test-dropped");
         std::fs::create_dir_all(&dropped).unwrap();
-        let dropped = dropped.canonicalize().unwrap();
+        let dropped = dunce::canonicalize(&dropped).unwrap();
         state.apply(Action::OpenPath(dropped.clone()), &w);
         pump(&mut state, &w, &rx, |state| state.folders().len() == 3);
         assert_eq!(
@@ -13652,7 +13649,7 @@ fn main(el: DOMElement)
     fn a_root_is_never_guessed_to_be_somewhere_nobody_chose() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/root".into()));
+        let home = paths::home().unwrap_or_else(|| "/root".into());
 
         // Straight under home: no root at all rather than home itself.
         assert_eq!(state.root_for(&home.join("notes.rs")), None);
@@ -13843,7 +13840,7 @@ fn main(el: DOMElement)
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(dir.join("inside")).unwrap();
         std::fs::write(dir.join("one.txt"), "one\n").unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -13893,7 +13890,7 @@ fn main(el: DOMElement)
         let dir = crate::testing::temp_root().join(format!("te-droprows-none-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
 
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
@@ -14205,8 +14202,7 @@ fn main(el: DOMElement)
         assert_eq!(back.win().active_tab, Some(0));
         assert_eq!(back.win().pending_active, None, "spent on the restore");
 
-        let path = crate::testing::temp_root()
-            .canonicalize()
+        let path = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join("pending-active-test.rs");
         back.apply(Action::OpenPath(path.clone()), &w);
@@ -14226,8 +14222,7 @@ fn main(el: DOMElement)
     fn a_modified_file_comes_back_modified() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = crate::testing::temp_root()
-            .canonicalize()
+        let path = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join("session-unsaved-test.rs");
         state.apply(
@@ -14274,8 +14269,7 @@ fn main(el: DOMElement)
     fn an_unmodified_file_is_only_a_path() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = crate::testing::temp_root()
-            .canonicalize()
+        let path = dunce::canonicalize(crate::testing::temp_root())
             .unwrap()
             .join("session-saved-test.rs");
         state.apply(

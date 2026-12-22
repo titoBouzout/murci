@@ -85,6 +85,9 @@ skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 ignore = "0.4.35"
 memchr = "2.8.4"
 percent-encoding = "2.3.2"
+# A real name as Windows people and programs write it, where `std` answers
+# `\\?\C:\…`. Elsewhere it is `std`'s own `canonicalize`.
+dunce = "1.0.5"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
 # A uuid's randomness. Already in the tree, under eframe.

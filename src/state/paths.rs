@@ -181,17 +181,9 @@ fn spec(raw: &str) -> Option<Spec> {
     if is_url(&text) {
         return Some(Spec { text, line: None, col: None });
     }
-    // A URI a terminal or a file manager pasted. `file://host/x` names another
-    // machine, so only the local spellings are unwrapped.
-    for prefix in ["file://localhost/", "file:///", "file://"] {
-        if let Some(rest) = text.strip_prefix(prefix) {
-            text = match prefix {
-                "file://" => rest.to_string(),
-                _ => format!("/{rest}"),
-            };
-            text = unescape(&text).unwrap_or(text);
-            break;
-        }
+    // A URI a terminal or a file manager pasted.
+    if let Some(rest) = text.strip_prefix("file://") {
+        text = named(rest).unwrap_or_else(|| rest.to_string());
     }
     while text.ends_with(TRAILING) {
         text.pop();
@@ -250,14 +242,22 @@ pub fn unescape(text: &str) -> Option<String> {
 
 /// The file a `file://` URI names on this machine.
 pub fn of_uri(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let path = unescape(rest.strip_prefix("localhost").unwrap_or(rest))?;
-    // file:///C:/… on Windows.
-    #[cfg(windows)]
-    let path = path.trim_start_matches('/').to_string();
-    Some(PathBuf::from(path))
+    named(uri.strip_prefix("file://")?).map(PathBuf::from)
 }
 
+/// The path in what follows a URI's `file://`, decoded. On Windows a drive has
+/// a `/` before it that is the URI's, and another machine is a share.
+fn named(rest: &str) -> Option<String> {
+    let path = unescape(rest.strip_prefix("localhost").unwrap_or(rest))?;
+    if !cfg!(windows) {
+        return Some(path);
+    }
+    Some(match path.strip_prefix('/') {
+        Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive.to_string(),
+        Some(_) => path,
+        None => format!("//{path}"),
+    })
+}
 impl Spec {
     /// Every place this path could be, best guess first — and it is only a
     /// list of guesses: nothing here asks the filesystem anything.
@@ -284,7 +284,8 @@ impl Spec {
             }
             return out;
         }
-        if text.is_absolute() {
+        // `/x` is not a whole path on Windows, and is spelled from the root as anywhere.
+        if text.has_root() {
             push(text.to_path_buf());
             let under = self.text.trim_start_matches('/');
             for base in bases {
@@ -302,8 +303,10 @@ impl Spec {
     }
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+/// The user's folder, as the environment says it: `$HOME` is what the shell
+/// that launched us was in, and Windows has another name for it.
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
 /// A path as a `file://` URI, percent-encoded: file managers, browsers and
@@ -317,9 +320,15 @@ pub fn file_url(path: &Path) -> String {
         .remove(b'/')
         .remove(b':');
     let path = path.to_string_lossy();
-    // Windows paths need a leading slash: file:///C:/…
-    let path = if cfg!(windows) { format!("/{}", path.replace('\\', "/")) } else { path.into_owned() };
-    format!("file://{}", percent_encoding::utf8_percent_encode(&path, &KEPT))
+    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() };
+    let before = match path.as_str() {
+        // A share: the machine is where a URI has it.
+        share if cfg!(windows) && share.starts_with("//") => "file:",
+        rooted if rooted.starts_with('/') => "file://",
+        // `C:/…`
+        _ => "file:///",
+    };
+    format!("{before}{}", percent_encoding::utf8_percent_encode(&path, &KEPT))
 }
 
 /// Extensions that are parts of one thing, each group a ring of parts: a
@@ -422,6 +431,19 @@ mod tests {
             assert_eq!(of_uri(&file_url(&path)), Some(path.clone()));
             assert_eq!(crate::app::path_arg(&file_url(&path)), path);
         }
+    }
+
+    /// A drive's letter has a slash before it in a URI, a server may escape its
+    /// colon, and a share is a machine.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_and_a_share_go_through_a_uri_and_back() {
+        for (path, uri) in [(r"C:\a b\c.rs", "file:///C:/a%20b/c.rs"), (r"\\nas\x\y.rs", "file://nas/x/y.rs")] {
+            assert_eq!(file_url(Path::new(path)), uri);
+            assert_eq!(of_uri(uri), Some(PathBuf::from(path)));
+        }
+        assert_eq!(of_uri("file:///c%3A/a/b.rs"), Some(PathBuf::from(r"C:\a\b.rs")));
+        assert_eq!(file_uri("file:///C:/a.rs#L3").map(|s| s.text).as_deref(), Some("C:/a.rs"));
     }
 
     /// A language server writes its links as URIs, and every part of one — the
