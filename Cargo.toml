@@ -42,6 +42,10 @@ split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 debug = 0
 
+[features]
+# The tests count what they allocate: `make bench-memory`.
+count-memory = []
+
 [dependencies]
 crossbeam-channel = "0.5.17"
 # `glow` — OpenGL — rather than eframe's default renderer, which is `wgpu`,

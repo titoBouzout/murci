@@ -426,7 +426,7 @@ answers, and every colour function, are measured from Sublime
 
 - **Every test that loads the compiled syntax set is `#[ignore]`d**, with the
   reason in the attribute. `make syntax-tests` runs them (minus those with
-  their own targets: `conformance`, `bench`, `bench-frame`, `bench-search`, `clipboard`).
+  their own targets: `conformance`, `clipboard` and every `bench*`).
   `make check` runs them when `git status` shows changes under the Makefile's
   `SYNTAX_SOURCES`. Tests that build a tiny set from inline YAML are not
   ignored.

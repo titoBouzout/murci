@@ -231,6 +231,11 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     answers in both versions are `testdata/sublime_probes/answers.json` in the
     clone, asked with this editor's `tools/hidden-sublime.py`. A definition it
     refuses keeps its other rules here, and says so in `warnings()`.
+    Left different, a character or so each: the guest's scope on a trigger
+    that leaves it; `main`'s own `meta_content_scope` when pushed from another
+    syntax, the `embed_scope` once the embedded syntax has popped, and the
+    prototype in a `main` the prototype itself pushes, all of which Sublime
+    Text drops; and version 1's clears of several targets.
   - A clone of a `ParseState` goes on numbering its lines' searches where
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a

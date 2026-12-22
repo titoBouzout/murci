@@ -49,7 +49,7 @@ SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 
-.PHONY: help all build run check test bench bench-frame bench-search profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test bench bench-frame bench-linked bench-edits bench-memory bench-search profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -152,7 +152,21 @@ bench: ## what a line of colouring costs, in microseconds
 
 # What a frame of the editor costs on the UI thread, idle, scrolling and typing.
 bench-frame: ## what a frame of the editor costs, in microseconds
-	$(BUDGET) $(BENCH_BUDGET) "bench-frame" $(CARGO) test --release -- --ignored --nocapture what_a_frame_costs
+	$(BUDGET) $(BENCH_BUDGET) "bench-frame" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_a_frame_costs
+
+# rust-analyzer started on the file measured would be measured with it.
+BENCH_ENV := MURCI_LSP_RUST=
+
+bench-linked: ## what find results cost while their files and they are edited
+	$(BUDGET) $(BENCH_BUDGET) "bench-linked" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_linked_results_cost
+
+bench-edits: ## what many edits in one go cost, against one at a time
+	$(BUDGET) $(BENCH_BUDGET) "bench-edits" $(CARGO) test --release -- --ignored --nocapture what_many_edits_cost
+
+# The profile with symbols, since what holds a large block is named by its
+# backtrace; the feature puts the counting allocator in, which slows any run.
+bench-memory: ## what the editor holds in memory, by phase and thread (Linux)
+	$(BUDGET) $(BUILD_BUDGET) "bench-memory" env $(BENCH_ENV) $(CARGO) test --profile profiling --features count-memory -- --ignored --nocapture what_memory_is_held
 
 # Where that time goes: the same test, sampled by `perf`, with the report
 # written beside the samples. PROFILE names another test to sample instead.
@@ -220,14 +234,14 @@ syntect-drift: ## what code differs between vendor/syntect and the upstream clon
 # would run `cargo test`.
 #
 # The ones skipped by name have a target of their own: the two reading
-# upstream's 8 MB corpus (`make conformance`), the benchmarks (`make bench`,
-# `make bench-frame`), and the one taking the user's clipboard (`make clipboard`).
+# upstream's 8 MB corpus (`make conformance`), the benchmarks (`make bench` and
+# the `bench-*`), and the one taking the user's clipboard (`make clipboard`).
 # `SYNTAX_ALSO_SKIP` is for a machine without what a test asks of it: CI has no
 # LanguageTool server and no systemd session.
 syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
-	  --skip what_a_line_costs --skip what_a_frame_costs --skip what_a_search_costs --skip how_long_does \
+	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip how_long_does \
 	  --skip through_the_real_clipboard $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change

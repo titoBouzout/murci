@@ -9675,6 +9675,9 @@ fn prose_pieces(
 }
 
 #[cfg(test)]
+mod costs;
+
+#[cfg(test)]
 mod safety;
 
 #[cfg(test)]
