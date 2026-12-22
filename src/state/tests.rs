@@ -9753,6 +9753,53 @@ fn main(el: DOMElement)
         assert!(hover.auto, "the pointer asked, so the answer takes no keyboard");
     }
 
+    /// A type TypeScript would not resolve where it is written is hovered where
+    /// it is declared, and the answer that says nothing is shown only when that
+    /// says no more. A popup's word is found in the comment above the name.
+    #[test]
+    fn a_type_that_was_not_resolved_is_asked_about_where_it_is_declared() {
+        let source = "/**\n * @template {DOMElement} T\n * @returns {T}\n */\nexport const ref = () => 1\n";
+        let nothing = "```typescript\ntype DOMElement = /*unresolved*/ any\n```";
+        let there = "```typescript\ntype DOMElement = HTMLElement\n```";
+        for (last, shown) in [
+            (LspReply::Hover(there.into()), "type DOMElement = HTMLElement"),
+            (LspReply::Hover(nothing.into()), "type DOMElement = /*unresolved*/ any"),
+            (LspReply::Empty, "type DOMElement = /*unresolved*/ any"),
+        ] {
+            let (mut state, w, tab, popup, at) = with_an_answer("```rust\nref: DOMElement\n```", "DOMElement");
+            let file = state.views[&tab].doc;
+            state.docs[file].text = Rope::from_str(source);
+            state.docs[file].language = Language::JavaScript;
+            let composed = state.views[&popup].doc;
+            state.docs[composed].language = Language::JavaScript;
+            let path = state.docs[file].path.clone().unwrap();
+            state.apply(Action::LspQuery { view: popup, kind: Ask::Hover, at: Some(at + 3), auto: true }, &w);
+            let (request, _) = chasing(&state, Ask::Definition);
+            let loc = |path: &Path, line, character| LspReply::Locations(vec![crate::workers::lsp::Loc { path: path.into(), line, character }]);
+            state.apply(Action::LspReply { request, reply: loc(&path, 4, 13) }, &w);
+            // The one question about the word, and where it is now being asked.
+            let hovering = |state: &AppState| {
+                let (id, ask) = state.asks.iter().find(|(_, a)| a.kind == Ask::Hover).expect("no hover");
+                let asked = ask.asked.clone().unwrap();
+                (*id, asked.path, (asked.line, asked.character))
+            };
+            let (request, asked, place) = hovering(&state);
+            assert_eq!((asked, place), (path, (1, 14)));
+            state.apply(Action::LspReply { request, reply: LspReply::Hover(nothing.into()) }, &w);
+            assert_eq!(state.win().popups.len(), 1, "shown before its declaration was asked about");
+            let declared = crate::testing::temp_path("types.d.ts");
+            let (request, ..) = hovering(&state);
+            state.apply(Action::LspReply { request, reply: loc(&declared, 68, 5) }, &w);
+            let (request, asked, place) = hovering(&state);
+            assert_eq!((asked, place), (declared, (68, 5)));
+            state.apply(Action::LspReply { request, reply: last }, &w);
+            let answer = state.win().popups.last().unwrap().id;
+            assert_ne!(answer, popup);
+            assert_eq!(state.docs[state.views[&answer].doc].text.to_string(), shown);
+            assert!(state.asks.is_empty());
+        }
+    }
+
     /// A name the declaration does not mention is not the end of it: the
     /// project is asked what it declares under that name. A query matches
     /// loosely, so the one that *is* the word is the one taken.

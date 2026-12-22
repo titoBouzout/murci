@@ -291,7 +291,8 @@ struct PendingAsk {
     /// and that is what makes the popup after it possible. `None` for the
     /// questions that are not about a place in a file.
     asked: Option<popup::Asked>,
-    /// The answer to a hover, held while the comment it came from is looked for.
+    /// The answer to a hover, held while more is found out about it, and shown
+    /// as it is if nothing is.
     hovered: Option<String>,
     footing: Footing,
 }

@@ -1,6 +1,8 @@
 //! What a JSDoc comment says of its types and names, read from the comment
 //! itself: TypeScript leaves some of it out of what it says about a name.
 
+use std::ops::Range;
+
 use super::embed::close_of;
 
 /// The part of a tag before its words.
@@ -18,15 +20,33 @@ pub const LINES_ABOVE: usize = 400;
 
 /// The documentation comment of the name `text` ends right before.
 pub fn above(text: &str) -> Option<&str> {
-    let (before, between) = text.rsplit_once("*/")?;
+    range_above(text).map(|range| &text[range])
+}
+
+/// Where in `text` the tags of that comment are, from the first on.
+pub fn tags_above(text: &str) -> Option<Range<usize>> {
+    let comment = range_above(text)?;
+    let mut at = comment.start;
+    for line in text[comment.clone()].split_inclusive('\n') {
+        if line.trim_start_matches(|c: char| c.is_whitespace() || c == '*').starts_with('@') {
+            return Some(at..comment.end);
+        }
+        at += line.len();
+    }
+    None
+}
+
+fn range_above(text: &str) -> Option<Range<usize>> {
+    let end = text.rfind("*/")?;
+    let (before, between) = (&text[..end], &text[end + 2..]);
     // Only what a declaration starts with. A bracket or an operator means the
     // comment is about something the name is only inside of.
     let introduces = |c: char| c.is_whitespace() || c.is_alphanumeric() || "_$.*#'\"".contains(c);
     if !between.chars().all(introduces) {
         return None;
     }
-    let comment = &before[before.rfind("/**")? + 3..];
-    (!comment.contains("*/")).then_some(comment)
+    let start = before.rfind("/**")? + 3;
+    (!before[start..].contains("*/")).then_some(start..end)
 }
 
 /// The head of every tag in a comment, in order.

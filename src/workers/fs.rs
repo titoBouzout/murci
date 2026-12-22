@@ -221,11 +221,13 @@ pub enum FsRequest {
     /// no position to ask a server about. What it does have is a *declaration*
     /// the server named, and this reads the window of lines at it looking for
     /// the word — bounded by [`LOCATE_LINES`], because a declaration is a few
-    /// lines and the file it is in may be a megabyte of type definitions.
+    /// lines and the file it is in may be a megabyte of type definitions — and
+    /// in the comment above it, where a script writes its types.
     Locate {
         request: u64,
         path: PathBuf,
-        from: usize,
+        line: usize,
+        character: usize,
         word: String,
     },
     /// The documentation comment of the name at a place, for an answer about it.
@@ -399,8 +401,8 @@ impl FsHandle {
     /// Look for `word` in the lines at `from` in a file nobody has open. Down
     /// `io`: it is a read, and the pointer resting on a word can wait behind a
     /// save far more happily than a save can wait behind it.
-    pub fn locate(&self, request: u64, path: PathBuf, from: usize, word: String) {
-        let _ = self.io.send(FsRequest::Locate { request, path, from, word });
+    pub fn locate(&self, request: u64, path: PathBuf, line: usize, character: usize, word: String) {
+        let _ = self.io.send(FsRequest::Locate { request, path, line, character, word });
     }
     pub fn comment_above(&self, request: u64, path: PathBuf, line: usize, character: usize) {
         let _ = self.io.send(FsRequest::CommentAbove { request, path, line, character });
@@ -1158,15 +1160,13 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                 req @ (FsRequest::WriteFile { .. } | FsRequest::Create { .. } | FsRequest::Splice { .. }) => {
                     put(req, &actions)
                 },
-                FsRequest::Locate { request, path, from, word } => {
-                    let at = read_window(&path, from).and_then(|window| {
-                        word_place(&window, &word).map(|(down, col)| (from + down, col))
-                    });
+                FsRequest::Locate { request, path, line, character, word } => {
+                    let at = read_around(&path, line).and_then(|around| around.place_of(line, character, &word));
                     let _ = actions.send(Action::WordLocated { request, path, at });
                 }
                 FsRequest::CommentAbove { request, path, line, character } => {
-                    let comment = text_above(&path, line, character)
-                        .and_then(|text| crate::syntax::jsdoc::above(&text).map(str::to_string));
+                    let comment = read_around(&path, line)
+                        .and_then(|around| crate::syntax::jsdoc::above(&around.up_to(character)).map(str::to_string));
                     let _ = actions.send(Action::CommentFound { request, comment });
                 }
                 FsRequest::UndoHistory => {
@@ -1692,27 +1692,46 @@ fn list_dir(dir: &Path) -> DirListing {
 /// down there is a different declaration's, not this one's.
 pub const LOCATE_LINES: usize = 64;
 
-/// The window of lines at `from`, as one string. `None` when the file cannot
-/// be read or is not text.
-///
-/// Bounded twice over: [`LOCATE_LINES`] lines, and each of them held only long
-/// enough to be pushed — so a 40 MB `lib.dom.d.ts` costs a sequential read up
-/// to the line asked about and never a rope of it.
-fn read_window(path: &Path, from: usize) -> Option<String> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(path).ok()?;
-    let mut window = String::new();
-    for line in std::io::BufReader::new(file).lines().skip(from).take(LOCATE_LINES) {
-        let Ok(line) = line else { return None };
-        window.push_str(&line);
-        window.push('\n');
-    }
-    Some(window)
+/// The lines at a declaration and the ones above it, each ending in a break.
+pub struct Around {
+    pub above: String,
+    pub from: String,
 }
 
-/// The text up to a place, from as far above it as a comment is looked for.
-/// Read in passing up to there, and only that much of it held.
-fn text_above(path: &Path, line: usize, character: usize) -> Option<String> {
+impl Around {
+    /// The text up to a UTF-16 column of the line the declaration is on.
+    fn up_to(&self, character: usize) -> String {
+        let mut left = character;
+        let before = self.from.chars().take_while(|c| {
+            let fits = *c != '\n' && left >= c.len_utf16();
+            left = left.saturating_sub(c.len_utf16());
+            fits
+        });
+        self.above.chars().chain(before).collect()
+    }
+
+    /// Where a word an answer says is written, for a name declared at `line`:
+    /// on that line, else among the tags of its comment, else further on.
+    pub fn place_of(&self, line: usize, character: usize, word: &str) -> Option<(usize, usize)> {
+        let below = || word_place(&self.from, word).map(|(down, column)| (line + down, column));
+        let own = self.from.split_inclusive('\n').next().unwrap_or_default();
+        if word_place(own, word).is_some() {
+            return below();
+        }
+        let text = self.up_to(character);
+        let tagged = crate::syntax::jsdoc::tags_above(&text).and_then(|tags| {
+            let at = tags.start + word_byte(&text[tags.clone()], word)?;
+            let (down, column) = place_at(&text, at);
+            Some((line - self.above.lines().count() + down, column))
+        });
+        tagged.or_else(below)
+    }
+}
+
+/// Read what is around a line, or `None` when the file cannot be read or is
+/// not text. Read in passing up to there, and only what is wanted held: a 40 MB
+/// `lib.dom.d.ts` costs a sequential read and never a rope of it.
+fn read_around(path: &Path, line: usize) -> Option<Around> {
     use std::io::BufRead;
     let mut lines = std::io::BufReader::new(std::fs::File::open(path).ok()?).lines();
     let mut held = std::collections::VecDeque::new();
@@ -1720,17 +1739,14 @@ fn text_above(path: &Path, line: usize, character: usize) -> Option<String> {
         if held.len() == crate::syntax::jsdoc::LINES_ABOVE {
             held.pop_front();
         }
-        held.push_back(lines.next()?.ok()?);
+        held.push_back(lines.next()?.ok()? + "\n");
     }
-    let mut left = character;
-    let on_it = lines.next()?.ok()?;
-    let before = on_it.chars().take_while(|c| {
-        let fits = left >= c.len_utf16();
-        left = left.saturating_sub(c.len_utf16());
-        fits
-    });
-    held.push_back(before.collect());
-    Some(Vec::from(held).join("\n"))
+    let mut from = String::new();
+    for line in lines.take(LOCATE_LINES) {
+        from.push_str(&line.ok()?);
+        from.push('\n');
+    }
+    Some(Around { above: held.into_iter().collect(), from })
 }
 
 /// Where a word is written in a window of lines: how far down it is, and the
@@ -1740,19 +1756,21 @@ fn text_above(path: &Path, line: usize, character: usize) -> Option<String> {
 /// the `Element` in `DOMElement`, or the chase lands on a type nobody pointed
 /// at. The first occurrence wins, and the window starts at the declaration, so
 /// that is the nearest one to what the answer was composed from.
-pub fn word_place(window: &str, word: &str) -> Option<(usize, usize)> {
+fn word_place(window: &str, word: &str) -> Option<(usize, usize)> {
+    word_byte(window, word).map(|at| place_at(window, at))
+}
+
+/// The line and the UTF-16 column of a byte of `text`.
+fn place_at(text: &str, at: usize) -> (usize, usize) {
+    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+    (text[..start].matches('\n').count(), text[start..at].chars().map(char::len_utf16).sum())
+}
+
+fn word_byte(text: &str, word: &str) -> Option<usize> {
     let boundary = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    for (down, line) in window.lines().enumerate() {
-        for (byte, _) in line.match_indices(word) {
-            let before = line[..byte].chars().next_back();
-            let after = line[byte + word.len()..].chars().next();
-            if boundary(before) && boundary(after) {
-                let column = line[..byte].chars().map(char::len_utf16).sum();
-                return Some((down, column));
-            }
-        }
-    }
-    None
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .find(|at| boundary(text[..*at].chars().next_back()) && boundary(text[at + word.len()..].chars().next()))
 }
 
 /// A file as read. `found` is the encoding it turned out to be in, when nobody
@@ -3678,6 +3696,22 @@ mod resolve_tests {
         let _ = delete::dir_all(&root);
     }
 
+    /// A type only the comment names is found there, before one further down
+    /// that is another declaration's; what the comment says in prose is not it.
+    #[test]
+    fn a_word_is_looked_for_in_the_comment_above_too() {
+        let around = Around {
+            above: "let a\n/**\n * A Type for T.\n *\n * @template {é.Type} T\n */\n".into(),
+            from: "export const ref = () => call()\n/** @param {Type} T */\nlet Other\n".into(),
+        };
+        let place = |word: &str| around.place_of(16, 13, word);
+        assert_eq!(place("Type"), Some((14, 16)));
+        assert_eq!(place("T"), Some((14, 22)));
+        assert_eq!(place("ref"), Some((16, 13)));
+        assert_eq!(place("Other"), Some((18, 4)));
+        assert_eq!(place("prose"), None);
+    }
+
     /// The word in a declaration is the word, not a run inside a longer name —
     /// and the column is counted the way a language server counts, in UTF-16.
     #[test]
@@ -3696,8 +3730,8 @@ mod resolve_tests {
     fn the_text_above_a_place_stops_at_it() {
         let path = crate::testing::temp_path("above.js");
         std::fs::write(&path, "one\n/** é */ let 😀name = 1\nthree\n").unwrap();
-        assert_eq!(text_above(&path, 1, 15).as_deref(), Some("one\n/** é */ let 😀"));
-        assert_eq!(text_above(&path, 9, 0), None);
+        assert_eq!(read_around(&path, 1).unwrap().up_to(15), "one\n/** é */ let 😀");
+        assert!(read_around(&path, 9).is_none());
         crate::workers::delete::file(&path).unwrap();
     }
 }

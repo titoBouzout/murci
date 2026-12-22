@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Whether an answer is TypeScript not saying what a type is. It does so for
+/// one in a JSDoc comment of a file it has not had a reason to check yet.
+fn unresolved(markdown: &str) -> bool {
+    markdown.contains("/*unresolved*/")
+}
+
 impl AppState {
     /// Ask a server about a view's caret.
     ///
@@ -431,13 +437,15 @@ impl AppState {
         if let Some(doc) = open {
             let lines = doc.text.len_lines();
             let from = loc.line.min(lines);
-            let to = (from + crate::workers::fs::LOCATE_LINES).min(lines);
-            let window = doc.text.slice(doc.text.line_to_char(from)..doc.text.line_to_char(to));
-            let place = crate::workers::fs::word_place(&window.to_string(), &chase.word);
-            match place {
-                Some((down, character)) => {
-                    self.chase_hover(chase, loc.path, from + down, character, w)
-                }
+            let run = |from: usize, to: usize| {
+                doc.text.slice(doc.text.line_to_char(from)..doc.text.line_to_char(to)).to_string()
+            };
+            let around = crate::workers::fs::Around {
+                above: run(from.saturating_sub(crate::syntax::jsdoc::LINES_ABOVE), from),
+                from: run(from, (from + crate::workers::fs::LOCATE_LINES).min(lines)),
+            };
+            match around.place_of(from, loc.character, &chase.word) {
+                Some((line, character)) => self.chase_hover(chase, loc.path, line, character, w),
                 None => self.chase_by_name(chase, w),
             }
             return;
@@ -449,7 +457,7 @@ impl AppState {
         self.chases.retain(|id, _| id + 32 > request);
         let word = chase.word.clone();
         self.chases.insert(request, chase);
-        w.fs.locate(request, loc.path, loc.line, word);
+        w.fs.locate(request, loc.path, loc.line, loc.character, word);
     }
 
     /// What the project declares under this name, when the declaration the
@@ -530,6 +538,20 @@ impl AppState {
         auto: bool,
         w: &Workers,
     ) {
+        // What actually went out, which is what an answer to it remembers: the
+        // server that answered is part of the question, not something to be
+        // worked out again from the path a level further down.
+        let sent = self.addressed(at, w);
+        if !crate::workers::lsp::serves(sent.language) {
+            return;
+        }
+        let request = self.file_ask(kind, &sent, about, auto);
+        w.lsp.query(request, kind, sent.path, sent.language, sent.root, sent.line, sent.character, Detail::None, None);
+    }
+
+    /// A place, with the server that is asked about it: the one that has been
+    /// told of the file, where it is open.
+    fn addressed(&mut self, at: popup::Asked, w: &Workers) -> popup::Asked {
         let target = self.doc_by_path(&at.path);
         if let Some(doc) = target {
             self.notify_lsp_open(doc, w);
@@ -539,17 +561,7 @@ impl AppState {
             .filter(|doc| doc.lsp_open)
             .map(|doc| (doc.language, doc.lsp_root.clone()));
         let (language, root) = announced.unwrap_or((at.language, at.root));
-        if !crate::workers::lsp::serves(language) {
-            return;
-        }
-        // What actually went out, which is what an answer to it remembers: the
-        // server that answered is part of the question, not something to be
-        // worked out again from the path a level further down.
-        let sent = popup::Asked { language, root, ..at };
-        let (path, line, character) = (sent.path.clone(), sent.line, sent.character);
-
-        let request = self.file_ask(kind, &sent, about, auto);
-        w.lsp.query(request, kind, path, language, sent.root.clone(), line, character, Detail::None, None);
+        popup::Asked { language, root, ..at }
     }
 
     /// File a question about a place rather than about a view, and say which
@@ -610,9 +622,13 @@ impl AppState {
             self.save_anyway(&ask, w);
             return;
         }
-        // Where the name a hover is about was declared, or that nobody knows.
-        if let Some(markdown) = ask.hovered.take() {
-            return self.read_comment(ask, markdown, reply, w);
+        // More about an answer that is being held.
+        if let Some(held) = ask.hovered.take() {
+            return match reply {
+                LspReply::Hover(markdown) if !unresolved(&markdown) => self.look_for_comment(ask, markdown, w),
+                LspReply::Locations(places) if unresolved(&held) => self.hover_type(ask, held, places, w),
+                reply => self.read_comment(ask, held, reply, w),
+            };
         }
         // A step of a chase is not an answer to show: it says where to ask the
         // next question, and only the hover at the end of it becomes a popup.
@@ -805,22 +821,44 @@ impl AppState {
         }
     }
 
+    /// Hold a hover's answer until the server says more, `at` a place. Still a
+    /// hover to everything else: what calls one off calls this off.
+    fn hold(&mut self, mut ask: PendingAsk, markdown: String, kind: Ask, at: popup::Asked, w: &Workers) {
+        ask.hovered = Some(markdown);
+        ask.asked = Some(at.clone());
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(request, ask);
+        w.lsp.query(request, kind, at.path, at.language, at.root, at.line, at.character, Detail::None, None);
+    }
+
+    /// Hover a type where it is declared, for one TypeScript would not resolve
+    /// where it is written.
+    fn hover_type(&mut self, ask: PendingAsk, held: String, places: Vec<crate::workers::lsp::Loc>, w: &Workers) {
+        let (Some(place), Some(asked)) = (places.into_iter().next(), ask.asked.clone()) else {
+            return self.show_answer(ask, held, w);
+        };
+        let at = popup::Asked { path: place.path, line: place.line, character: place.character, ..asked };
+        let at = self.addressed(at, w);
+        self.hold(ask, held, Ask::Hover, at, w);
+    }
+
     /// Show a hover, once the comment it was made from has been looked for:
     /// TypeScript leaves out some of what the tags in one say.
-    fn look_for_comment(&mut self, mut ask: PendingAsk, markdown: String, w: &Workers) {
+    fn look_for_comment(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         let script = self.docs.get(ask.doc).is_some_and(|doc| {
             matches!(doc.language, Language::JavaScript | Language::TypeScript | Language::Tsx)
         });
         let documented = markdown.splitn(3, "```").nth(2).is_some_and(|prose| !prose.trim().is_empty());
-        let Some(at) = ask.asked.clone().filter(|_| script && documented) else {
-            return self.show_answer(ask, markdown, w);
+        let next = match (unresolved(&markdown), documented) {
+            (true, _) => Some(Ask::TypeDefinition),
+            (false, true) => Some(Ask::Definition),
+            (false, false) => None,
         };
-        // Still a hover to everything else: what calls one off calls this off.
-        ask.hovered = Some(markdown);
-        let request = self.next_ask;
-        self.next_ask += 1;
-        self.asks.insert(request, ask);
-        w.lsp.query(request, Ask::Definition, at.path, at.language, at.root, at.line, at.character, Detail::None, None);
+        match (next.filter(|_| script), ask.asked.clone()) {
+            (Some(kind), Some(at)) => self.hold(ask, markdown, kind, at, w),
+            _ => self.show_answer(ask, markdown, w),
+        }
     }
 
     /// Read the comment above where a hover's name is declared, from the buffer
