@@ -11558,6 +11558,22 @@ fn main(el: DOMElement)
         assert!(state.shelves.is_empty());
     }
 
+    /// A server that is up is restarted for the one just installed, and keeps
+    /// its files until it says they are lost: that is who hands them back.
+    #[test]
+    fn an_install_beside_a_running_server_leaves_its_files_to_the_restart() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs.get_mut(doc).expect("open").lsp_open = true;
+        let key = (Language::Rust, state.docs[doc].lsp_root.clone());
+        state.lsp.insert(key.clone(), LspStatus::Running("another".into()));
+        state.apply(Action::OfferInstall { view: tab }, &w);
+        assert!(state.docs.iter().any(|(_, d)| d.label.as_deref() == Some("Language servers for Rust")));
+        state.apply(Action::InstallFinished { job: Job::Server(Language::Rust), ok: true, detail: String::new() }, &w);
+        assert!(state.docs[doc].lsp_open, "withdrawn from a server that is going");
+        assert!(state.lsp.contains_key(&key));
+    }
+
     /// Output lands in the same document, and a successful install re-announces
     /// the open files — the point was to make it work now.
     #[test]

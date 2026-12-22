@@ -15,6 +15,17 @@ pub struct ServerSpec {
     /// Environment the server needs to find what was installed with it — a
     /// gem's `GEM_HOME`, and nothing else so far.
     pub env: Vec<(String, String)>,
+    pub found: Found,
+}
+
+/// Where a server's executable is looked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// By its name: our own folders, then `PATH`.
+    Named,
+    /// In a TypeScript package new enough to have it, the project's or ours: a
+    /// `tsc` on `PATH` may be of any version, and most are no server.
+    Typescript,
 }
 
 /// One command of an install, with the environment it needs.
@@ -42,6 +53,7 @@ pub struct Known {
     pub env: &'static [(&'static str, &'static str)],
     /// What the install needs, or how to get the server by hand.
     pub hint: &'static str,
+    pub found: Found,
 }
 
 /// Every server we know how to speak to for a language, best first.
@@ -61,10 +73,10 @@ pub fn candidates(language: Language) -> &'static [Known] {
     }
     macro_rules! row {
         ($command:expr, $args:expr, $install:expr, $hint:expr) => {
-            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint }
+            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named }
         };
         ($command:expr, $args:expr, $install:expr, $env:expr, $hint:expr) => {
-            Known { command: $command, args: $args, install: $install, env: $env, hint: $hint }
+            Known { command: $command, args: $args, install: $install, env: $env, hint: $hint, found: Found::Named }
         };
     }
     // The npm packages all install the same way; so do the pip ones, into a
@@ -104,17 +116,20 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "typescript-language-server",
                 &["--stdio"],
-                // `typescript@5`, pinned, and it has to stay pinned: npm's
-                // `typescript` latest is now the 7.x native preview, which
-                // ships a `tsgo` binary and *no* `lib/tsserver.js`. Installing
-                // it leaves typescript-language-server with nothing to drive —
-                // it starts, it answers `initialize`, it reports its bundled
-                // TypeScript as "1.0.0", and every hover comes back `null`. A
-                // server that is up and says nothing is the worst failure to
-                // debug, so the version that has a tsserver in it is named.
+                // Pinned: from 7 on `typescript` has no `lib/tsserver.js`, and
+                // without one every hover comes back `null`.
                 npm!("typescript-language-server", "typescript@5"),
                 "needs npm"
             ),
+            // First instead where the project has it: see [`launches`].
+            Known {
+                command: "tsc",
+                args: &["--lsp", "--stdio"],
+                install: &[step!(&["npm", "install", "--prefix", "{root}/typescript", "typescript@^7.1"])],
+                env: &[],
+                hint: "TypeScript 7's own server; needs npm",
+                found: Found::Typescript,
+            },
             row!("vtsls", &["--stdio"], npm!("@vtsls/language-server"), "needs npm"),
             row!("deno", &["lsp"], &[], "install Deno from deno.land"),
         ],
@@ -313,6 +328,7 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
             command,
             args: parts.collect(),
             env: Vec::new(),
+            found: Found::Named,
         }];
     }
 
@@ -322,8 +338,39 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
             command: server.command.to_string(),
             args: server.args.iter().map(|a| a.to_string()).collect(),
             env: expand_env(server.env),
+            found: server.found,
         })
         .collect()
+}
+
+/// One thing to try starting.
+pub(super) struct Launch<'a> {
+    pub(super) spec: &'a ServerSpec,
+    /// Where it is, when it is not found by its name ([`resolve`]).
+    pub(super) program: Option<PathBuf>,
+}
+
+/// What to try for a file, best first. A project's own TypeScript server goes
+/// before everything, and with `native` the one under `servers` does too.
+///
+/// There is one server per folder on the sidebar, so in one holding projects of
+/// several versions the first file to need it decides.
+pub(super) fn launches<'a>(specs: &'a [ServerSpec], file: &Path, servers: Option<&Path>, native: bool) -> Vec<Launch<'a>> {
+    let mut found: Vec<Launch> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        match spec.found {
+            Found::Named => found.push(Launch { spec, program: None }),
+            Found::Typescript => {
+                let theirs = typescript::of_project(file);
+                let first = theirs.is_some() || native;
+                if let Some(program) = theirs.or_else(|| typescript::installed_in(servers?)) {
+                    let at = if first { 0 } else { found.len() };
+                    found.insert(at, Launch { spec, program: Some(program) });
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Whether any server is known for a language — what decides whether a
@@ -418,12 +465,6 @@ impl Registry {
     }
 }
 
-/// What to call it in a sentence: the command, without the arguments that make
-/// the id unique.
-pub fn label_of(id: &str) -> &str {
-    id.split_whitespace().next().unwrap_or(id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +482,36 @@ mod tests {
         assert_eq!(executable_in(&dir, "server.cmd", windows), Some(dir.join("server.cmd")));
         assert_eq!(executable_in(&dir, "server", &[""]), Some(dir.join("server")));
         assert_eq!(executable_in(&dir, "absent", windows), None);
+    }
+
+    #[test]
+    fn a_project_with_a_native_typescript_is_served_by_it() {
+        let root = crate::testing::temp_root().join("murci-native-typescript");
+        let program = typescript::pretend(&root.join("new"), "7.1.2").expect("write");
+        typescript::pretend(&root.join("old"), "5.9.3").expect("write");
+        for language in [Language::JavaScript, Language::TypeScript, Language::Tsx] {
+            let specs = specs_for(language);
+            let first = |project: &str| {
+                let file = root.join(project).join("src/a.ts");
+                launches(&specs, &file, None, false).into_iter().next().map(|launch| (launch.spec.command.clone(), launch.program))
+            };
+            assert_eq!(first("new"), Some(("tsc".to_string(), Some(program.clone()))));
+            assert_eq!(first("old"), Some(("typescript-language-server".to_string(), None)));
+        }
+        // Ours is for a project that has none, first only when that is asked for.
+        let servers = root.join("servers");
+        let ours = typescript::pretend(&servers.join(typescript::OURS), "7.1.2").expect("write");
+        let specs = specs_for(Language::TypeScript);
+        let order = |project: &str, native: bool| -> Vec<(String, Option<PathBuf>)> {
+            let file = root.join(project).join("a.ts");
+            launches(&specs, &file, Some(&servers), native).into_iter().take(2).map(|launch| (launch.spec.command.clone(), launch.program)).collect()
+        };
+        let tsc = |program: &PathBuf| ("tsc".to_string(), Some(program.clone()));
+        let other = ("typescript-language-server".to_string(), None);
+        assert_eq!(order("old", false), [other.clone(), tsc(&ours)]);
+        assert_eq!(order("old", true), [tsc(&ours), other.clone()]);
+        assert_eq!(order("new", true), [tsc(&program), other]);
+        let rust = specs_for(Language::Rust);
+        assert!(launches(&rust, &root.join("new/a.rs"), Some(&servers), true).iter().all(|launch| launch.program.is_none()));
     }
 }

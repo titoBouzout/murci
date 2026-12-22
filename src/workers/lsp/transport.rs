@@ -73,6 +73,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// What the reader of one server is given.
 pub(super) struct Ears {
     pub(super) key: Key,
+    /// What is running, by the name it was started under.
+    pub(super) command: String,
     /// The process this reads, so nothing it says is taken for a
     /// replacement's.
     pub(super) pid: u32,
@@ -250,7 +252,7 @@ impl Listener {
 
     fn asked(&self, id: &Value) -> ServerQuestion {
         let (server, root) = self.ears.key.clone();
-        ServerQuestion { server, root, pid: self.ears.pid, id: id.clone() }
+        ServerQuestion { server, command: self.ears.command.clone(), root, pid: self.ears.pid, id: id.clone() }
     }
 
     fn hear(&mut self, body: &[u8]) {
@@ -383,7 +385,7 @@ impl Listener {
                 let level = params.get("type").and_then(Value::as_u64);
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default().trim();
                 if matches!(level, Some(1 | 2)) && !text.is_empty() {
-                    self.act(Action::Error(format!("{}: {text}", label_of(&self.ears.key.0))));
+                    self.act(Action::Error(format!("{}: {text}", self.ears.command)));
                 }
             }
             _ => {}

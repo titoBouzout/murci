@@ -173,7 +173,7 @@ impl AppState {
             .collect();
         buttons.push(dialog::Button::new("Dismiss", answer(None)));
         let dismiss = buttons.len() - 1;
-        let title = crate::workers::lsp::label_of(&asked.server).to_string();
+        let title = asked.command.clone();
         self.ask(dialog::Dialog {
             title,
             message,
@@ -248,8 +248,14 @@ impl AppState {
         // runs is what was shown.
         let plans = crate::workers::lsp::install_plans(language);
 
-        let mut text = format!("# No language server for {}\n\n", language.name());
-        text.push_str("Tried, in order:\n\n");
+        // Asked for by name, it may be another one that is wanted.
+        let served = self.served(view).is_some_and(|(language, root)| matches!(self.lsp_status(language, &root), LspStatus::Running(_) | LspStatus::Working(_)));
+        let title = match served {
+            true => format!("Language servers for {}", language.name()),
+            false => format!("No language server for {}", language.name()),
+        };
+        let mut text = format!("# {title}\n\n");
+        text.push_str(if served { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
         for server in servers {
             text.push_str(&format!("- {} — {}\n", server.command, server.hint));
         }
@@ -317,7 +323,7 @@ impl AppState {
         }
 
         let document = Document::composed(
-            format!("{}: no language server", language.name()),
+            title,
             Rope::from_str(&text),
             Language::Markdown,
             segments,
@@ -501,16 +507,33 @@ impl AppState {
         // Announce every open document the new server answers for again —
         // every language it serves, not only the one it was installed from:
         // the previous `didOpen` went to a server that could not be spawned.
-        self.lsp.retain(|(served, _), _| !languages.contains(served));
+        // One already running has to go for the new one to be looked for, and
+        // one given up on has to be forgiven. A restart does both and hands the
+        // files back itself: once for the languages sharing the server.
+        let mut restarted = HashSet::new();
+        let looked_for: Vec<(Language, Root)> = self
+            .lsp
+            .iter()
+            .filter(|((served, _), status)| {
+                languages.contains(served) && !matches!(status, LspStatus::NotInstalled(_) | LspStatus::NotConfigured)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for (served, root) in &looked_for {
+            let first = crate::workers::lsp::candidates(*served).first().map(|known| known.command);
+            if restarted.insert((first, root)) {
+                w.lsp.server(ServerOp::Restart, *served, root.clone());
+            }
+        }
+        self.lsp.retain(|key, _| !languages.contains(&key.0) || looked_for.contains(key));
         let docs: Vec<DocId> = self
             .docs
             .iter()
             .filter(|(_, d)| languages.contains(&d.language) && d.path.is_some())
+            .filter(|(_, d)| !looked_for.contains(&(d.language, self.served_root(d))))
             .map(|(id, _)| id)
             .collect();
         for id in docs {
-            // Closed where it was announced first: a server already running
-            // for it — another candidate — must not hear `didOpen` twice.
             self.withdraw(id, w);
             self.announce_if_shown(id, w);
         }

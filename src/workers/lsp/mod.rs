@@ -21,9 +21,10 @@ mod parse;
 mod registry;
 mod supervisor;
 mod transport;
+mod typescript;
 
 pub use install::{install_plans, Plan, PlanStep};
-pub use registry::{candidates, label_of, serves};
+pub use registry::{candidates, serves};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -48,8 +49,10 @@ pub enum LspStatus {
 /// and the one process waiting for its answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerQuestion {
-    /// The server, as the registry spells it — what its dialog is titled by.
+    /// The server, as the registry spells it.
     pub server: String,
+    /// The command that is running for it: what its dialog is titled by.
+    pub command: String,
     pub root: Root,
     pid: u32,
     /// The protocol's, handed back untouched.
@@ -69,7 +72,7 @@ impl ServerQuestion {
         ServerQuestion::of(server, 0)
     }
     pub fn of(server: &str, pid: u32) -> ServerQuestion {
-        ServerQuestion { server: server.into(), root: None, pid, id: Value::Null }
+        ServerQuestion { server: server.into(), command: server.into(), root: None, pid, id: Value::Null }
     }
 }
 
@@ -676,9 +679,11 @@ pub enum LspMessage {
     /// A server already running is not restarted for a change here: what it
     /// was started with, it was started with. What it *pulls*
     /// (`workspace/configuration`) is answered from whatever is current, so
-    /// that half reaches it at once.
+    /// that half reaches it at once. The exception is `native_typescript`,
+    /// which is about which server it is.
     Settings {
         answer_timeout_ms: u64,
+        native_typescript: bool,
         servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     },
     DidSave {
@@ -816,10 +821,12 @@ impl LspHandle {
     pub fn settings(
         &self,
         answer_timeout_ms: u64,
+        native_typescript: bool,
         servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     ) {
         let _ = self.tx.send(LspMessage::Settings {
             answer_timeout_ms,
+            native_typescript,
             servers,
         });
     }
@@ -938,6 +945,7 @@ mod tests {
             let (actions, actions_rx) = crossbeam_channel::unbounded::<Action>();
             let (writer, writer_rx) = crossbeam_channel::unbounded::<String>();
             let ears = Ears {
+                command: "server".into(),
                 key: key.clone(),
                 pid,
                 supervisor,
@@ -1052,12 +1060,6 @@ mod tests {
         // collide with one that has.
         assert_eq!(id(Language::PlainText), None);
         assert_eq!(registry.languages("").count(), 0);
-        // The command is what a sentence calls it; the arguments are only
-        // there to keep two servers apart.
-        assert_eq!(
-            label_of("typescript-language-server --stdio"),
-            "typescript-language-server"
-        );
     }
 
     /// What a server says it does with a `didChange`, in both spellings the
@@ -1780,7 +1782,7 @@ while True:
         handle.did_open(java, Language::Java, None, 1, Rope::from_str("class X {}\n"));
         assert_eq!(failed(Language::Java, 1), None, "started again");
 
-        handle.settings(200, Default::default());
+        handle.settings(200, false, Default::default());
         let c = dir.join("x.c");
         handle.query(8, Ask::Format, c, Language::C, None, 0, 0, Detail::None, Some(Duration::from_millis(50)));
         let asked = std::time::Instant::now();
@@ -2147,7 +2149,7 @@ while True:
             ask(request, Ask::Format, Some(Duration::from_millis(50)));
             wait(5_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)).expect("given up on");
         }
-        handle.settings(300, Default::default());
+        handle.settings(300, false, Default::default());
         for (request, kind) in [(10, Ask::Hover), (11, Ask::Occurrences), (12, Ask::Definition), (13, Ask::References)] {
             ask(request, kind, None);
         }

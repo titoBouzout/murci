@@ -101,6 +101,12 @@ pub struct Lsp {
     /// paragraph to a line is in the hundreds. tsserver handed a 600 KB Vite
     /// bundle grew past 7 GB and was killed by the kernel.
     pub generated_line_length: usize,
+    /// Whether TypeScript's own server answers for every project, rather than
+    /// only for those whose TypeScript has one.
+    ///
+    /// Off, because another version of the compiler is another set of errors
+    /// than the project's build gives.
+    pub native_typescript_everywhere: bool,
     /// What to say to each language server, by the name it is started under —
     /// `rust-analyzer`, `pylsp`, `typescript-language-server`.
     ///
@@ -189,6 +195,7 @@ impl Default for Lsp {
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
             generated_line_length: 1_000,
+            native_typescript_everywhere: false,
             servers: default_servers(),
         }
     }
@@ -196,7 +203,7 @@ impl Default for Lsp {
 
 /// The servers the template ships something to say about.
 ///
-/// One, and it is here because the editor has been bitten by it: left to
+/// tsserver's memory is here because the editor has been bitten by it: left to
 /// itself on a big enough project tsserver decides it may use all the memory
 /// there is and node aborts, which looks from out here like a server that
 /// crashes whenever the project gets interesting. The ceiling stays well under
@@ -215,6 +222,18 @@ fn default_servers() -> BTreeMap<String, Server> {
             Server {
                 initialization_options: serde_json::json!({ "maxTsServerMemory": 4096 }),
                 settings: serde_json::json!({ "typescript": hints, "javascript": hints }),
+                ..Server::default()
+            },
+        ),
+        (
+            "tsc".to_string(),
+            Server {
+                // Or a project's `contentMappers` are left out.
+                initialization_options: serde_json::json!({ "runExternalCode": true }),
+                settings: serde_json::json!({ "js/ts": { "inlayHints": {
+                    "variableTypes": { "enabled": true },
+                    "functionLikeReturnTypes": { "enabled": true },
+                } } }),
                 ..Server::default()
             },
         ),
@@ -301,6 +320,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
     ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
     ("generated_line_length", "The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file."),
+    ("native_typescript_everywhere", "TypeScript 7.1 and later has a language server of its own, much quicker and smaller, and a project with that version is always served by it. On, every other JavaScript and TypeScript project is too, by a copy that Install Language Server gets as tsc: its errors may not be the ones the project's own version gives."),
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 
@@ -315,7 +335,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "Waiting"),
     ("signature_while_typing", "Signatures"),
     ("generated_line_length", "Files Not Sent"),
-    ("servers", "The Servers"),
+    ("native_typescript_everywhere", "The Servers"),
 ];
 
 

@@ -1388,6 +1388,7 @@ impl AppState {
         let config = std::sync::Arc::new(config);
         w.lsp.settings(
             config.answer_timeout_ms,
+            config.native_typescript_everywhere,
             std::sync::Arc::new(config.servers.clone()),
         );
         self.lsp_settings = config;
