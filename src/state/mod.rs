@@ -2947,7 +2947,7 @@ impl AppState {
             Action::OpenFolderDialog => self.open_folder_dialog(w),
             Action::OpenFolder(root) => self.open_folder(root, w),
             Action::Save { format } => self.save_active(w, false, format),
-            Action::SaveAs => self.save_active(w, true, true),
+            Action::SaveAs(index) => self.save_tab(index, w, true, true),
             Action::SetLanguage(language) => self.set_language(language, w),
             Action::SetSyntax(name) => self.set_syntax(name, w),
             Action::PinSyntax(name) => self.pin_syntax(name, w),

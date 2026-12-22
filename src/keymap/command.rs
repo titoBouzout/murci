@@ -2161,7 +2161,7 @@ impl Command {
                 Target::Tab(_) => Action::SaveTab { index: index?, format: false },
                 _ => Action::Save { format: false },
             },
-            Command::SaveAs => Action::SaveAs,
+            Command::SaveAs => Action::SaveAs(index?),
             Command::SaveAll => Action::SaveAllTabs,
             Command::CloseTab => Action::CloseTab(index?),
             Command::CloseOtherTabs { force } => Action::CloseOtherTabs {

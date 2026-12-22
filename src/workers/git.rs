@@ -34,6 +34,7 @@ use crossbeam_channel::Sender;
 
 use crate::git::{Outcome, Run, Step};
 use crate::state::action::Action;
+use crate::state::encoding::Enc;
 
 /// How much of one run's output is kept. A megabyte is around fifteen thousand
 /// lines of patch — well past what is read, and small enough that colouring it
@@ -84,31 +85,35 @@ pub fn run(actions: &Sender<Action>, req: u64, plan: Run, cancel: Arc<AtomicBool
 
 /// What git has staged for `path` — the index, which is what `git diff`
 /// measures from — diffed against `ours`, a buffer of that file at `version`.
-pub fn base_hunks(actions: &Sender<Action>, view: crate::state::tab::TabId, version: u64, path: PathBuf, ours: ropey::Rope) {
+pub fn base_hunks(actions: &Sender<Action>, view: crate::state::tab::TabId, version: u64, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
     let actions = actions.clone();
     std::thread::Builder::new()
         .name("git-base".into())
         .spawn(move || {
-            let hunks = staged(&path).map(|base| crate::state::diff::hunks(&base, &ours.to_string()));
+            let hunks = staged(&path, encoding).map(|base| crate::state::diff::hunks(&base, &ours.to_string()));
             let _ = actions.send(Action::BaseHunks { view, version, hunks });
         })
         .expect("spawn git-base thread");
 }
 
-/// The index's copy of a file, or why there is none.
-fn staged(path: &std::path::Path) -> Result<String, String> {
+/// The index's copy of a file as a checkout would write it, line endings and
+/// all, or why there is none.
+fn staged(path: &std::path::Path, encoding: Option<Enc>) -> Result<String, String> {
     let root = crate::git::root_of(path).ok_or("not in a git repository")?;
     let rel = path.strip_prefix(&root).map_err(|_| "not in its repository")?;
     let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let out = command(&root)
-        .args(["show", &format!(":{}", rel.join("/"))])
+        .args(["cat-file", "--filters", &format!(":{}", rel.join("/"))])
         .output()
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => "git is not installed, or not on the PATH".to_string(),
             _ => format!("git: {err}"),
         })?;
     match out.status.success() {
-        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        true => Ok(match encoding {
+            Some(encoding) => crate::state::encoding::decode(&out.stdout, encoding),
+            None => crate::state::encoding::detect(out.stdout).0,
+        }),
         false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
     }
 }
@@ -484,6 +489,22 @@ fn join(paths: &[&String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A checkout converts, so what is compared with a buffer is converted too.
+    #[test]
+    fn the_staged_copy_reads_as_the_file_does() {
+        let root = crate::testing::temp_root().join("murci-staged");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| assert!(command(&root).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".gitattributes"), "crlf.txt text eol=crlf\nlatin.txt -text\n").unwrap();
+        std::fs::write(root.join("crlf.txt"), "one\r\ntwo\r\n").unwrap();
+        std::fs::write(root.join("latin.txt"), b"caf\xe9\n").unwrap();
+        git(&["add", "."]);
+        assert_eq!(staged(&root.join("crlf.txt"), None).unwrap(), "one\r\ntwo\r\n");
+        assert_eq!(staged(&root.join("latin.txt"), Some(encoding_rs::WINDOWS_1252)).unwrap(), "caf\u{e9}\n");
+        assert!(staged(&root.join("absent.txt"), None).is_err());
+    }
 
     /// Output with bytes that are no text arrives as it is said, and a
     /// character cut by the end of a read arrives whole.

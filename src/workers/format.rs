@@ -25,6 +25,7 @@ use std::process::{Command, Stdio};
 use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
+use crate::workers::program::{executable_in, on_path, ENDINGS};
 
 /// One replacement, in character offsets into the text the worker was given.
 /// The version the reply carries is what says those offsets still mean
@@ -212,41 +213,15 @@ fn resolve(program: &str, from: &std::path::Path) -> Option<std::path::PathBuf> 
     }
     let mut dir = Some(from);
     while let Some(here) = dir {
-        let path = here.join("node_modules").join(".bin").join(program);
-        if path.is_file() {
+        let bin = here.join("node_modules").join(".bin");
+        if let Some(path) = executable_in(&bin, program, ENDINGS) {
             return Some(path);
         }
         dir = here.parent();
     }
+    // The path and not the name: the child has a folder of its own to run in,
+    // and "not installed" is told apart from "ran and failed".
     on_path(program)
-}
-
-/// Where `PATH` has an executable of this name — `which` without the
-/// subprocess.
-///
-/// Looked up here rather than left to the spawn for two reasons. "Not
-/// installed" has to be told apart from "ran and failed", because the first
-/// tries the next entry and the second is an answer. And what comes back is
-/// the *path*, not the name: the child is spawned with a working directory of
-/// its own, and a bare name is one `PATH` entry of `.` away from meaning
-/// something else there.
-fn on_path(program: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(program);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        // Windows names the same file with an extension on it. Appended
-        // rather than set, because a program may have a dot in its own name.
-        for suffix in [".exe", ".cmd", ".bat"] {
-            let candidate = dir.join(format!("{program}{suffix}"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
 }
 
 /// The substitutions, anywhere inside a word — so `--assume-filename={file}`

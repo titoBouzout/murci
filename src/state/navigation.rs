@@ -371,7 +371,7 @@ impl AppState {
             self.set_status("no file: git has nothing to compare it with");
             return;
         };
-        crate::workers::git::base_hunks(&w.actions, view, doc.version, path, doc.text.clone());
+        crate::workers::git::base_hunks(&w.actions, view, doc.version, path, doc.encoding, doc.text.clone());
     }
 
     /// Put back git's text for every hunk a caret of this view touches. An

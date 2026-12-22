@@ -760,6 +760,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // field would be telling the user what they already know. The same
             // argument the palette's field makes, and the same three strokes
             // turned off to make it.
+            // The keyboard starts here, once, and from before the field reads
+            // the frame the window opens on.
+            let field = key(win, "search");
+            if !ui.ctx().data(|d| d.get_temp::<bool>(key(win, "greeted")).unwrap_or(false)) {
+                ui.ctx().data_mut(|d| d.insert_temp(key(win, "greeted"), true));
+                ui.memory_mut(|mem| mem.request_focus(field));
+            }
             let edit = ui
                 .scope(|ui| {
                     let visuals = ui.visuals_mut();
@@ -771,21 +778,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         state,
                         ui,
                         egui::TextEdit::singleline(&mut typed)
+                            .id(field)
                             .desired_width(f32::INFINITY)
                             .font(egui::FontId::proportional(state.ui_font_size() * 1.15))
                             .hint_text("Search settings"),
                     )
                 })
                 .inner;
-            // The keyboard starts here, once, on the frame the window opens:
-            // there is nothing else in it to type into, and a window whose
-            // search has to be clicked before it will take a word is a window
-            // that made you find it first. Once only — after that the focus is
-            // wherever the user put it.
-            if !ui.ctx().data(|d| d.get_temp::<bool>(key(win, "greeted")).unwrap_or(false)) {
-                ui.ctx().data_mut(|d| d.insert_temp(key(win, "greeted"), true));
-                edit.request_focus();
-            }
             if edit.changed() {
                 ui.ctx().data_mut(|d| d.insert_temp(key(win, "filter"), typed));
                 // And the page goes back to the top: what it was scrolled to
@@ -1394,31 +1393,10 @@ fn widget(
                 .then_some(Value::String(text))
         }
         Kind::TextOnBlur => {
-            // Held in egui's memory while it is being typed in, and handed
-            // over when the field is left or Enter is pressed: this is the one
-            // setting whose every keystroke would cost a font atlas.
-            let id = ui.scope_id().with("blur");
+            // The one setting whose every keystroke would cost a font atlas.
             let live = value.as_str().unwrap_or_default().to_string();
-            let mut text: String = ui
-                .ctx()
-                .data(|d| d.get_temp::<String>(id))
-                .unwrap_or_else(|| live.clone());
-            let response = crate::ui::caret::text_edit(
-                state,
-                ui,
-                egui::TextEdit::singleline(&mut text).id(id).desired_width(240.0),
-            );
-            if !response.has_focus() && !response.gained_focus() {
-                // Not being typed in: what the file says is what it shows, so
-                // a change from anywhere else is not sitting behind a stale
-                // buffer.
-                ui.ctx().data_mut(|d| d.remove_temp::<String>(id));
-                return None;
-            }
-            ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
-            let done = response.lost_focus()
-                || ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
-            (done && text != live).then_some(Value::String(text))
+            let id = ui.scope_id().with("blur");
+            when_left(state, ui, id, live, |text| egui::TextEdit::singleline(text)).map(Value::String)
         }
         Kind::Choice(options) => {
             let now = match value {
@@ -1499,6 +1477,26 @@ fn widget(
     }
 }
 
+/// A field whose text is held in egui's memory while it is typed in, and handed
+/// over when it is left: by a click, by Enter where it is one line, by Escape.
+fn when_left(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    id: Id,
+    live: String,
+    field: impl for<'t> FnOnce(&'t mut String) -> egui::TextEdit<'t>,
+) -> Option<String> {
+    let mut text = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| live.clone());
+    crate::ui::caret::text_edit(state, ui, field(&mut text).id(id).desired_width(240.0));
+    // Asked of the memory: a window that lost the keyboard has not left its field.
+    if ui.ctx().memory(|mem| mem.has_focus(id)) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, text));
+        return None;
+    }
+    ui.ctx().data_mut(|d| d.remove_temp::<String>(id))?;
+    (text != live).then_some(text)
+}
+
 /// A list of strings, or of whole numbers, one to a line, handed over when the
 /// box is left. A line that is not a number is dropped from a list of them.
 ///
@@ -1521,31 +1519,10 @@ fn lines(state: &AppState, ui: &mut egui::Ui, value: &Value, numbers: bool) -> O
                 .collect()
         })
         .unwrap_or_default();
-    let mut text: String = ui
-        .ctx()
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| live.join("\n"));
-    let response = crate::ui::caret::text_edit(
-        state,
-        ui,
-        egui::TextEdit::multiline(&mut text)
-            .id(id)
-            .desired_width(240.0)
-            // As tall as it has to be, up to a handful of rows: a list of
-            // twenty ignored rules is not worth twenty rows of page, and it
-            // scrolls inside the box.
-            .desired_rows(live.len().clamp(1, 6)),
-    );
-    if !response.has_focus() && !response.gained_focus() {
-        // Not being typed in: what the file says is what it shows, so a change
-        // from anywhere else is not sitting behind a stale buffer.
-        ui.ctx().data_mut(|d| d.remove_temp::<String>(id));
-        return None;
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
-    if !response.lost_focus() {
-        return None;
-    }
+    // As tall as it has to be, up to a handful of rows: a list of twenty
+    // ignored rules is not worth twenty rows of page.
+    let rows = live.len().clamp(1, 6);
+    let text = when_left(state, ui, id, live.join("\n"), |text| egui::TextEdit::multiline(text).desired_rows(rows))?;
     let now: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     if numbers {
         let now: Vec<u64> = now.iter().filter_map(|line| line.parse().ok()).collect();
@@ -1600,6 +1577,42 @@ fn color(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a click away or Enter hands over is what was typed.
+    #[test]
+    fn a_field_left_hands_over_what_was_typed() {
+        use egui::{Event, Key, Modifiers};
+        let state = AppState::default();
+        let id = Id::unique("a field");
+        for enter in [false, true] {
+            let ctx = egui::Context::default();
+            let mut handed = Vec::new();
+            for frame in 0..5 {
+                let events = match frame {
+                    2 => vec![Event::Text("b".into())],
+                    3 if enter => vec![Event::Key {
+                        key: Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    _ => Vec::new(),
+                };
+                let raw = egui::RawInput { events, ..Default::default() };
+                crate::testing::frame(&ctx, raw, |ui| {
+                    if frame == 0 {
+                        ui.memory_mut(|mem| mem.request_focus(id));
+                    }
+                    if frame == 3 && !enter {
+                        ui.memory_mut(|mem| mem.surrender_focus(id));
+                    }
+                    handed.extend(when_left(&state, ui, id, "a".into(), |text| egui::TextEdit::singleline(text)));
+                });
+            }
+            assert_eq!(handed, ["ab"], "{enter}");
+        }
+    }
 
     /// What a search leaves: the row that is named, however it is spelled on
     /// the way past, the whole of a section whose heading is named, and

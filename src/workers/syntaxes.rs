@@ -21,9 +21,7 @@
 //! a compiled-in one whose catastrophic patterns had been rewritten — a folder
 //! that makes the editor worse, which is the one thing this command must not do.
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use crossbeam_channel::Sender;
 
@@ -264,51 +262,7 @@ fn collect(root: &Path, from: &Path, files: &mut Vec<(PathBuf, String)>, depth: 
 
 /// One subprocess, its output streamed as it arrives.
 fn step(actions: &Sender<Action>, argv: &[&str]) -> Result<(), String> {
-    let (command, args) = argv.split_first().expect("a command to run");
-    say(actions, format!("$ {}", argv.join(" ")));
-    let mut child = Command::new(command)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                format!("{command} is not installed")
-            } else {
-                err.to_string()
-            }
-        })?;
-
-    let mut streams: Vec<Box<dyn std::io::Read + Send>> = Vec::new();
-    if let Some(out) = child.stdout.take() {
-        streams.push(Box::new(out));
-    }
-    if let Some(err) = child.stderr.take() {
-        streams.push(Box::new(err));
-    }
-    // One reader per pipe: a full pipe blocks the child, and a child blocked
-    // on stderr never exits.
-    let readers: Vec<_> = streams
-        .into_iter()
-        .map(|stream| {
-            let actions = actions.clone();
-            std::thread::spawn(move || {
-                for line in BufReader::new(stream).lines().map_while(Result::ok).take(64) {
-                    say(&actions, line);
-                }
-            })
-        })
-        .collect();
-    for reader in readers {
-        let _ = reader.join();
-    }
-
-    match child.wait() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("{command} {status}")),
-        Err(err) => Err(err.to_string()),
-    }
+    crate::workers::program::run(argv, &[], |line| say(actions, line))
 }
 
 #[cfg(test)]

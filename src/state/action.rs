@@ -527,7 +527,8 @@ pub enum Action {
     /// "as I wrote it", and is the only way past a setting that is otherwise
     /// about every save.
     Save { format: bool },
-    SaveAs,
+    /// Ask where to write a tab.
+    SaveAs(usize),
     SetLanguage(Language),
     /// Colour the focused document with this `.sublime-syntax`, by name.
     /// `None` puts it back to whatever the file name and the first line say.
