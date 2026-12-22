@@ -81,7 +81,7 @@ fn run(rx: Receiver<Request>, actions: Sender<Action>) {
         let at = pattern
             .map(|pattern| pattern.find_in(&text, 0, text.len_chars(), MAX))
             .unwrap_or_default();
-        let matches = Matches { truncated: at.len() >= MAX, at, query };
+        let matches = Matches { truncated: at.len() >= MAX, at, query, separators };
         if actions.send(Action::Matched { view, version, matches }).is_err() {
             break;
         }
@@ -169,10 +169,10 @@ mod tests {
         assert_eq!(version, 42, "the text it was about");
         assert_eq!(matches.at, [(0, 6), (7, 13)]);
         assert!(!matches.truncated);
-        assert!(matches.asks(&query("needle", false, false, false)), "and the question it was about");
-        assert!(!matches.asks(&query("needl", false, false, false)));
-        assert!(!matches.asks(&query("needle", true, false, false)), "capitals are part of the question");
-        assert!(!matches.asks(&query("needle", false, false, true)), "and so is being a pattern");
+        assert!(matches.asks(&query("needle", false, false, false), " \n"), "and the question it was about");
+        assert!(!matches.asks(&query("needl", false, false, false), " \n"));
+        assert!(!matches.asks(&query("needle", true, false, false), " \n"), "capitals are part of the question");
+        assert!(!matches.asks(&query("needle", false, false, true), " \n"), "and so is being a pattern");
     }
 
     /// Capitals and whole words reach the worker and decide what it finds —

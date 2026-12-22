@@ -512,6 +512,7 @@ impl AppState {
         let op = match op {
             EditOp::Paste(text) => EditOp::Paste(ended(text, ending)),
             EditOp::PasteIndented(text) => EditOp::PasteIndented(ended(text, ending)),
+            EditOp::Fill(parts) => EditOp::Fill(parts.into_iter().map(|part| ended(part, ending)).collect()),
             op => op,
         };
         let Some(view) = self.views.get(&tab) else {
@@ -1053,9 +1054,11 @@ impl AppState {
     }
 }
 
-/// Text from the clipboard with its lines ended the way a file's are.
-fn ended(text: String, ending: document::LineEnding) -> String {
+/// Text from the clipboard, or a replacement, with its lines ended the way a
+/// file's are.
+pub(super) fn ended(text: String, ending: document::LineEnding) -> String {
     match ending {
+        _ if !text.contains('\n') => text,
         document::LineEnding::Lf => text,
         _ => text.replace("\r\n", "\n").replace('\n', ending.as_str()),
     }

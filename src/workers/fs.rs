@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
@@ -2166,6 +2167,8 @@ pub struct Search {
     pub separators: String,
     pub context: usize,
     pub ignore: Vec<String>,
+    /// Which files are looked in: [`Included`].
+    pub include: String,
     /// The open documents under the roots, by path. Searched in place of their
     /// files, so the answer is the text the user has, saved or not — and the
     /// lines written back land where they were found.
@@ -2188,6 +2191,7 @@ fn search(search: Search, actions: Sender<Action>) {
         separators,
         context,
         ignore,
+        include,
         open,
         generation,
         asked,
@@ -2223,12 +2227,17 @@ fn search(search: Search, actions: Sender<Action>) {
         let (named, names) = crossbeam_channel::bounded::<(usize, PathBuf)>(readers * 16);
         let (told, answers) = crossbeam_channel::bounded::<(usize, Looked)>(readers * 16);
         scope.spawn({
-            let (roots, ignore, current) = (&roots, &ignore, &current);
+            let (roots, ignore, include, current) = (&roots, &ignore, &include, &current);
             move || {
                 // Canonical, as the editor names an open file: a hit is linked
                 // to the buffer of that name.
                 let files = roots.iter().flat_map(|root| {
-                    files_under(&dunce::canonicalize(root).unwrap_or_else(|_| root.clone()), ignore)
+                    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.clone());
+                    // Refused before the walk is asked for, as a pattern is.
+                    // A file picked by itself is matched from its folder.
+                    let folder = root.parent().filter(|_| root.is_file()).unwrap_or(&root);
+                    let included = Included::new(include, folder).ok();
+                    included.into_iter().flat_map(move |included| files_included(&root, ignore, included))
                 });
                 for file in files.enumerate() {
                     if !current() || named.send(file).is_err() {
@@ -2310,14 +2319,80 @@ fn search(search: Search, actions: Sender<Action>) {
 /// Every file under `root`, past what `.gitignore` names and the names in
 /// `ignore`. A folder named in either is not gone into at all.
 pub(super) fn files_under(root: &Path, ignore: &[String]) -> impl Iterator<Item = PathBuf> + use<> {
+    files_included(root, ignore, Included::default())
+}
+
+/// The same, only those `included` names, and into no folder it leaves out.
+fn files_included(root: &Path, ignore: &[String], included: Included) -> impl Iterator<Item = PathBuf> + use<> {
+    let included = std::sync::Arc::new(included);
+    let entered = included.clone();
     let skip = crate::user::find::Find { ignore: ignore.to_vec(), ..Default::default() };
     WalkBuilder::new(root)
         .hidden(false)
-        .filter_entry(move |entry| !skip.skips(&entry.file_name().to_string_lossy()))
+        .filter_entry(move |entry| {
+            let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+            !skip.skips(&entry.file_name().to_string_lossy()) && !(folder && entered.leaves_out(entry.path(), true))
+        })
         .build()
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
         .map(|entry| entry.into_path())
+        .filter(move |path| included.has(path))
+}
+
+/// Which files a search in files looks in: globs with commas between them, each
+/// as a line of `.gitignore` would be and `!` before those left out, which win.
+#[derive(Debug, Default)]
+pub struct Included {
+    only: Option<Gitignore>,
+    without: Option<Gitignore>,
+}
+
+impl Included {
+    /// `Err` says which glob cannot be read. A glob with a `/` in it starts at
+    /// `folder`.
+    pub fn new(typed: &str, folder: &Path) -> Result<Included, String> {
+        let of = |globs: &[&str]| -> Result<Option<Gitignore>, String> {
+            if globs.is_empty() {
+                return Ok(None);
+            }
+            let mut builder = GitignoreBuilder::new(folder);
+            for glob in globs {
+                builder.add_line(None, glob).map_err(|e| e.to_string())?;
+            }
+            builder.build().map(Some).map_err(|e| e.to_string())
+        };
+        let globs = split_globs(typed);
+        let (without, only): (Vec<&str>, Vec<&str>) = globs.iter().partition(|glob| glob.starts_with('!'));
+        let without: Vec<&str> = without.iter().map(|glob| glob[1..].trim()).filter(|glob| !glob.is_empty()).collect();
+        Ok(Included { only: of(&only)?, without: of(&without)? })
+    }
+
+    fn leaves_out(&self, path: &Path, folder: bool) -> bool {
+        self.without.as_ref().is_some_and(|globs| globs.matched_path_or_any_parents(path, folder).is_ignore())
+    }
+
+    fn has(&self, path: &Path) -> bool {
+        !self.leaves_out(path, false)
+            && self.only.as_ref().is_none_or(|globs| globs.matched_path_or_any_parents(path, false).is_ignore())
+    }
+}
+
+/// What is between the commas, but for those inside `{a,b}`.
+fn split_globs(typed: &str) -> Vec<&str> {
+    let mut depth = 0usize;
+    typed
+        .split(move |c| {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            c == ',' && depth == 0
+        })
+        .map(str::trim)
+        .filter(|glob| !glob.is_empty())
+        .collect()
 }
 
 /// What looking in one file came to.
@@ -3258,6 +3333,45 @@ mod tests {
         let _ = delete::dir_all(&root);
     }
 
+    /// Which files a search looks in: any of the globs, none of those after a
+    /// `!`, and still nothing git ignores.
+    #[test]
+    fn a_search_looks_only_in_the_files_named() {
+        let root = crate::testing::temp_path("globs");
+        for dir in [".git", "src/deep", "tests", "gen"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "gen\nlocal.rs\n").unwrap();
+        for file in ["src/a.rs", "src/deep/b.toml", "src/a.min.js", "tests/t.rs", "gen/g.rs", "local.rs", "c.md"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let found = |typed: &str| {
+            let mut found: Vec<String> = files_included(&root, &[], Included::new(typed, &root).unwrap())
+                .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+                .collect();
+            found.sort();
+            found.join(" ")
+        };
+        assert_eq!(found("*.rs"), "src/a.rs tests/t.rs");
+        assert_eq!(found("*.{rs,md}, *.toml"), "c.md src/a.rs src/deep/b.toml tests/t.rs");
+        assert_eq!(found("*.rs, !tests"), "src/a.rs");
+        assert_eq!(found("!tests, *.rs"), "src/a.rs", "what is left out wins, wherever it is said");
+        assert_eq!(found("src, !*.min.js"), "src/a.rs src/deep/b.toml");
+        assert_eq!(found("/src/*.js"), "src/a.min.js");
+        assert_eq!(found("! src , !.git, !.gitignore"), "c.md tests/t.rs");
+        assert_eq!(found(" , "), found(""));
+        assert!(Included::new("a{b", &root).is_err());
+
+        // Picked by itself, a file is one of the files too.
+        let (mut request, _resume, _asked) = asking(vec![root.join("src/a.rs")], "x", HashMap::new());
+        request.include = "*.md".into();
+        std::fs::write(root.join("src/a.rs"), "x\n").unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        search(request, tx);
+        assert!(answers(&rx).is_empty());
+        let _ = delete::dir_all(&root);
+    }
+
     /// The sidebar shows the filesystem, not a filtered view of it: a folder
     /// its parent's `.gitignore` excludes still lists its children, or an
     /// expanded row looks empty while holding a whole project.
@@ -3441,6 +3555,7 @@ mod tests {
             separators: " ;=".into(),
             context: 1,
             ignore: vec!["skipped".into()],
+            include: String::new(),
             open,
             generation: 1,
             asked: Arc::downgrade(&asked),
@@ -3655,6 +3770,7 @@ mod resolve_tests {
                     separators: String::new(),
                     context: 0,
                     ignore: ignore.clone(),
+                    include: String::new(),
                     open: Default::default(),
                     generation: 1,
                     asked: Arc::downgrade(&asked),

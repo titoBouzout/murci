@@ -857,7 +857,7 @@ mod tests {
     use crate::state::found::Line;
 
     fn asked() -> Asked {
-        Asked { query: "x".into(), regex: false, case: false, whole_word: false, roots: Vec::new() }
+        Asked { query: "x".into(), regex: false, case: false, whole_word: false, include: String::new(), roots: Vec::new() }
     }
 
     fn table(head: &str) -> Linked {

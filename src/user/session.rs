@@ -276,6 +276,8 @@ pub struct SearchSession {
     pub regex: bool,
     pub case: bool,
     pub whole_word: bool,
+    /// Which files there, as typed.
+    pub include: String,
     /// The folders and files searched. Empty means the folders the window is
     /// showing.
     pub roots: Vec<PathBuf>,

@@ -230,11 +230,16 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         } else {
             None
         };
-        let mut actions = match over {
-            Some((layer, target)) => state.keymaps.get(layer).dispatch_for(state, ui.ctx(), &target),
+        let mut actions = match &over {
+            Some((layer, target)) => state.keymaps.get(*layer).dispatch_for(state, ui.ctx(), target),
             None => Vec::new(),
         };
-        actions.extend(state.keymaps.get(Layer::Main).dispatch(state, ui.ctx()));
+        // A key passed on by a find row's field still says it was pressed there.
+        let from = match over {
+            Some((Layer::Field, target)) => target,
+            _ => Target::None,
+        };
+        actions.extend(state.keymaps.get(Layer::Main).dispatch_for(state, ui.ctx(), &from));
         actions.extend(dropped(state, ui.ctx()));
         // A list of completions that is no longer about anything: the caret
         // walked out of the word, the text was undone under it, the keyboard

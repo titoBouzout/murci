@@ -500,11 +500,8 @@ impl Keymap {
     /// Match this frame's input against the map. Matched input is consumed, so
     /// a bound chord never also reaches the widget under the pointer — which is
     /// why this runs before anything is rendered.
-    pub fn dispatch(&self, state: &AppState, ctx: &egui::Context) -> Vec<Action> {
-        self.dispatch_for(state, ctx, &command::Target::None)
-    }
-
-    /// The same, saying what a chord in *this* map is about when it does not
+    ///
+    /// `target` says what a chord in *this* map is about when it does not
     /// name something itself. A key press points at nothing, so a command
     /// resolved from one falls back to what is active — and which "what is
     /// active" it means is the map's, not the command's: the sidebar's map is
@@ -1291,7 +1288,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut leftover = 0;
         let _ = crate::testing::frame(&ctx, input, |ui| {
-            actions = keymap.dispatch(&state, ui.ctx());
+            actions = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None);
             leftover = ui.ctx().input(|i| {
                 i.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })).count()
             });
@@ -1305,7 +1302,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut leftover = 0;
         let _ = crate::testing::frame(&ctx, input, |ui| {
-            actions = keymap.dispatch(&state, ui.ctx());
+            actions = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None);
             leftover = ui.ctx().input(|i| {
                 i.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })).count()
             });
@@ -1344,7 +1341,7 @@ mod tests {
         let mut actions = Vec::new();
         let mut leftover = Vec::new();
         let _ = crate::testing::frame(&ctx, input, |ui| {
-            actions = keymap.dispatch(&state, ui.ctx());
+            actions = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None);
             leftover = ui.ctx().input(|i| i.events.clone());
         });
         assert!(matches!(actions.as_slice(), [Action::ToggleWordWrap]));
@@ -1375,7 +1372,7 @@ mod tests {
         let fire = |ctx: &egui::Context, field: bool| {
             let mut actions = Vec::new();
             let _ = crate::testing::frame(ctx, press(), |ui| {
-                actions = keymap.dispatch(&state, ui.ctx());
+                actions = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None);
                 if field {
                     let mut text = String::from("query");
                     ui.add(egui::TextEdit::singleline(&mut text).id(egui::Id::unique("field")));
@@ -1423,7 +1420,7 @@ mod tests {
 
         let mut actions = Vec::new();
         let _ = crate::testing::frame(&ctx, input, |ui| {
-            actions = keymap.dispatch(&state, ui.ctx());
+            actions = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None);
         });
         assert!(matches!(actions.as_slice(), [Action::AddFolderDialog]));
     }
@@ -1829,7 +1826,7 @@ mod tests {
         let mut fired = Vec::new();
         let mut left = Vec::new();
         let _ = crate::testing::frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
-            fired = keymap.dispatch(&state, ui.ctx());
+            fired = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None);
             left = ui.ctx().input(|i| i.events.clone());
         });
         assert!(left.is_empty(), "{left:?}");
@@ -1871,7 +1868,7 @@ mod tests {
         for _ in 0..2 {
             let input = egui::RawInput { events: vec![key(Key::K, Key::K, PRIMARY)], ..Default::default() };
             let mut fired = Vec::new();
-            let _ = crate::testing::frame(&ctx, input, |ui| fired = keymap.dispatch(&state, ui.ctx()));
+            let _ = crate::testing::frame(&ctx, input, |ui| fired = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None));
             for action in fired {
                 state.apply(action, &w);
             }
@@ -1930,7 +1927,7 @@ mod tests {
         state.apply(find, &w);
         let keymap = Keymap::built_in(Layer::Field);
         let up = || vec![key(Key::ArrowUp, Key::ArrowUp, Modifiers::NONE)];
-        let (fired, _) = fire(&keymap, &state, up(), &command::Target::None, true);
+        let (fired, _) = fire(&keymap, &state, up(), &command::Target::Question, true);
         assert!(matches!(fired.as_slice(), [Action::ShelfHistory { older: true, .. }]), "{}", fired.len());
         let (fired, left) = fire(&keymap, &state, up(), &command::Target::Replacement, true);
         assert!(fired.is_empty(), "{}", fired.len());

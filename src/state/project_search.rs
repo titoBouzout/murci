@@ -391,6 +391,7 @@ impl AppState {
             whole_word: self.search_whole_word,
             regex: self.search_regex,
             preserve: self.preserve_case,
+            include: String::new(),
             roots: scopes,
             generation: 0,
             found: 0,
@@ -468,7 +469,7 @@ impl AppState {
                 .hinted("match whole words only"),
             shelf::Button::new("Regexp", Command::ShelfRegex)
                 .check(find.regex)
-                .hinted("the query is a regex, a line at a time; $1 in the replacement is its first group"),
+                .hinted("the query is a regex, a line at a time; $1 in the replacement is its first group, \\n a line break"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(find.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
@@ -569,6 +570,10 @@ impl AppState {
                 return;
             }
         };
+        if let Err(error) = crate::workers::fs::Included::new(&find.include, Path::new("")) {
+            self.set_status(format!("which files: {error}"));
+            return;
+        }
         if roots.is_empty() {
             // Nowhere to look is a question, not a refusal — the same answer
             // find-files gives: ask which folder, and search it when it lands.
@@ -605,7 +610,10 @@ impl AppState {
             .and_then(|doc| doc.linked.take());
         let surfaced = last.map_or(0, |last| self.drop_links(*last, true, w));
         self.empty_answer_tab(view, find_title(&query));
-        let scope = self.scope_words(&find.roots);
+        let scope = match find.include.trim() {
+            "" => self.scope_words(&find.roots),
+            include => format!("{}, files {include}", self.scope_words(&find.roots)),
+        };
         if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
             let head = found::head(&query, &scope);
             doc.apply_edit(&Edit {
@@ -620,6 +628,7 @@ impl AppState {
                     regex: find.regex,
                     case: find.case,
                     whole_word: find.whole_word,
+                    include: find.include.clone(),
                     roots: roots.clone(),
                 },
                 pattern,
@@ -651,6 +660,7 @@ impl AppState {
             separators,
             context: self.find_settings.context(),
             ignore: self.find_settings.ignore.clone(),
+            include: find.include.clone(),
             open,
             generation,
             asked: std::sync::Arc::downgrade(&find.asked),
@@ -812,6 +822,25 @@ mod tests {
         assert!(state.shelves[&view].find().unwrap().then_replace);
         state.apply(Action::StopShelf { view }, &w);
         assert!(!state.shelves[&view].find().unwrap().then_replace);
+    }
+
+    /// The files to look in are part of the question: in the head of the answer,
+    /// and refused where they cannot be read.
+    #[test]
+    fn a_search_says_which_files_it_looks_in() {
+        let (mut state, w, _rx, view) = searching(&[Path::new("/p")], "x");
+        state.apply(Action::SetShelfInclude { view, text: "a{b".into() }, &w);
+        state.apply(Action::RunShelf { view }, &w);
+        assert!(state.win().status.starts_with("which files"), "{}", state.win().status);
+        assert!(!state.shelves[&view].busy);
+
+        state.apply(Action::SetShelfInclude { view, text: "*.rs".into() }, &w);
+        state.apply(Action::RunShelf { view }, &w);
+        let doc = state.views[&view].doc;
+        assert_eq!(state.docs[doc].text.to_string(), "Searching for \"x\" in p, files *.rs\n");
+        assert_eq!(state.find_asked(view), state.docs[doc].linked.as_ref().map(|l| l.asked.clone()));
+        state.apply(Action::SetShelfInclude { view, text: String::new() }, &w);
+        assert_ne!(state.find_asked(view), state.docs[doc].linked.as_ref().map(|l| l.asked.clone()));
     }
 
     /// A batch landing leaves the walk back through earlier searches where it is.

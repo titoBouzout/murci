@@ -87,6 +87,9 @@ egui_system_font_provider = "0.38.0"
 # offers that font. The version epaint resolves, so it is one copy.
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 ignore = "0.4.35"
+# The engine `syntect` matches with, asked for the names of a pattern's groups,
+# which `syntect` does not say. The patched copy below.
+ferroni = { version = "2.9.2", default-features = false }
 memchr = "2.8.4"
 percent-encoding = "2.3.2"
 # A real name as Windows people and programs write it, where `std` answers

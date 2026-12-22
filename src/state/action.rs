@@ -727,6 +727,8 @@ pub enum Action {
     /// match becomes when Replace All is pressed. Nothing is rewritten until
     /// it is.
     SetShelfReplacement { view: TabId, text: String },
+    /// Which files a search in files looks in, as typed in its third box.
+    SetShelfInclude { view: TabId, text: String },
     /// How that field's words are matched: plainly, as a regex, or fuzzily.
     SetShelfMode { view: TabId, mode: shelf::Match },
     /// Whether the capitals in the field have to be the capitals in the path.
@@ -902,7 +904,8 @@ pub enum Action {
     /// there — put the caret back in its field. What is selected becomes the
     /// query, because the thing being looked for is nearly always the thing
     /// just pointed at.
-    FindInFile { view: TabId },
+    /// `pick` is off when the key was pressed in the row itself.
+    FindInFile { view: TabId, pick: bool },
     /// The next match after the primary caret, or the one before it. With a
     /// row up it is that row's query; without one it is what is selected, and
     /// with nothing selected it is the word the caret is in — which is what

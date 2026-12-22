@@ -109,6 +109,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                 |ui| {
                     actions.extend(field(state, ui, view, shelf, Which::Query));
                     actions.extend(buttons(state, ui, shelf, Row::Question, true));
+                    actions.extend(field(state, ui, view, shelf, Which::Include));
                     message(state, ui, shelf);
                 },
             );
@@ -159,13 +160,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     actions
 }
 
-/// Which of a shelf's two boxes is being drawn: the question, or what the
-/// answer becomes. They are the same widget and differ in exactly two things —
-/// where what is typed goes, and whether a pattern is coloured as one.
+/// Which of a shelf's boxes is being drawn: the question, what the answer
+/// becomes, or which files are looked in. They are the same widget and differ
+/// in where what is typed goes, and whether a pattern is coloured as one.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 enum Which {
     Query,
     Replacement,
+    Include,
 }
 
 /// The widget id of one of the shelf's fields: named, so the frame can tell
@@ -175,12 +177,11 @@ fn field_id(view: TabId, which: Which) -> egui::Id {
 }
 
 /// Which of the shelf's fields has the keyboard, as the target its map is
-/// dispatched with: nothing in particular for the question, and
-/// `Target::Replacement` for the box beside it.
+/// dispatched with.
 pub fn field_with_keyboard(state: &AppState, ctx: &egui::Context) -> Option<Target> {
     let view = state.active_shelf()?;
     let focused = ctx.memory(|m| m.focused())?;
-    [(Which::Query, Target::None), (Which::Replacement, Target::Replacement)]
+    [(Which::Query, Target::Question), (Which::Replacement, Target::Replacement), (Which::Include, Target::Include)]
         .into_iter()
         .find(|(which, _)| field_id(view, *which) == focused)
         .map(|(_, target)| target)
@@ -195,21 +196,23 @@ fn field(
     which: Which,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    let Some(field) = (match which {
-        Which::Query => &shelf.field,
-        Which::Replacement => &shelf.replace,
+    let typed = |field: &crate::state::shelf::Field| (field.text.clone(), field.hint.clone(), field.grab);
+    let Some((was, hint, grab)) = (match which {
+        Which::Query => shelf.field.as_ref().map(typed),
+        Which::Replacement => shelf.replace.as_ref().map(typed),
+        Which::Include => shelf.find().map(|find| (find.include.clone(), "In files: *.rs, !tests…".to_string(), false)),
     }) else {
         return actions;
     };
     // Before the field reads the frame, and only the frame the row goes up: what
     // follows the chord is its. All selected, so typing replaces the last question.
-    if field.grab {
+    if grab {
         let id = field_id(view, which);
         ui.memory_mut(|mem| mem.request_focus(id));
         let mut field_state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         let all = egui::text::CCursorRange::two(
             egui::text::CCursor::new(0),
-            egui::text::CCursor::new(field.text.chars().count()),
+            egui::text::CCursor::new(was.chars().count()),
         );
         field_state.cursor.set_char_range(Some(all));
         field_state.store(ui.ctx(), id);
@@ -218,8 +221,13 @@ fn field(
     // The widget edits a scratch copy and the shelf keeps the answer, exactly
     // as every other field in the editor does: state is changed by an action
     // or it is not changed.
-    let mut text = field.text.clone();
-    let width = state.theme().metrics.shelf_field_width.min(ui.available_width());
+    let mut text = was.clone();
+    // Narrower for the files, or the row's own sentence is pushed off it.
+    let width = match which {
+        Which::Include => state.theme().metrics.shelf_field_width * 0.5,
+        Which::Query | Which::Replacement => state.theme().metrics.shelf_field_width,
+    };
+    let width = width.min(ui.available_width());
     // A pattern is code, and code is coloured — the same argument the editor
     // is built on, applied to the one line of it that is typed into a widget.
     // Nothing else about the field knows what mode it is in.
@@ -270,16 +278,17 @@ fn field(
                     .desired_width(width)
                     .font(egui::FontId::proportional(size))
                     .layouter(&mut painter)
-                    .hint_text(egui::RichText::new(&field.hint).size(size).color(page.gutter_foreground)),
+                    .hint_text(egui::RichText::new(hint).size(size).color(page.gutter_foreground)),
             )
         });
-    if text != field.text {
+    if text != was {
         actions.push(match which {
             Which::Query => Action::SetShelfQuery { view, text },
             Which::Replacement => Action::SetShelfReplacement { view, text },
+            Which::Include => Action::SetShelfInclude { view, text },
         });
     }
-    if field.grab {
+    if grab {
         actions.push(Action::ShelfFieldFocused { view });
     }
     actions

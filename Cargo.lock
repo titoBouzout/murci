@@ -1989,6 +1989,7 @@ dependencies = [
  "egui",
  "egui_system_font_provider",
  "encoding_rs",
+ "ferroni",
  "flate2",
  "getrandom",
  "ignore",

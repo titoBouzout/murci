@@ -61,9 +61,12 @@ pub enum Target {
     /// What the widget menu resolves against — the text *is* the target, and
     /// there is nothing behind it to look anything up in.
     Text(String),
-    /// The find row's replacement box has the keyboard: a key about the
-    /// question in the box beside it means nothing there.
+    /// The box a question is typed in has the keyboard.
+    Question,
+    /// The box beside it does, for what a match becomes or which files are
+    /// looked in: a key about the question means nothing there.
     Replacement,
+    Include,
 }
 
 /// How far `move` walks a caret.
@@ -2404,11 +2407,11 @@ impl Command {
                 Action::TogglePreserveCase { view: replacing_shelf(state)? }
             }
             Command::ShelfHistoryOlder => Action::ShelfHistory {
-                view: query_shelf(state).filter(|_| *target != Target::Replacement)?,
+                view: query_shelf(state).filter(|_| !matches!(target, Target::Replacement | Target::Include))?,
                 older: true,
             },
             Command::ShelfHistoryNewer => Action::ShelfHistory {
-                view: query_shelf(state).filter(|_| *target != Target::Replacement)?,
+                view: query_shelf(state).filter(|_| !matches!(target, Target::Replacement | Target::Include))?,
                 older: false,
             },
             // The row on screen, and only when it is one that searches files:
@@ -2418,7 +2421,10 @@ impl Command {
             // The view the keyboard is in, and not the shelf on screen: this
             // is the command that *opens* the row, so there is nothing on
             // screen yet for it to be about.
-            Command::FindInFile => Action::FindInFile { view: view? },
+            Command::FindInFile => Action::FindInFile {
+                view: view?,
+                pick: !matches!(target, Target::Question | Target::Replacement | Target::Include),
+            },
             // Neither of these needs a row, which is the point of them: with
             // one up they mean its query, and without one they mean the word
             // the caret is standing in.

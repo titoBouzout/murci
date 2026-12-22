@@ -33,6 +33,7 @@ pub struct Asked {
     pub regex: bool,
     pub case: bool,
     pub whole_word: bool,
+    pub include: String,
     pub roots: Vec<PathBuf>,
 }
 
@@ -58,10 +59,10 @@ mod tests {
     fn a_replacement_keeps_the_rest_of_the_line() {
         let plain = Pattern::new("needle", false, false, false, " ").unwrap();
         assert_eq!(
-            replaced("Needle and needle", &plain, "pin", true).as_deref(),
+            replaced("Needle and needle", &plain, &plain.replacement("pin", true)).as_deref(),
             Some("Pin and pin")
         );
-        assert_eq!(replaced("nothing", &plain, "pin", false), None);
+        assert_eq!(replaced("nothing", &plain, &plain.replacement("pin", false)), None);
     }
 
     /// A regex matches with its own groups, and a replacement names them as
@@ -71,7 +72,7 @@ mod tests {
         let regex = Pattern::new(r"(\w+)=(\d+)", true, true, false, " ").unwrap();
         assert_eq!(regex.spans("é a=1 b=22"), [(2, 5), (6, 10)]);
         assert_eq!(
-            replaced("a=1 b=22", &regex, "$2=\\1", false).as_deref(),
+            replaced("a=1 b=22", &regex, &regex.replacement("$2=\\1", false)).as_deref(),
             Some("1=a 22=b")
         );
         let words = Pattern::new("ne+dle", true, false, true, " ").unwrap();

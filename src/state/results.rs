@@ -508,20 +508,21 @@ impl AppState {
         let preserve = shelf.find().is_some_and(|f| f.preserve);
         let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return };
         let pattern = linked.pattern.clone();
+        let replacement = pattern.replacement(&replacement, preserve);
         let left = linked.closed().len();
         let mut splices: Vec<(DocId, Vec<crate::workers::format::Splice>)> = Vec::new();
         let mut slot_of: HashMap<DocId, usize> = HashMap::new();
         // Two blocks an edit made overlap must not replace one line twice.
         let mut seen: HashSet<(DocId, usize)> = HashSet::new();
         for (doc, start, end) in linked.blocks() {
-            let Some(text) = self.docs.get(doc).map(|d| &d.text) else { continue };
+            let Some((text, ending)) = self.docs.get(doc).map(|d| (&d.text, d.line_ending)) else { continue };
             let (first, last) = (text.char_to_line(start), text.char_to_line(end));
             let mut list = Vec::new();
             for line in (first..=last).filter(|line| seen.insert((doc, *line))) {
                 let (from, to) = needle::content_range(text, line);
                 let now: String = text.slice(from..to).chars().collect();
-                if let Some(new) = needle::replaced(&now, &pattern, &replacement, preserve) {
-                    list.push(crate::workers::format::Splice { start: from, end: to, text: new });
+                if let Some(new) = needle::replaced(&now, &pattern, &replacement) {
+                    list.push(crate::workers::format::Splice { start: from, end: to, text: editing::ended(new, ending) });
                 }
             }
             let slot = *slot_of.entry(doc).or_insert_with(|| {
@@ -648,6 +649,7 @@ impl AppState {
             regex: find.regex,
             case: find.case,
             whole_word: find.whole_word,
+            include: find.include.clone(),
             roots,
         })
     }

@@ -116,6 +116,8 @@ pub struct Meant {
 #[derive(Clone, Debug, Default)]
 pub struct Matches {
     pub query: crate::state::needle::Query,
+    /// What a word ended at when it was looked for.
+    pub separators: String,
     /// Where each match starts and ends, in characters and document order:
     /// disjoint, and of any width, since a pattern's matches are.
     pub at: Vec<(usize, usize)>,
@@ -128,8 +130,8 @@ pub struct Matches {
 impl Matches {
     /// Whether this answer is about the question being asked now. The version
     /// guard is `Derived`'s; this is the other half of it.
-    pub fn asks(&self, query: &crate::state::needle::Query) -> bool {
-        self.query == *query
+    pub fn asks(&self, query: &crate::state::needle::Query, separators: &str) -> bool {
+        self.query == *query && self.separators == separators
     }
 
     /// The matches inside `from..to`, as a slice: they are sorted and disjoint,

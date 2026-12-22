@@ -528,34 +528,110 @@ impl Pattern {
             .collect()
     }
 
-    /// What one match becomes: the replacement, with `$1` or `\1` standing for
-    /// a group of a regex, and `$0` for the whole match.
-    fn expand(&self, line: &str, hit: &Hit, replacement: &str) -> String {
-        let Some(region) = &hit.region else {
-            return replacement.to_string();
+    /// What is typed in the replacement box, read once. For a regex `$1` or
+    /// `\1` is a group, `${12}` and `${name}` too, `$0` the whole match, `\n` a
+    /// line break, `\t` a tab, and `$$`, `\$` and `\\` the sign itself. Text
+    /// is only text.
+    pub fn replacement(&self, typed: &str, preserve: bool) -> Replacement {
+        let Pattern::Regex { regex, .. } = self else {
+            return Replacement { pieces: vec![Piece::Text(typed.to_string())], preserve };
         };
-        let mut out = String::with_capacity(replacement.len());
-        let mut chars = replacement.chars().peekable();
-        while let Some(c) = chars.next() {
-            match (c, chars.peek().and_then(|d| d.to_digit(10))) {
-                ('$' | '\\', Some(group)) => {
-                    chars.next();
-                    if let Some((start, end)) = region.pos(group as usize) {
-                        out.push_str(&line[start..end]);
-                    }
+        // The names of the groups, by number; only some replacements ask.
+        let names = std::cell::LazyCell::new(|| {
+            let compiled = ferroni::Regex::builder(regex.regex_str()).capture_group(true).build();
+            compiled.map_or_else(|_| Vec::new(), |r| r.capture_names().map(|n| n.map(str::to_string)).collect::<Vec<_>>())
+        });
+        let mut pieces = Vec::new();
+        let mut text = String::new();
+        let mut rest = typed;
+        while let Some(c) = rest.chars().next() {
+            let after = &rest[c.len_utf8()..];
+            let next = after.chars().next();
+            let groups = match (c, next) {
+                ('$' | '\\', Some(digit)) if digit.is_ascii_digit() => {
+                    // As many digits as still name a group.
+                    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+                    let long = (2..=digits).rev().find_map(|n| {
+                        let group = after[..n].parse().ok()?;
+                        (group < names.len()).then_some((group, n))
+                    });
+                    let (group, n) = long.unwrap_or((digit as usize - '0' as usize, 1));
+                    Some((vec![group], &after[n..]))
                 }
-                _ => out.push(c),
+                ('$', Some('{')) => after[1..].split_once('}').and_then(|(name, after)| {
+                    let groups: Vec<usize> = match name.parse() {
+                        Ok(group) => vec![group],
+                        Err(_) => (0..names.len()).filter(|&at| names[at].as_deref() == Some(name)).collect(),
+                    };
+                    // A name no group has is text: `${x}` is a template's too.
+                    (!groups.is_empty()).then_some((groups, after))
+                }),
+                _ => None,
+            };
+            if let Some((groups, after)) = groups {
+                if !text.is_empty() {
+                    pieces.push(Piece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(Piece::Group(groups));
+                rest = after;
+                continue;
             }
+            let (put, taken) = match (c, next) {
+                // Both halves of a break are one: the text says which it uses.
+                ('\\', Some('r')) if after.starts_with("r\\n") => ('\n', 3),
+                ('\\', Some('n')) => ('\n', 1),
+                ('\\', Some('t')) => ('\t', 1),
+                ('\\', Some(sign @ ('\\' | '$'))) | ('$', Some(sign @ '$')) => (sign, 1),
+                _ => (c, 0),
+            };
+            text.push(put);
+            rest = &after[taken..];
         }
-        out
+        if !text.is_empty() {
+            pieces.push(Piece::Text(text));
+        }
+        Replacement { pieces, preserve }
     }
 }
 
+/// What a match becomes, as [`Pattern::replacement`] read it.
+pub struct Replacement {
+    pieces: Vec<Piece>,
+    /// Wearing the capitals of what it replaces.
+    preserve: bool,
+}
+
+enum Piece {
+    Text(String),
+    /// What one of these groups matched: several can have one name.
+    Group(Vec<usize>),
+}
+
+impl Replacement {
+    fn of(&self, line: &str, hit: &Hit) -> String {
+        let mut out = String::new();
+        for piece in &self.pieces {
+            match piece {
+                Piece::Text(text) => out.push_str(text),
+                Piece::Group(groups) => {
+                    let matched = |group: &usize| hit.region.as_ref()?.pos(*group);
+                    if let Some((start, end)) = groups.iter().rev().find_map(matched) {
+                        out.push_str(&line[start..end]);
+                    }
+                }
+            }
+        }
+        match self.preserve {
+            true => preserving(&line[hit.start..hit.end], &out),
+            false => out,
+        }
+    }
+}
 
 /// `text` with every match of `pattern` replaced, or `None` when nothing in it
 /// matches. Per line of the tab, which is what Replace All rewrites before the
 /// tab is written back.
-pub fn replaced(text: &str, pattern: &Pattern, replacement: &str, preserve: bool) -> Option<String> {
+pub fn replaced(text: &str, pattern: &Pattern, replacement: &Replacement) -> Option<String> {
     let hits = pattern.hits(text);
     if hits.is_empty() {
         return None;
@@ -564,11 +640,7 @@ pub fn replaced(text: &str, pattern: &Pattern, replacement: &str, preserve: bool
     let mut from = 0;
     for hit in &hits {
         out.push_str(&text[from..hit.start]);
-        let becomes = pattern.expand(text, hit, replacement);
-        match preserve {
-            true => out.push_str(&preserving(&text[hit.start..hit.end], &becomes)),
-            false => out.push_str(&becomes),
-        }
+        out.push_str(&replacement.of(text, hit));
         from = hit.end;
     }
     out.push_str(&text[from..]);
@@ -681,9 +753,8 @@ impl Pattern {
     }
 
     /// What the match at exactly `start..end` becomes, or `None` when that is
-    /// not a match: `$1` and `\1` name a regex's groups, and `preserve` puts
-    /// the capitals of what it replaces on it.
-    pub fn replacement_at(&self, text: &Rope, start: usize, end: usize, replacement: &str, preserve: bool) -> Option<String> {
+    /// not a match.
+    pub fn replacement_at(&self, text: &Rope, start: usize, end: usize, replacement: &Replacement) -> Option<String> {
         let row = text.char_to_line(start.min(text.len_chars()));
         let line_start = text.line_to_char(row);
         let line = row_text(text, row);
@@ -697,27 +768,21 @@ impl Pattern {
             .hits(&line)
             .into_iter()
             .find(|hit| (line_start + to_chars(hit.start), line_start + to_chars(hit.end)) == (start, end))?;
-        let becomes = self.expand(&line, &hit, replacement);
-        Some(match preserve {
-            true => preserving(&line[hit.start..hit.end], &becomes),
-            false => becomes,
-        })
+        Some(replacement.of(&line, &hit))
     }
 
     /// Every match in the document with what it becomes, at most `limit`:
     /// what Replace All writes, one line's matches found once.
-    pub fn replacements(&self, text: &Rope, replacement: &str, preserve: bool, limit: usize) -> Vec<((usize, usize), String)> {
+    pub fn replacements(&self, text: &Rope, replacement: &Replacement, limit: usize) -> Vec<((usize, usize), String)> {
         // Plain text becomes the same thing everywhere, so no line is read out.
         if let Pattern::Plain(_) = self {
             return self
                 .find_in(text, 0, text.len_chars(), limit)
                 .into_iter()
                 .map(|(start, end)| {
-                    let becomes = match preserve {
-                        true => preserving(&text.slice(start..end).to_string(), replacement),
-                        false => replacement.to_string(),
-                    };
-                    ((start, end), becomes)
+                    let was = text.slice(start..end).to_string();
+                    let hit = Hit { start: 0, end: was.len(), region: None };
+                    ((start, end), replacement.of(&was, &hit))
                 })
                 .collect();
         }
@@ -735,12 +800,7 @@ impl Pattern {
                 let start = line_start + chars;
                 chars += line[hit.start..hit.end].chars().count();
                 byte = hit.end;
-                let becomes = self.expand(&line, &hit, replacement);
-                let becomes = match preserve {
-                    true => preserving(&line[hit.start..hit.end], &becomes),
-                    false => becomes,
-                };
-                out.push(((start, line_start + chars), becomes));
+                out.push(((start, line_start + chars), replacement.of(&line, &hit)));
                 if out.len() >= limit {
                     break;
                 }
@@ -838,12 +898,32 @@ mod tests {
     fn a_match_is_replaced_with_its_groups() {
         let text = Rope::from_str("x=1 y=22\n");
         let pair = pattern(r"(\w)=(\d+)", true);
-        assert_eq!(pair.replacement_at(&text, 4, 8, "$2:$1", false).as_deref(), Some("22:y"));
-        assert_eq!(pair.replacement_at(&text, 4, 7, "$2:$1", false), None, "not the whole match");
+        assert_eq!(pair.replacement_at(&text, 4, 8, &pair.replacement("$2:$1", false)).as_deref(), Some("22:y"));
+        assert_eq!(pair.replacement_at(&text, 4, 7, &pair.replacement("$2:$1", false)), None, "not the whole match");
         assert_eq!(
-            pair.replacements(&text, "<$0>", false, usize::MAX),
+            pair.replacements(&text, &pair.replacement("<$0>", false), usize::MAX),
             [((0, 3), "<x=1>".to_string()), ((4, 8), "<y=22>".to_string())]
         );
+    }
+
+    /// What a replacement can say besides its text and the first nine groups.
+    #[test]
+    fn a_replacement_says_breaks_signs_and_any_group() {
+        let becomes = |regex: &str, line: &str, typed: &str| {
+            let pattern = pattern(regex, true);
+            replaced(line, &pattern, &pattern.replacement(typed, false)).unwrap()
+        };
+        assert_eq!(becomes("a(b)", "ab", r"\n\t\r\n[\\n]"), "\n\t\n[\\n]");
+        assert_eq!(becomes("a(b)", "ab", r"$$1 \$1 $1 \1 \d é$"), r"$1 $1 b b \d é$");
+        let eleven = "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)";
+        assert_eq!(becomes(eleven, "abcdefghijk", "$11 ${10} ${1}1 $12 $99"), "k j a1 a2 i9");
+        assert_eq!(becomes("a(b)", "ab", "$10"), "b0", "the first, with a nought after it");
+        let named = "(?<key>\\w+)=(?<value>\\w+)|(?<key>\\w+)";
+        assert_eq!(becomes(named, "a=b c", "${key}:${value}"), "a:b c:");
+        assert_eq!(becomes("a(b)", "ab", "${name} ${ $"), "${name} ${ $");
+        // Text is only text.
+        let plain = pattern("ab", false);
+        assert_eq!(replaced("ab", &plain, &plain.replacement(r"$1\n", false)).as_deref(), Some(r"$1\n"));
     }
 
     /// A pattern that can match nothing finds only where it matches something,
@@ -955,10 +1035,11 @@ mod tests {
         let text = Rope::from_str("Foo foo\r\nxFOO \u{e9}foo\n");
         for (query, regex) in [("foo", false), ("f(o+)", true)] {
             let pattern = Query { text: query.into(), case: false, whole_word: false, regex }.pattern(" \n").unwrap();
-            let all = pattern.replacements(&text, "bar", true, usize::MAX);
+            let bar = pattern.replacement("bar", true);
+            let all = pattern.replacements(&text, &bar, usize::MAX);
             assert_eq!(all.iter().map(|(at, _)| *at).collect::<Vec<_>>(), pattern.find_in(&text, 0, text.len_chars(), usize::MAX));
             for ((start, end), becomes) in all {
-                assert_eq!(pattern.replacement_at(&text, start, end, "bar", true), Some(becomes));
+                assert_eq!(pattern.replacement_at(&text, start, end, &bar), Some(becomes));
             }
         }
     }

@@ -5,6 +5,23 @@ use super::*;
 /// The longest line, in characters, a pattern is stepped through on the spot.
 const LONG_LINE: usize = 100_000;
 
+/// What the primary caret has selected, as a question: a selection spanning
+/// lines is not one anybody typed.
+fn selected_words(editor: &EditorView, doc: &Document) -> Option<String> {
+    let (start, end) = editor.primary().range();
+    let selected = (end > start && end <= doc.len_chars()).then(|| doc.text.slice(start..end))?;
+    (!selected.chars().any(|c| matches!(c, '\n' | '\r'))).then(|| selected.to_string())
+}
+
+fn origin_of(editor: &EditorView) -> shelf::Origin {
+    shelf::Origin {
+        carets: editor.carets().to_vec(),
+        scroll_y: editor.scroll_y,
+        scroll_row: editor.scroll_row,
+        scroll_x: editor.scroll_x,
+    }
+}
+
 impl AppState {
     /// Put the find-and-replace row over this view.
     ///
@@ -15,8 +32,14 @@ impl AppState {
     /// means when it is pressed twice, and a row asking about a *tree* keeps
     /// asking: it has a walk behind it and a tab of hits under it, and neither
     /// of those is something Ctrl+F should throw away.
-    pub(super) fn find_in_file(&mut self, view: TabId) {
+    ///
+    /// `pick` is whether what is selected may become the question of a row that
+    /// is up already. Not from its own fields, where the question is.
+    pub(super) fn find_in_file(&mut self, view: TabId, pick: bool) {
         if self.shelves.contains_key(&view) {
+            if pick {
+                self.ask_for_selection(view);
+            }
             if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.field.as_mut()) {
                 field.grab = true;
             }
@@ -30,29 +53,15 @@ impl AppState {
         };
         // What is selected is what is being looked for, nearly always — and
         // when nothing is, the last thing that was, so the row comes up asking
-        // the question it was last asked. A selection spanning lines is not a
-        // query anybody typed, so it is left alone.
-        let picked = editor.primary().range();
-        let selected: String = match picked.1 > picked.0 && picked.1 <= doc.len_chars() {
-            true => doc.text.slice(picked.0..picked.1).chars().collect(),
-            false => String::new(),
-        };
-        let query = match selected.contains('\n') || selected.is_empty() {
-            true => self.searches.first().cloned().unwrap_or_default(),
-            false => selected,
-        };
+        // the question it was last asked.
+        let query = selected_words(editor, doc).or_else(|| self.searches.first().cloned()).unwrap_or_default();
         let buffer = shelf::Buffer {
             case: self.buffer_case,
             whole_word: self.buffer_whole_word,
             regex: self.buffer_regex,
             preserve: self.preserve_case,
             // Where the reader is, before a keystroke in the field moves them.
-            origin: Some(shelf::Origin {
-                carets: editor.carets().to_vec(),
-                scroll_y: editor.scroll_y,
-                scroll_row: editor.scroll_row,
-                scroll_x: editor.scroll_x,
-            }),
+            origin: Some(origin_of(editor)),
             seeking: false,
             stepping: None,
         };
@@ -61,6 +70,35 @@ impl AppState {
         // The row comes up already showing what it is about: a query carried
         // over from the selection has an answer, and waiting for a keystroke to
         // show it would be the row asking a question it can already answer.
+        self.seek(view);
+    }
+
+    /// The row is up and something else has been selected since: that is the
+    /// question now. A match of the question already there is not something
+    /// else — it is where the search itself put the caret.
+    fn ask_for_selection(&mut self, view: TabId) {
+        let Some(editor) = self.views.get(&view) else { return };
+        let Some(doc) = self.docs.get(editor.doc) else { return };
+        let Some(query) = selected_words(editor, doc) else { return };
+        let (start, end) = editor.primary().range();
+        let origin = origin_of(editor);
+        let text = doc.text.clone();
+        let found = match self.find_matches(view).filter(|found| !found.truncated) {
+            Some(found) => found.at.binary_search(&(start, end)).is_ok(),
+            None => self
+                .buffer_pattern(view)
+                .is_some_and(|pattern| pattern.replacement_at(&text, start, end, &pattern.replacement("", false)).is_some()),
+        };
+        let Some(shelf) = self.shelves.get_mut(&view) else { return };
+        let shelf::Kind::Buffer(buffer) = &mut shelf.kind else { return };
+        if found {
+            return;
+        }
+        buffer.origin = Some(origin);
+        if let Some(field) = shelf.field.as_mut() {
+            field.text = query;
+        }
+        shelf.history = None;
         self.seek(view);
     }
 
@@ -92,7 +130,7 @@ impl AppState {
                 .hinted("only where the query is a whole word"),
             shelf::Button::new("Regexp", Command::ShelfRegex)
                 .check(buffer.regex)
-                .hinted("the query is a regular expression; $1 in the replacement is its first group"),
+                .hinted("the query is a regular expression; $1 in the replacement is its first group, \\n a line break"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(buffer.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
@@ -485,6 +523,7 @@ impl AppState {
         };
         let replacement = self.shelves.get(&view).map(|s| s.replacement().to_string()).unwrap_or_default();
         let preserve = self.shelves.get(&view).and_then(|s| s.buffer()).is_some_and(|b| b.preserve);
+        let replacement = pattern.replacement(&replacement, preserve);
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -506,7 +545,7 @@ impl AppState {
             if end <= start || end > doc.len_chars() {
                 continue;
             }
-            let Some(fill) = pattern.replacement_at(&doc.text, start, end, &replacement, preserve) else {
+            let Some(fill) = pattern.replacement_at(&doc.text, start, end, &replacement) else {
                 continue;
             };
             fills.push(fill);
@@ -554,7 +593,7 @@ impl AppState {
             return;
         }
         let (doc_id, version) = (editor.doc, doc.version);
-        let mut found = pattern.replacements(&doc.text, &replacement, preserve, usize::MAX);
+        let mut found = pattern.replacements(&doc.text, &pattern.replacement(&replacement, preserve), usize::MAX);
         // In a tab of results, only the lines of files are anybody's to change.
         if let Some(linked) = doc.linked.as_deref() {
             found.retain(|(at, _)| linked.holds(*at));
@@ -668,7 +707,7 @@ impl AppState {
         };
         buffer.seeking
             || editor.matches.is_stale(doc.version)
-            || !editor.matches.get().is_some_and(|m| m.asks(&buffer.query(shelf.query())))
+            || !editor.matches.get().is_some_and(|m| m.asks(&buffer.query(shelf.query()), &self.settings().word_separators))
     }
 
     /// Ask the find worker where every match in this document is.
@@ -783,7 +822,7 @@ impl AppState {
                 let Some(query) = self.buffer_query(view) else {
                     return;
                 };
-                if !matches.asks(&query) {
+                if !matches.asks(&query, &self.settings().word_separators) {
                     return;
                 }
                 if let Some(editor) = self.views.get_mut(&view) {
@@ -844,7 +883,7 @@ mod tests {
         state.open_doc_tab(doc);
         let view = state.active_tab_id().unwrap();
         state.views.get_mut(&view).unwrap().set_carets(carets);
-        state.apply(Action::FindInFile { view }, &w);
+        state.apply(Action::FindInFile { view, pick: true }, &w);
         (state, w, view)
     }
 

@@ -3162,7 +3162,7 @@ impl AppState {
             Action::ResumeSearch { view, go } => self.resume_search(view, go),
 
             Action::FindFilesNamed { scopes } => self.find_files_named(scopes, w),
-            Action::FindInFile { view } => self.find_in_file(view),
+            Action::FindInFile { view, pick } => self.find_in_file(view, pick),
             Action::FindStep { view, forward } => self.find_step(view, forward, w),
             Action::ReplaceNext { view } => self.replace_next(view, w),
             Action::TogglePreserveCase { view } => self.toggle_preserve_case(view),
@@ -3218,6 +3218,11 @@ impl AppState {
             Action::SetShelfReplacement { view, text } => {
                 if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.replace.as_mut()) {
                     field.text = text;
+                }
+            }
+            Action::SetShelfInclude { view, text } => {
+                if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                    find.include = text;
                 }
             }
             Action::SetShelfMode { view, mode } => self.set_shelf_mode(view, mode, w),

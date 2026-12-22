@@ -159,6 +159,9 @@ pub struct Find {
     pub regex: bool,
     /// Whether a replacement wears the capitals of the match it lands on.
     pub preserve: bool,
+    /// Which of the files there are looked in, as typed in the row's third box:
+    /// globs as `.gitignore` writes them, `!` before one for those left out.
+    pub include: String,
     /// The folders and files looked through, empty meaning the folders the
     /// window shows — resolved when the search runs rather than remembered
     /// here, exactly as [`Files::roots`] is.

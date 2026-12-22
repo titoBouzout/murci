@@ -16129,7 +16129,7 @@ fn main(el: DOMElement)
         ];
         state.views.get_mut(&tab).unwrap().set_carets(start.clone());
 
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         let shelf = state.shelves.get(&tab).expect("no row over the file");
         assert!(shelf.buffer().is_some(), "the row is about this file");
         assert!(shelf.field.as_ref().unwrap().grab, "the caret starts in the question");
@@ -16174,7 +16174,7 @@ fn main(el: DOMElement)
     fn the_look_as_a_query_is_typed_is_answered_off_the_ui_thread() {
         let (mut state, w, rx, tab) = with_text("needle\nx\nneedle\n");
         state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 7, cursor: 7, goal_col: None, primary: true }]);
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "nothing".into() }, &w);
         assert_eq!(state.views[&tab].primary().range(), (7, 7), "nothing is looked for on this thread");
         settle_find(&mut state, &w, &rx, tab);
@@ -16194,7 +16194,7 @@ fn main(el: DOMElement)
     #[test]
     fn a_look_answered_from_somewhere_else_is_not_gone_to() {
         let (mut state, w, rx, tab) = with_text("needle\nx\nneedle\n");
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
         let version = state.doc_of(tab).unwrap().version;
         let query = state.buffer_query(tab).unwrap();
@@ -16208,7 +16208,7 @@ fn main(el: DOMElement)
     #[test]
     fn a_search_taken_up_is_not_taken_back() {
         let (mut state, w, rx, tab) = with_text("needle\nx\nneedle\n");
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
         settle_find(&mut state, &w, &rx, tab);
         state.apply(Action::FindStep { view: tab, forward: true }, &w);
@@ -16261,7 +16261,7 @@ fn main(el: DOMElement)
     #[test]
     fn replace_next_rewrites_the_match_it_is_on_and_moves_on() {
         let (mut state, w, rx, tab) = with_text("Needle x needle y NEEDLE\n");
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
         state.apply(Action::SetShelfReplacement { view: tab, text: "pin".into() }, &w);
         settle_find(&mut state, &w, &rx, tab);
@@ -16291,7 +16291,7 @@ fn main(el: DOMElement)
     fn replacing_something_that_overlaps_itself_replaces_all_of_it() {
         let (mut state, w, _rx, tab) = with_text("aaaa\n");
         let doc = state.views[&tab].doc;
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "aa".into() }, &w);
         state.apply(Action::SetShelfReplacement { view: tab, text: "b".into() }, &w);
         state.apply(Action::ReplaceAll { view: tab }, &w);
@@ -16302,7 +16302,7 @@ fn main(el: DOMElement)
         // spaces halved by hand.
         let (mut state, w, _rx, tab) = with_text("a    b\n");
         let doc = state.views[&tab].doc;
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "  ".into() }, &w);
         state.apply(Action::SetShelfReplacement { view: tab, text: " ".into() }, &w);
         state.apply(Action::ReplaceAll { view: tab }, &w);
@@ -16317,7 +16317,7 @@ fn main(el: DOMElement)
         let (mut state, w, rx, tab) = with_text("alpha beta\n");
         state.searches = vec!["beta".into(), "alpha".into()];
 
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "al".into() }, &w);
         state.apply(Action::ShelfHistory { view: tab, older: true }, &w);
         settle_find(&mut state, &w, &rx, tab);
@@ -16341,7 +16341,7 @@ fn main(el: DOMElement)
     #[test]
     fn the_find_row_takes_a_pattern() {
         let (mut state, w, rx, tab) = with_text("a=1 b=22\n");
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::ToggleRegex { view: tab }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: r"(\w)=(\d+)".into() }, &w);
         settle_find(&mut state, &w, &rx, tab);
@@ -16358,6 +16358,67 @@ fn main(el: DOMElement)
         assert!(state.win().status.starts_with("not a pattern"), "{}", state.win().status);
     }
 
+    /// What is selected in the text is the question when the row is up already;
+    /// what the search selected itself, and a key struck in the field, is not.
+    #[test]
+    fn the_chord_again_asks_about_a_new_selection() {
+        let (mut state, w, rx, tab) = with_text("foo food\nbar\nbar\n");
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        state.apply(Action::ToggleRegex { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "fo+".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.views[&tab].primary().range(), (0, 3));
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        assert_eq!(state.shelves[&tab].query(), "fo+", "a match is not a new question");
+
+        let picked = Caret { anchor: 9, cursor: 12, goal_col: None, primary: true };
+        state.views.get_mut(&tab).unwrap().set_carets(vec![picked]);
+        state.apply(Action::FindInFile { view: tab, pick: false }, &w);
+        assert_eq!(state.shelves[&tab].query(), "fo+");
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        assert_eq!(state.shelves[&tab].query(), "bar");
+        assert!(state.shelves[&tab].field.as_ref().unwrap().grab);
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.views[&tab].primary().range(), (9, 12), "where it was picked");
+        state.apply(Action::DismissShelf { view: tab }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (9, 12));
+    }
+
+    /// A line break in a replacement is the file's own, and whole words are
+    /// looked for again when what ends a word changes.
+    #[test]
+    fn a_replacement_breaks_lines_and_new_separators_ask_again() {
+        let (mut state, w, rx, tab) = with_text("a,b\r\nc\r\n");
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        state.apply(Action::ToggleRegex { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: ",".into() }, &w);
+        state.apply(Action::SetShelfReplacement { view: tab, text: r"\n".into() }, &w);
+        state.apply(Action::ReplaceAll { view: tab }, &w);
+        assert_eq!(state.docs[state.views[&tab].doc].text.to_string(), "a\r\nb\r\nc\r\n");
+
+        state.apply(Action::ToggleWholeWord { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "b".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
+        assert!(state.find_matches(tab).is_some());
+        state.settings.word_separators.push('b');
+        assert!(state.find_matches(tab).is_none() && state.wants_matches(tab));
+        settle_find(&mut state, &w, &rx, tab);
+        assert!(state.find_matches(tab).is_some());
+    }
+
+    /// A line in a long file is stepped through off this thread, once.
+    #[test]
+    fn a_step_in_an_enormous_line_waits_for_the_worker() {
+        let (mut state, w, rx, tab) = with_text(&format!("a1{}a2\n", " ".repeat(200_000)));
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        state.apply(Action::ToggleRegex { view: tab }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: r"a\d".into() }, &w);
+        state.apply(Action::FindStep { view: tab, forward: false }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (0, 0));
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.views[&tab].primary().range(), (200_002, 200_004), "round to the last");
+    }
+
     /// The marks come from the worker, and only while they are about this text
     /// and this question: an answer for a query two keystrokes old is dropped,
     /// and an edit takes the bands away until the next answer arrives.
@@ -16366,13 +16427,14 @@ fn main(el: DOMElement)
         let (mut state, w, _rx, tab) = with_text("needle needle\n");
         let doc = state.views[&tab].doc;
         let version = state.docs[doc].version;
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
 
         let answer = |query: &str, at: Vec<usize>| tab::Matches {
             query: needle::Query { text: query.into(), ..Default::default() },
             at: at.into_iter().map(|start| (start, start + query.chars().count())).collect(),
             truncated: false,
+            separators: Settings::default().word_separators,
         };
         // The question that is no longer being asked.
         state.apply(
@@ -16475,7 +16537,7 @@ fn main(el: DOMElement)
         let (mut state, w, _rx, tab) = with_text("alpha\nneedle\ngamma\nneedle\n");
         let doc = state.views[&tab].doc;
         let version = state.docs[doc].version;
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "nee".into() }, &w);
 
         // The frame dispatches, and the user types on while it runs.
@@ -16491,6 +16553,7 @@ fn main(el: DOMElement)
                 view: tab,
                 version,
                 matches: tab::Matches {
+                    separators: Settings::default().word_separators,
                     query: needle::Query { text: "nee".into(), ..Default::default() },
                     at: vec![(6, 9), (20, 23)],
                     truncated: false,
@@ -16513,13 +16576,14 @@ fn main(el: DOMElement)
         let (mut state, w, _rx, tab) = with_text("needle needle needle\n");
         let doc = state.views[&tab].doc;
         let version = state.docs[doc].version;
-        state.apply(Action::FindInFile { view: tab }, &w);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
         state.apply(
             Action::Matched {
                 view: tab,
                 version,
                 matches: tab::Matches {
+                    separators: Settings::default().word_separators,
                     query: needle::Query { text: "needle".into(), ..Default::default() },
                     at: vec![(0, 6), (7, 13), (14, 20)],
                     truncated: false,

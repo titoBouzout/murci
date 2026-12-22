@@ -1566,7 +1566,7 @@ impl AppState {
         let doc = self.docs.get(editor.doc)?;
         let found = editor.matches.get()?;
         let asking = !shelf.query().is_empty()
-            && found.asks(&buffer.query(shelf.query()))
+            && found.asks(&buffer.query(shelf.query()), &self.settings().word_separators)
             && !editor.matches.is_stale(doc.version);
         asking.then_some(found)
     }
