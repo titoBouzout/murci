@@ -314,7 +314,7 @@ impl Checkpoint {
     fn top(syntax: &syntect::parsing::SyntaxReference) -> Checkpoint {
         Checkpoint {
             line: 0,
-            state: ParseState::new(syntax),
+            state: embed::parser(syntax),
             stack: ScopeStack::new(),
             shift: 0,
             inner: Carry::default(),
@@ -2116,7 +2116,7 @@ fn highlight_segments(
         }
         let Resolved { set, syntax } =
             syntaxes.resolve(segment.name.as_deref(), segment.language, segment.path.as_deref(), "");
-        let mut state = ParseState::new(syntax);
+        let mut state = embed::parser(syntax);
         let mut stack = ScopeStack::new();
         let mut owned = String::new();
         // A cross-line `fail` reaches back here too — see `Buffered`. The

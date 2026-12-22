@@ -88,7 +88,9 @@ pub(crate) fn compress(plain: &[u8]) -> Vec<u8> {
 
 #[cfg(feature = "dump-create")]
 fn compress_to<W: Write>(plain: &[u8], output: W) -> Result<(), DumpError> {
-    let mut encoder = ZlibEncoder::new(output, Compression::best());
+    // Not `best`, which took a third of the time a set takes to build, to make
+    // its dump a fortieth smaller.
+    let mut encoder = ZlibEncoder::new(output, Compression::default());
     encoder.write_all(plain)?;
     encoder.flush()?;
     // `finish` writes the trailer with `write`, not `flush`. A

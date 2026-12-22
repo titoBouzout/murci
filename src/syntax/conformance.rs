@@ -96,9 +96,7 @@ use syntect::parsing::{ClearAmount, ParseState, Scope, ScopeStack, ScopeStackOp,
 /// What a run of the corpus came to.
 pub struct Report {
     pub files: usize,
-    /// Files that name a definition this set does not have, or that ask for a
-    /// kind of test this is not — `reindent`, `partial-symbols` and the like,
-    /// which Sublime gates behind a modifier in the header.
+    /// Files that name a definition this set does not have.
     ///
     /// Only those. A file the parser *failed* on is not skipped — it is in
     /// `stopped`, with everything it asserted before it died still counted.
@@ -275,13 +273,9 @@ fn header(first: &str) -> Option<Header<'_>> {
     }
     let rest = &first[at + "SYNTAX TEST".len()..];
     let quote = rest.find('"')?;
-    // Anything between `SYNTAX TEST` and the path is a modifier, and a
-    // modifier means this file is about indentation or symbols rather than
-    // scopes. Sublime has several and adds more; not knowing which is fine,
-    // since the answer for all of them is the same.
-    if !rest[..quote].trim().is_empty() {
-        return None;
-    }
+    // Anything between `SYNTAX TEST` and the path is an option: a check of
+    // indentation or symbols besides, which is not made here. Sublime runs the
+    // scope assertions of such a file all the same (asked of 4214).
     let after = &rest[quote + 1..];
     let end = after.find('"')?;
     let syntax = &after[..end];
@@ -742,8 +736,8 @@ mod tests {
         assert_eq!(empty.failures, 3, "an empty target line skipped its assertion");
     }
 
-    /// The header says which definition and which comment token, and a
-    /// modifier means the file is not a scope test at all.
+    /// The header says which definition and which comment token, whatever
+    /// options are between the two.
     #[test]
     fn the_header_says_what_kind_of_file_this_is() {
         let one = header("// SYNTAX TEST \"Packages/Tiny/Tiny.sublime-syntax\"").expect("read");
@@ -766,8 +760,9 @@ mod tests {
         // No space needed before SYNTAX TEST — MultiMarkdown writes `T:`.
         assert_eq!(header("T:SYNTAX TEST \"x\"").expect("read").token, "T:");
 
-        // `reindent` and friends are a different kind of test entirely.
-        assert!(header("// SYNTAX TEST reindent \"x.sublime-syntax\"").is_none());
+        // `reindent` and friends ask for another check besides.
+        let five = header("// SYNTAX TEST reindent partial-symbols \"x.sublime-syntax\"").expect("read");
+        assert_eq!((five.token, five.syntax), ("//", "x.sublime-syntax"));
         assert!(header("nothing here").is_none());
     }
 

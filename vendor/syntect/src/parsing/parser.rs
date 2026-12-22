@@ -173,6 +173,12 @@ contexts:
 /// never reaches it.
 const ZERO_WIDTH_ESCAPE_FIRE_LIMIT: u32 = 100;
 
+/// How far back a `fail` takes the parse unless told otherwise. Sublime Text's
+/// documentation says 128 lines, and Sublime Text 4214 goes back a hundred
+/// thousand, after an edit too. This is past the longest any file of its
+/// packages' or `bat`'s keeps a branch open, and a bound on what is held for one.
+const REWIND_LINES: usize = 4096;
+
 /// Keeps the current parser state (the internal syntax interpreter stack) between lines of parsing.
 ///
 /// If you are parsing an entire file you create one of these at the start and use it
@@ -206,12 +212,14 @@ pub struct ParseState {
     proto_starts: Vec<usize>,
     /// Active branch points for backtracking support.
     branch_points: Vec<BranchPoint>,
-    /// Line counter for 128-line branch point expiry.
+    /// See [`ParseState::rewind_lines`].
+    rewind_lines: usize,
+    /// Line counter, for which branch points are past `rewind_lines`.
     line_number: usize,
     /// Line strings buffered while branch points are active, for potential
     /// cross-line `fail` replay. Only the strings are stored; the ops are
     /// returned to callers immediately (same as before).
-    pending_lines: Vec<String>,
+    pending_lines: Vec<Arc<str>>,
     /// How many times a zero-width escape has fired at each
     /// byte of the line being parsed.
     ///
@@ -399,7 +407,7 @@ struct BranchPoint {
     /// Scopes declared on the branch_point match itself (re-emitted on
     /// fail-retry over the [`trigger_match_start`, `match_start`) span).
     pat_scope: Vec<Scope>,
-    /// Line number when the branch was created (for 128-line limit).
+    /// Line number when the branch was created.
     line_number: usize,
     /// Length of ops vec at snapshot time — truncation point on fail.
     ops_snapshot_len: usize,
@@ -1243,6 +1251,7 @@ impl ParseState {
             first_line: true,
             proto_starts: Vec::new(),
             branch_points: Vec::new(),
+            rewind_lines: REWIND_LINES,
             line_number: 0,
             pending_lines: Vec::new(),
             zero_width_escape_fires: HashMap::new(),
@@ -1268,6 +1277,18 @@ impl ParseState {
     /// and [`ParseLineOutput::warnings`] names it once per line (#564).
     pub fn ignore_bad_patterns(&mut self, ignore: bool) {
         self.ignore_bad_patterns = ignore;
+    }
+
+    /// How many lines back a `fail` may take the parse, 4096 unless set. A
+    /// branch left open for longer keeps the reading it has, and
+    /// [`ParseLineOutput::warnings`] says so.
+    ///
+    /// Until a branch closes or is past this, the lines since it opened are
+    /// kept, and [`is_speculative`](Self::is_speculative) says that they may
+    /// yet be corrected: a caller that caches states or holds lines back
+    /// meanwhile may want fewer.
+    pub fn rewind_lines(&mut self, lines: usize) {
+        self.rewind_lines = lines;
     }
 
     /// Parses a single line of the file. Because of the way regex engines work you unfortunately
@@ -1484,14 +1505,15 @@ impl ParseState {
             return Err(ParsingError::MissingMainContext);
         }
 
-        // Prune branch points older than 128 lines
+        // Prune branch points past the rewind limit
         let cur_line = self.line_number;
+        let limit = self.rewind_lines;
         let warnings = &mut self.warnings;
         self.branch_points.retain(|bp| {
-            let alive = cur_line.saturating_sub(bp.line_number) <= 128;
+            let alive = cur_line.saturating_sub(bp.line_number) <= limit;
             if !alive {
                 warnings.push(format!(
-                    "branch point '{}' expired (exceeded 128-line rewind limit)",
+                    "branch point '{}' expired (exceeded {limit}-line rewind limit)",
                     bp.name
                 ));
             }
@@ -1529,7 +1551,7 @@ impl ParseState {
             .min();
         match oldest {
             Some(settled) => {
-                self.pending_lines.push(line.to_string());
+                self.pending_lines.push(line.into());
                 if settled > 0 {
                     self.pending_lines.drain(..settled);
                     for bp in &mut self.branch_points {
@@ -1591,6 +1613,7 @@ impl ParseState {
             warnings,
             lazy_contexts_error,
             ignore_bad_patterns,
+            rewind_lines,
             // Checked to be empty below.
             branch_points: _,
             paused: _,
@@ -1609,6 +1632,7 @@ impl ParseState {
             && other.paused.is_none()
             && *stack == other.stack
             && *ignore_bad_patterns == other.ignore_bad_patterns
+            && *rewind_lines == other.rewind_lines
             && *first_line == other.first_line
             && *proto_starts == other.proto_starts
             && *pending_lines == other.pending_lines
@@ -2742,11 +2766,12 @@ impl ParseState {
         let cur_line = self.cur_line_number();
         let bp = &self.branch_points[bp_index];
 
-        // Check validity: not >128 lines old
-        if cur_line.saturating_sub(bp.line_number) > 128 {
+        // Check validity: not past the rewind limit
+        let limit = self.rewind_lines;
+        if cur_line.saturating_sub(bp.line_number) > limit {
             let bp = self.branch_points.remove(bp_index);
             self.warnings.push(format!(
-                "branch point '{}' expired (exceeded 128-line rewind limit)",
+                "branch point '{}' expired (exceeded {limit}-line rewind limit)",
                 bp.name
             ));
             return Ok(false);
@@ -3167,7 +3192,7 @@ impl ParseState {
         syntax_set: &SyntaxSet,
         budget: &mut TokenBudget<'_>,
     ) -> Result<Replayed, ParsingError> {
-        let lines: Vec<String> = self.pending_lines[req.from..].to_vec();
+        let lines: Vec<Arc<str>> = self.pending_lines[req.from..].to_vec();
         let mut out = Vec::with_capacity(lines.len());
         for (i, line) in lines.iter().enumerate() {
             // this buffered line's own number, for as long as
@@ -3759,8 +3784,12 @@ impl ParseState {
                             .map(|r| r.resolve(syntax_set).map(|ctx| ctx.meta_scope.len()))
                             .sum::<Result<usize, _>>()?;
                         if is_set {
+                            // What a version 2 host's `embed_scope` stands in for
+                            // was never pushed. See `StateLevel::mcs_skipped`.
+                            let skipped = self.stack.last().map_or(0, |level| level.mcs_skipped);
                             num_to_pop +=
-                                cur_context.meta_content_scope.len() + cur_context.meta_scope.len();
+                                cur_context.meta_content_scope.len().saturating_sub(skipped)
+                                    + cur_context.meta_scope.len();
                         }
                         // A `pop: N + set:` puts the leaving context's cleared
                         // atoms back before the Pop; see `enter_targets`.
@@ -6979,7 +7008,7 @@ contexts:
     }
 
     #[test]
-    fn branch_point_expiry_after_128_lines() {
+    fn a_branch_point_expires_past_the_rewind_limit() {
         // A branch point created on line 0 should be discarded when `fail`
         // fires after 129+ lines have elapsed, and a warning should be emitted.
         let syntax_str = r#"
@@ -7008,6 +7037,7 @@ contexts:
         let syntax = SyntaxDefinition::load_from_str(syntax_str, None).unwrap();
         let ss = link(syntax);
         let mut state = ParseState::new(&ss.syntaxes()[0]);
+        state.rewind_lines(128);
 
         let out0 = state.parse_line("START\n", &ss).expect("parse START");
         assert!(out0.replayed.is_empty());
@@ -7038,7 +7068,7 @@ contexts:
     }
 
     #[test]
-    fn branch_point_still_valid_at_128_lines() {
+    fn a_branch_point_is_still_valid_at_the_rewind_limit() {
         // A branch point created on line 0 should still be alive when
         // exactly 128 lines have elapsed (boundary: 128 - 0 = 128 <= 128).
         let syntax_str = r#"
@@ -7067,6 +7097,7 @@ contexts:
         let syntax = SyntaxDefinition::load_from_str(syntax_str, None).unwrap();
         let ss = link(syntax);
         let mut state = ParseState::new(&ss.syntaxes()[0]);
+        state.rewind_lines(128);
 
         let out0 = state.parse_line("START\n", &ss).expect("parse START");
         assert!(out0.replayed.is_empty());
@@ -9515,6 +9546,7 @@ contexts:
         let path = "testdata/Packages/Makefile/tests/syntax_test_scope_bash.mak";
         let text = std::fs::read_to_string(path).unwrap();
         let mut state = ParseState::new(ss.find_syntax_by_extension("mak").unwrap());
+        state.rewind_lines(128);
         let mut most = 0;
         for line in crate::util::LinesWithEndings::from(&text) {
             state.parse_line(line, ss).unwrap();

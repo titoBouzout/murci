@@ -680,16 +680,17 @@ impl Syntaxes {
                 return found;
             }
         if let Some(path) = path {
-            // The whole file name first, so `Cargo.lock` and `.bashrc` are
-            // matched by name rather than by a suffix that means nothing.
+            // As Sublime Text asks: the whole name, so `Cargo.lock` is matched
+            // by it, then what follows each dot from the first, so `a.css.erb`
+            // is CSS (Rails)'s before it is Rails HTML's; and each as it is
+            // written before in any case, since `C` is C++ and `c` is C.
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let by_ext = |want: &str| {
-                (!want.is_empty())
-                    .then(|| self.first(|s| s.file_extensions.iter().any(|e| e == want)))
-                    .flatten()
+                let claims = |same: fn(&str, &str) -> bool| self.first(|s| s.file_extensions.iter().any(|e| same(e, want)));
+                claims(|a, b| a == b).or_else(|| claims(str::eq_ignore_ascii_case))
             };
-            if let Some(found) = by_ext(name).or_else(|| by_ext(ext)) {
+            let after_dots = name.match_indices('.').map(|(at, _)| &name[at + 1..]);
+            if let Some(found) = std::iter::once(name).chain(after_dots).filter(|e| !e.is_empty()).find_map(by_ext) {
                 return found;
             }
         }
@@ -1549,6 +1550,29 @@ mod tests {
                     .name,
                 *syntax.name
             );
+        }
+    }
+
+    /// The answers are Sublime Text's, from `sublime.find_syntax_for_file`.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_file_name_finds_the_syntax_sublime_text_gives_it() {
+        let syntaxes = syntaxes();
+        for (name, wanted) in [
+            ("a.css.erb", "CSS (Rails)"),
+            ("a.html.erb", "HTML (Rails)"),
+            ("a.js.php", "JavaScript (PHP)"),
+            ("a.go.html", "HTML (Go)"),
+            ("main.c", "C"),
+            ("main.C", "C++"),
+            ("main.h", "C++"),
+            ("a.PY", "Python"),
+            ("a.bashrc", "Bash"),
+            (".erb", "HTML (Rails)"),
+        ] {
+            let path = Path::new(name);
+            let found = syntaxes.resolve(None, Language::from_path(path), Some(path), "");
+            assert_eq!(found.syntax.name, wanted, "{name}");
         }
     }
 
@@ -6185,26 +6209,21 @@ contexts:
     }
 
     /// "the highlighting engine will not rewind more than 128 lines when a fail
-    /// occurs" — and it is exactly 128.
-    ///
-    /// The number is documented rather than an implementation detail, which
-    /// makes it worth pinning to the line: 127 lines between the branch and the
-    /// `fail` still swaps the reading, and 128 does not. Everything above the
-    /// branch keeps the reading the parser had, which is what the bound is for
-    /// — a document where every line could be revised is a document that cannot
-    /// be coloured incrementally.
+    /// occurs", says the documentation; Sublime Text 4214, asked, goes back a
+    /// hundred thousand. The colourer asks for the shorter bound all the same:
+    /// a document where every line could be revised is one that cannot be
+    /// coloured incrementally. See `embed::parser`.
     #[test]
-    fn the_rewind_bound_is_the_documented_128_lines() {
+    fn a_fail_rewinds_past_the_documented_128_lines() {
         let far = one("contexts:\n  main:\n    - match: '(?=a)'\n      branch_point: bp\n      branch: [first, second]\n  first:\n    - meta_scope: m.first\n    - match: 'a'\n      scope: k.first\n    - match: 'q'\n      scope: k.q\n      fail: bp\n  second:\n    - meta_scope: m.second\n    - match: 'a'\n      scope: k.second\n");
         let set = set_of(&[&far]);
         let reading = |gap: usize| {
             let text = format!("a\n{}q\n", "n\n".repeat(gap));
             rows_at(&set, "Doc", &text, 0)[0].clone()
         };
-        assert_eq!(reading(0), "source.lang m.second k.second");
-        assert_eq!(reading(127), "source.lang m.second k.second", "127 lines is within the bound");
-        assert_eq!(reading(128), "source.lang m.first k.first", "128 is past it");
-        assert_eq!(reading(400), "source.lang m.first k.first");
+        for gap in [0, 127, 128, 400] {
+            assert_eq!(reading(gap), "source.lang m.second k.second", "{gap} lines");
+        }
     }
 
     /// Upstream's #684: a rule's own `scope:` restating an atom it is unwinding

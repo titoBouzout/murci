@@ -220,6 +220,12 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     a lookaround. Every pattern of Packages and `bat`, searched with and
     without its prefilter on made-up text, now answers the same.
   - `Regex::is_match` is of the text's start on every engine.
+  - A `fail` rewinds 4096 lines (`ParseState::rewind_lines`), where Sublime
+    Text's documentation says 128 and Sublime Text goes back a hundred
+    thousand. This editor's colourer asks for 128: see `embed::parser`.
+  - A file name's syntax is by its longest dotted end, in its own case first
+    (`find_syntax_by_file_name`), and a version 1 guest's `set` out of its
+    `main` pops no scope an `embed_scope` stood in for. Both probed.
   - A clone of a `ParseState` goes on numbering its lines' searches where
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a

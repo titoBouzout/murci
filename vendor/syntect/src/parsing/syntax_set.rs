@@ -644,12 +644,29 @@ impl SyntaxSet {
         self.syntaxes.iter().rev().find(|&s| name == s.name)
     }
 
+    /// Finds a syntax by one of its `file_extensions`, one written in the same
+    /// case first: `C` is C++ and `c` is C.
     pub fn find_syntax_by_extension<'a>(&'a self, extension: &str) -> Option<&'a SyntaxReference> {
-        self.syntaxes.iter().rev().find(|&s| {
-            s.file_extensions
+        let with = |same: &dyn Fn(&str) -> bool| {
+            self.syntaxes
                 .iter()
-                .any(|e| e.eq_ignore_ascii_case(extension))
-        })
+                .rev()
+                .find(|s| s.file_extensions.iter().any(|e| same(e)))
+        };
+        with(&|e| e == extension).or_else(|| with(&|e| e.eq_ignore_ascii_case(extension)))
+    }
+
+    /// Finds a syntax by the name of a file, as Sublime Text does: the whole
+    /// name, then what follows each of its dots from the first, so `a.css.erb`
+    /// is what claims `css.erb` before it is what claims `erb`.
+    pub fn find_syntax_by_file_name<'a>(&'a self, name: &str) -> Option<&'a SyntaxReference> {
+        let after_dots = name
+            .match_indices('.')
+            .map(|(at, dot)| &name[at + dot.len()..]);
+        std::iter::once(name)
+            .chain(after_dots)
+            .filter(|extension| !extension.is_empty())
+            .find_map(|extension| self.find_syntax_by_extension(extension))
     }
 
     /// Searches for a syntax first by extension and then by case-insensitive name
@@ -733,10 +750,7 @@ impl SyntaxSet {
     ) -> io::Result<Option<&SyntaxReference>> {
         let path: &Path = path_obj.as_ref();
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let extension = path.extension().and_then(|x| x.to_str()).unwrap_or("");
-        let ext_syntax = self
-            .find_syntax_by_extension(file_name)
-            .or_else(|| self.find_syntax_by_extension(extension));
+        let ext_syntax = self.find_syntax_by_file_name(file_name);
         let line_syntax = if ext_syntax.is_none() {
             let mut line = Vec::new();
             BufReader::new(File::open(path)?).read_until(b'\n', &mut line)?;
@@ -2668,6 +2682,35 @@ mod tests {
             patterns.push(regex.regex_str().to_owned())
         });
         (patterns, written)
+    }
+
+    /// Sublime Text's own answers, from `sublime.find_syntax_for_file`.
+    #[test]
+    fn a_file_name_finds_the_syntax_sublime_text_gives_it() {
+        let set = &*testdata::PACKAGES_SYN_SET;
+        for (name, wanted) in [
+            ("a.css.erb", "CSS (Rails)"),
+            ("a.js.erb", "JavaScript (Rails)"),
+            ("a.html.erb", "HTML (Rails)"),
+            (".erb", "HTML (Rails)"),
+            ("main.C", "C++"),
+            ("main.c", "C"),
+            ("a.M", "Objective-C++"),
+            ("a.m", "Objective-C"),
+            ("a.js.php", "JavaScript (PHP)"),
+            ("a.go.html", "HTML (Go)"),
+            ("a.d.ts", "TypeScript"),
+            ("MAKEFILE", "Makefile"),
+            ("a.Makefile", "Makefile"),
+            (".bashrc", "Bash"),
+            ("a.bashrc", "Bash"),
+            ("a.PY", "Python"),
+            ("x.rakefile", "Ruby"),
+        ] {
+            let found = set.find_syntax_by_file_name(name);
+            assert_eq!(found.map(|s| s.name.as_str()), Some(wanted), "{name}");
+        }
+        assert!(set.find_syntax_by_file_name("a.fpdot.").is_none());
     }
 
     #[test]

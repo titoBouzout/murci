@@ -374,9 +374,21 @@ pub struct Injection {
     pub count: usize,
 }
 
+/// How far back a `fail` may take the colourer. Sublime Text goes back without
+/// end and syntect thousands of lines, but nothing is reused while a branch is
+/// open: at that, a key typed in `jquery.js` costs tens of times as much.
+const REWIND_LINES: usize = 128;
+
+/// A parser to colour with, at the start of a text.
+pub fn parser(syntax: &SyntaxReference) -> ParseState {
+    let mut state = ParseState::new(syntax);
+    state.rewind_lines(REWIND_LINES);
+    state
+}
+
 impl Injection {
     fn new(syntax: &SyntaxReference, kind: Kind) -> Injection {
-        Injection { state: ParseState::new(syntax), stack: ScopeStack::new(), kind, count: 0 }
+        Injection { state: parser(syntax), stack: ScopeStack::new(), kind, count: 0 }
     }
 
     pub fn is_speculative(&self) -> bool {
