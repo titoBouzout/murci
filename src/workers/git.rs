@@ -15,7 +15,7 @@
 //!   tab fills the way a terminal does.
 //! - **It can be stopped.** The flag is an atomic the UI thread stores into —
 //!   never a lock, never a wait — and this thread notices within a tick and
-//!   kills the child. A `pull` against an unreachable host is otherwise the
+//!   stops git and what it started. A `pull` against an unreachable host is otherwise the
 //!   editor's business for as long as TCP feels like it.
 //! - **Output is capped.** A megabyte in, the rest is drained and dropped: a
 //!   rope the size of the history is a rope the editor then has to colour.
@@ -29,12 +29,14 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 
 use crate::git::{Outcome, Run, Step};
 use crate::state::action::Action;
 use crate::state::encoding::Enc;
+use crate::workers::program;
 
 /// How much of one run's output is kept. A megabyte is around fifteen thousand
 /// lines of patch — well past what is read, and small enough that colouring it
@@ -43,7 +45,10 @@ const MAX_BYTES: usize = 1 << 20;
 
 /// How often the child is looked in on: often enough that Cancel feels like a
 /// button, rarely enough to be nothing at all on a run that takes a minute.
-const TICK: std::time::Duration = std::time::Duration::from_millis(30);
+const TICK: Duration = Duration::from_millis(30);
+
+/// How long git has to go once it is asked to.
+const GRACE: Duration = Duration::from_secs(2);
 
 /// Run a plan, reporting what it says as it says it.
 ///
@@ -246,15 +251,20 @@ fn invoke(
 
 /// Wait for the child, looking in often enough that Cancel is a button.
 ///
-/// `kill` rather than a signal: the child is git, and the thing to do with a
-/// clone that is not wanted any more is to stop it. What it half-wrote is the
-/// user's to clear up, exactly as it would be from a terminal.
+/// Asked to go before it is killed, as Ctrl+C in a terminal asks: git takes a
+/// half-made clone and its lock files with it when it is let.
 fn wait(child: &mut Child, cancel: &Arc<AtomicBool>) -> std::io::Result<std::process::ExitStatus> {
-    let mut killed = false;
+    let mut asked: Option<Instant> = None;
     loop {
-        if !killed && cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            killed = true;
+        match asked {
+            None if cancel.load(Ordering::Relaxed) => {
+                program::stop_all(child.id());
+                asked = Some(Instant::now());
+            }
+            Some(at) if at.elapsed() > GRACE => {
+                let _ = child.kill();
+            }
+            _ => {}
         }
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),

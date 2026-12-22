@@ -59,6 +59,10 @@ pub struct Known {
     pub found: Found,
 }
 
+/// Python, and its `pip` in the virtualenv, by what each platform calls them.
+const PYTHON: &str = if cfg!(windows) { "py" } else { "python3" };
+const PIP: &str = if cfg!(windows) { "{root}/venv/Scripts/pip" } else { "{root}/venv/bin/pip" };
+
 /// Every server we know how to speak to for a language, best first.
 ///
 /// A list rather than a single row because one language has several equally
@@ -92,8 +96,8 @@ pub fn candidates(language: Language) -> &'static [Known] {
     macro_rules! pip {
         ($package:expr) => {
             &[
-                step!(&["python3", "-m", "venv", "{root}/venv"]),
-                step!(&["{root}/venv/bin/pip", "install", "--upgrade", $package]),
+                step!(&[PYTHON, "-m", "venv", "{root}/venv"]),
+                step!(&[PIP, "install", "--upgrade", $package]),
             ]
         };
     }

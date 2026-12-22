@@ -1642,13 +1642,16 @@ impl Page<'_> {
             let from = abs_start.saturating_sub(FOUND_REACH).max(line.start);
             let to = (abs_end + FOUND_REACH).min(line_end);
             if from < to {
-                let window: String = doc.text.slice(from..to).chars().collect();
+                // A character more each side, so that neither cut looks like
+                // the end of the line or of a word.
+                let cut = from.saturating_sub(1).max(line.start);
+                let window: String = doc.text.slice(cut..(to + 1).min(line_end)).chars().collect();
                 row_matches.extend(
                     found
                         .pattern
-                        .spans(&window)
+                        .spans_from(&window, from - cut)
                         .into_iter()
-                        .map(|(start, end)| (from + start, from + end))
+                        .map(|(start, end)| (cut + start, cut + end))
                         .filter(|&(at, end)| end > abs_start && at <= abs_end),
                 );
                 row_matches.sort_unstable();
@@ -2524,7 +2527,9 @@ impl Page<'_> {
             Pos2::new(text_right, y + row_h),
         )));
         let (start, end) = doc.line_range(line);
-        let raw: String = doc.text.slice(start..end).chars().collect();
+        // As much as can be on screen, with room for characters of no width.
+        let columns = ((text_right - m.text_x0) / char_w).max(0.0) as usize + 1;
+        let raw: String = doc.text.slice(start..end).chars().take(columns * 4).collect();
         let expanded = expand(&raw, tab_stop, false);
         let count = expanded.cols.len() - 1;
         let plain = Style { fg: g.foreground, ..Style::default() };
@@ -2532,6 +2537,9 @@ impl Page<'_> {
         let mut pieces: Vec<(usize, usize, Style)> = Vec::new();
         let mut at = 0;
         for span in highlights.map(|h| h.line(line)).unwrap_or(&[]) {
+            if span.start as usize >= count {
+                break;
+            }
             let (s, e) = ((span.start as usize).max(at).min(count), (span.end as usize).min(count));
             if s > at {
                 pieces.push((at, s, plain));
@@ -3799,28 +3807,22 @@ fn glyphs(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, font: &F
     }
 }
 
-/// The run of identifier characters around a character index.
+/// How far either way a word is read. Nothing longer is a name.
+const WORD_REACH: usize = 1024;
+
+/// The run of identifier characters around a character index; nothing at
+/// `at` when it goes on past `WORD_REACH`, since this is asked every frame.
 pub fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
-    let len = doc.len_chars();
-    let at = at.min(len);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut start = at;
-    let mut chars = doc.text.chars_at(at);
-    while let Some(c) = chars.prev() {
-        if !is_word(c) {
-            break;
-        }
-        start -= 1;
+    let at = at.min(doc.len_chars());
+    let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let run = |chars: &mut dyn Iterator<Item = char>| chars.take(WORD_REACH + 1).take_while(is_word).count();
+    let mut back = doc.text.chars_at(at);
+    let before = run(&mut std::iter::from_fn(|| back.prev()));
+    let after = run(&mut doc.text.chars_at(at));
+    match before.max(after) > WORD_REACH {
+        true => (at, at),
+        false => (at - before, at + after),
     }
-    let mut end = at;
-    let chars = doc.text.chars_at(at);
-    for c in chars {
-        if !is_word(c) {
-            break;
-        }
-        end += 1;
-    }
-    (start, end)
 }
 
 /// One logical line, laid out for the screen.
@@ -6297,6 +6299,15 @@ fn typed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word is read as far as a name goes, and a run longer than any is none.
+    #[test]
+    fn a_word_without_an_end_is_not_read_to_it() {
+        let doc = Document::new(None, ropey::Rope::from_str(&format!("a né_1 {}", "x".repeat(3 * WORD_REACH))));
+        assert_eq!(word_bounds(&doc, 4), (2, 6));
+        assert_eq!(word_bounds(&doc, 6), (2, 6));
+        assert_eq!(word_bounds(&doc, 7 + WORD_REACH), (7 + WORD_REACH, 7 + WORD_REACH));
+    }
 
     /// The headers pinned over the top rows are in front of the text, so the
     /// caret is kept below them wherever it is sent, a line at a time or at once.

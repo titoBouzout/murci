@@ -1075,6 +1075,9 @@ pub struct AppState {
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
+    /// The files open are not those `watching` was told of: looked at once a
+    /// frame, since a replace over a tree opens thousands in one.
+    doc_watches_due: bool,
     /// The undo histories of files no document holds: the ones kept from last
     /// time, once somebody has asked for them, and the ones of tabs closed in
     /// this session.
@@ -1331,6 +1334,7 @@ impl Default for AppState {
             cut: Vec::new(),
             paste_indent: None,
             watching: HashMap::new(),
+            doc_watches_due: false,
             undo_store: crate::user::undo::Store::default(),
             undo_read: false,
             undo_asked: false,
@@ -2312,7 +2316,10 @@ impl AppState {
     /// happens to show its folder, so the editor keeps a watch scope of its
     /// own. One watch per containing directory, shared with the tree's when
     /// they overlap.
-    fn sync_doc_watches(&mut self, w: &Workers) {
+    pub fn sync_doc_watches(&mut self, w: &Workers) {
+        if !std::mem::take(&mut self.doc_watches_due) {
+            return;
+        }
         // The folders are watched; the files in them that matter are the ones
         // open here. A build writing beside an open file, a formatter passing
         // over the folder: those are events this editor has no use for, and
@@ -3205,7 +3212,7 @@ impl AppState {
             },
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
-            Action::Matched { view, version, matches } => self.matched(view, version, matches),
+            Action::Matched { view, version, matches } => self.matched(view, version, matches, w),
             Action::Sought { view, version, query, from, hit } => self.sought(view, version, query, from, hit),
             Action::SetShelfQuery { view, text } => self.on_set_shelf_query(view, text),
             Action::SetShelfReplacement { view, text } => {
@@ -4969,7 +4976,7 @@ impl AppState {
         // Whatever the disagreement with the disk was, it was about the old
         // name. And the folder it is going into is one to watch now.
         self.conflicts.remove(&path);
-        self.sync_doc_watches(w);
+        self.doc_watches_due = true;
         // A tab that is only still open because it had nowhere to be saved
         // goes when the write lands — the same queue an ordinary save-and-close
         // waits in, so a write that fails leaves it where it is.
@@ -5187,7 +5194,7 @@ impl AppState {
         }
         // The folders being watched for the open files' sake are different
         // folders now.
-        self.sync_doc_watches(w);
+        self.doc_watches_due = true;
     }
 
     /// Two documents turned out to be one file. Every view of `stale` is moved
@@ -5568,23 +5575,36 @@ impl AppState {
                 window.completion = None;
             }
         }
-        if self.views.values().any(|v| v.doc == view.doc) {
-            return;
+        self.let_go(view.doc, w);
+    }
+
+    /// Let a document go when nothing looks at it any more, and say whether it
+    /// went. The one way out for one whose last view has closed.
+    fn let_go(&mut self, doc: DocId, w: &Workers) -> bool {
+        if self.views.values().any(|v| v.doc == doc) {
+            return false;
         }
-        if let Some(mut document) = self.docs.remove(view.doc) {
+        if let Some(mut document) = self.docs.remove(doc) {
+            // What was done in it is not over because the tab is: the file
+            // opened again gets its history back.
             self.keep_history(&document);
             if let Some(linked) = document.linked.take() {
                 self.drop_links(*linked, false, w);
             }
             if let Some(path) = document.path.clone() {
+                // Nobody here holds it any more, so the next window that wants
+                // it should get it rather than be sent here.
                 w.ipc.retract(path.clone());
+                // No buffer to disagree with the disk any more.
+                self.conflicts.remove(&path);
                 if document.lsp_open {
                     w.lsp.did_close(path, document.language, document.lsp_root.clone());
                 }
             }
         }
-        w.highlight.drop_doc(view.doc);
-        w.prose.drop_doc(view.doc);
+        w.highlight.drop_doc(doc);
+        w.prose.drop_doc(doc);
+        true
     }
 
     /// A document is going: what could still be undone in it goes to the

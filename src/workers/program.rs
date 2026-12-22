@@ -62,6 +62,52 @@ pub fn run(argv: &[&str], env: &[(String, String)], say: impl Fn(String) + Sync)
     }
 }
 
+/// Ask a program and everything it started to stop: git's transports, a hook
+/// and what it runs, outlive git alone.
+pub fn stop_all(pid: u32) {
+    #[cfg(unix)]
+    {
+        use rustix::process::{kill_process, Pid, Signal};
+        for pid in std::iter::once(pid).chain(started_by(pid)) {
+            // One that has gone already is what was wanted.
+            if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+                let _ = kill_process(pid, Signal::TERM);
+            }
+        }
+    }
+    // Said nothing about: the caller kills what is still there.
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Every process below `pid`, as `ps` lists them.
+#[cfg(unix)]
+fn started_by(pid: u32) -> Vec<u32> {
+    let Ok(listed) = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).stdin(Stdio::null()).output() else {
+        return Vec::new();
+    };
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let pairs: Vec<(u32, u32)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(|id| id.parse().ok());
+            Some((ids.next()??, ids.next()??))
+        })
+        .collect();
+    let mut below = vec![pid];
+    let mut at = 0;
+    while let Some(&parent) = below.get(at) {
+        below.extend(pairs.iter().filter(|(_, by)| *by == parent).map(|(id, _)| id));
+        at += 1;
+    }
+    below.split_off(1)
+}
+
 fn lines(stream: impl Read, say: impl Fn(String)) {
     let mut stream = BufReader::new(stream);
     let mut line = Vec::new();
@@ -94,6 +140,25 @@ mod tests {
         assert_eq!(executable_in(&dir, "server.cmd", windows), Some(dir.join("server.cmd")));
         assert_eq!(executable_in(&dir, "server", &[""]), Some(dir.join("server")));
         assert_eq!(executable_in(&dir, "absent", windows), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_program_stops_what_it_started() {
+        let mut child = Command::new("sh").args(["-c", "sh -c 'sleep 60; true'; true"]).spawn().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while started_by(child.id()).len() < 2 {
+            assert!(std::time::Instant::now() < until, "it started nothing");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let below = started_by(child.id());
+        stop_all(child.id());
+        assert!(!child.wait().unwrap().success());
+        let gone = |pid: u32| rustix::process::Pid::from_raw(pid as i32).is_none_or(|pid| rustix::process::test_kill_process(pid).is_err());
+        while !below.iter().all(|pid| gone(*pid)) {
+            assert!(std::time::Instant::now() < until, "something was left running");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// Bytes that are no text, and more than is shown: it still runs to its end.

@@ -115,6 +115,9 @@ pub struct Buffer {
     /// of the find worker (`AppState::seek`), cleared by its answer or by the
     /// search being taken up on purpose.
     pub seeking: bool,
+    /// A step waiting for the worker's list, forwards or back: finding the
+    /// match beside a caret in an enormous line is reading all of the line.
+    pub stepping: Option<bool>,
 }
 
 impl Buffer {
@@ -554,6 +557,7 @@ mod tests {
             preserve: false,
             origin: None,
             seeking: false,
+            stepping: None,
         }));
         assert!(buffer.buffer().is_some_and(|b| b.case));
         assert!(buffer.files().is_none());

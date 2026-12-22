@@ -773,8 +773,17 @@ impl Watches {
         let mut repos: Vec<PathBuf> = docs.iter().filter_map(|dir| head_dir(dir)).collect();
         repos.sort();
         repos.dedup();
-        let heads = repos.iter().map(|dir| dir.join("HEAD")).collect();
-        self.declare(WatchScope::Repos, repos, heads);
+        let (dirs, heads) = repos
+            .into_iter()
+            .map(|dir| {
+                let tables = dir.join(REFTABLE);
+                match tables.is_dir() {
+                    true => (tables.clone(), tables.join(TABLES)),
+                    false => (dir.clone(), dir.join("HEAD")),
+                }
+            })
+            .unzip();
+        self.declare(WatchScope::Repos, dirs, heads);
     }
 
     /// What the watcher thread should let through, rebuilt whenever a scope
@@ -1576,7 +1585,34 @@ fn notify_parent(actions: &Sender<Action>, path: &Path, touch: Touch) {
 /// do with the size of the repository. `None` means no repository above it —
 /// which is most of the filesystem, and is not an error.
 fn git_branch(dir: &Path) -> Option<String> {
-    head_of(&head_dir(dir)?)
+    let git_dir = head_dir(dir)?;
+    match git_dir.join(REFTABLE).is_dir() {
+        true => head_from_git(dir),
+        false => head_of(&git_dir),
+    }
+}
+
+/// Where a repository of reftables keeps its references, `HEAD` among them,
+/// and the file there each change to one rewrites.
+const REFTABLE: &str = "reftable";
+pub const TABLES: &str = "tables.list";
+
+/// The branch, or the short hash of a detached `HEAD`, asked of git: a table
+/// of references is git's own format, and its `HEAD` file is a placeholder.
+fn head_from_git(dir: &Path) -> Option<String> {
+    let ask = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!said.is_empty()).then_some(said)
+    };
+    ask(&["symbolic-ref", "--quiet", "--short", "HEAD"]).or_else(|| ask(&["rev-parse", "--short", "HEAD"]))
 }
 
 /// The directory a repository's `HEAD` is actually in.
@@ -3185,6 +3221,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(git_branch(&tree.join("src")).as_deref(), Some("feature"));
+
+        // References in tables: `HEAD` is a placeholder there, and the branch
+        // is git's to say. A git that cannot make one has none to be read.
+        let tables = root.join("tables");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&root).output();
+            out.is_ok_and(|out| out.status.success())
+        };
+        if git(&["init", "-q", "--ref-format=reftable", "-b", "fix/tabs", "tables"]) {
+            assert_eq!(git_branch(&tables).as_deref(), Some("fix/tabs"));
+            let mut watches = Watches::default();
+            watches.declare_repos(std::slice::from_ref(&tables));
+            let list = tables.join(".git/reftable").join(TABLES);
+            assert!(list.is_file() && watches.interest().wants(&list));
+        }
 
         // Most of the filesystem is not a repository, and that is not news.
         assert_eq!(git_branch(&root.join("nowhere")), None);

@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The longest line, in characters, a pattern is stepped through on the spot.
+const LONG_LINE: usize = 100_000;
+
 impl AppState {
     /// Put the find-and-replace row over this view.
     ///
@@ -51,6 +54,7 @@ impl AppState {
                 scroll_x: editor.scroll_x,
             }),
             seeking: false,
+            stepping: None,
         };
         let row = self.buffer_row(&buffer, query, String::new(), true, None);
         self.shelves.insert(view, row);
@@ -275,6 +279,7 @@ impl AppState {
         let looking = self.buffer_pattern(view).is_some();
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             buffer.seeking = looking;
+            buffer.stepping = None;
         }
         if !looking && let Some(origin) = origin {
             self.restore(view, origin);
@@ -407,6 +412,18 @@ impl AppState {
                 needle::Pattern::Plain(Needle::of(&doc.text, start, end, true, whole_word, &separators))
             }
         };
+        let enormous = |caret: &Caret| doc.text.line(doc.text.char_to_line(caret.cursor.min(doc.len_chars()))).len_chars() > LONG_LINE;
+        if matches!(pattern, needle::Pattern::Regex { .. })
+            && self.find_matches(view).is_none()
+            && editor.carets().iter().any(enormous)
+        {
+            if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                buffer.seeking = false;
+                buffer.stepping = Some(forward);
+            }
+            self.request_matches(view, w);
+            return;
+        }
         // Per caret, each from its own end of its own selection: forwards is
         // "past what is selected", backwards is "before it", which is what
         // makes pressing one and then the other come back to where it started.
@@ -746,7 +763,7 @@ impl AppState {
                 self.rebuild_shelf_row(view);
     }
 
-    pub(super) fn matched(&mut self, view: TabId, version: u64, matches: crate::state::tab::Matches) {
+    pub(super) fn matched(&mut self, view: TabId, version: u64, matches: crate::state::tab::Matches, w: &Workers) {
                 // The job is over however this turns out, so the flag comes off
                 // first and before anything that can return. `inflight` is the
                 // whole of the coalescing — `wants_matches` will not dispatch
@@ -773,6 +790,13 @@ impl AppState {
                     editor.matches.accept(version, matches);
                 }
                 self.report_matches(view);
+                let waiting = self.shelves.get_mut(&view).and_then(|shelf| match &mut shelf.kind {
+                    shelf::Kind::Buffer(buffer) => buffer.stepping.take(),
+                    _ => None,
+                });
+                if let Some(forward) = waiting {
+                    self.find_step(view, forward, w);
+                }
     }
 
     pub(super) fn on_set_shelf_query(&mut self, view: TabId, text: String) {

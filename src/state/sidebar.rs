@@ -478,7 +478,7 @@ impl AppState {
                 // recreated keeps its path and its row, and loses its watch
                 // with the inode the old one pointed at.
                 self.sync_tree_watches(w);
-                self.sync_doc_watches(w);
+                self.doc_watches_due = true;
                 w.fs.rewatch();
     }
 }

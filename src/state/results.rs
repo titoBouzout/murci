@@ -3,13 +3,26 @@
 use super::*;
 
 impl AppState {
-    /// Every tab of results showing lines of `doc`. Bounded by what is open.
+    /// Every tab of results `of` answers for. Looked for in the tabs and the
+    /// popups, which one is always in, and not in the documents: a replace
+    /// over a tree holds thousands of those open.
+    fn results_where(&self, of: impl Fn(&Linked) -> bool) -> Vec<DocId> {
+        let mut found: Vec<DocId> = Vec::new();
+        let shown = self.windows.iter().flat_map(|win| {
+            win.tabs.iter().map(|tab| tab.id).chain(win.popups.iter().map(|popup| popup.id))
+        });
+        for doc in shown.filter_map(|view| self.views.get(&view)).map(|view| view.doc) {
+            let linked = self.docs.get(doc).and_then(|d| d.linked.as_deref());
+            if linked.is_some_and(&of) && !found.contains(&doc) {
+                found.push(doc);
+            }
+        }
+        found
+    }
+
+    /// Every tab of results showing lines of `doc`.
     pub(super) fn linking_docs(&self, doc: DocId) -> Vec<DocId> {
-        self.docs
-            .iter()
-            .filter(|(_, d)| d.linked.as_ref().is_some_and(|l| l.links(doc)))
-            .map(|(id, _)| id)
-            .collect()
+        self.results_where(|linked| linked.links(doc))
     }
 
     /// Apply edits worked out by a tab's links to the tab itself, and carry
@@ -67,13 +80,7 @@ impl AppState {
         let Some((path, text)) = self.docs.get(doc).and_then(|d| Some((d.path.clone()?, d.text.clone()))) else {
             return;
         };
-        let results: Vec<DocId> = self
-            .docs
-            .iter()
-            .filter(|(_, d)| d.linked.as_ref().is_some_and(|l| l.waits_for(&path)))
-            .map(|(id, _)| id)
-            .collect();
-        for id in results {
+        for id in self.results_where(|linked| linked.waits_for(&path)) {
             let Some(mut linked) = self.docs.get_mut(id).and_then(|d| d.linked.take()) else { continue };
             let tab = self.docs[id].text.clone();
             let edits = linked.link(doc, &path, &text, &tab);
@@ -201,13 +208,7 @@ impl AppState {
             .flat_map(|win| win.tabs.iter().map(|t| t.id).chain(win.popups.iter().map(|p| p.id)))
             .filter_map(|id| self.views.get(&id).map(|v| v.doc))
             .collect();
-        let first_holder = |doc: DocId| {
-            self.docs
-                .iter()
-                .filter(|(_, d)| d.linked.as_ref().is_some_and(|l| l.views.contains_key(&doc)))
-                .map(|(id, _)| id)
-                .min()
-        };
+        let first_holder = |doc: DocId| self.results_where(|l| l.views.contains_key(&doc)).into_iter().min();
         linked
             .views
             .iter()
@@ -479,10 +480,10 @@ impl AppState {
     /// Replace All over a tab of results, once every file it shows is open.
     pub(super) fn replace_when_ready(&mut self, w: &Workers) {
         let ready: Vec<(DocId, TabId)> = self
-            .docs
-            .iter()
-            .filter_map(|(id, d)| {
-                let linked = d.linked.as_deref()?;
+            .results_where(|linked| linked.replacing.is_some())
+            .into_iter()
+            .filter_map(|id| {
+                let linked = self.docs.get(id)?.linked.as_deref()?;
                 let view = linked.replacing?;
                 // Still being read, for this tab or for a tab of its own. Asked
                 // of what is being read, not of every excerpt: this runs on

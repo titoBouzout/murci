@@ -546,34 +546,11 @@ impl AppState {
         }
 
         if let Some(doc) = doc {
-            // Drop the document only when no other tab still views it.
-            let still_used = self.views.values().any(|v| v.doc == doc);
-            if !still_used {
-                if let Some(mut document) = self.docs.remove(doc) {
-                    // What was done in it is not over because the tab is: the
-                    // file opened again gets its history back.
-                    self.keep_history(&document);
-                    if let Some(linked) = document.linked.take() {
-                        self.drop_links(*linked, false, w);
-                    }
-                    if let Some(path) = document.path.clone() {
-                        // Nobody here holds it any more, so the next window
-                        // that wants it should get it rather than be sent here.
-                        w.ipc.retract(path.clone());
-                        // No buffer to disagree with the disk any more.
-                        self.conflicts.remove(&path);
-                        if document.lsp_open {
-                            w.lsp.did_close(path, document.language, document.lsp_root.clone());
-                        }
-                    }
-                }
-                w.highlight.drop_doc(doc);
-                w.prose.drop_doc(doc);
-            }
+            self.let_go(doc, w);
         }
 
         // The last tab in a folder closing is one watch nobody wants any more.
-        self.sync_doc_watches(w);
+        self.doc_watches_due = true;
     }
 
     pub(super) fn save_active(&mut self, w: &Workers, force_dialog: bool, format: bool) {
@@ -1092,7 +1069,7 @@ impl AppState {
                 let doc = self.docs.insert(document);
                 self.open_doc_tab(doc);
                 self.request_highlight(doc, w);
-                self.sync_doc_watches(w);
+                self.doc_watches_due = true;
     }
 
     pub(super) fn on_open_paths(&mut self, paths: Vec<PathBuf>, w: &Workers) {
@@ -1286,11 +1263,7 @@ impl AppState {
                 self.link_doc(doc);
                 // The tab that asked for it went while it was being read:
                 // nothing holds it, so it is not kept.
-                if for_links && !self.views.values().any(|v| v.doc == doc) {
-                    self.docs.remove(doc);
-                    w.ipc.retract(path.clone());
-                    w.highlight.drop_doc(doc);
-                    w.prose.drop_doc(doc);
+                if for_links && self.let_go(doc, w) {
                     self.replace_when_ready(w);
                     return;
                 }
@@ -1302,7 +1275,7 @@ impl AppState {
                 self.announce_if_shown(doc, w);
                 // An open file follows disk whether or not the sidebar shows
                 // its folder, so its directory joins the watch set.
-                self.sync_doc_watches(w);
+                self.doc_watches_due = true;
                 self.ask_git(&path, w);
                 self.resolve_pending_goto();
     }
@@ -1778,7 +1751,7 @@ impl AppState {
                 self.set_status(format!("saved {}", path.display()));
                 // A Save As moved the document; its new folder is what to
                 // watch, and its old one may no longer be wanted.
-                self.sync_doc_watches(w);
+                self.doc_watches_due = true;
                 // A commit, a checkout or a rebase may have happened while the
                 // file sat here; a save is the moment the editor next has
                 // reason to look.
@@ -1829,13 +1802,13 @@ impl AppState {
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
                 self.projects_touched(&paths, w);
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
-                // A repository's `HEAD` changed — somebody switched branches,
+                // What names a repository's branch changed — somebody switched,
                 // here or in a terminal. Ask what it says now, for the files
-                // open under it. Only `HEAD`: a `.git` directory is written to
+                // open under it. Only that file: a `.git` directory is written to
                 // constantly, and re-reading on every object written would be
                 // a question per file of a fetch.
                 for path in &paths {
-                    if path.file_name().is_some_and(|name| name == "HEAD") {
+                    if path.file_name().is_some_and(|name| name == "HEAD" || name == crate::workers::fs::TABLES) {
                         self.git_head_changed(w);
                         break;
                     }

@@ -815,7 +815,7 @@ impl AppState {
         self.ask_server_questions();
         // A file was open in this window and nowhere else: nobody watches its
         // folder for it any more.
-        self.sync_doc_watches(w);
+        self.doc_watches_due = true;
         // And the folders its sidebar was showing are nobody's either. The
         // watch set is the union of every window's, so a window that has gone
         // leaves its folders in it — watched, and letting everything written in

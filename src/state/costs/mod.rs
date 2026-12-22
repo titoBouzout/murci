@@ -3,6 +3,7 @@
 mod edits;
 mod frame;
 mod linked;
+mod opened;
 #[cfg(target_os = "linux")]
 mod memory;
 
@@ -80,6 +81,7 @@ impl Bench {
             self.state.apply(action, &self.workers);
         }
         self.state.sync_showing(&self.workers);
+        self.state.sync_doc_watches(&self.workers);
         Took { sync, pass, mesh, vertices }
     }
 

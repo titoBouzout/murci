@@ -33,6 +33,10 @@ use crate::state::progress::Task;
 /// blur, fast enough that a glance says it is moving.
 const TURN: f32 = 1.4;
 
+/// How often the turning mark is drawn: each time is the whole window, and a
+/// language server can be indexing for minutes.
+const STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The button, and the list behind it. Draws nothing and returns nothing while
 /// nothing is happening.
 ///
@@ -56,13 +60,13 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         _ => tasks.fraction(),
     };
 
-    // A frame per frame while something is running, because the mark is
+    // A frame every `STEP` while something is running, because the mark is
     // turning and nothing else would ask for one; and one more when the last
     // job's linger runs out, so the button takes itself off the line without
     // the user having to move the pointer to find out it is gone.
     match running {
         0 => ui.ctx().request_repaint_after(crate::state::progress::LINGER),
-        _ => ui.ctx().request_repaint(),
+        _ => ui.ctx().request_repaint_after(STEP),
     }
 
     let pad = theme.metrics.statusbar_item_padding;

@@ -46,15 +46,45 @@ impl Edit {
 ///
 /// Built once for a run of edits and asked about many places, so the text of
 /// an edit — a paste of megabytes — is measured once and not once a place.
-pub struct Moved(Vec<(usize, usize, usize)>);
+pub struct Moved {
+    /// Start, characters removed, characters put in: in the order applied, or
+    /// where `apart`, by their start in the text as it was.
+    edits: Vec<(usize, usize, usize)>,
+    /// Where each edit's start is once all are in, when they are `apart`.
+    landed: Vec<usize>,
+}
 
 impl Moved {
     pub fn by(edits: &[Edit]) -> Moved {
-        Moved(edits.iter().map(|e| (e.start, e.removed.chars().count(), e.inserted.chars().count())).collect())
+        let edits: Vec<_> = edits.iter().map(|e| (e.start, e.removed.chars().count(), e.inserted.chars().count())).collect();
+        match apart(&edits) {
+            Some(edits) => {
+                let (mut put, mut gone) = (0, 0);
+                let landed = edits
+                    .iter()
+                    .map(|&(start, removed, inserted)| {
+                        let at = start + put - gone;
+                        put += inserted;
+                        gone += removed;
+                        at
+                    })
+                    .collect();
+                Moved { edits, landed }
+            }
+            None => Moved { edits, landed: Vec::new() },
+        }
     }
 
     pub fn map(&self, mut pos: usize) -> usize {
-        for &(start, removed, inserted) in &self.0 {
+        if !self.landed.is_empty() {
+            let Some(last) = self.edits.partition_point(|&(start, ..)| start < pos).checked_sub(1) else { return pos };
+            let ((start, removed, inserted), landed) = (self.edits[last], self.landed[last]);
+            return match pos >= start + removed {
+                true => landed + inserted + (pos - start - removed),
+                false => landed,
+            };
+        }
+        for &(start, removed, inserted) in &self.edits {
             if pos <= start {
                 continue;
             }
@@ -65,6 +95,27 @@ impl Moved {
         }
         pos
     }
+}
+
+/// Edits that do not touch one another, by their start in the text as it was,
+/// when they were applied from one end to the other: what an edit at many
+/// carets is, and what makes a place a search rather than a walk of them all.
+fn apart(edits: &[(usize, usize, usize)]) -> Option<Vec<(usize, usize, usize)>> {
+    if edits.windows(2).all(|two| two[1].0 + two[1].1 <= two[0].0 && two[1].0 < two[0].0) {
+        return Some(edits.iter().rev().copied().collect());
+    }
+    let (mut put, mut gone) = (0, 0);
+    let mut out: Vec<(usize, usize, usize)> = Vec::with_capacity(edits.len());
+    for &(start, removed, inserted) in edits {
+        let was = (start + gone).checked_sub(put)?;
+        if out.last().is_some_and(|&(before, taken, _)| was < before + taken || was == before) {
+            return None;
+        }
+        out.push((was, removed, inserted));
+        put += inserted;
+        gone += removed;
+    }
+    Some(out)
 }
 
 /// [`Moved`], for one place.
@@ -2009,6 +2060,51 @@ mod tests {
         assert_eq!(Diagnostics::default().errors, 0);
     }
     use super::*;
+
+    /// A place is where walking every edit puts it, however they were ordered.
+    #[test]
+    fn a_place_searched_for_is_the_place_walked_to() {
+        let mut roll = crate::testing::dice(17);
+        let mut searched = 0;
+        for _ in 0..3000 {
+            let len = 40;
+            let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+            let mut at = roll(4);
+            while at < len && spans.len() < 6 {
+                let removed = roll(4);
+                spans.push((at, removed, roll(4)));
+                at += removed + roll(5);
+            }
+            // As they are applied: from the end, from the start, or anyhow.
+            match roll(3) {
+                0 => spans.reverse(),
+                1 => {
+                    let (mut put, mut gone) = (0, 0);
+                    for (start, removed, inserted) in &mut spans {
+                        *start = *start + put - gone;
+                        put += *inserted;
+                        gone += *removed;
+                    }
+                }
+                _ => {}
+            }
+            let edits: Vec<Edit> = spans
+                .iter()
+                .map(|&(start, removed, inserted)| Edit { start, removed: "x".repeat(removed), inserted: "y".repeat(inserted) })
+                .collect();
+            let moved = Moved::by(&edits);
+            searched += usize::from(!moved.landed.is_empty());
+            for pos in 0..len + 10 {
+                let walked = spans.iter().fold(pos, |pos, &(start, removed, inserted)| match pos {
+                    _ if pos <= start => pos,
+                    _ if pos >= start + removed => pos + inserted - removed,
+                    _ => start,
+                });
+                assert_eq!(moved.map(pos), walked, "{pos} through {spans:?}");
+            }
+        }
+        assert!(searched > 1000, "{searched}");
+    }
 
     fn doc(text: &str) -> Document {
         Document::new(None, Rope::from_str(text))

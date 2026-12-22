@@ -937,6 +937,7 @@ impl eframe::App for App {
         // And what is on screen, for the colourer to put first, and what it
         // is to keep ready besides.
         state.sync_showing(workers);
+        state.sync_doc_watches(workers);
         state.sync_warm(workers);
         state.sync_outlines(workers);
         state.sync_goto(workers);

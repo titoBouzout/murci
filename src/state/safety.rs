@@ -15,11 +15,13 @@ fn until(state: &mut AppState, w: &Workers, rx: &Replies, what: &str, done: impl
         if let Ok(action) = rx.recv_timeout(Duration::from_millis(50)) {
             state.apply(action, w);
         }
+        state.sync_doc_watches(w);
     }
 }
 
 /// Apply everything until nothing has come for a while.
 fn settle(state: &mut AppState, w: &Workers, rx: &Replies) {
+    state.sync_doc_watches(w);
     while let Ok(action) = rx.recv_timeout(Duration::from_millis(400)) {
         state.apply(action, w);
     }

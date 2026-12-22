@@ -422,26 +422,25 @@ impl Pattern {
 
     fn hits(&self, line: &str) -> Vec<Hit> {
         let mut hits = Vec::new();
-        self.walk(line, |start, end, region| {
+        self.walk(line, 0, |start, end, region| {
             hits.push(Hit { start, end, region: region.cloned() });
             true
         });
         hits
     }
 
-    /// Every match in a line, in bytes and in order, with a regex's groups,
-    /// until `take` says it has enough.
-    fn walk(&self, line: &str, mut take: impl FnMut(usize, usize, Option<&Region>) -> bool) {
+    /// Every match in a line from byte `from` on, in bytes and in order, with a
+    /// regex's groups, until `take` says it has enough.
+    fn walk(&self, line: &str, mut from: usize, mut take: impl FnMut(usize, usize, Option<&Region>) -> bool) {
         match self {
             Pattern::Plain(needle) => {
                 let rope = Rope::from_str(line);
                 let width = needle.width();
-                needle.scan(&rope, 0, rope.len_chars(), |at| {
+                needle.scan(&rope, rope.byte_to_char(from), rope.len_chars(), |at| {
                     take(rope.char_to_byte(at), rope.char_to_byte(at + width), None)
                 });
             }
             Pattern::Regex { regex, words } => {
-                let mut from = 0;
                 let mut region = Region::new();
                 while from <= line.len() && regex.search(line, from, line.len(), Some(&mut region), false) {
                     let Some((start, end)) = region.pos(0) else { break };
@@ -477,7 +476,7 @@ impl Pattern {
             Pattern::Plain(needle) => needle.is_in(text),
             Pattern::Regex { .. } => text.split(['\n', '\r']).any(|line| {
                 let mut found = false;
-                self.walk(line, |_, _, _| {
+                self.walk(line, 0, |_, _, _| {
                     found = true;
                     false
                 });
@@ -488,8 +487,14 @@ impl Pattern {
 
     /// Every match in `line`, in characters, in order.
     pub fn spans(&self, line: &str) -> Vec<(usize, usize)> {
+        self.spans_from(line, 0)
+    }
+
+    /// Those from character `from` on: what is before it is still what `^`, a
+    /// word's edge and a look behind see.
+    pub fn spans_from(&self, line: &str, from: usize) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
-        self.walk_chars(line, |start, end| {
+        self.walk_chars(line, byte_of(line, from), |start, end| {
             out.push((start, end));
             true
         });
@@ -497,14 +502,14 @@ impl Pattern {
     }
 
     /// [`Pattern::walk`], in characters.
-    fn walk_chars(&self, line: &str, mut take: impl FnMut(usize, usize) -> bool) {
+    fn walk_chars(&self, line: &str, from: usize, mut take: impl FnMut(usize, usize) -> bool) {
         let (mut byte, mut chars) = (0, 0);
         let mut to_chars = |at: usize| {
             chars += line[byte..at].chars().count();
             byte = at;
             chars
         };
-        self.walk(line, |start, end, _| {
+        self.walk(line, from, |start, end, _| {
             let start = to_chars(start);
             take(start, to_chars(end))
         });
@@ -622,7 +627,7 @@ impl Pattern {
                         &owned
                     });
                     let mut more = true;
-                    self.walk_chars(without_break(whole), |s, e| {
+                    self.walk_chars(without_break(whole), 0, |s, e| {
                         let (s, e) = (line_start + s, line_start + e);
                         if s >= start && e <= end {
                             out.push((s, e));
@@ -815,6 +820,16 @@ mod tests {
         assert_eq!(digits.previous(&text, 1), Some((8, 11)), "before the first, round to the last");
         // And plain text is the same answers through the needle.
         assert_eq!(pattern("b22", false).next(&text, 0), Some((3, 6)));
+    }
+
+    /// Read from part way in, a line still starts where it starts.
+    #[test]
+    fn a_line_read_from_part_way_keeps_its_edges() {
+        assert_eq!(pattern("^a", true).spans_from("aaa", 1), []);
+        assert_eq!(pattern(r"\ba", true).spans_from("aa a", 1), [(3, 4)]);
+        let word = Query { text: "a".into(), case: true, whole_word: true, regex: false }.pattern(" ").unwrap();
+        assert_eq!(word.spans_from("aa a", 1), [(3, 4)]);
+        assert_eq!(pattern("é", false).spans_from("éé", 1), [(1, 2)]);
     }
 
     /// A match becomes its replacement with its groups in it, and something

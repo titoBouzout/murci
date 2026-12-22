@@ -15761,6 +15761,7 @@ fn main(el: DOMElement)
             .docs
             .insert(Document::new(Some(file.clone()), Rope::from_str("one\n")));
         state.open_doc_tab(doc);
+        state.doc_watches_due = true;
         state.sync_doc_watches(&w);
 
         // The write to it is what asks again, for the folders of the files

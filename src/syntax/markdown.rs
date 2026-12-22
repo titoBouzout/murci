@@ -782,7 +782,8 @@ impl Page {
     }
 
     fn end_table(&mut self) {
-        let Some(table) = self.table.take() else { return };
+        let Some(mut table) = self.table.take() else { return };
+        table.rows.truncate(MAX_LINES);
         let mut widths = vec![0usize; table.columns.len()];
         for row in &table.rows {
             for (width, cell) in widths.iter_mut().zip(row) {
