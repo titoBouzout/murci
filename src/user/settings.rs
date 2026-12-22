@@ -541,7 +541,7 @@ impl Default for Settings {
             folding: true,
             sticky_headers: true,
             sticky_header_lines: 5,
-            inlay_hints: false,
+            inlay_hints: true,
             semantic_colors: false,
             gutter_diagnostics: true,
             color_scheme: super::color_scheme::DEFAULT.to_string(),

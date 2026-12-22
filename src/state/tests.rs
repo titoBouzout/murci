@@ -10097,11 +10097,12 @@ fn main(el: DOMElement)
         // comes back to it.
         let ctx = egui::Context::default();
         // Three to settle: egui styles a button from its response the frame
-        // before, so a widget's first frame asks for one more to style it.
-        for _ in 0..3 {
-            frame(&mut state, &ctx, 9.0, false);
+        // before, so a widget's first frame asks for one more to style it. On a
+        // clock that runs, because what the screen asks a server waits a rest.
+        for time in [9.0, 10.0, 11.0] {
+            frame(&mut state, &ctx, time, false);
         }
-        let delay = frame(&mut state, &ctx, 9.0, false);
+        let delay = frame(&mut state, &ctx, 12.0, false);
         assert_eq!(
             delay,
             std::time::Duration::MAX,

@@ -39,7 +39,7 @@
   "sticky_headers": true,
 
   // Write the types a language server works out, and nobody wrote down, dimly at the end of their line. Some servers have to be told to send them: the "settings" of each are in lsp.json. Per view once a view says otherwise.
-  "inlay_hints": false,
+  "inlay_hints": true,
 
   // Color names by what the language server says they are, a parameter or a constant or a type, over what their spelling suggests. Only the colors the color scheme has for those. Per view once a view says otherwise.
   "semantic_colors": false,
