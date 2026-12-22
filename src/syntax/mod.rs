@@ -147,7 +147,7 @@ pub struct HighlightMap {
     /// `None` when every line is whole.
     pub cut: Option<usize>,
     /// The lines above `first` that head a block going on into the window,
-    /// ascending: a view pins them over its top (`fold::heads_above`).
+    /// ascending: a view pins them over its top (`fold::heads`).
     pub above: Vec<(usize, Box<[Span]>)>,
 }
 

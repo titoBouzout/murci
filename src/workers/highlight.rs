@@ -1072,7 +1072,8 @@ fn pin(
     map: &mut HighlightMap,
     out_of_time: &mut dyn FnMut() -> bool,
 ) -> bool {
-    let above = crate::state::fold::heads_above(&req.text, req.tab_width, map.first);
+    // Whatever a view further down pins from above the window heads its first line too.
+    let above = crate::state::fold::heads(&req.text, req.tab_width, map.first, usize::MAX);
     let Some(cache) = docs.get_mut(&req.doc) else { return true };
     cache.heads.retain(|head| above.contains(&head.line));
     let missing: Vec<usize> = above.iter().copied().filter(|line| !cache.heads.iter().any(|head| head.line == *line)).collect();

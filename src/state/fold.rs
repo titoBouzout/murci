@@ -204,28 +204,21 @@ pub fn enclosing(text: &Rope, tab_width: usize, line: usize) -> Option<usize> {
 
 /// The lines heading the blocks `line` is inside, outermost first, the
 /// innermost `most` of them: what a view pins above the text at its top.
+///
+/// A blank line is inside what the next line that says anything is inside, so
+/// a header does not go away while one scrolls past.
 pub fn heads(text: &Rope, tab_width: usize, line: usize, most: usize) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut at = line;
+    let end = text.len_lines().min(line.saturating_add(ENCLOSING_SCAN));
+    let Some(mut at) = (line..end).find(|&line| indent(text, line, tab_width).is_some()) else {
+        return out;
+    };
     while out.len() < most {
         let Some(head) = enclosing(text, tab_width, at) else { break };
         out.push(head);
         at = head;
     }
     out.reverse();
-    out
-}
-
-/// Every line above `first` that [`heads`] could pin over a view whose top is
-/// at `first` or anywhere below it, outermost first: what heads a block going
-/// on past `first` heads the first line there that is not blank.
-pub fn heads_above(text: &Rope, tab_width: usize, first: usize) -> Vec<usize> {
-    let end = text.len_lines().min(first.saturating_add(ENCLOSING_SCAN));
-    let Some(line) = (first..end).find(|&line| indent(text, line, tab_width).is_some()) else {
-        return Vec::new();
-    };
-    let mut out = heads(text, tab_width, line, usize::MAX);
-    out.retain(|&head| head < first);
     out
 }
 
@@ -735,6 +728,15 @@ mod tests {
         assert_eq!(heads(&text, 4, 3, 3), [0, 1, 2]);
         assert_eq!(heads(&text, 4, 3, 2), [1, 2], "the innermost when there are more");
         assert!(heads(&text, 4, 0, 3).is_empty());
+    }
+
+    #[test]
+    fn a_blank_line_is_headed_by_what_heads_the_line_after_it() {
+        let text = Rope::from_str("class A {\n\tnew() {\n\t\tone()\n\n\t\ttwo()\n\t}\n\n\tb() {}\n}\n\nlast()\n\n");
+        assert_eq!(heads(&text, 4, 3, 5), [0, 1], "between two statements");
+        assert_eq!(heads(&text, 4, 6, 5), [0], "between two methods");
+        assert!(heads(&text, 4, 9, 5).is_empty(), "past the class");
+        assert!(heads(&text, 4, 11, 5).is_empty(), "at the end of the file");
     }
 
     fn rope() -> Rope {
