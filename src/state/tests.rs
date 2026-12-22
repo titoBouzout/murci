@@ -10287,6 +10287,51 @@ fn main(el: DOMElement)
         assert!(state.win().popups.is_empty());
     }
 
+    /// However narrow a popup was dragged, the last row of the answer is on
+    /// screen or can be scrolled to.
+    #[test]
+    fn a_popup_of_any_width_shows_the_end_of_its_answer() {
+        let mut cut = Vec::new();
+        // One context for all of it: a new one loads the fonts again.
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        for paragraphs in [4, 14] {
+            let (mut state, w, tab) = with_a_file();
+            let answer: String = (0..paragraphs).map(|n| format!("{n} {}\n\n", "some words that wrap ".repeat(9))).collect();
+            let request = ask(&mut state, tab, Ask::Hover);
+            state.apply(Action::LspReply { request, reply: LspReply::Hover(answer) }, &w);
+            let popup = state.win().popups[0].id;
+            for width in (120..1000).step_by(7) {
+                state.metrics_mut().popup_width = Some(width as f32);
+                let settle = |state: &mut AppState| {
+                    for _ in 0..2 {
+                        let mut actions = Vec::new();
+                        let raw = egui::RawInput { screen_rect, ..Default::default() };
+                        let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                        for action in actions {
+                            state.apply(action, &w);
+                        }
+                    }
+                };
+                settle(&mut state);
+                state.apply(Action::Scroll { tab: popup, dx: 0.0, dy: 9_999.0 }, &w);
+                settle(&mut state);
+                let view = &state.views[&popup];
+                let doc = &state.docs[view.doc];
+                let top = view.scroll_y as usize;
+                let below: usize = (top..doc.len_lines())
+                    .map(|line| crate::tabs::editor::wrap_ranges(doc, state.tab_width(doc), view.cols, line).len())
+                    .sum();
+                let hidden = (below - view.scroll_row).saturating_sub(view.rows);
+                if hidden > 0 {
+                    cut.push((paragraphs, width, hidden));
+                }
+                state.apply(Action::Scroll { tab: popup, dx: 0.0, dy: -9_999.0 }, &w);
+            }
+        }
+        assert!(cut.is_empty(), "paragraphs, width, rows out of reach: {cut:?}");
+    }
+
     /// Wrapping the text moves the rows out from under the caret without
     /// touching the caret, and the frame that lays them out again is the only
     /// thing that can see it has gone off screen. This is the bug word wrap

@@ -606,10 +606,9 @@ fn draw(
     //
     // Which makes this circular with wrapping — the width the rail leaves is
     // the width the text wraps at, and where the text wraps is what says how
-    // many rows the end of the file takes. So it is measured twice: once with
-    // the coarse line-count bound, only to find out whether there is a rail at
-    // all, and then for real. The second pass moves nothing unless the rail
-    // appeared or vanished between them.
+    // many rows the end of the file takes. So the coarse line-count bound says
+    // first whether there is a rail, and it is measured again if wrapped rows,
+    // which that bound does not count, turn out to bring one.
     // `Some(width)` when this view wants the diagram, `None` when it wants the
     // plain bar — the same shape `Rail::layout` reads.
     let minimap = (view.prefs.minimap(state.settings(), state.syntax_of(view.doc)) && chrome.minimap)
@@ -655,55 +654,65 @@ fn draw(
     let screen_rows = (rect.height() / row_h).max(1.0);
     let coarse_scale = Scale::lines(view.scroll_y, screen_rows, coarse, coarse);
     let (probe_map, probe_bar) = strips(coarse_scale.clone(), coarse_scale);
-    let probe_wrap = wraps.then(|| cols_of(&probe_map, &probe_bar) as usize);
-    // Where the text ends, whatever the scroll is allowed to be: the minimap
-    // slides by this, so that the end of the file is at the bottom of the strip
-    // when it is at the bottom of the screen — with `scroll_past_end` on those
-    // are half a screen apart. Bounded by the height of the window, like the
-    // scroll bound it also is when scrolling past the end is off.
-    let content_max =
-        tail_line(doc, folds, state.tab_width(doc), probe_wrap, rows_fit) as f32;
-    let max_scroll = if past_end {
-        tail_line(doc, folds, state.tab_width(doc), probe_wrap, bound_rows) as f32
-    } else {
-        content_max
-    };
-    // The rails measure in positions, so a wrapped line is somewhere to be
-    // rather than one step: the bounds go on into the rows of their line.
     let tab_width = state.tab_width(doc);
-    let position = |line: f32, rows: usize| match probe_wrap {
-        Some(width) => line_position(
-            doc,
-            folds,
-            tab_width,
-            probe_wrap,
-            (line, tail_row(doc, folds, tab_width, width.max(1), rows, line)),
-        ),
-        None => line,
-    };
-    let rail_content = position(content_max, rows_fit);
-    let rail_max = match past_end {
-        true => position(max_scroll, bound_rows),
-        false => rail_content,
-    };
     let here = (view.scroll_y, if wraps { view.scroll_row } else { 0 });
-    let at = line_position(doc, folds, tab_width, probe_wrap, here);
-    let bar_scale = Scale {
-        shown: lines_shown(doc, folds, tab_width, probe_wrap, here, screen_rows),
-        ..Scale::lines(at, screen_rows, rail_max, rail_content)
+    // How far the view may scroll with the text wrapped at `wrap`, where it is
+    // and may be in the rail's unit, and the strips that come of it.
+    let measure = |wrap: Option<usize>| {
+        // Where the text ends, whatever the scroll is allowed to be: the minimap
+        // slides by this, so that the end of the file is at the bottom of the strip
+        // when it is at the bottom of the screen — with `scroll_past_end` on those
+        // are half a screen apart. Bounded by the height of the window, like the
+        // scroll bound it also is when scrolling past the end is off.
+        let content_max = tail_line(doc, folds, tab_width, wrap, rows_fit) as f32;
+        let max_scroll = match past_end {
+            true => tail_line(doc, folds, tab_width, wrap, bound_rows) as f32,
+            false => content_max,
+        };
+        // The rails measure in positions, so a wrapped line is somewhere to be
+        // rather than one step: the bounds go on into the rows of their line.
+        let position = |line: f32, rows: usize| match wrap {
+            Some(width) => line_position(
+                doc,
+                folds,
+                tab_width,
+                wrap,
+                (line, tail_row(doc, folds, tab_width, width.max(1), rows, line)),
+            ),
+            None => line,
+        };
+        let rail_content = position(content_max, rows_fit);
+        let rail_max = match past_end {
+            true => position(max_scroll, bound_rows),
+            false => rail_content,
+        };
+        let at = line_position(doc, folds, tab_width, wrap, here);
+        let bar_scale = Scale {
+            shown: lines_shown(doc, folds, tab_width, wrap, here, screen_rows),
+            ..Scale::lines(at, screen_rows, rail_max, rail_content)
+        };
+        // The map is drawn a row of it per row of the screen, so it is measured in
+        // rows wherever they can be counted, and in an estimate of them where they
+        // cannot, with the rows hung off the thumb either way.
+        let map_scale = Scale::lines(at, screen_rows, rail_max, rail_content);
+        let map_scale = match wrap.filter(|_| minimap.is_some()) {
+            Some(width) => {
+                let cap = (rect.height() / metrics.minimap_row).max(1.0) as usize * MAP_COUNTED;
+                map_scale.wrapped(doc, folds, tab_width, width.max(1), cap)
+            }
+            None => map_scale,
+        };
+        ((max_scroll, at, rail_max), strips(bar_scale, map_scale))
     };
-    // The map is drawn a row of it per row of the screen, so it is measured in
-    // rows wherever they can be counted, and in an estimate of them where they
-    // cannot, with the rows hung off the thumb either way.
-    let map_scale = Scale::lines(at, screen_rows, rail_max, rail_content);
-    let map_scale = match probe_wrap.filter(|_| minimap.is_some()) {
-        Some(width) => {
-            let cap = (rect.height() / metrics.minimap_row).max(1.0) as usize * MAP_COUNTED;
-            map_scale.wrapped(doc, folds, tab_width, width.max(1), cap)
-        }
-        None => map_scale,
-    };
-    let (mut map, bar) = strips(bar_scale, map_scale);
+    let wrap_beside = |map: &Option<Rail>, bar: &Option<Rail>| wraps.then(|| cols_of(map, bar) as usize);
+    let probe_wrap = wrap_beside(&probe_map, &probe_bar);
+    let (mut bounds, (mut map, mut bar)) = measure(probe_wrap);
+    let wrap = wrap_beside(&map, &bar);
+    // A bar only takes room, and less room is more rows, so once is enough.
+    if wrap != probe_wrap {
+        (bounds, (map, bar)) = measure(wrap);
+    }
+    let (max_scroll, at, rail_max) = bounds;
     let text_right = map
         .as_ref()
         .or(bar.as_ref())
@@ -711,7 +720,6 @@ fn draw(
         .unwrap_or(rect.right())
         - inset.right;
     let view_cols = cols_of(&map, &bar);
-    let wrap = wraps.then_some(view_cols as usize);
     if let Some(rail) = map.as_mut() {
         rail.window = MapMemory::window(ui.ctx(), tab, rail, (view.doc, doc), folds, tab_width, wrap, here);
     }
@@ -5372,7 +5380,9 @@ impl Rail {
         right_inset: f32,
     ) -> Option<Rail> {
         let Scale { at: position, shown, max: max_scroll, content: content_max, unit } = scale;
-        if minimap.is_none() && (line_count as f32 <= shown || max_scroll <= 0.0) {
+        // Whether the text fits, never how much of it shows from here: a bar that
+        // came with a scroll would wrap the text again under it.
+        if minimap.is_none() && content_max <= 0.0 {
             return None;
         }
         let width = minimap.unwrap_or(m.scrollbar);
