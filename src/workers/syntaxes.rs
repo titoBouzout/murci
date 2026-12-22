@@ -413,9 +413,7 @@ mod tests {
         std::fs::write(root.join("archive/Half/B.sublime-syntax"), good).unwrap();
         std::fs::write(
             root.join("archive/Half/Embeddings/C.sublime-syntax"),
-            // A context entry with no `match`: one of the shapes Sublime's
-            // version 2 allows and this parser does not.
-            "%YAML 1.2\n---\nname: Broken\nscope: source.broken\nversion: 2\ncontexts:\n  main:\n    - scope: keyword.broken\n",
+            "%YAML 1.2\n---\nname: Broken\nscope: source.broken\nversion: 2\ncontexts:\n  main:\n    - match: 'x('\n",
         )
         .unwrap();
 

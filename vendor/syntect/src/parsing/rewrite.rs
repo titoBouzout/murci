@@ -7,7 +7,7 @@
 //! than behind `yaml-load`: a set read from a dump has to be able to do it.
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// A variable that names itself, directly or through others.
 #[derive(Debug)]
@@ -33,22 +33,15 @@ fn next_variable(text: &str, mut from: usize) -> Option<((usize, usize), (usize,
     None
 }
 
-/// The whole of it, for one pattern: `raw` as written, `variables` the syntax's
-/// own after `extends` has merged its parents'.
-#[cfg(feature = "yaml-load")]
-pub(crate) fn resolve(
-    raw: &str,
-    variables: &HashMap<String, String>,
-) -> Result<String, VariableCycle> {
-    Expanded::new(variables).resolve(raw)
-}
-
 /// A syntax's variables, each expanded once however many patterns name it.
 /// Borrowed while a definition loads; owned by a syntax unpacked a context at a time.
 #[derive(Clone, Debug)]
 pub(crate) struct Expanded<V> {
     variables: V,
     done: HashMap<String, String>,
+    /// Names used that no variable has. Sublime Text refuses the definition;
+    /// here each stands for nothing, and whoever loads it is told.
+    unknown: BTreeSet<String>,
 }
 
 impl<V: Borrow<HashMap<String, String>>> Expanded<V> {
@@ -56,26 +49,27 @@ impl<V: Borrow<HashMap<String, String>>> Expanded<V> {
         Expanded {
             variables,
             done: HashMap::new(),
+            unknown: BTreeSet::new(),
         }
     }
 
-    /// [`resolve`], for one pattern of the syntax.
+    #[cfg(feature = "yaml-load")]
+    pub(crate) fn into_parts(self) -> (V, BTreeSet<String>) {
+        (self.variables, self.unknown)
+    }
+
+    /// The whole of it, for one pattern as written: the variables, and every
+    /// rewrite after them.
     pub(crate) fn resolve(&mut self, raw: &str) -> Result<String, VariableCycle> {
-        let regex = expand(
-            self.variables.borrow(),
-            &mut self.done,
-            raw,
-            &mut Vec::new(),
-        )?;
-        Ok(finish(regex))
+        Ok(finish(self.expand_variables(raw)?))
     }
 
     /// `raw` with each `{{name}}` replaced, and nothing else done to it.
-    #[cfg(feature = "yaml-load")]
     pub(crate) fn expand_variables(&mut self, raw: &str) -> Result<String, VariableCycle> {
         expand(
             self.variables.borrow(),
             &mut self.done,
+            &mut self.unknown,
             raw,
             &mut Vec::new(),
         )
@@ -86,6 +80,7 @@ impl<V: Borrow<HashMap<String, String>>> Expanded<V> {
 fn expand(
     variables: &HashMap<String, String>,
     done: &mut HashMap<String, String>,
+    unknown: &mut BTreeSet<String>,
     raw: &str,
     stack: &mut Vec<String>,
 ) -> Result<String, VariableCycle> {
@@ -101,10 +96,12 @@ fn expand(
                 return Err(VariableCycle(var_name.to_owned()));
             }
             stack.push(var_name.to_owned());
-            let expanded = expand(variables, done, value, stack)?;
+            let expanded = expand(variables, done, unknown, value, stack)?;
             stack.pop();
             result.push_str(&expanded);
             done.insert(name.clone(), expanded);
+        } else if !unknown.contains(var_name) {
+            unknown.insert(var_name.to_owned());
         }
         index = end;
     }
@@ -112,7 +109,7 @@ fn expand(
     Ok(result)
 }
 
-/// Everything [`resolve`] does after expanding the variables.
+/// Everything [`Expanded::resolve`] does after expanding the variables.
 fn finish(regex: String) -> String {
     let regex = replace_posix_char_classes(regex);
     let regex = replace_octal_escapes(regex);
@@ -599,6 +596,11 @@ pub(crate) fn replace_posix_char_classes(regex: String) -> String {
         .replace("[:lower:]", r"\p{Ll}")
         .replace("[:upper:]", r"\p{Lu}")
         .replace("[:digit:]", r"\p{Nd}")
+        .replace("[:space:]", r"\s")
+        .replace("[:blank:]", r"\t\p{Zs}")
+        .replace("[:word:]", r"\w")
+        .replace("[:cntrl:]", r"\p{Cc}")
+        .replace("[:punct:]", r"\p{P}\$\+<=>\^`\|\~")
 }
 
 /// Some of the regexes include `$` and expect it to match end of line,

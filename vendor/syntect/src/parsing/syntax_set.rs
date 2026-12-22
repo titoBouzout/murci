@@ -37,6 +37,8 @@ pub struct SyntaxSet {
     syntaxes: Vec<SyntaxReference>,
     /// Stores the syntax index for every path that was loaded
     path_syntaxes: Vec<(String, usize)>,
+    /// The `extensions` of `X.sublime-settings`, each with the index of `X`.
+    claimed_extensions: Vec<(String, usize)>,
 
     /// Warnings collected during syntax loading and linking.
     #[serde(skip_serializing, skip_deserializing, default)]
@@ -109,17 +111,20 @@ impl Link {
         }
     }
 
-    /// `syntaxes` is every syntax's name and scope, in index order.
-    fn find(to: &LinkTo, syntaxes: &[(&str, Scope)]) -> Found {
+    /// `syntaxes` is every syntax's name and scope, in index order. A file is
+    /// looked for by its path, as Sublime Text does, and by its name in a set
+    /// that has it from elsewhere.
+    fn find(to: &LinkTo, syntaxes: &[(&str, Scope)], paths: &[(String, usize)]) -> Found {
         let last = |pred: &dyn Fn(&str, Scope) -> bool| {
             syntaxes
                 .iter()
                 .rposition(|&(name, scope)| pred(name, scope))
         };
-        let matched = last(&|name, scope| match to {
-            LinkTo::Scope(wanted) => scope == *wanted,
-            LinkTo::File(wanted) => name == wanted,
-        });
+        let matched = match to {
+            LinkTo::Scope(wanted) => last(&|_, scope| scope == *wanted),
+            LinkTo::File(path) => index_by_path(paths, path)
+                .or_else(|| file_stem(path).and_then(|stem| last(&|name, _| name == stem))),
+        };
         Found {
             matched,
             fallback: matched
@@ -132,6 +137,31 @@ impl Link {
     fn targets(found: Found) -> impl Iterator<Item = usize> {
         found.matched.into_iter().chain(found.fallback)
     }
+}
+
+/// The syntax loaded from `path`, or from a path that ends in it. The last
+/// one, as for a name or a scope: a user's `Packages` override those shipped.
+fn index_by_path(paths: &[(String, usize)], path: &str) -> Option<usize> {
+    let path = if path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    };
+    paths
+        .iter()
+        .rev()
+        .find(|(loaded, _)| {
+            loaded
+                .strip_suffix(&*path)
+                .is_some_and(|folder| folder.is_empty() || folder.ends_with('/'))
+        })
+        .map(|&(_, index)| index)
+}
+
+/// The name of the file at `path` without its extension.
+fn file_stem(path: &str) -> Option<&str> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    Path::new(name).file_stem()?.to_str()
 }
 
 /// Where in a syntax's contexts linking replaced a reference.
@@ -149,11 +179,21 @@ enum Slot {
     WithPrototype,
 }
 
+/// A reference as it was written: a syntax, and one of its contexts if it says.
+fn with_context(syntax: &str, context: &Option<String>) -> String {
+    match context {
+        Some(context) => format!("{syntax}#{context}"),
+        None => syntax.to_owned(),
+    }
+}
+
 /// What linking one syntax's contexts replaced and found.
 #[derive(Default)]
 struct Linked {
     written: Vec<(Site, ContextReference)>,
     links: Vec<Link>,
+    /// References to a context that is nowhere to be found, for a warning.
+    missing: BTreeSet<String>,
 }
 
 /// A syntax of the set a builder was made from, as `build` found it.
@@ -222,13 +262,208 @@ fn each_reference<'a>(
     }
 }
 
+/// The branch points a syntax's rules `fail` and none of them opens.
+fn unknown_branch_points(contexts: &[Context]) -> impl Iterator<Item = &str> {
+    let operations = || {
+        contexts
+            .iter()
+            .flat_map(|context| &context.patterns)
+            .filter_map(|pattern| match pattern {
+                Pattern::Match(rule) => Some(&rule.operation),
+                _ => None,
+            })
+    };
+    let failed: BTreeSet<&str> = operations()
+        .filter_map(|operation| match operation {
+            MatchOperation::Fail(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let opened: HashSet<&str> = if failed.is_empty() {
+        HashSet::new()
+    } else {
+        operations()
+            .filter_map(|operation| match operation {
+                MatchOperation::Branch { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect()
+    };
+    failed
+        .into_iter()
+        .filter(move |name| !opened.contains(name))
+}
+
+/// The contexts and variables of one syntax.
+#[cfg(feature = "yaml-load")]
+struct Declared {
+    contexts: HashMap<String, Context>,
+    variables: HashMap<String, String>,
+}
+
+/// A syntax and everything it extends, nearest first: each before what it
+/// extends itself, and of two parents the one named first.
+#[cfg(feature = "yaml-load")]
+fn lineage(syntax: usize, parents: &HashMap<usize, Vec<usize>>) -> Vec<usize> {
+    fn visit(at: usize, parents: &HashMap<usize, Vec<usize>>, farthest_first: &mut Vec<usize>) {
+        if farthest_first.contains(&at) {
+            return;
+        }
+        for &parent in parents.get(&at).into_iter().flatten().rev() {
+            visit(parent, parents, farthest_first);
+        }
+        farthest_first.push(at);
+    }
+    let mut order = Vec::new();
+    visit(syntax, parents, &mut order);
+    order.reverse();
+    order
+}
+
+/// The context an inline one was written in, from the name `ContextNamer` and
+/// `merge_lineage` give it.
+#[cfg(feature = "yaml-load")]
+fn written_in(name: &str) -> Option<&str> {
+    name.strip_prefix("#anon_")?
+        .rsplit_once('_')
+        .map(|(context, _)| context)
+}
+
+/// What a syntax has once all of its lineage is merged, as Sublime Text merges
+/// it: what each declared itself, laid over what the rest of the lineage did.
+/// A context replaces the one under it, or puts its rules before or after
+/// them; and of the meta keys of the rules so listed, the last of each holds.
+/// The nearest declaration of a variable is the one. Asked with every order of
+/// parents that prepend, append and replace.
+#[cfg(feature = "yaml-load")]
+fn merge_lineage(
+    lineage: &[usize],
+    own: &HashMap<usize, Declared>,
+    definitions: &[SyntaxDefinition],
+) -> Declared {
+    let contexts_of = |index: usize| {
+        own.get(&index)
+            .map_or(&definitions[index].contexts, |declared| &declared.contexts)
+    };
+    let variables_of = |index: usize| {
+        own.get(&index)
+            .map_or(&definitions[index].variables, |declared| {
+                &declared.variables
+            })
+    };
+
+    let mut variables = HashMap::new();
+    for &index in lineage.iter().rev() {
+        for (name, value) in variables_of(index) {
+            variables.insert(name.clone(), value.clone());
+        }
+    }
+
+    // Who has a say in each context, nearest first, down to one that replaces.
+    let mut declarers: HashMap<&str, Vec<usize>> = HashMap::new();
+    for &index in lineage {
+        for name in contexts_of(index).keys() {
+            let is_made = matches!(name.as_str(), "__start" | "__main" | "__named_main");
+            if is_made || written_in(name).is_some() {
+                continue;
+            }
+            let so_far = declarers.entry(name).or_default();
+            let covered = so_far.last().is_some_and(|&last| {
+                contexts_of(last)[name].merge_mode == ContextMergeMode::Replace
+            });
+            if !covered {
+                so_far.push(index);
+            }
+        }
+    }
+
+    // The inline contexts of two that are merged have the same names: those of
+    // all but the nearest get one that says whose they are.
+    let renamed = |name: &str, place: usize| match place {
+        0 => name.to_owned(),
+        _ => format!("{name}@{place}"),
+    };
+    let taken = |context: &Context, place: usize| {
+        let mut context = context.clone();
+        if place > 0 {
+            each_reference_mut(&mut context, |reference| match reference {
+                ContextReference::Inline(name) | ContextReference::Named(name)
+                    if written_in(name).is_some() =>
+                {
+                    *name = renamed(name, place);
+                }
+                _ => {}
+            });
+        }
+        context
+    };
+
+    let mut contexts = HashMap::new();
+    for (&name, indices) in &declarers {
+        let mut merged: Option<Context> = None;
+        for (place, &index) in indices.iter().enumerate().rev() {
+            let mut context = taken(&contexts_of(index)[name], place);
+            // The file scope of whoever declared it, which `add_initial_contexts`
+            // put there: the child has its own.
+            if name == "main"
+                && context.meta_content_scope.first() == Some(&definitions[index].scope)
+            {
+                context.meta_content_scope.remove(0);
+            }
+            merged = Some(match merged {
+                Some(under) => context.over(under),
+                None => context,
+            });
+        }
+        contexts.extend(merged.map(|context| (name.to_owned(), context)));
+    }
+    for &index in lineage {
+        for (name, context) in contexts_of(index) {
+            let place = written_in(name)
+                .and_then(|context| declarers.get(context))
+                .and_then(|indices| indices.iter().position(|&declarer| declarer == index));
+            if let Some(place) = place {
+                contexts.insert(renamed(name, place), taken(context, place));
+            }
+        }
+    }
+    Declared {
+        contexts,
+        variables,
+    }
+}
+
+#[cfg(feature = "yaml-load")]
+impl Context {
+    /// This context of a child laid over `under`, that of what it extends.
+    fn over(self, under: Context) -> Context {
+        let (mut first, then) = match self.merge_mode {
+            ContextMergeMode::Replace => return self,
+            ContextMergeMode::Prepend => (self, under),
+            ContextMergeMode::Append => (under, self),
+        };
+        first.patterns.extend(then.patterns);
+        if !then.meta_scope.is_empty() {
+            first.meta_scope = then.meta_scope;
+        }
+        if !then.meta_content_scope.is_empty() {
+            first.meta_content_scope = then.meta_content_scope;
+        }
+        first.clear_scopes = then.clear_scopes.or(first.clear_scopes);
+        first.meta_include_prototype = then.meta_include_prototype.or(first.meta_include_prototype);
+        first.uses_backrefs |= then.uses_backrefs;
+        first.merge_mode = ContextMergeMode::Replace;
+        first
+    }
+}
+
 /// What linking a syntax's contexts reads.
 #[derive(Clone, Copy)]
 struct Linking<'a> {
     syntax_index: usize,
     all_context_ids: &'a [HashMap<String, ContextId>],
-    syntaxes: &'a [SyntaxReference],
     names: &'a [(&'a str, Scope)],
+    paths: &'a [(String, usize)],
 }
 
 /// The lazy contexts as one byte buffer rather than a sequence of
@@ -303,8 +538,20 @@ struct Head {
     /// `main` a file is in.
     start: Option<ContextId>,
     file_main: Option<ContextId>,
+    mains: Mains,
     /// How many bytes each context packs to, by index.
     lengths: Vec<u32>,
+}
+
+/// What a parse asks about a syntax's `main`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Mains {
+    /// `main` as another syntax enters it, bringing this one's scope.
+    pub(crate) scoped: Option<ContextId>,
+    /// `main` as this syntax's own rules enter it by name.
+    pub(crate) named: Option<ContextId>,
+    /// How many atoms `main`'s own `meta_content_scope` has.
+    pub(crate) meta_content: usize,
 }
 
 /// A context, and for each regex it holds, in [`each_regex`] order, the
@@ -396,6 +643,7 @@ fn packed_context(
 pub(crate) struct LazyContexts {
     start: Option<ContextId>,
     file_main: Option<ContextId>,
+    mains: Mains,
     /// Inline rather than boxed: a box apiece cost the parse its locality.
     pub(crate) contexts: Box<[OnceLock<Context>]>,
     /// Locked while a context is unpacked, so one thread makes it. `None` once
@@ -427,6 +675,7 @@ impl Clone for LazyContexts {
         LazyContexts {
             start: self.start,
             file_main: self.file_main,
+            mains: self.mains,
             contexts: self.contexts.clone(),
             pending: Mutex::new(pending.clone()),
         }
@@ -470,6 +719,11 @@ fn each_regex(contexts: &mut [Context], mut f: impl FnMut(&mut Regex)) {
 pub struct SyntaxSetBuilder {
     syntaxes: Vec<SyntaxDefinition>,
     path_syntaxes: Vec<(String, usize)>,
+    /// Those of the set `into_builder` was called on.
+    claimed_extensions: Vec<(String, usize)>,
+    /// The name of each `.sublime-settings` loaded that claims extensions, and
+    /// those: the syntax may be loaded after it, and from another folder.
+    settings: Vec<(String, Vec<String>)>,
     warnings: Vec<String>,
     /// The syntaxes of the set `into_builder` was called on, still packed, in
     /// front of `syntaxes`. `build` unpacks only those a merge changes or
@@ -489,10 +743,10 @@ pub struct SyntaxSetBuilder {
 }
 
 #[cfg(feature = "yaml-load")]
-fn load_syntax_file(p: &Path) -> Result<SyntaxDefinition, LoadingError> {
+fn load_syntax_file(p: &Path) -> Result<(SyntaxDefinition, Vec<String>), LoadingError> {
     let s = std::fs::read_to_string(p)?;
 
-    SyntaxDefinition::load_from_str(&s, p.file_stem().and_then(|x| x.to_str()))
+    SyntaxDefinition::load_with_warnings(&s, p.file_stem().and_then(|x| x.to_str()))
         .map_err(|e| LoadingError::ParseSyntax(e, format!("{}", p.display())))
 }
 
@@ -501,6 +755,7 @@ impl Clone for SyntaxSet {
         SyntaxSet {
             syntaxes: self.syntaxes.clone(),
             path_syntaxes: self.path_syntaxes.clone(),
+            claimed_extensions: self.claimed_extensions.clone(),
             warnings: self.warnings.clone(),
             // Will need to be re-initialized
             first_line_cache: OnceLock::new(),
@@ -515,6 +770,7 @@ impl Default for SyntaxSet {
         SyntaxSet {
             syntaxes: Vec::new(),
             path_syntaxes: Vec::new(),
+            claimed_extensions: Vec::new(),
             warnings: Vec::new(),
             first_line_cache: OnceLock::new(),
             #[cfg(feature = "metadata")]
@@ -531,6 +787,7 @@ struct BorrowedSet<'a> {
     #[serde(borrow)]
     syntaxes: Vec<BorrowedSyntax<'a>>,
     path_syntaxes: Vec<(String, usize)>,
+    claimed_extensions: Vec<(String, usize)>,
 }
 
 #[cfg(feature = "dump-load")]
@@ -565,6 +822,7 @@ impl SyntaxSet {
         let BorrowedSet {
             syntaxes,
             path_syntaxes,
+            claimed_extensions,
         } = crate::dumps::from_uncompressed_borrowed(data)?;
         let syntaxes = syntaxes
             .into_iter()
@@ -583,6 +841,7 @@ impl SyntaxSet {
         Ok(SyntaxSet {
             syntaxes,
             path_syntaxes,
+            claimed_extensions,
             ..SyntaxSet::new()
         })
     }
@@ -645,13 +904,20 @@ impl SyntaxSet {
     }
 
     /// Finds a syntax by one of its `file_extensions`, one written in the same
-    /// case first: `C` is C++ and `c` is C.
+    /// case first: `C` is C++ and `c` is C. One claimed by a syntax's
+    /// `.sublime-settings` comes before any claimed by a definition: `h` is C++.
     pub fn find_syntax_by_extension<'a>(&'a self, extension: &str) -> Option<&'a SyntaxReference> {
         let with = |same: &dyn Fn(&str) -> bool| {
-            self.syntaxes
-                .iter()
-                .rev()
-                .find(|s| s.file_extensions.iter().any(|e| same(e)))
+            let claimed = self.claimed_extensions.iter().rev();
+            claimed
+                .filter(|(claimed, _)| same(claimed))
+                .find_map(|&(_, index)| self.syntaxes.get(index))
+                .or_else(|| {
+                    self.syntaxes
+                        .iter()
+                        .rev()
+                        .find(|s| s.file_extensions.iter().any(|e| same(e)))
+                })
         };
         with(&|e| e == extension).or_else(|| with(&|e| e.eq_ignore_ascii_case(extension)))
     }
@@ -710,13 +976,7 @@ impl SyntaxSet {
     /// loaded syntax definition files
     // however, if a syntax name is provided without a folder, make sure we don't accidentally match the end of a different syntax definition's name - by checking a / comes before it or it is the full path
     pub fn find_syntax_by_path<'a>(&'a self, path: &str) -> Option<&'a SyntaxReference> {
-        let mut slash_path = "/".to_string();
-        slash_path.push_str(path);
-        self.path_syntaxes
-            .iter()
-            .rev()
-            .find(|t| t.0.ends_with(&slash_path) || t.0 == path)
-            .map(|&(_, i)| &self.syntaxes[i])
+        index_by_path(&self.path_syntaxes, path).map(|index| &self.syntaxes[index])
     }
 
     /// Convenience method that tries to find the syntax for a file path, first by extension/name
@@ -801,6 +1061,7 @@ impl SyntaxSet {
         let SyntaxSet {
             syntaxes,
             path_syntaxes,
+            claimed_extensions,
             metadata,
             ..
         } = self;
@@ -808,12 +1069,15 @@ impl SyntaxSet {
         let SyntaxSet {
             syntaxes,
             path_syntaxes,
+            claimed_extensions,
             ..
         } = self;
 
         SyntaxSetBuilder {
             syntaxes: Vec::new(),
             path_syntaxes,
+            claimed_extensions,
+            settings: Vec::new(),
             warnings: Vec::new(),
             built: syntaxes,
             materialized: OnceLock::new(),
@@ -1032,6 +1296,11 @@ impl SyntaxReference {
         Ok(self.lazy_contexts()?.file_main)
     }
 
+    #[inline]
+    pub(crate) fn mains(&self) -> Result<&Mains, ParsingError> {
+        Ok(&self.lazy_contexts()?.mains)
+    }
+
     /// Every context by name, read from the packed contexts.
     #[cfg(all(test, feature = "yaml-load"))]
     pub(crate) fn context_ids(&self) -> Result<HashMap<String, ContextId>, ParsingError> {
@@ -1100,6 +1369,14 @@ impl LazyContexts {
         variables: HashMap<String, String>,
         written: Vec<(Site, ContextReference)>,
     ) -> Vec<u8> {
+        let named = context_ids.get("__named_main").copied();
+        let mains = Mains {
+            scoped: context_ids.get("main").copied(),
+            named,
+            meta_content: named.map_or(0, |id| {
+                contexts[id.context_index()].meta_content_scope.len()
+            }),
+        };
         let mut expanded = crate::parsing::rewrite::Expanded::new(&variables);
         let mut lengths = Vec::with_capacity(contexts.len());
         let mut packed = Vec::new();
@@ -1131,6 +1408,7 @@ impl LazyContexts {
             variables,
             start,
             file_main,
+            mains,
             lengths,
         });
         let tail = crate::dumps::plain_binary(&Tail { names, written });
@@ -1161,6 +1439,7 @@ impl LazyContexts {
         Ok(LazyContexts {
             start: head.start,
             file_main: head.file_main,
+            mains: head.mains,
             contexts: (0..left).map(|_| OnceLock::new()).collect(),
             pending: Mutex::new((left > 0).then(|| {
                 Box::new(Pending {
@@ -1425,10 +1704,11 @@ impl SyntaxSetBuilder {
             .map(|(index, _)| offset + index)
             .collect();
         self.syntaxes.retain(|syntax| !named(&syntax.name));
-        self.path_syntaxes
-            .retain(|(_, index)| !gone.contains(index));
-        for (_, index) in &mut self.path_syntaxes {
-            *index -= gone.iter().filter(|&&removed| removed < *index).count();
+        for by_index in [&mut self.path_syntaxes, &mut self.claimed_extensions] {
+            by_index.retain(|(_, index)| !gone.contains(index));
+            for (_, index) in by_index {
+                *index -= gone.iter().filter(|&&removed| removed < *index).count();
+            }
         }
     }
 
@@ -1476,7 +1756,12 @@ impl SyntaxSetBuilder {
                 .is_some_and(|e| e == "sublime-syntax")
             {
                 match load_syntax_file(entry.path()) {
-                    Ok(syntax) => {
+                    Ok((syntax, warnings)) => {
+                        self.warnings.extend(
+                            warnings
+                                .into_iter()
+                                .map(|warning| format!("syntax '{}': {warning}", syntax.name)),
+                        );
                         if let Some(path_str) = entry.path().to_str() {
                             // Split the path up and rejoin with slashes so that syntaxes loaded on Windows
                             // can still be loaded the same way.
@@ -1492,6 +1777,27 @@ impl SyntaxSetBuilder {
                     Err(err) => {
                         self.warnings
                             .push(format!("skipping {:?}: {}", entry.path(), err));
+                    }
+                }
+            }
+
+            if entry
+                .path()
+                .extension()
+                .is_some_and(|e| e == "sublime-settings")
+            {
+                let name = entry.path().file_stem().and_then(|name| name.to_str());
+                match (
+                    name,
+                    crate::parsing::yaml_load::claimed_extensions(entry.path()),
+                ) {
+                    (Some(name), Ok(claimed)) if !claimed.is_empty() => {
+                        self.settings.push((name.to_owned(), claimed));
+                    }
+                    (_, Ok(_)) => {}
+                    (_, Err(err)) => {
+                        self.warnings
+                            .push(format!("skipping {:?}: {}", entry.path(), err))
                     }
                 }
             }
@@ -1543,6 +1849,8 @@ impl SyntaxSetBuilder {
         let SyntaxSetBuilder {
             syntaxes: syntax_definitions,
             path_syntaxes,
+            mut claimed_extensions,
+            settings,
             mut warnings,
             built,
             materialized: _,
@@ -1551,6 +1859,8 @@ impl SyntaxSetBuilder {
         let SyntaxSetBuilder {
             syntaxes: syntax_definitions,
             path_syntaxes,
+            mut claimed_extensions,
+            settings,
             mut warnings,
             built,
             materialized: _,
@@ -1657,8 +1967,8 @@ impl SyntaxSetBuilder {
             let linking = Linking {
                 syntax_index,
                 all_context_ids: &all_context_ids,
-                syntaxes: &syntaxes,
                 names: &names,
+                paths: &path_syntaxes,
             };
             let mut linked = Linked::default();
             let mut no_prototype = HashSet::new();
@@ -1689,6 +1999,20 @@ impl SyntaxSetBuilder {
                 if context.uses_backrefs {
                     found_more_backref_includes = true;
                 }
+            }
+            // One already in the set said so when it was added, and a hidden
+            // one may be a base whose child has what it misses.
+            let is_new = matches!(before.get(syntax_index), Some(None));
+            if is_new && !syntaxes[syntax_index].hidden {
+                let name = &syntaxes[syntax_index].name;
+                warnings.extend(linked.missing.iter().map(|context| {
+                    format!("syntax '{name}' refers to '{context}', which there is not")
+                }));
+                warnings.extend(
+                    unknown_branch_points(&all_contexts[syntax_index]).map(|branch_point| {
+                        format!("syntax '{name}' fails '{branch_point}', which no rule of it is a branch point of")
+                    }),
+                );
             }
             all_linked.push(linked);
         }
@@ -1757,9 +2081,20 @@ impl SyntaxSetBuilder {
             };
         }
 
+        for (name, extensions) in settings {
+            let syntax = path_syntaxes
+                .iter()
+                .rev()
+                .find(|(path, _)| file_stem(path) == Some(&name));
+            if let Some(&(_, index)) = syntax {
+                claimed_extensions.extend(extensions.into_iter().map(|claimed| (claimed, index)));
+            }
+        }
+
         SyntaxSet {
             syntaxes,
             path_syntaxes,
+            claimed_extensions,
             warnings,
             first_line_cache: OnceLock::new(),
             #[cfg(feature = "metadata")]
@@ -1785,7 +2120,7 @@ impl SyntaxSetBuilder {
             .iter()
             .map(|definition| (definition.name.as_str(), definition.scope))
             .collect();
-        let now = |link: &Link| Link::find(&link.to, &names);
+        let now = |link: &Link| Link::find(&link.to, &names, path_syntaxes);
         let mut open: Vec<bool> = built
             .iter()
             .map(|syntax| syntax.links.iter().any(|link| now(link) != link.found))
@@ -1826,15 +2161,13 @@ impl SyntaxSetBuilder {
                 ));
             }
         }
-        #[cfg(not(feature = "yaml-load"))]
-        let _ = path_syntaxes;
         each_reference(
             added
                 .iter()
                 .flat_map(|definition| definition.contexts.values()),
             |reference| {
                 if let Some(to) = Link::of(reference) {
-                    reads.extend(Link::targets(Link::find(&to, &names)));
+                    reads.extend(Link::targets(Link::find(&to, &names, path_syntaxes)));
                 }
             },
         );
@@ -1861,10 +2194,8 @@ impl SyntaxSetBuilder {
         (syntax_definitions, Vec::new())
     }
 
-    /// Resolve `extends` relationships between syntax definitions.
-    ///
-    /// For each child syntax that extends a parent, merge the parent's contexts and variables
-    /// into the child. Respects `meta_prepend`/`meta_append` merge modes.
+    /// Resolve `extends` relationships between syntax definitions: each child
+    /// gets the contexts and variables of what it extends, by `merge_lineage`.
     #[cfg(feature = "yaml-load")]
     fn resolve_extends(
         mut syntax_definitions: Vec<SyntaxDefinition>,
@@ -1890,6 +2221,7 @@ impl SyntaxSetBuilder {
         // Why a syntax's patterns did not compile after `extends`, and which
         // syntaxes another one extends: told apart at the end, see there.
         let mut uncompiled: Vec<(usize, String)> = Vec::new();
+        let mut undefined: Vec<(usize, BTreeSet<String>)> = Vec::new();
         let mut extended: HashSet<usize> = HashSet::new();
         for (i, sd) in syntax_definitions.iter().enumerate() {
             if !sd.extends.is_empty() {
@@ -1897,25 +2229,10 @@ impl SyntaxSetBuilder {
             }
         }
 
-        // How far away each syntax's variables were declared.
-        //
-        // A syntax not in here declares everything it has, at depth 0; a
-        // resolved child records, per variable, how many `extends` hops from it
-        // the declaration it ended up with was written. That is what decides a
-        // clash between two parents — see the merge below. Kept beside the
-        // definitions rather than on them: it is true only while this function
-        // runs, and a field on `SyntaxDefinition` would be one more thing to
-        // serialise and keep honest.
-        let mut variable_depth: HashMap<usize, HashMap<String, usize>> = HashMap::new();
-        let mut context_depth: HashMap<usize, HashMap<String, usize>> = HashMap::new();
-
-        // Track root ancestor for each syntax (syntaxes with no extends are their own root)
-        let mut syntax_roots: HashMap<usize, usize> = HashMap::new();
-        for (i, sd) in syntax_definitions.iter().enumerate() {
-            if sd.extends.is_empty() {
-                syntax_roots.insert(i, i);
-            }
-        }
+        // What each child declared itself, before what it extends was merged
+        // into it, and the parents it named: see `lineage`.
+        let mut own: HashMap<usize, Declared> = HashMap::new();
+        let mut parents: HashMap<usize, Vec<usize>> = HashMap::new();
 
         // Fixed-point loop: resolve extends iteratively (to handle chains and multiple parents)
         let mut made_progress = true;
@@ -1956,183 +2273,34 @@ impl SyntaxSetBuilder {
                     continue;
                 }
 
-                // H & I: all parents must share the same version as the child
-                let child_version = syntax_definitions[child_idx].version;
-                let version_ok = parent_indices
-                    .iter()
-                    .all(|&pi| syntax_definitions[pi].version == child_version);
-                if !version_ok {
-                    warnings.push(format!(
-                        "syntax '{}' has a version mismatch with one or more parents; \
-                         extends will not be applied",
-                        syntax_definitions[child_idx].name
-                    ));
-                    // A refused `extends` leaves a
-                    // syntax that cannot be parsed, and this said so and walked
-                    // away. See `broken` below.
-                    broken.insert(child_idx);
-                    unresolved.remove(&child_idx);
-                    syntax_roots.insert(child_idx, child_idx);
-                    made_progress = true;
-                    continue;
-                }
-
-                // G: for multiple parents, all must share the same root ancestor
-                let parent_roots: Vec<usize> = parent_indices
-                    .iter()
-                    .map(|&pi| *syntax_roots.get(&pi).unwrap_or(&pi))
-                    .collect();
-                let common_root = parent_roots[0];
-                if !parent_roots.iter().all(|&r| r == common_root) {
-                    warnings.push(format!(
-                        "syntax '{}' extends parents that derive from different base syntaxes; \
-                         extends will not be applied",
-                        syntax_definitions[child_idx].name
-                    ));
-                    // The other refusal.
-                    broken.insert(child_idx);
-                    unresolved.remove(&child_idx);
-                    syntax_roots.insert(child_idx, child_idx);
-                    made_progress = true;
-                    continue;
-                }
-
-                // Merge all parents left-to-right: later parent overrides earlier
-                //
-                // Only among declarations the same distance
-                // away. A parent that *declares* a variable or a context beats
-                // one that merely inherited it, whichever order they are listed
-                // in, and "later wins" decides only a tie.
-                //
-                // Asked of Sublime Text rather than argued —
-                // the `extends_variable_precedence.probe` probe
-                // and `…_reversed.probe` are a grandchild of two parents, one
-                // declaring the variable and one inheriting the base's, in both
-                // orders; ST takes the declared one both times.
-                //
-                // `Zsh (for Markdown)` is the real file, and it is both halves
-                // of this. It extends `Bash (for Markdown)`, which sets
-                // `no_indent: ^\s*` so that a shebang inside an *indented*
-                // Markdown code fence is still a shebang and declares a `main`
-                // that recognises a `$ ` interactive prompt, and then `Zsh`,
-                // which extends `Bash` and declares neither. Flat "later wins"
-                // handed both of `Bash`'s back: a fenced `#!/usr/bin/env zsh`
-                // came out `comment.line.number-sign`, and `$ ls` came out as a
-                // command called `$`.
-                //
-                // The context half is probed the same way,
-                // `extends_context_precedence.probe` and `…_reversed.probe`.
-                let mut merged_variables: HashMap<String, (usize, String)> = HashMap::new();
-                let mut merged_contexts: HashMap<String, (usize, Context)> = HashMap::new();
-
-                for &parent_idx in &parent_indices {
-                    let parent_variables = syntax_definitions[parent_idx].variables.clone();
-                    let parent_contexts = syntax_definitions[parent_idx].contexts.clone();
-
-                    // Merge variables: nearest declaration wins, then later parent
-                    for (k, v) in parent_variables {
-                        let depth = variable_depth
-                            .get(&parent_idx)
-                            .and_then(|known| known.get(&k))
-                            .copied()
-                            .unwrap_or(0)
-                            + 1;
-                        match merged_variables.get(&k) {
-                            Some((nearer, _)) if *nearer < depth => {}
-                            _ => {
-                                merged_variables.insert(k, (depth, v));
-                            }
-                        }
-                    }
-
-                    // Merge contexts: nearest declaration wins, then later parent
-                    for (ctx_name, parent_ctx) in parent_contexts {
-                        let depth = context_depth
-                            .get(&parent_idx)
-                            .and_then(|known| known.get(&ctx_name))
-                            .copied()
-                            .unwrap_or(0)
-                            + 1;
-                        match merged_contexts.get(&ctx_name) {
-                            Some((nearer, _)) if *nearer < depth => {}
-                            _ => {
-                                merged_contexts.insert(ctx_name, (depth, parent_ctx));
-                            }
-                        }
-                    }
-                }
-
-                // The scopes of the parents this child is about to inherit
-                // `main` from — read before the borrow below, and used to
-                // strip the parent's file scope out of it. See the comment at
-                // the regeneration of `__start`/`__main`.
-                let parent_scopes: Vec<Scope> = parent_indices
-                    .iter()
-                    .map(|&pi| syntax_definitions[pi].scope)
-                    .collect();
-
+                // Sublime Text refuses a child of another version than its
+                // parent's, which is mostly one that says no version: the
+                // rules it inherits are most of it, so it is read as theirs.
+                let version = syntax_definitions[parent_indices[0]].version;
                 let child = &mut syntax_definitions[child_idx];
-
-                // Child variables override merged parent variables: nothing is
-                // nearer than declared here.
-                let child_variables = std::mem::take(&mut child.variables);
-                for (k, v) in child_variables {
-                    merged_variables.insert(k, (0, v));
+                if child.version != version {
+                    warnings.push(format!(
+                        "syntax '{}' is version {} and what it extends is version {version}: \
+                         it is read as version {version}",
+                        child.name, child.version
+                    ));
+                    child.version = version;
                 }
-                variable_depth.insert(
-                    child_idx,
-                    merged_variables
-                        .iter()
-                        .map(|(name, (depth, _))| (name.clone(), *depth))
-                        .collect(),
-                );
-                child.variables = merged_variables
-                    .into_iter()
-                    .map(|(name, (_, value))| (name, value))
-                    .collect();
 
-                // Merge contexts: child applies merge_mode against merged parent result
-                let mut inherited_at: HashMap<String, usize> = HashMap::new();
-                for (ctx_name, (depth, parent_ctx)) in merged_contexts {
-                    if let Some(child_ctx) = child.contexts.get_mut(&ctx_name) {
-                        if child_ctx.merge_mode != ContextMergeMode::Replace {
-                            let own = std::mem::take(&mut child_ctx.patterns);
-                            let (first, then) = match child_ctx.merge_mode {
-                                ContextMergeMode::Prepend => (own, parent_ctx.patterns),
-                                _ => (parent_ctx.patterns, own),
-                            };
-                            child_ctx.patterns = first;
-                            child_ctx.patterns.extend(then);
-                            if child_ctx.meta_scope.is_empty() {
-                                child_ctx.meta_scope = parent_ctx.meta_scope;
-                            }
-                            if child_ctx.meta_content_scope.is_empty() {
-                                child_ctx.meta_content_scope = parent_ctx.meta_content_scope;
-                            }
-                            child_ctx.clear_scopes =
-                                child_ctx.clear_scopes.or(parent_ctx.clear_scopes);
-                            child_ctx.meta_include_prototype = child_ctx
-                                .meta_include_prototype
-                                .or(parent_ctx.meta_include_prototype);
-                        }
-                        // Whatever the merge mode, the child has a say in this
-                        // one: nothing is nearer than declared here.
-                        inherited_at.insert(ctx_name, 0);
-                    } else {
-                        // Parent context not in child: inherit it, and remember
-                        // how far away it was written.
-                        inherited_at.insert(ctx_name.clone(), depth);
-                        child.contexts.insert(ctx_name, parent_ctx);
-                    }
-                }
-                context_depth.insert(
+                extended.extend(parent_indices.iter().copied());
+                own.insert(
                     child_idx,
-                    child
-                        .contexts
-                        .keys()
-                        .map(|name| (name.clone(), inherited_at.get(name).copied().unwrap_or(0)))
-                        .collect(),
+                    Declared {
+                        contexts: std::mem::take(&mut child.contexts),
+                        variables: std::mem::take(&mut child.variables),
+                    },
                 );
+                parents.insert(child_idx, parent_indices);
+                let merged =
+                    merge_lineage(&lineage(child_idx, &parents), &own, &syntax_definitions);
+                let child = &mut syntax_definitions[child_idx];
+                child.contexts = merged.contexts;
+                child.variables = merged.variables;
 
                 // Regenerate __start/__main for the child's own scope.
                 // The parent's __start carries the parent's meta_scope (e.g.
@@ -2142,60 +2310,27 @@ impl SyntaxSetBuilder {
                 if child.contexts.contains_key("main") {
                     let top_level_scope = child.scope;
 
-                    // A child that does not declare `main`
-                    // inherits the parent's, and the parent's already carries
-                    // the parent's file scope at position 0 — put there by the
-                    // parent's own `add_initial_contexts`. Regenerating below
-                    // inserts the *child's* in front of it rather than in place
-                    // of it, so `Zsh` came out `source.shell.zsh
-                    // source.shell.bash` and `Regular Expressions`
-                    // `source.regexp source.regexp.basic`, where Sublime Text
-                    // pushes the child's alone — asked directly,
-                    // the `regexp_modes.probe` probe and
-                    // `shellscript.probe`.
-                    //
-                    // It cost no assertion either way — the atom was being
-                    // over-popped a few columns later, at the close of a
-                    // `(?ix: … )` mode group, so it was *absorbing* a pop
-                    // rather than causing one. That over-pop is a separate bug
-                    // and still open: it is the corpus' last scope-stack
-                    // divergence (`syntax_test_regexp.re`, 4 ops) and Python's
-                    // last failing assertion, and taking the spare atom away
-                    // made the divergence one op larger rather than smaller.
-                    if let Some(main) = child.contexts.get_mut("main") {
-                        if main
-                            .meta_content_scope
-                            .first()
-                            .is_some_and(|first| parent_scopes.contains(first))
-                        {
-                            main.meta_content_scope.remove(0);
-                        }
-                    }
-
                     SyntaxDefinition::add_initial_contexts(
                         &mut child.contexts,
-                        &mut crate::parsing::yaml_load::ParserState {
-                            variables: child.variables.clone(),
-                            backref_regex: Regex::new(r"\\\d".into()),
-                            version: child.version,
-                            defer_regex_validation: false,
-                            validated: HashSet::new(),
-                        },
+                        &mut crate::parsing::yaml_load::ParserState::new(
+                            HashMap::new(),
+                            child.version,
+                            false,
+                        ),
                         top_level_scope,
                     );
                 }
 
-                if let Err(e) =
-                    crate::parsing::yaml_load::re_resolve_all_regexes(child, &mut validated)
-                {
-                    uncompiled.push((child_idx, e.to_string()));
-                    // Refused like any other bad regex, rather than kept with
-                    // patterns nothing compiled (#564).
-                    broken.insert(child_idx);
+                match crate::parsing::yaml_load::re_resolve_all_regexes(child, &mut validated) {
+                    Ok(unknown) => undefined.push((child_idx, unknown)),
+                    Err(e) => {
+                        uncompiled.push((child_idx, e.to_string()));
+                        // Refused like any other bad regex, rather than kept with
+                        // patterns nothing compiled (#564).
+                        broken.insert(child_idx);
+                    }
                 }
-                extended.extend(parent_indices.iter().copied());
 
-                syntax_roots.insert(child_idx, common_root);
                 unresolved.remove(&child_idx);
                 made_progress = true;
             }
@@ -2206,11 +2341,12 @@ impl SyntaxSetBuilder {
         // every child has taken what it needs from it.
         for (idx, syntax) in syntax_definitions.iter_mut().enumerate() {
             if syntax.hidden && syntax.extends.is_empty() {
-                if let Err(e) =
-                    crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated)
-                {
-                    uncompiled.push((idx, e.to_string()));
-                    broken.insert(idx);
+                match crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated) {
+                    Ok(unknown) => undefined.push((idx, unknown)),
+                    Err(e) => {
+                        uncompiled.push((idx, e.to_string()));
+                        broken.insert(idx);
+                    }
                 }
             }
         }
@@ -2227,24 +2363,19 @@ impl SyntaxSetBuilder {
                 ));
             }
         }
+        for (idx, unknown) in undefined {
+            let syntax = &syntax_definitions[idx];
+            if !(syntax.hidden && extended.contains(&idx)) {
+                warnings.extend(unknown.iter().map(|name| {
+                    let warning = crate::parsing::yaml_load::undefined_variable(name);
+                    format!("syntax '{}': {warning}", syntax.name)
+                }));
+            }
+        }
 
-        // Every syntax whose `extends` was
-        // refused, not only the ones whose parent could not be found.
-        //
-        // The two version/base refusals above take the child out of
-        // `unresolved` and carry on, so it reached the set with whatever
-        // contexts it declared itself — which for a definition that is
-        // *nothing but* an `extends` is none at all, no `main` and no
-        // `__start`. `ParseState::new` indexed `context_ids()["__start"]`, so
-        // the first line of the first file that resolved to it took the
-        // process down.
-        //
-        // It is a file an end user writes: a two-line `.sublime-syntax`
-        // extending Sublime's Java without repeating its `version: 2` is the
-        // whole of it. The reference says the versions must match; it does not
-        // say the library may fall over when they do not.
-        // `extends_refused_for_a_version_mismatch_still_parses` is the
-        // regression test.
+        // Every syntax whose `extends` was refused, or whose patterns were: one
+        // that is nothing but an `extends` has no `main` and no `__start`, and
+        // `ParseState::new` asks for that one.
         let broken: BTreeSet<usize> = broken.union(&unresolved).copied().collect();
         if !broken.is_empty() {
             for idx in &broken {
@@ -2285,13 +2416,11 @@ impl SyntaxSetBuilder {
                     let top_level_scope = syntax.scope;
                     SyntaxDefinition::add_initial_contexts(
                         &mut syntax.contexts,
-                        &mut crate::parsing::yaml_load::ParserState {
-                            variables: syntax.variables.clone(),
-                            backref_regex: Regex::new(r"\\\d".into()),
-                            version: syntax.version,
-                            defer_regex_validation: false,
-                            validated: HashSet::new(),
-                        },
+                        &mut crate::parsing::yaml_load::ParserState::new(
+                            HashMap::new(),
+                            syntax.version,
+                            false,
+                        ),
                         top_level_scope,
                     );
                 }
@@ -2309,47 +2438,19 @@ impl SyntaxSetBuilder {
         syntax_definitions: &[SyntaxDefinition],
         name_to_index: &HashMap<String, usize>,
     ) -> Option<usize> {
-        // Normalize separators for matching
-        let normalized = extends_path.replace('\\', "/");
-
-        // First try matching against path_syntaxes (path ends with extends value)
-        //
-        // Last match, not first.
-        //
-        // Everything else in `syntect` resolves a reference to the *last*
-        // definition that answers — `find_id` does, and the `name_to_index`
-        // fallback below does, because it is built by inserting every name in
-        // order. Only this loop took the first, and the difference shows the
-        // moment one builder holds two copies of a package — the supported way
-        // to let a user's `Packages` override the one that shipped — so `TSX`
-        // in the second copy would find the *first* copy's `JSX` for one of its
-        // parents and the second's for another.
-        // `resolve_extends`'s check then sees parents deriving from different base
-        // syntaxes and drops the inheritance entirely — "syntax 'TSX' extends
-        // parents that derive from different base syntaxes; extends will not
-        // be applied" — and every `jsx-*` context TSX inherits goes
-        // unresolved.
-        let slash_normalized = format!("/{}", normalized);
-        for (path, idx) in path_syntaxes.iter().rev() {
-            let path_normalized = path.replace('\\', "/");
-            if path_normalized.ends_with(&slash_normalized) || path_normalized == normalized {
-                return Some(*idx);
-            }
+        if let Some(index) = index_by_path(path_syntaxes, extends_path) {
+            return Some(index);
         }
 
         // Try matching by file stem (e.g., "Packages/C/C.sublime-syntax" -> look for syntax named "C")
-        if let Some(file_name) = std::path::Path::new(&normalized).file_stem() {
-            if let Some(name_str) = file_name.to_str() {
-                if let Some(&idx) = name_to_index.get(name_str) {
-                    return Some(idx);
-                }
-                // Try case-insensitive match
-                for (i, sd) in syntax_definitions.iter().enumerate() {
-                    if sd.name.eq_ignore_ascii_case(name_str) {
-                        return Some(i);
-                    }
-                }
+        if let Some(name) = file_stem(extends_path) {
+            if let Some(&index) = name_to_index.get(name) {
+                return Some(index);
             }
+            // Try case-insensitive match
+            return syntax_definitions
+                .iter()
+                .position(|syntax| syntax.name.eq_ignore_ascii_case(name));
         }
 
         None
@@ -2493,16 +2594,17 @@ impl SyntaxSetBuilder {
         let Linking {
             syntax_index,
             all_context_ids,
-            syntaxes,
             names,
+            paths,
         } = *linking;
-        if let Some(to) = Link::of(context_ref) {
-            let found = Link::find(&to, names);
-            let link = Link { to, found };
-            if !linked.links.contains(&link) {
-                linked.links.push(link);
+        let found = Link::of(context_ref).map(|to| {
+            if let Some(known) = linked.links.iter().find(|link| link.to == to) {
+                return known.found;
             }
-        }
+            let found = Link::find(&to, names, paths);
+            linked.links.push(Link { to, found });
+            found
+        });
         use super::syntax_definition::ContextReference::*;
         // Sublime Text skips an include of a syntax it does not have, and
         // pushes, sets or embeds Plain Text in its place.
@@ -2518,28 +2620,20 @@ impl SyntaxSetBuilder {
                     all_context_ids[syntax_index].get(s)
                 }
             }
+            // A context the syntax does not have stays unresolved, since
+            // Sublime Text refuses that one.
             ByScope {
-                scope,
-                ref sub_context,
-                ..
-            } => Self::find_other(
-                sub_context,
-                falls_back,
-                all_context_ids,
-                syntaxes,
-                |syntax| syntax.scope == scope,
-            ),
-            File {
-                ref name,
-                ref sub_context,
-                ..
-            } => Self::find_other(
-                sub_context,
-                falls_back,
-                all_context_ids,
-                syntaxes,
-                |syntax| &syntax.name == name,
-            ),
+                ref sub_context, ..
+            }
+            | File {
+                ref sub_context, ..
+            } => found.and_then(|found| match (found.matched, found.fallback) {
+                (Some(index), _) => {
+                    all_context_ids[index].get(sub_context.as_deref().unwrap_or("main"))
+                }
+                (None, Some(plain_text)) if falls_back => all_context_ids[plain_text].get("main"),
+                _ => None,
+            }),
             Direct(_) => None,
         };
         if let Some(context_id) = linked_context_id {
@@ -2549,45 +2643,20 @@ impl SyntaxSetBuilder {
             if matches!(written, ByScope { .. } | File { .. }) {
                 linked.written.push((site, written));
             }
+        } else if found.is_some_and(|found| found.matched.is_none()) {
+            // A whole syntax there is not is no mistake: it was not installed.
+        } else if !matches!(context_ref, Direct(_)) {
+            linked.missing.insert(match context_ref {
+                Named(name) | Inline(name) => name.clone(),
+                ByScope {
+                    scope, sub_context, ..
+                } => with_context(&format!("scope:{scope}"), sub_context),
+                File {
+                    name, sub_context, ..
+                } => with_context(name, sub_context),
+                Direct(_) => return,
+            });
         }
-    }
-
-    /// The context a reference to another syntax names. A syntax the set
-    /// does not have is Plain Text where `falls_back`; a context the syntax
-    /// does not have stays unresolved, since Sublime Text refuses that one.
-    fn find_other<'a>(
-        sub_context: &Option<String>,
-        falls_back: bool,
-        all_context_ids: &'a [HashMap<String, ContextId>],
-        syntaxes: &'a [SyntaxReference],
-        predicate: impl Fn(&SyntaxReference) -> bool,
-    ) -> Option<&'a ContextId> {
-        if syntaxes.iter().any(&predicate) {
-            Self::find_id(sub_context, all_context_ids, syntaxes, |&(_, syntax)| {
-                predicate(syntax)
-            })
-        } else if falls_back {
-            Self::find_id(&None, all_context_ids, syntaxes, |&(_, syntax)| {
-                syntax.name == "Plain Text"
-            })
-        } else {
-            None
-        }
-    }
-
-    fn find_id<'a>(
-        sub_context: &Option<String>,
-        all_context_ids: &'a [HashMap<String, ContextId>],
-        syntaxes: &'a [SyntaxReference],
-        predicate: impl FnMut(&(usize, &SyntaxReference)) -> bool,
-    ) -> Option<&'a ContextId> {
-        let context_name = sub_context.as_ref().map_or("main", |x| &**x);
-        syntaxes
-            .iter()
-            .enumerate()
-            .rev()
-            .find(predicate)
-            .and_then(|index_and_syntax| all_context_ids[index_and_syntax.0].get(context_name))
     }
 
     fn link_match_pat(
@@ -4180,7 +4249,7 @@ contexts:
     }
 
     #[test]
-    fn extends_refused_for_a_version_mismatch_still_parses() {
+    fn a_child_of_another_version_is_read_as_its_parents() {
         let base = SyntaxDefinition::load_from_str(
             r#"
             name: BaseV2
@@ -4218,17 +4287,13 @@ contexts:
             .iter()
             .find(|s| s.name == "ChildV1")
             .expect("the child is in the set");
-        // Parses rather than panicking in `ParseState::new`, which is the
-        // whole of it.
-        let mut parse_state = ParseState::new(syntax);
-        parse_state.parse_line("x\n", &ss).expect("parse failed");
-        // And hidden, as the missing-parent case already does: it colours
-        // nothing, so it should not be offered by name or by extension.
-        assert!(
-            syntax.hidden,
-            "a syntax whose extends was refused is not hidden"
-        );
+        assert!(!syntax.hidden && syntax.version == 2);
+        assert!(ss.warnings().iter().any(|w| w.contains("'ChildV1'")));
+        let ops = ParseState::new(syntax).parse_line("x\n", &ss).unwrap().ops;
+        let keyword = ScopeStackOp::Push(Scope::new("keyword.base").unwrap());
+        assert!(ops.iter().any(|(_, op)| *op == keyword), "{ops:?}");
     }
+
     #[test]
     fn extends_child_whose_regexes_cannot_compile_parses_without_them() {
         // A child loads its regexes unvalidated, waiting for the parent's
@@ -4316,7 +4381,7 @@ contexts:
     }
 
     #[test]
-    fn extends_multiple_parents_must_share_common_base() {
+    fn parents_of_different_bases_are_merged() {
         // Per Sublime docs: all parents in `extends` list must derive from the same base syntax.
         // If they don't, the child should be rejected.
         let base1 = SyntaxDefinition::load_from_str(
@@ -4411,149 +4476,19 @@ contexts:
         let child_ref = ss.find_syntax_by_name("Child").unwrap();
         let context_ids = child_ref.context_ids().expect("lazy contexts");
 
-        // Per Sublime spec: a child whose parents derive from different bases should be rejected.
-        // Syntect currently silently merges both, so it will have contexts from both unrelated bases.
-        // This assertion reflects the CORRECT behavior and is EXPECTED TO FAIL until validation
-        // is implemented.
+        // Sublime Text takes the first parent's where both have a context.
         assert!(
-            !(context_ids.contains_key("base1_only_ctx")
-                && context_ids.contains_key("base2_only_ctx")),
-            "Child with parents from different bases should be rejected; \
-             found contexts from both unrelated bases: {:?}",
+            context_ids.contains_key("base1_only_ctx")
+                && context_ids.contains_key("base2_only_ctx"),
+            "{:?}",
             context_ids.keys().collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn extends_parents_and_base_must_have_same_version() {
-        // Per Sublime docs: all syntaxes in the inheritance chain must have the same version.
-        // Here: Base is v1, Parent is v2 extending Base — version mismatch, should be invalid.
-        let base = SyntaxDefinition::load_from_str(
-            r#"
-            name: BaseV1
-            scope: source.basev1
-            file_extensions: [basev1]
-            contexts:
-              main:
-                - match: 'x'
-                  scope: keyword.base
-              base_only_ctx:
-                - match: 'y'
-                  scope: keyword.base.y
-            "#,
-            None,
-        )
-        .unwrap();
-
-        let parent = SyntaxDefinition::load_from_str(
-            r#"
-            name: ParentV2
-            scope: source.parentv2
-            file_extensions: [parentv2]
-            version: 2
-            extends: BaseV1.sublime-syntax
-            contexts:
-              parent_ctx:
-                - match: 'p'
-                  scope: keyword.parent
-            "#,
-            None,
-        )
-        .unwrap();
-
-        let mut builder = SyntaxSetBuilder::new();
-        builder.add(base);
-        builder.add(parent);
-        let ss = builder.build();
-
-        let parent_ref = ss.find_syntax_by_name("ParentV2").unwrap();
-        let context_ids = parent_ref.context_ids().expect("lazy contexts");
-
-        // Per Sublime spec: a v2 syntax extending a v1 base is invalid (version mismatch).
-        // The extends should not be applied. Syntect currently silently merges regardless,
-        // so it will contain base_only_ctx from the v1 base.
-        // This assertion reflects the CORRECT behavior and is EXPECTED TO FAIL until validation
-        // is implemented.
-        assert!(
-            !context_ids.contains_key("base_only_ctx"),
-            "ParentV2 (v2) should not inherit from BaseV1 (v1) due to version mismatch; \
-             found base_only_ctx in parent's contexts: {:?}",
-            context_ids.keys().collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn extends_source_and_parent_must_have_same_version() {
-        // Per Sublime docs: the source syntax must share the same version as its parents.
-        // Here: Base (v1), Parent (v1 extends Base), Child (v2 extends Parent) — mismatch.
-        let base = SyntaxDefinition::load_from_str(
-            r#"
-            name: SharedBase
-            scope: source.sharedbase
-            file_extensions: [sharedbase]
-            contexts:
-              main:
-                - match: 'x'
-                  scope: keyword.base
-              shared_ctx:
-                - match: 'y'
-                  scope: keyword.base.shared
-            "#,
-            None,
-        )
-        .unwrap();
-
-        let parent = SyntaxDefinition::load_from_str(
-            r#"
-            name: ParentV1
-            scope: source.parentv1
-            file_extensions: [parentv1]
-            extends: SharedBase.sublime-syntax
-            contexts:
-              parent_ctx:
-                - match: 'p'
-                  scope: keyword.parent
-            "#,
-            None,
-        )
-        .unwrap();
-
-        let child = SyntaxDefinition::load_from_str(
-            r#"
-            name: ChildV2
-            scope: source.childv2
-            file_extensions: [childv2]
-            version: 2
-            extends: ParentV1.sublime-syntax
-            contexts:
-              child_ctx:
-                - match: 'c'
-                  scope: keyword.child
-            "#,
-            None,
-        )
-        .unwrap();
-
-        let mut builder = SyntaxSetBuilder::new();
-        builder.add(base);
-        builder.add(parent);
-        builder.add(child);
-        let ss = builder.build();
-
-        let child_ref = ss.find_syntax_by_name("ChildV2").unwrap();
-        let context_ids = child_ref.context_ids().expect("lazy contexts");
-
-        // Per Sublime spec: a v2 syntax extending a v1 parent is invalid (version mismatch).
-        // The extends should not be applied. Syntect currently silently merges regardless,
-        // so it will contain parent_ctx and shared_ctx from the v1 hierarchy.
-        // This assertion reflects the CORRECT behavior and is EXPECTED TO FAIL until validation
-        // is implemented.
-        assert!(
-            !context_ids.contains_key("parent_ctx"),
-            "ChildV2 (v2) should not inherit from ParentV1 (v1) due to version mismatch; \
-             found parent_ctx in child's contexts: {:?}",
-            context_ids.keys().collect::<Vec<_>>()
-        );
+        let ops = ParseState::new(child_ref)
+            .parse_line("x\n", &ss)
+            .unwrap()
+            .ops;
+        let first = ScopeStackOp::Push(Scope::new("keyword.base1").unwrap());
+        assert!(ops.iter().any(|(_, op)| *op == first), "{ops:?}");
     }
 
     // =====================================================

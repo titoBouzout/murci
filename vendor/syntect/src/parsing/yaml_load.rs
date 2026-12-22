@@ -2,9 +2,8 @@ use super::regex::Regex;
 use super::rewrite::{self, VariableCycle};
 use super::scope::*;
 use super::syntax_definition::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
-use std::path::Path;
 use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -40,34 +39,33 @@ pub enum ParseSyntaxError {
     /// A `{{variable}}` expands back to itself, directly or through other variables
     #[error("Variable '{0}' expands to itself")]
     VariableCycle(String),
-    /// A `clear_scopes` that is neither `true` nor a number of scopes above 0
-    #[error("clear_scopes must be true or a number of scopes above 0, not {0}")]
-    BadClearScopes(String),
 }
 
-/// What a `clear_scopes:` clears. Asked of Sublime Text with a probe
-/// definition for each: a number is cut to its whole part (`2.7` clears 2,
-/// `1.5` one), and a definition whose count comes to 0 or below (`0`, `0.5`,
-/// `-1`), whose value is `false`, or whose value is a string (`'1'`) is
-/// refused.
-fn clear_amount(value: &Yaml) -> Result<ClearAmount, ParseSyntaxError> {
-    let count = |whole: Option<i64>, written: String| {
+/// What a `clear_scopes:` clears. Sublime Text, asked with a definition for
+/// each, cuts a number to its whole part and refuses one that comes to 0 or
+/// below, `false` and a string: here those clear nothing.
+fn clear_amount(value: &Yaml) -> Option<ClearAmount> {
+    let count = |whole: Option<i64>| {
         whole
             .filter(|n| *n > 0)
             .and_then(|n| usize::try_from(n).ok())
             .map(ClearAmount::TopN)
-            .ok_or(ParseSyntaxError::BadClearScopes(written))
     };
     match value {
-        Yaml::Boolean(true) => Ok(ClearAmount::All),
-        Yaml::Integer(n) => count(Some(*n), n.to_string()),
-        Yaml::Real(text) => {
-            let whole = text.split('.').next().and_then(|part| part.parse().ok());
-            count(whole, text.clone())
-        }
-        Yaml::Boolean(false) => Err(ParseSyntaxError::BadClearScopes("false".into())),
-        Yaml::String(text) => Err(ParseSyntaxError::BadClearScopes(format!("{text:?}"))),
-        _ => Err(ParseSyntaxError::TypeMismatch),
+        Yaml::Boolean(true) => Some(ClearAmount::All),
+        Yaml::Integer(n) => count(Some(*n)),
+        Yaml::Real(text) => count(text.split('.').next().and_then(|part| part.parse().ok())),
+        _ => None,
+    }
+}
+
+/// A string, or a number as it was written, for a value that should have been
+/// quoted.
+fn text_of(value: &Yaml) -> Option<String> {
+    match value {
+        Yaml::String(text) | Yaml::Real(text) => Some(text.clone()),
+        Yaml::Integer(number) => Some(number.to_string()),
+        _ => None,
     }
 }
 
@@ -104,18 +102,45 @@ fn str_to_scope(s: &str) -> Result<Scope, ParseSyntaxError> {
 }
 
 pub(crate) struct ParserState {
-    pub(crate) variables: HashMap<String, String>,
-    pub(crate) backref_regex: Regex,
-    pub(crate) version: u32,
+    variables: rewrite::Expanded<HashMap<String, String>>,
+    backref_regex: Regex,
+    version: u32,
     /// When true, `parse_regex` skips the `try_compile_regex` validation
     /// step. This is set for syntaxes that use `extends:`, because their
     /// regexes may reference variables from the parent that aren't available
     /// yet at load time, and for hidden ones, which may be a base naming
     /// variables only the syntax extending it defines (#607). The regexes will
     /// be re-validated by `re_resolve_all_regexes` after `resolve_extends`.
-    pub(crate) defer_regex_validation: bool,
+    defer_regex_validation: bool,
     /// The patterns this load has already compiled: see [`validate_once`].
-    pub(crate) validated: HashSet<String>,
+    validated: HashSet<String>,
+    /// What Sublime Text refuses a definition for, or drops without a word,
+    /// and was read here as well as it could be.
+    warnings: Vec<String>,
+}
+
+impl ParserState {
+    pub(crate) fn new(
+        variables: HashMap<String, String>,
+        version: u32,
+        defer_regex_validation: bool,
+    ) -> ParserState {
+        ParserState {
+            variables: rewrite::Expanded::new(variables),
+            backref_regex: Regex::new(r"\\\d".into()),
+            version,
+            defer_regex_validation,
+            validated: HashSet::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn warn(&mut self, warning: impl Into<String>) {
+        let warning = warning.into();
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
 }
 
 // `__start` must not include prototypes from the actual syntax definition,
@@ -144,11 +169,25 @@ impl SyntaxDefinition {
     ///
     /// # Errors
     ///
-    /// `ParseSyntaxError` for YAML that does not parse or is not a syntax definition (`InvalidYaml`, `EmptyFile`, `MissingMandatoryKey`, `TypeMismatch`), a pattern that does not compile (`RegexCompileError`), a scope syntect cannot hold (`InvalidScope`), no `main` context (`MainMissing`), a variable that expands to itself (`VariableCycle`) or a `clear_scopes` Sublime Text refuses (`BadClearScopes`).
+    /// `ParseSyntaxError` for YAML that does not parse or is not a syntax definition (`InvalidYaml`, `EmptyFile`, `MissingMandatoryKey`, `TypeMismatch`), a pattern that does not compile (`RegexCompileError`), a scope syntect cannot hold (`InvalidScope`), no `main` context (`MainMissing`), or a variable that expands to itself (`VariableCycle`).
     pub fn load_from_str(
         s: &str,
         fallback_name: Option<&str>,
     ) -> Result<SyntaxDefinition, ParseSyntaxError> {
+        Self::load_with_warnings(s, fallback_name).map(|(definition, _)| definition)
+    }
+
+    /// [`load_from_str`](Self::load_from_str), and what is wrong with a
+    /// definition that loads all the same: Sublime Text refuses most of these,
+    /// and this reads the rest of it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`load_from_str`](Self::load_from_str).
+    pub fn load_with_warnings(
+        s: &str,
+        fallback_name: Option<&str>,
+    ) -> Result<(SyntaxDefinition, Vec<String>), ParseSyntaxError> {
         let docs = match YamlLoader::load_from_str(s) {
             Ok(x) => x,
             Err(e) => return Err(ParseSyntaxError::InvalidYaml(Box::new(e))),
@@ -163,7 +202,7 @@ impl SyntaxDefinition {
     fn parse_top_level(
         doc: &Yaml,
         fallback_name: Option<&str>,
-    ) -> Result<SyntaxDefinition, ParseSyntaxError> {
+    ) -> Result<(SyntaxDefinition, Vec<String>), ParseSyntaxError> {
         let h = doc.as_hash().ok_or(ParseSyntaxError::TypeMismatch)?;
 
         let mut variables = HashMap::new();
@@ -187,13 +226,11 @@ impl SyntaxDefinition {
         let top_level_scope = str_to_scope(get_key(h, "scope", |x| x.as_str())?)?;
         let version = get_key(h, "version", |x| x.as_i64()).unwrap_or(1) as u32;
 
-        let mut state = ParserState {
-            variables,
-            backref_regex: Regex::new(r"\\\d".into()),
-            version,
-            defer_regex_validation: has_extends || hidden,
-            validated: HashSet::new(),
-        };
+        let mut state = ParserState::new(variables, version, has_extends || hidden);
+
+        if get_key(h, "version", |x| x.as_str()).is_ok() {
+            state.warn("a version in quotes is not read: this is version 1, as in Sublime Text");
+        }
 
         let mut contexts = SyntaxDefinition::parse_contexts(contexts_hash, &mut state)?;
         if !contexts.contains_key("main") && !has_extends {
@@ -206,8 +243,12 @@ impl SyntaxDefinition {
 
         let mut file_extensions = Vec::new();
         for extension_key in &["file_extensions", "hidden_file_extensions"] {
-            if let Ok(v) = get_key(h, extension_key, |x| x.as_vec()) {
-                file_extensions.extend(v.iter().filter_map(|y| y.as_str().map(|s| s.to_owned())))
+            match get_key(h, extension_key, Some) {
+                Ok(Yaml::Array(several)) => {
+                    file_extensions.extend(several.iter().filter_map(text_of));
+                }
+                Ok(one) => file_extensions.extend(text_of(one)),
+                Err(_) => {}
             }
         }
 
@@ -226,36 +267,42 @@ impl SyntaxDefinition {
             })
             .unwrap_or_default();
 
+        // Compiled here like every other regex, since the first-line lookup
+        // compiles it with `expect` (#564). A child of `extends` keeps it as
+        // written, like its patterns, for `re_resolve_all_regexes` to make.
+        let first_line_match = get_key(h, "first_line_match", |x| x.as_str())
+            .ok()
+            .map(|s| {
+                if state.defer_regex_validation {
+                    return Ok(s.to_owned());
+                }
+                let regex = state.variables.resolve(s)?;
+                Self::try_compile_regex(&regex)?;
+                Ok::<_, ParseSyntaxError>(regex)
+            })
+            .transpose()?;
+        let mut warnings = std::mem::take(&mut state.warnings);
+        let deferred = state.defer_regex_validation;
+        let (variables, unknown) = state.variables.into_parts();
+        // Those of a deferred one may be its parent's, or its child's.
+        if !deferred {
+            warnings.extend(unknown.iter().map(|name| undefined_variable(name)));
+        }
+
         let defn = SyntaxDefinition {
             name: get_key(h, "name", |x| x.as_str())
                 .unwrap_or_else(|_| fallback_name.unwrap_or("Unnamed"))
                 .to_owned(),
             scope: top_level_scope,
             file_extensions,
-            // TODO maybe cache a compiled version of this Regex
-            // Compiled here like every other regex, since the first-line
-            // lookup compiles it with `expect` (#564). A child of `extends`
-            // keeps it as written, like its patterns: it may name its parent's
-            // variables, which it does not have yet, and `re_resolve_all_regexes`
-            // makes it once they are merged.
-            first_line_match: get_key(h, "first_line_match", |x| x.as_str())
-                .ok()
-                .map(|s| {
-                    if state.defer_regex_validation {
-                        return Ok(s.to_owned());
-                    }
-                    let regex = Self::resolve_variables(s, &state)?;
-                    Self::try_compile_regex(&regex)?;
-                    Ok::<_, ParseSyntaxError>(regex)
-                })
-                .transpose()?,
+            first_line_match,
             hidden,
-            variables: state.variables,
+            variables,
             contexts,
             extends,
             version,
         };
-        Ok(defn)
+        Ok((defn, warnings))
     }
 
     fn parse_contexts(
@@ -264,10 +311,21 @@ impl SyntaxDefinition {
     ) -> Result<HashMap<String, Context>, ParseSyntaxError> {
         let mut contexts = HashMap::new();
         for (key, value) in map.iter() {
-            if let (Some(name), Some(val_vec)) = (key.as_str(), value.as_vec()) {
-                let mut namer = ContextNamer::new(name);
-                SyntaxDefinition::parse_context(val_vec, state, &mut contexts, &mut namer)?;
-            }
+            let Some(name) = key.as_str() else {
+                state.warn(format!("a context named {key:?} is left out"));
+                continue;
+            };
+            let items = value.as_vec().map_or_else(
+                || {
+                    state.warn(format!(
+                        "context '{name}' is not a list of rules: read as empty"
+                    ));
+                    &[][..]
+                },
+                Vec::as_slice,
+            );
+            let mut namer = ContextNamer::new(name);
+            SyntaxDefinition::parse_context(items, state, &mut contexts, &mut namer)?;
         }
 
         Ok(contexts)
@@ -292,28 +350,46 @@ impl SyntaxDefinition {
             let map = y.as_hash().ok_or(ParseSyntaxError::TypeMismatch)?;
 
             let mut is_special = false;
-            if let Ok(x) = get_key(map, "meta_scope", |x| x.as_str()) {
-                context.meta_scope = str_to_scopes(x)?;
+            for key in ["meta_scope", "meta_content_scope"] {
+                let Ok(value) = get_key(map, key, Some) else {
+                    continue;
+                };
                 is_special = true;
+                let Some(scopes) = value.as_str() else {
+                    state.warn(format!("a {key} that is not a string is left out"));
+                    continue;
+                };
+                let scopes = str_to_scopes(scopes)?;
+                match key {
+                    "meta_scope" => context.meta_scope = scopes,
+                    _ => context.meta_content_scope = scopes,
+                }
             }
-            if let Ok(x) = get_key(map, "meta_content_scope", |x| x.as_str()) {
-                context.meta_content_scope = str_to_scopes(x)?;
+            for (key, mode) in [
+                ("meta_include_prototype", None),
+                ("meta_prepend", Some(ContextMergeMode::Prepend)),
+                ("meta_append", Some(ContextMergeMode::Append)),
+            ] {
+                let Ok(value) = get_key(map, key, Some) else {
+                    continue;
+                };
                 is_special = true;
-            }
-            if let Ok(x) = get_key(map, "meta_include_prototype", |x| x.as_bool()) {
-                context.meta_include_prototype = Some(x);
-                is_special = true;
-            }
-            if let Ok(true) = get_key(map, "meta_prepend", |x| x.as_bool()) {
-                context.merge_mode = ContextMergeMode::Prepend;
-                is_special = true;
-            }
-            if let Ok(true) = get_key(map, "meta_append", |x| x.as_bool()) {
-                context.merge_mode = ContextMergeMode::Append;
-                is_special = true;
+                match (value.as_bool(), mode) {
+                    (Some(include), None) => context.meta_include_prototype = Some(include),
+                    // `false` is what a context without the key is.
+                    (Some(true), Some(mode)) => context.merge_mode = mode,
+                    (Some(false), Some(_)) => {}
+                    (None, _) => {
+                        state.warn(format!("a {key} that is not true or false is left out"))
+                    }
+                }
             }
             if let Ok(value) = get_key(map, "clear_scopes", Some) {
-                context.clear_scopes = Some(clear_amount(value)?);
+                context.clear_scopes = clear_amount(value);
+                if context.clear_scopes.is_none() {
+                    state
+                        .warn("a clear_scopes that is not true or a number above 0 clears nothing");
+                }
                 is_special = true;
             }
             if !is_special {
@@ -329,6 +405,11 @@ impl SyntaxDefinition {
                     } else {
                         context.patterns.push(Pattern::Include(reference));
                     }
+                } else if !map.contains_key(&Yaml::String("match".to_owned())) {
+                    state.warn(format!(
+                        "an item of context '{}' is no rule and is left out",
+                        namer.name
+                    ));
                 } else {
                     let pattern =
                         SyntaxDefinition::parse_match_pattern(map, state, contexts, namer)?;
@@ -365,12 +446,8 @@ impl SyntaxDefinition {
                     with_escape,
                 })
             } else if parts[0].ends_with(".sublime-syntax") {
-                let stem = Path::new(parts[0])
-                    .file_stem()
-                    .and_then(|x| x.to_str())
-                    .ok_or(ParseSyntaxError::BadFileRef)?;
                 Ok(ContextReference::File {
-                    name: stem.to_owned(),
+                    name: parts[0].to_owned(),
                     sub_context,
                     with_escape,
                 })
@@ -391,9 +468,8 @@ impl SyntaxDefinition {
         contexts: &mut HashMap<String, Context>,
         namer: &mut ContextNamer,
     ) -> Result<MatchPattern, ParseSyntaxError> {
-        let raw_regex = get_key(map, "match", |x| x.as_str())?;
-        let raw_regex_owned = raw_regex.to_owned();
-        let regex_str = Self::parse_regex(raw_regex, state)?;
+        let raw_regex = get_key(map, "match", text_of)?;
+        let regex_str = Self::parse_regex(&raw_regex, state)?;
 
         let scope = get_key(map, "scope", |x| x.as_str())
             .ok()
@@ -490,6 +566,13 @@ impl SyntaxDefinition {
         } else {
             MatchOperation::None
         };
+        let actions = ["push", "set", "branch", "embed", "fail"];
+        let given = actions.map(|key| map.contains_key(&Yaml::String(key.to_owned())));
+        if given.iter().filter(|given| **given).count() > 1 {
+            state.warn(format!(
+                "the rule matching {raw_regex:?} has more than one action: one is taken"
+            ));
+        }
 
         let with_prototype = if let Ok(v) = get_key(map, "with_prototype", |x| x.as_vec()) {
             // should a with_prototype include the prototype? I don't think so.
@@ -502,7 +585,7 @@ impl SyntaxDefinition {
         let pattern = MatchPattern::new_with_raw(
             has_captures,
             regex_str,
-            raw_regex_owned,
+            raw_regex,
             scope,
             captures,
             operation,
@@ -520,75 +603,77 @@ impl SyntaxDefinition {
         pop_count: usize,
     ) -> Result<MatchOperation, ParseSyntaxError> {
         let y = get_key(map, "embed", Some)?;
-        let v = get_key(map, "escape", Some)
-            .map_err(|_| ParseSyntaxError::MissingMandatoryKey("escape"))?;
-
-        let escape_raw = v.as_str().ok_or(ParseSyntaxError::TypeMismatch)?;
-        let escape_regex_str = Self::parse_regex(escape_raw, state)?;
-        let escape_has_captures =
-            state
-                .backref_regex
-                .search(&escape_regex_str, 0, escape_regex_str.len(), None, true);
-
-        let escape_captures = if let Ok(cap_map) = get_key(map, "escape_captures", |x| x.as_hash())
-        {
-            Some(Self::parse_captures(cap_map)?)
-        } else {
-            None
+        let escape = match get_key(map, "escape", Some) {
+            Ok(escape) => Some(Self::parse_escape(map, escape, state)?),
+            Err(_) => {
+                state.warn("an embed without an escape is read as a push");
+                None
+            }
         };
 
-        let escape_info = EscapeInfo {
-            escape_regex: Regex::with_written(escape_regex_str, Some(escape_raw.into())),
-            has_captures: escape_has_captures,
-            escape_captures,
-        };
-
-        // Build the wrapper context for embed_scope (meta_content_scope)
-        // and the embedded context reference
+        // Under what is embedded goes a context with no rules: once that has
+        // popped, nothing matches until the escape, as in Sublime Text, rather
+        // than the rules of whatever embeds it. It holds the `embed_scope`.
         let mut embed_contexts = Vec::new();
-
-        // Create wrapper context with embed_scope if present
-        let has_embed_scope = get_key(map, "embed_scope", Some).is_ok();
-        if has_embed_scope {
-            let mut embed_scope_context_yaml = vec![];
-            let mut commands = Hash::new();
-            commands.insert(
-                Yaml::String("meta_include_prototype".to_string()),
-                Yaml::Boolean(false),
-            );
-            embed_scope_context_yaml.push(Yaml::Hash(commands));
-            if let Ok(s) = get_key(map, "embed_scope", Some) {
-                let mut commands2 = Hash::new();
-                commands2.insert(Yaml::String("meta_content_scope".to_string()), s.clone());
-                embed_scope_context_yaml.push(Yaml::Hash(commands2));
+        let embed_scope = get_key(map, "embed_scope", |x| x.as_str())
+            .ok()
+            .map(str_to_scopes)
+            .transpose()?;
+        if escape.is_some() || embed_scope.is_some() {
+            let mut under = Context::new(Some(false));
+            // In version 2 it stands for the scope of the embedded syntax.
+            under.embed_scope_replaces = embed_scope.is_some() && state.version >= 2;
+            under.meta_content_scope = embed_scope.unwrap_or_default();
+            if escape.is_none() {
+                under.patterns.push(Pattern::Match(MatchPattern::new(
+                    false,
+                    String::new(),
+                    vec![],
+                    None,
+                    MatchOperation::Pop(1),
+                    None,
+                )));
             }
-            // Add a match-all to pass through to next context
-            let mut match_map = Hash::new();
-            match_map.insert(
-                Yaml::String("match".to_string()),
-                Yaml::String(String::new()),
-            );
-            match_map.insert(Yaml::String("pop".to_string()), Yaml::Boolean(true));
-            embed_scope_context_yaml.push(Yaml::Hash(match_map));
-            let scope_ctx_name =
-                SyntaxDefinition::parse_context(&embed_scope_context_yaml, state, contexts, namer)?;
-            // In v2, embed_scope replaces the embedded syntax's scope
-            if state.version >= 2 {
-                if let Some(ctx) = contexts.get_mut(&scope_ctx_name) {
-                    ctx.embed_scope_replaces = true;
-                }
-            }
-            embed_contexts.push(ContextReference::Inline(scope_ctx_name));
+            let name = namer.next();
+            contexts.insert(name.clone(), under);
+            embed_contexts.push(ContextReference::Inline(name));
         }
 
         embed_contexts.push(SyntaxDefinition::parse_reference(
             y, state, contexts, namer, true,
         )?);
 
-        Ok(MatchOperation::Embed {
-            contexts: embed_contexts,
-            escape: Box::new(escape_info),
-            pop_count,
+        Ok(match escape {
+            Some(escape) => MatchOperation::Embed {
+                contexts: embed_contexts,
+                escape: Box::new(escape),
+                pop_count,
+            },
+            None => MatchOperation::Push {
+                ctx_refs: embed_contexts,
+                pop_count,
+            },
+        })
+    }
+
+    fn parse_escape(
+        map: &Hash,
+        escape: &Yaml,
+        state: &mut ParserState,
+    ) -> Result<EscapeInfo, ParseSyntaxError> {
+        let raw = escape.as_str().ok_or(ParseSyntaxError::TypeMismatch)?;
+        let regex = Self::parse_regex(raw, state)?;
+        let has_captures = state
+            .backref_regex
+            .search(&regex, 0, regex.len(), None, true);
+        let escape_captures = get_key(map, "escape_captures", |x| x.as_hash())
+            .ok()
+            .map(Self::parse_captures)
+            .transpose()?;
+        Ok(EscapeInfo {
+            escape_regex: Regex::with_written(regex, Some(raw.into())),
+            has_captures,
+            escape_captures,
         })
     }
 
@@ -600,11 +685,11 @@ impl SyntaxDefinition {
     ) -> Result<Vec<ContextReference>, ParseSyntaxError> {
         // check for a push of multiple items
         if y.as_vec().is_some_and(|v| {
-            !v.is_empty()
-                && (v[0].as_str().is_some()
-                    || v[0].as_vec().is_some_and(|inner| {
-                        inner.first().is_some_and(|item| item.as_hash().is_some())
-                    }))
+            v.is_empty()
+                || v[0].as_str().is_some()
+                || v[0]
+                    .as_vec()
+                    .is_some_and(|inner| inner.first().is_some_and(|item| item.as_hash().is_some()))
         }) {
             // this works because Result implements FromIterator to handle the errors
             y.as_vec()
@@ -619,15 +704,11 @@ impl SyntaxDefinition {
     }
 
     fn parse_regex(raw_regex: &str, state: &mut ParserState) -> Result<String, ParseSyntaxError> {
-        let regex = rewrite::resolve(raw_regex, &state.variables)?;
+        let regex = state.variables.resolve(raw_regex)?;
         if !state.defer_regex_validation {
             validate_once(&regex, &mut state.validated)?;
         }
         Ok(regex)
-    }
-
-    fn resolve_variables(raw_regex: &str, state: &ParserState) -> Result<String, ParseSyntaxError> {
-        Ok(rewrite::Expanded::new(&state.variables).expand_variables(raw_regex)?)
     }
 
     fn try_compile_regex(regex_str: &str) -> Result<(), ParseSyntaxError> {
@@ -648,7 +729,9 @@ impl SyntaxDefinition {
     fn parse_captures(map: &Hash) -> Result<CaptureMapping, ParseSyntaxError> {
         let mut captures = Vec::new();
         for (key, value) in map.iter() {
-            if let (Some(key_int), Some(val_str)) = (key.as_i64(), value.as_str()) {
+            // A quoted number is one too, as it is to Sublime Text.
+            let group = key.as_i64().or_else(|| key.as_str()?.parse().ok());
+            if let (Some(key_int), Some(val_str)) = (group, value.as_str()) {
                 captures.push((key_int as usize, str_to_scopes(val_str)?));
             }
         }
@@ -697,16 +780,16 @@ impl SyntaxDefinition {
             meta_content_scope.remove(0);
         }
 
-        // The file level holds `main`'s `meta_content_scope`, so it survives
-        // the first `main` being set over or popped, as it does in Sublime Text.
+        // The file level holds `main`'s meta scopes, so they survive the first
+        // `main` being set over or popped, as they do in Sublime Text.
         if let Some(start) = contexts.get_mut("__start") {
             start.meta_content_scope = std::iter::once(top_level_scope)
+                .chain(meta_scope.iter().copied())
                 .chain(meta_content_scope.iter().copied())
                 .collect();
         }
         if let Some(outer_main) = contexts.get_mut("__main") {
             outer_main.meta_include_prototype = meta_include_prototype;
-            outer_main.meta_scope = meta_scope.clone();
         }
         if let Some(named_main) = contexts.get_mut("__named_main") {
             named_main.meta_include_prototype = meta_include_prototype;
@@ -726,6 +809,56 @@ impl SyntaxDefinition {
             }
         }
     }
+}
+
+/// The `extensions` a `.sublime-settings` file claims for its syntax: JSON with
+/// comments, which is YAML once those and the tabs are out of it.
+pub(crate) fn claimed_extensions(
+    path: &std::path::Path,
+) -> Result<Vec<String>, crate::LoadingError> {
+    let text = std::fs::read_to_string(path)?;
+    if !text.contains("\"extensions\"") {
+        return Ok(Vec::new());
+    }
+    let docs = YamlLoader::load_from_str(&without_comments(&text)).map_err(|err| {
+        crate::LoadingError::ParseSyntax(
+            ParseSyntaxError::InvalidYaml(Box::new(err)),
+            path.display().to_string(),
+        )
+    })?;
+    let claimed = docs.first().and_then(|doc| doc["extensions"].as_vec());
+    Ok(claimed.into_iter().flatten().filter_map(text_of).collect())
+}
+
+fn without_comments(json: &str) -> String {
+    let mut plain = String::with_capacity(json.len());
+    let mut rest = json;
+    while let Some(next) = rest.chars().next() {
+        let length = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            comment.find("*/").map_or(rest.len(), |end| end + 4)
+        } else if next == '"' {
+            let mut escaped = false;
+            let end = rest[1..].find(|c| {
+                let ends = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                ends
+            });
+            let length = end.map_or(rest.len(), |end| end + 2);
+            plain.push_str(&rest[..length]);
+            length
+        } else {
+            plain.push(if next == '\t' { ' ' } else { next });
+            next.len_utf8()
+        };
+        rest = &rest[length..];
+    }
+    plain
+}
+
+pub(crate) fn undefined_variable(name: &str) -> String {
+    format!("the variable '{name}' is not defined and stands for nothing")
 }
 
 /// Re-resolve a raw regex string with the given variables.
@@ -755,17 +888,17 @@ fn validate_once(regex: &str, validated: &mut HashSet<String>) -> Result<(), Par
 
 /// Re-resolve all regexes in a SyntaxDefinition that have a stored raw_regex_str,
 /// and its `first_line_match`. This is used after merging variables during
-/// extends resolution.
+/// extends resolution. Gives back the variables they name that it has not.
 pub(crate) fn re_resolve_all_regexes(
     syntax: &mut SyntaxDefinition,
     validated: &mut HashSet<String>,
-) -> Result<(), ParseSyntaxError> {
+) -> Result<BTreeSet<String>, ParseSyntaxError> {
     // Kept as written at load, for want of the parent's variables. Without
     // them TypeScript's `^\#! .* {{shebang_language}}` was `^\#! .*`, and
     // claimed every shebang line there is.
     let mut variables = rewrite::Expanded::new(&syntax.variables);
     if let Some(raw) = syntax.first_line_match.take() {
-        let regex = variables.expand_variables(&raw)?;
+        let regex = variables.resolve(&raw)?;
         validate_once(&regex, validated)?;
         syntax.first_line_match = Some(regex);
     }
@@ -786,7 +919,7 @@ pub(crate) fn re_resolve_all_regexes(
             }
         }
     }
-    Ok(())
+    Ok(variables.into_parts().1)
 }
 
 struct ContextNamer {
@@ -1020,7 +1153,7 @@ mod tests {
                             with_escape: false,
                         },
                         File {
-                            name: "CSS".to_owned(),
+                            name: "CSS.sublime-syntax".to_owned(),
                             sub_context: Some("rule-list-body".to_owned()),
                             with_escape: false,
                         },
@@ -1107,8 +1240,8 @@ mod tests {
     }
 
     #[test]
-    fn errors_on_embed_without_escape() {
-        let def = SyntaxDefinition::load_from_str(
+    fn an_embed_without_an_escape_is_a_push() {
+        let (def, warnings) = SyntaxDefinition::load_with_warnings(
             r#"
         name: C
         scope: source.c
@@ -1124,12 +1257,18 @@ mod tests {
               embed_scope: source.css.embedded.html
         "#,
             None,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let Pattern::Match(rule) = &def.contexts["main"].patterns[0] else {
+            unreachable!("main has one rule")
+        };
+        // What stands for the `embed_scope`, and CSS.
+        assert!(
+            matches!(&rule.operation, MatchOperation::Push { ctx_refs, .. } if ctx_refs.len() == 2),
+            "{:?}",
+            rule.operation
         );
-        assert!(def.is_err());
-        match def.unwrap_err() {
-            ParseSyntaxError::MissingMandatoryKey(key) => assert_eq!(key, "escape"),
-            _ => unreachable!("Got unexpected ParseSyntaxError"),
-        }
     }
 
     #[test]
@@ -1344,7 +1483,7 @@ mod tests {
     #[test]
     fn clear_scopes_is_true_or_a_count_above_zero() {
         let load = |value: &str| {
-            SyntaxDefinition::load_from_str(
+            SyntaxDefinition::load_with_warnings(
                 &format!(
                     "name: C\nscope: source.c\ncontexts:\n  main:\n    - clear_scopes: {value}\n"
                 ),
@@ -1352,12 +1491,11 @@ mod tests {
             )
         };
         for refused in ["0", "false", "-1", "0.5", "-0.5", "'1'"] {
-            assert!(
-                matches!(load(refused), Err(ParseSyntaxError::BadClearScopes(_))),
-                "clear_scopes: {refused} was taken"
-            );
+            let (definition, warnings) = load(refused).unwrap();
+            assert_eq!(definition.contexts["main"].clear_scopes, None, "{refused}");
+            assert_eq!(warnings.len(), 1, "{refused}: {warnings:?}");
         }
-        let main = |value: &str| load(value).unwrap().contexts["main"].clear_scopes;
+        let main = |value: &str| load(value).unwrap().0.contexts["main"].clear_scopes;
         assert_eq!(main("true"), Some(ClearAmount::All));
         assert_eq!(main("2"), Some(ClearAmount::TopN(2)));
         assert_eq!(main("1.5"), Some(ClearAmount::TopN(1)));

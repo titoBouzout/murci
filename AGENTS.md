@@ -429,7 +429,12 @@ answers, and every colour function, are measured from Sublime
 ## Finding out what is colouring something wrong
 
 **Ask Sublime Text first**: `make oracle` probes the installed copy;
-`tools/sublime-oracle/` has the method and what is settled. Then:
+`tools/sublime-oracle/` has the method and what is settled.
+`tools/hidden-sublime.py` asks a copy on a hidden screen, definitions Sublime
+refuses included: no dialog reaches the user. Ask in **both versions**, and
+where another syntax is entered in each mix of the two; give every case scopes
+of its own, since all of them are loaded at once. Where Sublime refuses a
+definition or loses colour, colour what there is and warn. Then:
 
 1. Narrow: `make corpus LANG=Java` prints every failure;
    `MURCI_CONFORMANCE=<file>` keeps all of one file's.

@@ -257,10 +257,11 @@ impl Syntaxes {
         // the file being ignored on purpose.
         let set = match builder.add_from_folder(&dir) {
             Ok(()) => {
-                for warning in builder.warnings() {
+                let set = builder.build();
+                for warning in set.warnings() {
                     eprintln!("syntaxes in {}: {warning}", dir.display());
                 }
-                builder.build()
+                set
             }
             Err(e) => {
                 eprintln!("syntaxes in {}: {e}", dir.display());
@@ -1921,25 +1922,13 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
-    /// A definition of the user's whose parent is another version still opens
-    /// the file — it does not take the editor with it.
-    ///
-    /// The reference says the versions must match ("There are no enforced
-    /// limits on extending, other than that all syntaxes must share the same
-    /// version"). It does not say the editor may fall over when they do not,
-    /// and it did: `resolve_extends` refuses the inheritance, warns, and walks
-    /// away, so a definition that is *nothing but* an `extends` reached the set
-    /// with no contexts at all — no `main`, no `__start` — and
-    /// `ParseState::new` indexes `context_ids()["__start"]`. The first line of
-    /// the first file that resolved to it panicked.
-    ///
-    /// It is not a contrived file. `extends: Packages/Java/Java.sublime-syntax`
-    /// without repeating Java's `version: 2` is the whole of it, and 172 of the
-    /// definitions in the set declare 2. Change 33 gives a refused child the
-    /// empty `main` the missing-parent path already gave one.
+    /// A definition of the user's whose parent is another version is read as
+    /// its parent's, and colours what that does. Sublime Text refuses it:
+    /// `extends: Packages/Java/Java.sublime-syntax` without repeating Java's
+    /// `version: 2` is the whole of such a file.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
-    fn a_user_definition_whose_parent_is_another_version_still_opens() {
+    fn a_user_definition_of_another_version_than_its_parent_colours() {
         let root = crate::testing::temp_root().join(format!(
             "murci-syntax-mismatch-{}",
             std::process::id()
@@ -1960,13 +1949,11 @@ mod tests {
         let mut state = syntect::parsing::ParseState::new(found.syntax);
         let parsed = state
             .parse_line("class A {}\n", syntaxes.set())
-            .expect("a refused child still parses");
-        // It colours nothing, which is what a definition with no contexts of
-        // its own means — and is the honest answer to a file that says its
-        // parent is a version it is not.
+            .expect("the child parses");
+        let keyword = syntect::parsing::Scope::new("keyword.declaration.class.java").unwrap();
         assert!(
-            parsed.ops.len() <= 1,
-            "something was coloured by a definition that inherited nothing: {:?}",
+            parsed.ops.iter().any(|(_, op)| *op == syntect::parsing::ScopeStackOp::Push(keyword)),
+            "{:?}",
             parsed.ops
         );
         // And the rest of the set is untouched.

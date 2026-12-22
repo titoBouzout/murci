@@ -543,7 +543,8 @@ fn mcs_replaced_by_embed_scope(
 /// That is #660's failure again: three ways of asking one question, one of
 /// which quietly says no. So there is one place to ask it, and both callers ask here.
 fn branch_point_is_live(bp: &BranchPoint, stack_len: usize) -> bool {
-    stack_len > bp.stack_depth.saturating_sub(bp.pop_count)
+    // A pop count past the bottom stops at the root frame.
+    stack_len > bp.stack_depth.saturating_sub(bp.pop_count).max(1)
 }
 
 /// Which line a cross-line replay is currently re-reading.
@@ -2449,7 +2450,7 @@ impl ParseState {
         // Only `MatchOperation::None` patterns must avoid zero-length matches; every other
         // operation legitimately needs them (lookaheads with branch/fail, empty patterns with
         // pop/set, etc.). The regex engine handles this via its `FIND_NOT_EMPTY` option.
-        let allow_empty = !matches!(match_pat.operation, MatchOperation::None);
+        let allow_empty = !leaves_the_stack(&match_pat.operation);
         // print!("  executing regex: {:?} at pos {} on line {}", regex.regex_str(), start, line);
         // an `escape` does not only bound where an embedded
         // syntax's match may *land* — it ends the text that syntax can see. So
@@ -2537,7 +2538,7 @@ impl ParseState {
         // Asked on every answer, cached or not: whether a match does anything
         // depends on the state it is found in, and that moves under the cache.
         let does_something = match match_pat.operation {
-            MatchOperation::None => match_start != match_end,
+            ref op if leaves_the_stack(op) => match_start != match_end,
             MatchOperation::Push { .. }
             | MatchOperation::Branch { .. }
             | MatchOperation::Embed { .. } => self.stack.len() < 100,
@@ -2610,19 +2611,23 @@ impl ParseState {
             }
         }
 
+        let instead = self.runnable(&pat.operation, syntax_set)?;
+        let operation = instead.as_ref().unwrap_or(&pat.operation);
+
         // For Branch, we need to snapshot state before executing, then synthesize a Push.
-        let is_branch = matches!(pat.operation, MatchOperation::Branch { .. });
+        let is_branch = matches!(operation, MatchOperation::Branch { .. });
         // Only a branch has one; every other rule runs its own operation, which is
         // borrowed rather than cloned on every token it matches.
         let mut synthetic_op = None;
 
         if is_branch {
             if let MatchOperation::Branch {
-                ref name,
-                ref alternatives,
+                name,
+                alternatives,
                 pop_count,
-            } = pat.operation
+            } = operation
             {
+                let pop_count = *pop_count;
                 if alternatives.is_empty() {
                     return Ok(false);
                 }
@@ -2695,7 +2700,7 @@ impl ParseState {
             }
         }
 
-        let op_to_use = synthetic_op.as_ref().unwrap_or(&pat.operation);
+        let op_to_use = synthetic_op.as_ref().unwrap_or(operation);
 
         self.push_meta_ops(true, match_start, level_context, op_to_use, syntax_set, ops)?;
         for s in &pat.scope {
@@ -2950,7 +2955,7 @@ impl ParseState {
 
         // For pop + branch: re-pop the contexts (snapshot was taken pre-pop).
         if pop_count > 0 {
-            self.pop_frames(pop_count, false);
+            self.pop_frames(pop_count);
         }
 
         // Push the next alternative onto the stack.
@@ -3304,14 +3309,17 @@ impl ParseState {
         syntax_set: &SyntaxSet,
         ops: &mut Vec<(usize, ScopeStackOp)>,
     ) -> Result<(), ParsingError> {
-        let stack_len = self.stack.len();
         let mut atoms = 0usize;
-        for depth in 0..pop_count.min(stack_len) {
-            let ctx = syntax_set.get_context(&self.stack[stack_len - 1 - depth].context)?;
+        for level in self.stack.iter().rev().take(self.poppable(pop_count)) {
+            let ctx = syntax_set.get_context(&level.context)?;
             if ctx.clear_scopes.is_some() {
                 ops.push((index, ScopeStackOp::Restore));
             }
-            atoms += ctx.meta_content_scope.len() + ctx.meta_scope.len();
+            atoms += ctx
+                .meta_content_scope
+                .len()
+                .saturating_sub(level.mcs_skipped)
+                + ctx.meta_scope.len();
         }
         if atoms > 0 {
             ops.push((index, ScopeStackOp::Pop(atoms)));
@@ -3340,7 +3348,7 @@ impl ParseState {
         ops: &mut Vec<(usize, ScopeStackOp)>,
     ) -> Result<(), ParsingError> {
         let stack_len = self.stack.len();
-        for depth in 1..count.min(stack_len) {
+        for depth in 1..self.poppable(count) {
             let level_idx = stack_len - 1 - depth;
             let ctx = syntax_set.get_context(&self.stack[level_idx].context)?;
             let skipped = self.stack[level_idx].mcs_skipped;
@@ -3371,10 +3379,14 @@ impl ParseState {
         if syntax.file_main_context()? != Some(first_main.context) {
             return Ok(&[]);
         }
+        let atoms = syntax.mains()?.meta_content;
+        if atoms == 0 {
+            return Ok(&[]);
+        }
         let scopes = &syntax_set
             .get_context(&file_level.context)?
             .meta_content_scope;
-        Ok(scopes.get(1..).unwrap_or(&[]))
+        Ok(&scopes[scopes.len().saturating_sub(atoms)..])
     }
 
     /// The meta scopes a version 2 `push` or `set` gives its trigger token
@@ -3412,7 +3424,7 @@ impl ParseState {
             MatchOperation::Set {
                 ctx_refs,
                 pop_count,
-            } => (true, ctx_refs, (*pop_count).max(1), 0),
+            } => (true, ctx_refs, self.poppable(*pop_count).max(1), 0),
             MatchOperation::Push {
                 ctx_refs,
                 pop_count,
@@ -3438,13 +3450,9 @@ impl ParseState {
         let skipped = self.stack.last().map_or(0, |level| level.mcs_skipped);
         let cur_mcs = cur_context.meta_content_scope.get(skipped..).unwrap_or(&[]);
         // The popped frames' `meta_scope` atoms a lookahead keeps off its trigger.
-        let stack_len = self.stack.len();
         let mut hidden = 0;
-        for depth in 0..push_pop_count.min(stack_len) {
-            hidden += syntax_set
-                .get_context(&self.stack[stack_len - 1 - depth].context)?
-                .meta_scope
-                .len();
+        for level in self.stack.iter().rev().take(self.poppable(push_pop_count)) {
+            hidden += syntax_set.get_context(&level.context)?.meta_scope.len();
         }
         let bare = fires_bare(is_set, cur_context);
 
@@ -3597,8 +3605,7 @@ impl ParseState {
                 // `meta_scope` / `meta_content_scope` atoms orphaned —
                 // the cause of the "scope stack grows unboundedly"
                 // cascade in Makefile and Zsh (Category A).
-                let stack_len = self.stack.len();
-                let pop_count = n.min(stack_len);
+                let pop_count = self.poppable(n);
                 if initial {
                     // v2: if the context immediately below the top has
                     // embed_scope_replaces, cur_context's meta_content_scope
@@ -3693,7 +3700,7 @@ impl ParseState {
             } => {
                 let is_set = matches!(*match_op, MatchOperation::Set { .. });
                 let set_pop_count = match *match_op {
-                    MatchOperation::Set { pop_count, .. } => pop_count.max(1),
+                    MatchOperation::Set { pop_count, .. } => self.poppable(pop_count).max(1),
                     _ => 1,
                 };
                 // `pop: N + push:` is a *lookahead*: a version 1 one unwinds its
@@ -3702,7 +3709,8 @@ impl ParseState {
                     MatchOperation::Push { pop_count, .. } => pop_count,
                     _ => 0,
                 };
-                if version >= 2 {
+                // Version 1's own rules are for a `set` and for several targets.
+                if version >= 2 || (push_pop_count > 0 && context_refs.len() == 1) {
                     return self.enter_targets(
                         initial,
                         index,
@@ -3889,13 +3897,113 @@ impl ParseState {
         Ok(())
     }
 
-    /// Pop up to `n` frames. `keep_one` leaves the root frame in place.
-    fn pop_frames(&mut self, n: usize, keep_one: bool) {
-        let floor = usize::from(keep_one);
-        let n = n.min(self.stack.len().saturating_sub(floor));
-        for _ in 0..n {
-            self.stack.pop();
+    /// How many frames popping `n` takes: the root one stays, as in Sublime
+    /// Text, and with it the file's scope.
+    fn poppable(&self, n: usize) -> usize {
+        n.min(self.stack.len().saturating_sub(1))
+    }
+
+    fn pop_frames(&mut self, n: usize) {
+        self.stack.truncate(self.stack.len() - self.poppable(n));
+    }
+
+    /// `op` as it can be run here, where that is not as it is written.
+    ///
+    /// A syntax entered from another one keeps its scope: a rule of it naming
+    /// `main` enters that context with it, where in a file of that syntax the
+    /// file level has it already. And a context the set does not have, which
+    /// Sublime Text refuses the whole definition for, is not entered: the rule
+    /// is one without it.
+    fn runnable(
+        &self,
+        op: &MatchOperation,
+        syntax_set: &SyntaxSet,
+    ) -> Result<Option<MatchOperation>, ParsingError> {
+        let entered = match op {
+            MatchOperation::Push { ctx_refs, .. } | MatchOperation::Set { ctx_refs, .. } => {
+                ctx_refs
+            }
+            MatchOperation::Embed { contexts, .. } => contexts,
+            MatchOperation::Branch { alternatives, .. } => alternatives,
+            MatchOperation::Pop(_) | MatchOperation::None | MatchOperation::Fail(_) => {
+                return Ok(None)
+            }
+        };
+        let mut as_written = true;
+        let mut can_enter = Vec::new();
+        for (at, reference) in entered.iter().enumerate() {
+            let instead = match reference {
+                ContextReference::Direct(id) => match self.scoped_main(id, syntax_set)? {
+                    None => {
+                        if !as_written {
+                            can_enter.push(reference.clone());
+                        }
+                        continue;
+                    }
+                    scoped => scoped,
+                },
+                _ => None,
+            };
+            if as_written {
+                as_written = false;
+                can_enter = entered[..at].to_vec();
+            }
+            can_enter.extend(instead.map(ContextReference::Direct));
         }
+        if as_written {
+            return Ok(None);
+        }
+        let left = |pop_count: usize| match pop_count {
+            0 => MatchOperation::None,
+            _ => MatchOperation::Pop(pop_count),
+        };
+        let mut op = op.clone();
+        let nowhere = can_enter.is_empty();
+        Ok(Some(match &mut op {
+            MatchOperation::Push { pop_count, .. }
+            | MatchOperation::Set { pop_count, .. }
+            | MatchOperation::Embed { pop_count, .. }
+            | MatchOperation::Branch { pop_count, .. }
+                if nowhere =>
+            {
+                left(*pop_count)
+            }
+            MatchOperation::Push { ctx_refs, .. } | MatchOperation::Set { ctx_refs, .. } => {
+                *ctx_refs = can_enter;
+                op
+            }
+            MatchOperation::Embed { contexts, .. } => {
+                *contexts = can_enter;
+                op
+            }
+            MatchOperation::Branch { alternatives, .. } => {
+                *alternatives = can_enter;
+                op
+            }
+            _ => op,
+        }))
+    }
+
+    /// The `main` with its syntax's scope, if `id` is the one without and what
+    /// is being parsed is that syntax inside of another.
+    fn scoped_main(
+        &self,
+        id: &ContextId,
+        syntax_set: &SyntaxSet,
+    ) -> Result<Option<ContextId>, ParsingError> {
+        let Some(syntax) = syntax_set.syntaxes().get(id.syntax_index()) else {
+            return Ok(None);
+        };
+        let mains = syntax.mains()?;
+        if mains.named != Some(*id) {
+            return Ok(None);
+        }
+        let own = |level: &StateLevel| level.context.syntax_index() == id.syntax_index();
+        Ok(if self.stack.iter().all(own) {
+            None
+        } else {
+            mains.scoped
+        })
     }
 
     /// Returns true if the stack was changed
@@ -3920,7 +4028,7 @@ impl ParseState {
                 // *not* carried forward the way `Set` carries them: a `push` is
                 // entering a new context, not replacing the one being left.
                 if pop_count > 0 {
-                    self.pop_frames(pop_count, false);
+                    self.pop_frames(pop_count);
                     let final_len = self.stack.len() + ctx_refs.len();
                     // A `pop: N + branch:` comes through here as a synthetic
                     // `Push`, with the branch point it has just made: its depth
@@ -3942,7 +4050,7 @@ impl ParseState {
                     // scopes are on the escape, and nothing on the stack will
                     // be able to say so by then.
                     embed_holder = self.stack.last().map(|l| (l.context, l.mcs_skipped));
-                    self.pop_frames(pop_count, false);
+                    self.pop_frames(pop_count);
                     // see `branch_point_is_live`. Against the
                     // length *before* the contexts go on, as it always was —
                     // widening this to the post-push length the way the `push`
@@ -3965,7 +4073,7 @@ impl ParseState {
                 // was initially applied) is popped off. With `pop: N + set:`
                 // (pop_count > 1), the topmost popped frame's prototypes are
                 // what carry forward onto the new push.
-                let pops = pop_count.max(1).min(self.stack.len());
+                let pops = self.poppable(pop_count.max(1)).max(1);
                 let old_proto_ids = self.stack.pop().map(|s| s.prototypes);
                 for _ in 1..pops {
                     self.stack.pop();
@@ -3984,7 +4092,7 @@ impl ParseState {
             MatchOperation::Pop(n) => {
                 // Leave the root frame. Popping it made the next token
                 // subtract from an empty stack.
-                self.pop_frames(n, true);
+                self.pop_frames(n);
                 // Invalidate branch points whose alternative this pop took
                 // away. see `branch_point_is_live`.
                 let stack_len = self.stack.len();
@@ -4202,10 +4310,9 @@ impl ParseState {
             match self.stack.last() {
                 Some(level) => {
                     let ctx = syntax_set.get_context(&level.context)?;
-                    let mcs = ctx
-                        .meta_content_scope
-                        .len()
-                        .saturating_sub(level.mcs_skipped);
+                    // The file level's first atom is the file's own scope.
+                    let kept = level.mcs_skipped.max(usize::from(self.stack.len() == 1));
+                    let mcs = ctx.meta_content_scope.len().saturating_sub(kept);
                     let ms = ctx.meta_scope.len();
                     if mcs > 0 {
                         ops.push((match_start, ScopeStackOp::Pop(mcs)));
@@ -4213,7 +4320,7 @@ impl ParseState {
                     if ms > 0 {
                         ops.push((match_start, ScopeStackOp::Pop(ms)));
                     }
-                    Some((level.context, level.mcs_skipped))
+                    Some((level.context, kept))
                 }
                 None => None,
             }
@@ -4256,6 +4363,35 @@ impl ParseState {
             .retain(|bp| branch_point_is_live(bp, stack_len));
 
         Ok(())
+    }
+}
+
+/// Whether an operation changes nothing: none, or one that enters only contexts
+/// the set does not have. See [`ParseState::runnable`].
+#[inline]
+fn leaves_the_stack(op: &MatchOperation) -> bool {
+    let nowhere = |references: &[ContextReference]| {
+        !references
+            .iter()
+            .any(|reference| matches!(reference, ContextReference::Direct(_)))
+    };
+    match op {
+        MatchOperation::None => true,
+        MatchOperation::Push {
+            ctx_refs,
+            pop_count: 0,
+        } => nowhere(ctx_refs),
+        MatchOperation::Embed {
+            contexts,
+            pop_count: 0,
+            ..
+        } => nowhere(contexts),
+        MatchOperation::Branch {
+            alternatives,
+            pop_count: 0,
+            ..
+        } => nowhere(alternatives),
+        _ => false,
     }
 }
 

@@ -226,6 +226,11 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   - A file name's syntax is by its longest dotted end, in its own case first
     (`find_syntax_by_file_name`), and a version 1 guest's `set` out of its
     `main` pops no scope an `embed_scope` stood in for. Both probed.
+  - What `extends` merges, references by path, `pop: N` at the bottom, `main`
+    named inside a guest, an embed that pops before its escape: Sublime Text's
+    answers in both versions are `testdata/sublime_probes/answers.json` in the
+    clone, asked with this editor's `tools/hidden-sublime.py`. A definition it
+    refuses keeps its other rules here, and says so in `warnings()`.
   - A clone of a `ParseState` goes on numbering its lines' searches where
     the original was: a line paused there and finished in the clone was
     filed under a number the clone would hand out again, and read back on a
