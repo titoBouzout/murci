@@ -8,6 +8,9 @@ A native code editor for Linux, macOS and Windows, written in Rust.
   Murci offers to install most of them, beside itself.
 - **Popups inside popups**: point at a word in a language server's answer and it
   is asked about too, as deep as you want to go.
+- **Spelling and grammar**, by [LanguageTool](https://languagetool.org), in prose
+  and in the comments of your code. It asks a server you choose, which can be on
+  your own machine.
 - **Several carets everywhere**, and several windows onto the same files.
 - **A sidebar that opens at once, with millions of folders under it**: a folder is
   read when you open it, and only the rows on screen are drawn.
@@ -96,9 +99,9 @@ why, and `cargo build -j16` overrides it.
 every setting on it.
 
 Some things use a program of yours when there is one: `git`, formatters,
-language servers already installed, and `curl` for the prose checker and for
-**Update Sublime Syntaxes…**. The prose checker needs a
-[LanguageTool](https://languagetool.org) server, which `language-tool.json` names.
+language servers already installed, and `curl` for spelling and grammar and for
+**Update Sublime Syntaxes…**. Spelling and grammar need a LanguageTool
+server running, which `language-tool.json` names.
 
 ## Configuring it
 
