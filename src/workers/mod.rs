@@ -1,5 +1,6 @@
 pub mod anything;
 pub mod delete;
+pub mod disks;
 pub mod find;
 pub mod format;
 pub mod fs;

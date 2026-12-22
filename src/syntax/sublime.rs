@@ -202,6 +202,8 @@ pub struct Syntaxes {
     /// What says two sets colour alike, for colours kept across a restart:
     /// see [`Syntaxes::identity`].
     identity: Option<u64>,
+    /// What is wrong with the user's own definitions.
+    warnings: Vec<String>,
 }
 
 impl Syntaxes {
@@ -245,7 +247,7 @@ impl Syntaxes {
             .map(|user| user.join("syntaxes"))
             .filter(|dir| has_definitions(dir))
         else {
-            return Syntaxes { set, user_from, identity: identity(None) };
+            return Syntaxes { set, user_from, identity: identity(None), warnings: Vec::new() };
         };
 
         let mut builder = set.into_builder();
@@ -255,22 +257,17 @@ impl Syntaxes {
         // walking it is, and what it could not read is worth saying out loud —
         // it came out of a file they hand-wrote, and silence would look like
         // the file being ignored on purpose.
-        let set = match builder.add_from_folder(&dir) {
+        let (set, warnings) = match builder.add_from_folder(&dir) {
             Ok(()) => {
                 let set = builder.build();
-                for warning in set.warnings() {
-                    eprintln!("syntaxes in {}: {warning}", dir.display());
-                }
-                set
+                let warnings = set.warnings().to_vec();
+                (set, warnings)
             }
-            Err(e) => {
-                eprintln!("syntaxes in {}: {e}", dir.display());
-                // A folder that cannot be walked must not cost the set it was
-                // layered on.
-                compiled()
-            }
+            // A folder that cannot be walked must not cost the set it was
+            // layered on.
+            Err(e) => (compiled(), vec![format!("syntaxes in {}: {e}", dir.display())]),
         };
-        Syntaxes { set, user_from, identity: identity(Some(dir.as_path())) }
+        Syntaxes { set, user_from, identity: identity(Some(dir.as_path())), warnings }
     }
 
     /// Whether colours this set produced can stand for colours it would
@@ -498,6 +495,11 @@ impl Syntaxes {
             preserve_indent: flag(&|items| items.preserve_indent).unwrap_or(false),
             indent_on_paste: first(&|items| items.indent_on_paste.as_ref().and_then(usable)),
         }
+    }
+
+    /// What is wrong with the user's own definitions, in `syntect`'s words.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The tiers, most specific first: the user's own, then Sublime's, then

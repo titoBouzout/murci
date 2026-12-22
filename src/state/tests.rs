@@ -3419,7 +3419,7 @@
 
         let doc = load(&mut state, &same);
         assert!(state.docs[doc].highlights.get().is_none(), "nothing drawn before the set is known");
-        state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(5) }, &w);
+        state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(5), warnings: Vec::new() }, &w);
         let version = state.docs[doc].version;
         assert!(state.docs[doc].highlights.get().is_some(), "the file that waited for the set");
         assert!(!state.docs[doc].highlights.is_stale(version), "exact for this text");
@@ -3430,7 +3430,7 @@
         let other = load(&mut state, &edited);
         assert!(state.docs[other].highlights.get().is_none(), "the file changed since");
 
-        state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(6) }, &w);
+        state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(6), warnings: Vec::new() }, &w);
         let other = load(&mut state, &rebuilt);
         assert!(state.docs[other].highlights.get().is_none(), "another set made them");
 
@@ -3480,7 +3480,7 @@
             },
         );
         state.apply(Action::RestoreHighlights(Box::new(store)), &w);
-        state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(5) }, &w);
+        state.apply(Action::SyntaxesListed { names: Vec::new(), identity: Some(5), warnings: Vec::new() }, &w);
         state.apply(Action::FileLoaded { path: path.clone(), text: "a: #ff0000;\n".into(), disk: Some(11) }, &w);
         let doc = state.doc_by_path(&path).unwrap();
         let colors = &state.docs[doc].highlights.get().unwrap().colors;
@@ -12260,6 +12260,30 @@ fn main(el: DOMElement)
         state.set_status("second");
         assert!(state.docs[doc].text.to_string().ends_with("second\n"));
         assert_eq!(state.docs[doc].text.len_lines(), 3);
+    }
+
+    /// What is wrong with the user's syntaxes is on the status line and in the
+    /// log, once, however often the folder loads again; and that it was put right.
+    #[test]
+    fn syntax_warnings_are_said_once() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let load = |state: &mut AppState, warnings: &[&str]| {
+            let warnings = warnings.iter().map(|one| one.to_string()).collect();
+            state.apply(Action::SyntaxesListed { names: Vec::new(), identity: None, warnings }, &w);
+        };
+        load(&mut state, &[]);
+        assert_eq!(state.win().status, "");
+        load(&mut state, &["syntax 'A': one", "syntax 'B': two"]);
+        assert!(state.win().status.starts_with("2 warnings"), "{}", state.win().status);
+        let log = state.log.text();
+        assert!(log.contains("'A': one") && log.contains("'B': two"), "{log}");
+        load(&mut state, &["syntax 'A': one", "syntax 'B': two"]);
+        assert_eq!(state.log.text(), log);
+        load(&mut state, &["syntax 'B': two"]);
+        assert_eq!(state.win().status, "syntax 'B': two");
+        load(&mut state, &[]);
+        assert!(state.win().status.contains("without a warning"));
     }
 
     /// Shrinking walks back the expands, and only while nothing else moved the carets.

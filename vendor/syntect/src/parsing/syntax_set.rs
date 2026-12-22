@@ -2214,14 +2214,9 @@ impl SyntaxSetBuilder {
 
         // Track which syntaxes need extends resolution
         let mut unresolved: HashSet<usize> = HashSet::new();
-        // The syntaxes whose `extends` was
-        // refused for a reason other than a missing parent. See the pass at
-        // the end that gives them a `main`.
-        let mut broken: HashSet<usize> = HashSet::new();
-        // Why a syntax's patterns did not compile after `extends`, and which
+        // What is wrong with a syntax's patterns once merged, and which
         // syntaxes another one extends: told apart at the end, see there.
-        let mut uncompiled: Vec<(usize, String)> = Vec::new();
-        let mut undefined: Vec<(usize, BTreeSet<String>)> = Vec::new();
+        let mut wrong: Vec<(usize, BTreeSet<String>)> = Vec::new();
         let mut extended: HashSet<usize> = HashSet::new();
         for (i, sd) in syntax_definitions.iter().enumerate() {
             if !sd.extends.is_empty() {
@@ -2321,15 +2316,10 @@ impl SyntaxSetBuilder {
                     );
                 }
 
-                match crate::parsing::yaml_load::re_resolve_all_regexes(child, &mut validated) {
-                    Ok(unknown) => undefined.push((child_idx, unknown)),
-                    Err(e) => {
-                        uncompiled.push((child_idx, e.to_string()));
-                        // Refused like any other bad regex, rather than kept with
-                        // patterns nothing compiled (#564).
-                        broken.insert(child_idx);
-                    }
-                }
+                wrong.push((
+                    child_idx,
+                    crate::parsing::yaml_load::re_resolve_all_regexes(child, &mut validated),
+                ));
 
                 unresolved.remove(&child_idx);
                 made_progress = true;
@@ -2341,69 +2331,49 @@ impl SyntaxSetBuilder {
         // every child has taken what it needs from it.
         for (idx, syntax) in syntax_definitions.iter_mut().enumerate() {
             if syntax.hidden && syntax.extends.is_empty() {
-                match crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated) {
-                    Ok(unknown) => undefined.push((idx, unknown)),
-                    Err(e) => {
-                        uncompiled.push((idx, e.to_string()));
-                        broken.insert(idx);
-                    }
-                }
+                wrong.push((
+                    idx,
+                    crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated),
+                ));
             }
         }
         // A hidden syntax that another one extends is a base, never meant to
         // be parsed on its own: KDL2's names variables only its child defines
         // (#607), and Sublime Text colours that child without a word about it
         // (`hidden_base_child.probe`). Its own patterns failing is no news.
-        for (idx, error) in uncompiled {
+        for (idx, what) in wrong {
             let syntax = &syntax_definitions[idx];
             if !(syntax.hidden && extended.contains(&idx)) {
-                warnings.push(format!(
-                    "failed to re-resolve regexes for '{}' after extends: {}",
-                    syntax.name, error
-                ));
-            }
-        }
-        for (idx, unknown) in undefined {
-            let syntax = &syntax_definitions[idx];
-            if !(syntax.hidden && extended.contains(&idx)) {
-                warnings.extend(unknown.iter().map(|name| {
-                    let warning = crate::parsing::yaml_load::undefined_variable(name);
-                    format!("syntax '{}': {warning}", syntax.name)
-                }));
+                warnings.extend(
+                    what.iter()
+                        .map(|warning| format!("syntax '{}': {warning}", syntax.name)),
+                );
             }
         }
 
-        // Every syntax whose `extends` was refused, or whose patterns were: one
-        // that is nothing but an `extends` has no `main` and no `__start`, and
-        // `ParseState::new` asks for that one.
-        let broken: BTreeSet<usize> = broken.union(&unresolved).copied().collect();
-        if !broken.is_empty() {
-            for idx in &broken {
-                let syntax = &mut syntax_definitions[*idx];
+        // One whose parent is not there and that is nothing but an `extends` has
+        // no `main` and no `__start`, and `ParseState::new` asks for that one.
+        let orphans: BTreeSet<usize> = unresolved.into_iter().collect();
+        if !orphans.is_empty() {
+            for idx in orphans {
+                let syntax = &mut syntax_definitions[idx];
                 let e = &syntax.extends;
                 let extends_str = if e.is_empty() {
                     "?".to_string()
                 } else {
                     e.join(", ")
                 };
-                if unresolved.contains(idx) {
-                    warnings.push(format!(
-                        "syntax '{}' extends '{}' but parent was not found or has circular dependency",
-                        syntax.name, extends_str,
-                    ));
-                }
+                warnings.push(format!(
+                    "syntax '{}' extends '{}' but parent was not found or has circular dependency",
+                    syntax.name, extends_str,
+                ));
                 // Mark broken syntaxes as hidden so they won't be found by
                 // name/extension lookups and won't cause panics when used.
                 syntax.hidden = true;
 
                 // Its regexes were loaded unvalidated, waiting for the
-                // parent's variables; one that cannot compile panics the first
-                // search that reaches it (#564), so it keeps none.
-                if crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated)
-                    .is_err()
-                {
-                    syntax.contexts.clear();
-                }
+                // parent's variables, and the parent is the news.
+                crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated);
 
                 // Ensure the syntax has __start and __main contexts so that
                 // ParseState::new won't panic if this syntax is still accessed.

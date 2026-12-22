@@ -4,7 +4,7 @@
 //! The best of the whole tree is the answer, so nothing is cut off in walk
 //! order; and a letter typed costs a pass over names in memory, not the disk.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
@@ -19,10 +19,72 @@ const SAY_EVERY: Duration = Duration::from_millis(80);
 /// A name to look for, and the number its answers go out under.
 pub type Ask = (u64, String);
 
-struct File {
-    path: String,
+/// Every file walked, a folder's name written once however many are in it: the
+/// folders of a home are most of the text of the paths in it.
+#[derive(Default)]
+struct Listing {
+    /// The files' names, one after the other.
+    names: String,
+    /// Where each file's name ends, from where its folder's begin.
+    ends: Vec<u32>,
+    folders: Vec<Folder>,
+}
+
+/// Files walked in a row out of one folder.
+struct Folder {
+    /// With the separator after it.
+    path: Box<str>,
     /// Where the part under the folder walked starts: what is matched.
     from: usize,
+    /// The first of its files, and where that one's name starts.
+    first: usize,
+    names: usize,
+}
+
+impl Listing {
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn push(&mut self, root: &Path, path: &Path) {
+        let text = path.to_string_lossy();
+        let (folder, name) = text.split_at(text.rfind(std::path::is_separator).map_or(0, |at| at + 1));
+        // A run ends too where what is counted from its start would not fit.
+        let end = self.folders.last().filter(|run| *run.path == *folder).and_then(|run| {
+            u32::try_from(self.names.len() - run.names + name.len()).ok()
+        });
+        let end = end.unwrap_or_else(|| {
+            let from = path
+                .strip_prefix(root)
+                .map_or(0, |rest| path.as_os_str().len() - rest.as_os_str().len());
+            self.folders.push(Folder {
+                from: if folder.is_char_boundary(from) { from } else { 0 },
+                path: folder.into(),
+                first: self.ends.len(),
+                names: self.names.len(),
+            });
+            u32::try_from(name.len()).expect("a file's name is short")
+        });
+        self.names.push_str(name);
+        self.ends.push(end);
+    }
+
+    /// The files in `range`, each as its number, its folder and its name.
+    fn files(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = (usize, &Folder, &str)> {
+        let mut run = self.folders.partition_point(|run| run.first <= range.start).saturating_sub(1);
+        range.map(move |at| {
+            while self.folders.get(run + 1).is_some_and(|next| next.first <= at) {
+                run += 1;
+            }
+            let folder = &self.folders[run];
+            let start = if at == folder.first { 0 } else { self.ends[at - 1] as usize };
+            (at, folder, &self.names[folder.names + start..folder.names + self.ends[at] as usize])
+        })
+    }
+
+    fn path(&self, at: usize) -> String {
+        self.files(at..at + 1).map(|(_, folder, name)| format!("{}{name}", folder.path)).collect()
+    }
 }
 
 /// Start a listing of `roots`. It ends, and is freed, when the sender goes.
@@ -42,7 +104,8 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
         // An ended walk is asked again on every pass, and stays ended.
         .fuse();
     let mut walking = true;
-    let mut files: Vec<File> = Vec::new();
+    let mut files = Listing::default();
+    let mut text = String::new();
     let mut asked: Option<Ask> = None;
     let mut best: Vec<(i32, usize)> = Vec::new();
     let mut scored = 0;
@@ -68,11 +131,7 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
         }
         let before = files.len();
         for (root, path) in walk.by_ref().take(512) {
-            let from = path.strip_prefix(root).ok().map_or(0, |rest| {
-                path.as_os_str().len() - rest.as_os_str().len()
-            });
-            let path = path.to_string_lossy().into_owned();
-            files.push(File { from: if path.is_char_boundary(from) { from } else { 0 }, path });
+            files.push(root, &path);
         }
         walking = files.len() == before + 512;
         let Some((generation, name)) = &asked else { continue };
@@ -80,8 +139,11 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
         if scored == until && walking {
             continue;
         }
-        for (at, file) in files.iter().enumerate().take(until).skip(scored) {
-            if let Some(score) = crate::state::palette::score(name, &file.path[file.from..]) {
+        for (at, folder, file) in files.files(scored..until) {
+            text.clear();
+            text.push_str(&folder.path[folder.from..]);
+            text.push_str(file);
+            if let Some(score) = crate::state::palette::score(name, &text) {
                 best.push((-score, at));
             }
         }
@@ -94,7 +156,7 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
         if done || said.elapsed() >= SAY_EVERY {
             said = Instant::now();
             best.sort_unstable();
-            let paths = best.iter().take(ROWS).map(|(_, at)| files[*at].path.clone()).collect();
+            let paths = best.iter().take(ROWS).map(|(_, at)| files.path(*at)).collect();
             if actions.send(Action::FilesNamed { generation: *generation, paths, done }).is_err() {
                 return;
             }
@@ -133,5 +195,22 @@ mod tests {
         std::fs::write(root.join("later-main.rs"), "").unwrap();
         assert_eq!(ask(2, "er/main").len(), 1);
         assert!(ask(3, "zzz").is_empty());
+    }
+
+    /// A folder come back to, files under the root itself, and a name of
+    /// more than one byte a letter all read back as they were walked.
+    #[test]
+    fn a_listing_gives_back_the_paths_it_was_given() {
+        let root = Path::new("/r/oot");
+        let paths = ["/r/oot/a", "/r/oot/b.rs", "/r/oot/d/é", "/r/oot/d/f", "/r/oot/z", "/r/oot/d/g"];
+        let mut listing = Listing::default();
+        for path in paths {
+            listing.push(root, Path::new(path));
+        }
+        let back: Vec<String> = (0..listing.len()).map(|at| listing.path(at)).collect();
+        assert_eq!(back, paths);
+        let matched: Vec<String> =
+            listing.files(1..5).map(|(_, folder, name)| format!("{}{name}", &folder.path[folder.from..])).collect();
+        assert_eq!(matched, ["b.rs", "d/é", "d/f", "z"]);
     }
 }

@@ -553,6 +553,8 @@ pub enum Action {
     SyntaxesListed {
         names: Vec<crate::syntax::sublime::SyntaxName>,
         identity: Option<u64>,
+        /// What is wrong with the user's own (`Syntaxes::warnings`).
+        warnings: Vec<String>,
     },
 
     // ---- editor ----------------------------------------------------------

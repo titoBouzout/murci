@@ -114,6 +114,9 @@ pub(crate) struct ParserState {
     defer_regex_validation: bool,
     /// The patterns this load has already compiled: see [`validate_once`].
     validated: HashSet<String>,
+    /// Whether a pattern that does not compile refuses the definition, rather
+    /// than costing the rule it is in.
+    strict: bool,
     /// What Sublime Text refuses a definition for, or drops without a word,
     /// and was read here as well as it could be.
     warnings: Vec<String>,
@@ -131,8 +134,22 @@ impl ParserState {
             version,
             defer_regex_validation,
             validated: HashSet::new(),
+            strict: false,
             warnings: Vec::new(),
         }
+    }
+
+    /// Goes on without what a pattern that does not compile is of.
+    fn leave_out(&mut self, what: &str, err: ParseSyntaxError) -> Result<(), ParseSyntaxError> {
+        let of_a_pattern = matches!(
+            err,
+            ParseSyntaxError::RegexCompileError(..) | ParseSyntaxError::VariableCycle(_)
+        );
+        if self.strict || !of_a_pattern {
+            return Err(err);
+        }
+        self.warn(left_out(what, &err));
+        Ok(())
     }
 
     fn warn(&mut self, warning: impl Into<String>) {
@@ -174,19 +191,28 @@ impl SyntaxDefinition {
         s: &str,
         fallback_name: Option<&str>,
     ) -> Result<SyntaxDefinition, ParseSyntaxError> {
-        Self::load_with_warnings(s, fallback_name).map(|(definition, _)| definition)
+        Self::parse(s, fallback_name, true).map(|(definition, _)| definition)
     }
 
     /// [`load_from_str`](Self::load_from_str), and what is wrong with a
     /// definition that loads all the same: Sublime Text refuses most of these,
-    /// and this reads the rest of it.
+    /// and this reads the rest of it. A rule whose pattern does not compile is
+    /// left out, where `load_from_str` refuses the definition.
     ///
     /// # Errors
     ///
-    /// Those of [`load_from_str`](Self::load_from_str).
+    /// Those of [`load_from_str`](Self::load_from_str) but `RegexCompileError` and `VariableCycle`.
     pub fn load_with_warnings(
         s: &str,
         fallback_name: Option<&str>,
+    ) -> Result<(SyntaxDefinition, Vec<String>), ParseSyntaxError> {
+        Self::parse(s, fallback_name, false)
+    }
+
+    fn parse(
+        s: &str,
+        fallback_name: Option<&str>,
+        strict: bool,
     ) -> Result<(SyntaxDefinition, Vec<String>), ParseSyntaxError> {
         let docs = match YamlLoader::load_from_str(s) {
             Ok(x) => x,
@@ -196,12 +222,13 @@ impl SyntaxDefinition {
             return Err(ParseSyntaxError::EmptyFile);
         }
         let doc = &docs[0];
-        SyntaxDefinition::parse_top_level(doc, fallback_name)
+        SyntaxDefinition::parse_top_level(doc, fallback_name, strict)
     }
 
     fn parse_top_level(
         doc: &Yaml,
         fallback_name: Option<&str>,
+        strict: bool,
     ) -> Result<(SyntaxDefinition, Vec<String>), ParseSyntaxError> {
         let h = doc.as_hash().ok_or(ParseSyntaxError::TypeMismatch)?;
 
@@ -227,6 +254,7 @@ impl SyntaxDefinition {
         let version = get_key(h, "version", |x| x.as_i64()).unwrap_or(1) as u32;
 
         let mut state = ParserState::new(variables, version, has_extends || hidden);
+        state.strict = strict;
 
         if get_key(h, "version", |x| x.as_str()).is_ok() {
             state.warn("a version in quotes is not read: this is version 1, as in Sublime Text");
@@ -270,17 +298,20 @@ impl SyntaxDefinition {
         // Compiled here like every other regex, since the first-line lookup
         // compiles it with `expect` (#564). A child of `extends` keeps it as
         // written, like its patterns, for `re_resolve_all_regexes` to make.
-        let first_line_match = get_key(h, "first_line_match", |x| x.as_str())
-            .ok()
-            .map(|s| {
-                if state.defer_regex_validation {
-                    return Ok(s.to_owned());
+        let mut first_line_match = None;
+        if let Ok(raw) = get_key(h, "first_line_match", |x| x.as_str()) {
+            first_line_match = if state.defer_regex_validation {
+                Some(raw.to_owned())
+            } else {
+                match Self::parse_regex(raw, &mut state) {
+                    Ok(regex) => Some(regex),
+                    Err(err) => {
+                        state.leave_out("its first_line_match", err)?;
+                        None
+                    }
                 }
-                let regex = state.variables.resolve(s)?;
-                Self::try_compile_regex(&regex)?;
-                Ok::<_, ParseSyntaxError>(regex)
-            })
-            .transpose()?;
+            };
+        }
         let mut warnings = std::mem::take(&mut state.warnings);
         let deferred = state.defer_regex_validation;
         let (variables, unknown) = state.variables.into_parts();
@@ -411,12 +442,13 @@ impl SyntaxDefinition {
                         namer.name
                     ));
                 } else {
-                    let pattern =
-                        SyntaxDefinition::parse_match_pattern(map, state, contexts, namer)?;
-                    if pattern.has_captures {
-                        context.uses_backrefs = true;
+                    match SyntaxDefinition::parse_match_pattern(map, state, contexts, namer) {
+                        Ok(pattern) => {
+                            context.uses_backrefs |= pattern.has_captures;
+                            context.patterns.push(Pattern::Match(pattern));
+                        }
+                        Err(err) => state.leave_out("a rule", err)?,
                     }
-                    context.patterns.push(Pattern::Match(pattern));
                 }
             }
         }
@@ -857,7 +889,11 @@ fn without_comments(json: &str) -> String {
     plain
 }
 
-pub(crate) fn undefined_variable(name: &str) -> String {
+fn left_out(what: &str, err: &ParseSyntaxError) -> String {
+    format!("{what} is left out: {err}")
+}
+
+fn undefined_variable(name: &str) -> String {
     format!("the variable '{name}' is not defined and stands for nothing")
 }
 
@@ -888,38 +924,50 @@ fn validate_once(regex: &str, validated: &mut HashSet<String>) -> Result<(), Par
 
 /// Re-resolve all regexes in a SyntaxDefinition that have a stored raw_regex_str,
 /// and its `first_line_match`. This is used after merging variables during
-/// extends resolution. Gives back the variables they name that it has not.
+/// extends resolution. A rule with one that cannot be made is left out: kept,
+/// it panicked the first search that reached it (#564). Gives back what to warn of.
 pub(crate) fn re_resolve_all_regexes(
     syntax: &mut SyntaxDefinition,
     validated: &mut HashSet<String>,
-) -> Result<BTreeSet<String>, ParseSyntaxError> {
+) -> BTreeSet<String> {
+    let mut warnings = BTreeSet::new();
     // Kept as written at load, for want of the parent's variables. Without
     // them TypeScript's `^\#! .* {{shebang_language}}` was `^\#! .*`, and
     // claimed every shebang line there is.
     let mut variables = rewrite::Expanded::new(&syntax.variables);
     if let Some(raw) = syntax.first_line_match.take() {
-        let regex = variables.resolve(&raw)?;
-        validate_once(&regex, validated)?;
-        syntax.first_line_match = Some(regex);
-    }
-    for context in syntax.contexts.values_mut() {
-        for pattern in &mut context.patterns {
-            if let Pattern::Match(ref mut match_pat) = pattern {
-                if let Some(raw) = match_pat.regex.as_written().map(Box::<str>::from) {
-                    let new_regex_str = re_resolve_regex(&raw, &mut variables, validated)?;
-                    match_pat.regex = Regex::with_written(new_regex_str, Some(raw));
-                }
-                // Also re-resolve the escape regex for embed operations
-                if let MatchOperation::Embed { ref mut escape, .. } = match_pat.operation {
-                    if let Some(raw) = escape.escape_regex.as_written().map(Box::<str>::from) {
-                        let new_regex_str = re_resolve_regex(&raw, &mut variables, validated)?;
-                        escape.escape_regex = Regex::with_written(new_regex_str, Some(raw));
-                    }
-                }
+        match re_resolve_regex(&raw, &mut variables, validated) {
+            Ok(regex) => syntax.first_line_match = Some(regex),
+            Err(err) => {
+                warnings.insert(left_out("its first_line_match", &err));
             }
         }
     }
-    Ok(variables.into_parts().1)
+    let mut again = |regex: &mut Regex| {
+        if let Some(raw) = regex.as_written().map(Box::<str>::from) {
+            let made = re_resolve_regex(&raw, &mut variables, validated)?;
+            *regex = Regex::with_written(made, Some(raw));
+        }
+        Ok(())
+    };
+    for context in syntax.contexts.values_mut() {
+        context.patterns.retain_mut(|pattern| {
+            let Pattern::Match(rule) = pattern else {
+                return true;
+            };
+            let made = again(&mut rule.regex).and_then(|()| match &mut rule.operation {
+                MatchOperation::Embed { escape, .. } => again(&mut escape.escape_regex),
+                _ => Ok(()),
+            });
+            if let Err(err) = &made {
+                warnings.insert(left_out("a rule", err));
+            }
+            made.is_ok()
+        });
+    }
+    let (_, unknown) = variables.into_parts();
+    warnings.extend(unknown.iter().map(|name| undefined_variable(name)));
+    warnings
 }
 
 struct ContextNamer {
@@ -1774,8 +1822,7 @@ mod tests {
         builder.add(base);
         builder.add(child);
         let ss = builder.build();
-        let child = ss.find_syntax_by_name("Child").unwrap();
-        assert!(child.hidden);
+        assert!(ss.find_syntax_by_name("Child").is_some());
         assert!(
             ss.warnings()
                 .iter()

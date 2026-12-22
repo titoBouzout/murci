@@ -764,6 +764,8 @@ pub struct AppState {
     /// What identifies the colourer's set (`Syntaxes::identity`), told with
     /// the names. `None` until then, and nothing kept is drawn before it.
     syntaxes_identity: Option<u64>,
+    /// The last warnings said of the user's syntaxes, not to say them twice.
+    syntax_warnings: Vec<String>,
     /// Colours kept from the last run for files not yet opened in this one;
     /// each is taken, or thrown away, when its file opens.
     saved_highlights: crate::user::highlights::Store,
@@ -1205,6 +1207,7 @@ impl Default for AppState {
             clipboard: Vec::new(),
             syntax_names: Vec::new(),
             syntaxes_identity: None,
+            syntax_warnings: Vec::new(),
             saved_highlights: crate::user::highlights::Store::default(),
             should_quit: false,
             should_restart: false,
@@ -1521,10 +1524,31 @@ impl AppState {
     /// appears in the window it happened in.
     pub fn set_status(&mut self, status: impl Into<String>) {
         let status = status.into();
-        if let Some(line) = self.log.push(&status, std::time::Instant::now()) {
+        self.write_log(&status);
+        self.win_mut().status = status;
+    }
+
+    fn write_log(&mut self, said: &str) {
+        if let Some(line) = self.log.push(said, std::time::Instant::now()) {
             self.append_to_log_tab(&line);
         }
-        self.win_mut().status = status;
+    }
+
+    /// Each into the log and how many on the status line, when they are not
+    /// those already said: any change in the folder loads all of it again.
+    fn say_syntax_warnings(&mut self, warnings: Vec<String>) {
+        if warnings == self.syntax_warnings {
+            return;
+        }
+        for warning in &warnings {
+            self.write_log(warning);
+        }
+        self.set_status(match warnings.as_slice() {
+            [] => "your syntaxes load without a warning".to_string(),
+            [one] => one.clone(),
+            several => format!("{} warnings in your syntaxes: Show Log has them", several.len()),
+        });
+        self.syntax_warnings = warnings;
     }
 
     /// A line onto the Log tab, if one is open, and the oldest off it once it
@@ -2826,7 +2850,8 @@ impl AppState {
                     None => format!("a tab in {syntax} files is as wide as anywhere else"),
                 });
             }
-            Action::SyntaxesListed { names, identity } => {
+            Action::SyntaxesListed { names, identity, warnings } => {
+                self.say_syntax_warnings(warnings);
                 self.syntax_names = names;
                 self.syntaxes_identity = identity;
                 self.adopt_saved_highlights();

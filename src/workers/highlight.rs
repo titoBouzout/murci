@@ -613,6 +613,15 @@ impl DocCache {
     }
 }
 
+/// What the state layer is told of a set.
+fn listed(syntaxes: &Syntaxes) -> Action {
+    Action::SyntaxesListed {
+        names: syntaxes.names(),
+        identity: syntaxes.identity(),
+        warnings: syntaxes.warnings().to_vec(),
+    }
+}
+
 fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // Built once, here, and never mutated: the UI thread neither waits for it
     // nor shares it.
@@ -626,7 +635,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // the only thread the set lives on, and the status bar's menu has to be
     // able to offer what is actually there rather than the twenty names the
     // `Language` enum happens to carry.
-    let _ = actions.send(Action::SyntaxesListed { names: syntaxes.names(), identity: syntaxes.identity() });
+    let _ = actions.send(listed(&syntaxes));
 
     // What has been asked for and not yet answered: at most one job per
     // document, since the state layer keeps one in flight per document, and a
@@ -734,7 +743,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 }
                 // A definition dropped into the user folder is a name the menu
                 // did not have a moment ago.
-                let _ = actions.send(Action::SyntaxesListed { names: syntaxes.names(), identity: syntaxes.identity() });
+                let _ = actions.send(listed(&syntaxes));
             }
             Message::Showing(now) => shown = now,
             Message::Keep(names) => {

@@ -5,9 +5,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use ignore::WalkBuilder;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
@@ -20,6 +21,7 @@ use crate::state::filetree::{DirListing, FsEntry};
 use crate::state::found::{self, FileHits};
 use crate::state::shelf::Match;
 use crate::workers::delete;
+use crate::workers::disks::Disks;
 
 /// Who wants a directory watched. There is one watcher for the whole
 /// application, and every module that cares about the filesystem declares a
@@ -238,12 +240,20 @@ pub enum FsRequest {
     /// is a `stat` and a `read` attempt *per keystroke*, every intermediate
     /// name a miss — and on a slow or dead mount each one is a stalled frame.
     ReadFont(String),
+    /// The place in a disk's queue of something that is about another disk as
+    /// well. Whoever does it, the `Bulk`, is told when the queue gets here, and
+    /// has what comes after it about the same paths.
+    Crossing(Arc<Bulk>, Sender<()>),
 }
 
-/// Two threads, because they answer to different clocks. Listing a directory
+/// Two queues, because they answer to different clocks. Listing a directory
 /// and installing a watch are microseconds and the user is looking at the
 /// result — expanding a folder must never queue behind reading a 200 MB file,
 /// copying a tree or writing a save. Everything slow goes down `io`.
+///
+/// And each of them is a queue and a thread per disk, made when something is
+/// first about it: nothing can call off a read of a disk that does not answer,
+/// and it is only what else is about that disk that may wait for it.
 #[derive(Clone)]
 pub struct FsHandle {
     tree: Sender<FsRequest>,
@@ -418,13 +428,224 @@ pub fn spawn(actions: Sender<Action>) -> FsHandle {
     let tree_actions = actions.clone();
     std::thread::Builder::new()
         .name("fs-tree".into())
-        .spawn(move || run_tree(tree_rx, tree_actions))
-        .expect("spawn fs tree worker");
+        .spawn(move || route_tree(tree_rx, Lanes::new("fs-tree", tree_actions, run_tree), Disks::now))
+        .expect("spawn fs tree router");
     std::thread::Builder::new()
         .name("fs-io".into())
-        .spawn(move || run_io(io_rx, actions))
-        .expect("spawn fs io worker");
+        .spawn(move || route_io(io_rx, Lanes::new("fs-io", actions, run_io), Disks::now))
+        .expect("spawn fs io router");
     FsHandle { tree, io }
+}
+
+/// How long a disk has before the status line says it is being waited for.
+const SLOW: Duration = Duration::from_secs(3);
+
+/// How many requests a lane has not finished, and since when the one it is at.
+#[derive(Clone, Default)]
+struct Load(Arc<Mutex<(usize, Option<Instant>)>>);
+
+impl Load {
+    fn add(&self) {
+        let mut load = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        load.0 += 1;
+        load.1.get_or_insert_with(Instant::now);
+    }
+
+    fn done(&self, requests: usize) {
+        let mut load = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        load.0 = load.0.saturating_sub(requests);
+        load.1 = (load.0 > 0).then(Instant::now);
+    }
+
+    fn get(&self) -> (usize, Option<Instant>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Requests a lane has taken, finished when this goes, on every way out.
+struct Taken<'a>(&'a Load, usize);
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        self.0.done(self.1);
+    }
+}
+
+type Run = fn(Receiver<FsRequest>, Sender<Action>, Load);
+
+/// The queue of each disk something was about.
+struct Lanes {
+    name: &'static str,
+    actions: Sender<Action>,
+    run: Run,
+    lanes: HashMap<PathBuf, Lane>,
+    /// `SLOW`, but for the tests.
+    patience: Duration,
+}
+
+struct Lane {
+    tx: Sender<FsRequest>,
+    load: Load,
+    /// Whether it has been said that it is being waited for.
+    told: bool,
+}
+
+impl Lanes {
+    fn new(name: &'static str, actions: Sender<Action>, run: Run) -> Lanes {
+        Lanes { name, actions, run, lanes: HashMap::new(), patience: SLOW }
+    }
+
+    fn send(&mut self, disk: PathBuf, req: FsRequest) {
+        let (name, run, actions) = (self.name, self.run, &self.actions);
+        let lane = self.lanes.entry(disk).or_insert_with(|| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let load = Load::default();
+            let (actions, taken) = (actions.clone(), load.clone());
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || run(rx, actions, taken))
+                .expect("spawn a disk's worker");
+            Lane { tx, load, told: false }
+        });
+        lane.load.add();
+        let _ = lane.tx.send(req);
+    }
+
+    /// The next request, saying meanwhile what is being waited for.
+    fn next(&mut self, rx: &Receiver<FsRequest>) -> Option<FsRequest> {
+        loop {
+            self.say_slow();
+            let waiting = self.lanes.values().any(|lane| !lane.told && lane.load.get().0 > 0);
+            if !waiting {
+                return rx.recv().ok();
+            }
+            match rx.recv_timeout(self.patience) {
+                Ok(req) => return Some(req),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    fn say_slow(&mut self) {
+        for (disk, lane) in &mut self.lanes {
+            let (waiting, since) = lane.load.get();
+            let is_slow = since.is_some_and(|since| since.elapsed() >= self.patience);
+            if is_slow && !lane.told {
+                let _ = self.actions.send(Action::Status(format!(
+                    "waiting for the disk at {} ({waiting} to do there)",
+                    disk.display()
+                )));
+            }
+            // Once, until it has caught up.
+            lane.told = is_slow || lane.told && waiting > 0;
+        }
+    }
+}
+
+/// Where the user's own files are, for what is read from there by no path.
+fn user_folder() -> PathBuf {
+    crate::user::dir().unwrap_or_default()
+}
+
+fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Disks) {
+    while let Some(first) = lanes.next(&rx) {
+        // Read again for each burst: a stick may have been put in.
+        let disks = mounted();
+        let burst = std::iter::once(first).chain(rx.try_iter());
+        let about = |req: FsRequest| {
+            let mut about: Vec<PathBuf> = match &req {
+                FsRequest::ReadFile { path, .. }
+                | FsRequest::ReloadFile { path, .. }
+                | FsRequest::CheckFile { path, .. }
+                | FsRequest::MarkFile { path, .. }
+                | FsRequest::DiffDisk { path, .. }
+                | FsRequest::Locate { path, .. } => vec![disks.of(path)],
+                FsRequest::ReadFont(name) if Path::new(name).is_absolute() => vec![disks.of(Path::new(name))],
+                // Off to a thread of their own from there.
+                FsRequest::Search(search) => search.roots.first().map(|root| disks.of(root)).into_iter().collect(),
+                FsRequest::FindFiles { roots, .. } => roots.first().map(|root| disks.of(root)).into_iter().collect(),
+                req => req.changes().into_iter().map(|path| disks.of(path)).collect(),
+            };
+            about.sort();
+            about.dedup();
+            (about, req)
+        };
+        // All of it looked up before any is sent, so a burst about one file
+        // reaches its disk as one, and is one read there.
+        for (about, req) in burst.map(about).collect::<Vec<_>>() {
+            match about.as_slice() {
+                [] => lanes.send(disks.of(&user_folder()), req),
+                [disk] => lanes.send(disk.clone(), req),
+                several => {
+                    let (here, arrivals) = crossbeam_channel::unbounded();
+                    let bulk = Arc::new(Bulk::spawn(lanes.actions.clone(), Some((arrivals, several.len()))));
+                    bulk.send(req);
+                    for disk in several {
+                        lanes.send(disk.clone(), FsRequest::Crossing(bulk.clone(), here.clone()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Disks) {
+    // Not a disk: the names under the pointer are looked for on several.
+    let pointer = PathBuf::from("the link under the pointer");
+    // The disks each scope has folders watched on, told when it has none left.
+    let mut watched: HashMap<WatchScope, HashSet<PathBuf>> = HashMap::new();
+    while let Some(first) = lanes.next(&rx) {
+        let disks = mounted();
+        for req in std::iter::once(first).chain(rx.try_iter()) {
+            match req {
+                FsRequest::Watch { scope, dirs, files } => {
+                    let mut by_disk: HashMap<PathBuf, (Vec<PathBuf>, Vec<PathBuf>)> =
+                        watched.remove(&scope).into_iter().flatten().map(|disk| (disk, Default::default())).collect();
+                    // A file with its folder, wherever it links to itself.
+                    let of_dir: HashMap<PathBuf, PathBuf> =
+                        dirs.into_iter().map(|dir| (dir.clone(), disks.of(&dir))).collect();
+                    for file in files {
+                        let folder = file.parent().unwrap_or(&file);
+                        let disk = of_dir.get(folder).cloned().unwrap_or_else(|| disks.of(folder));
+                        by_disk.entry(disk).or_default().1.push(file);
+                    }
+                    for (dir, disk) in of_dir {
+                        by_disk.entry(disk).or_default().0.push(dir);
+                    }
+                    let still = by_disk.iter().filter(|(_, (dirs, _))| !dirs.is_empty()).map(|(disk, _)| disk.clone());
+                    watched.insert(scope, still.collect());
+                    for (disk, (dirs, files)) in by_disk {
+                        lanes.send(disk, FsRequest::Watch { scope, dirs, files });
+                    }
+                }
+                FsRequest::Rewatch => {
+                    for disk in watched.values().flatten().cloned().collect::<HashSet<_>>() {
+                        lanes.send(disk, FsRequest::Rewatch);
+                    }
+                }
+                FsRequest::ListDir(path) => lanes.send(disks.of(&path), FsRequest::ListDir(path)),
+                FsRequest::GitHead(dir) => lanes.send(disks.of(&dir), FsRequest::GitHead(dir)),
+                req @ FsRequest::Probe { .. } => lanes.send(pointer.clone(), req),
+                // Each may look on every disk with a folder open, and a key was
+                // pressed for it: none of them waits for another.
+                FsRequest::Resolve { specs, bases, extensions } => {
+                    let actions = lanes.actions.clone();
+                    std::thread::spawn(move || {
+                        let _ = actions.send(resolved(specs, &bases, &extensions));
+                    });
+                }
+                FsRequest::Companion { from, candidates } => {
+                    let actions = lanes.actions.clone();
+                    std::thread::spawn(move || {
+                        let found = candidates.into_iter().find(|path| path.is_file());
+                        let _ = actions.send(Action::CompanionFound { from, found });
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Whether a watcher event means the file or directory actually changed.
@@ -580,17 +801,11 @@ impl Watches {
     }
 }
 
-/// Listings and watches: the cheap half, kept on a thread of its own so the
-/// answer to "what is in this folder" is never behind a slow read or write.
-fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
-    // Held for the life of the thread so watching keeps working.
-    let watch_actions = actions.clone();
-    // What the callback is allowed to pass on. Written by this thread when a
-    // scope changes what it wants, read by the watcher's own thread on every
-    // batch; the UI thread never touches it, and never waits for it.
-    let interest: std::sync::Arc<std::sync::Mutex<Interest>> = Default::default();
-    let wanted = interest.clone();
-    let mut debouncer = new_debouncer(
+/// The watcher of one disk's folders, telling of what `interest` wants: written
+/// by the disk's thread when a scope changes what it wants, read by the
+/// watcher's own on every batch. The UI thread neither touches it nor waits.
+fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>) -> Option<FsDebouncer> {
+    new_debouncer(
         // Short enough that a file dropped in by a file manager shows up while
         // the user is still looking at the window, long enough that unpacking
         // an archive is a few listings rather than one per file.
@@ -672,7 +887,15 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             }
         },
     )
-    .ok();
+    .ok()
+}
+
+/// Listings and watches: the cheap half, kept on a thread of its own so the
+/// answer to "what is in this folder" is never behind a slow read or write.
+fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
+    let interest: Arc<Mutex<Interest>> = Default::default();
+    // Made for the first folder watched, and held for the life of the thread.
+    let mut debouncer: Option<FsDebouncer> = None;
     let mut watches = Watches::default();
 
     while let Ok(first) = rx.recv() {
@@ -681,10 +904,11 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         // itself twice is one diff. Coalesce, don't queue.
         let mut listings: Vec<PathBuf> = Vec::new();
         let mut rearm = false;
-        let mut resolves: Vec<FsRequest> = Vec::new();
         let mut probe: Option<FsRequest> = None;
         let mut heads: Vec<PathBuf> = Vec::new();
-        for req in std::iter::once(first).chain(rx.try_iter()) {
+        let batch: Vec<FsRequest> = std::iter::once(first).chain(rx.try_iter()).collect();
+        let _taken = Taken(&load, batch.len());
+        for req in batch {
             match req {
                 FsRequest::ListDir(path) => {
                     if !listings.contains(&path) {
@@ -699,16 +923,9 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
                 }
                 FsRequest::Rewatch => rearm = true,
-                // Not coalesced: two of these are two things the user asked
-                // for, and each has to be answered.
-                req @ FsRequest::Resolve { .. } => resolves.push(req),
                 // Coalesced down to one, which the pointer's own is: the
                 // questions behind it are about words it has already left.
                 req @ FsRequest::Probe { .. } => probe = Some(req),
-                FsRequest::Companion { from, candidates } => {
-                    let found = candidates.into_iter().find(|path| path.is_file());
-                    let _ = actions.send(Action::CompanionFound { from, found });
-                }
                 // Coalesced by folder: opening twenty files out of one
                 // directory asks about that directory once.
                 FsRequest::GitHead(dir)
@@ -736,12 +953,6 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 found: find(&spec, &bases, &extensions).is_some(),
             });
         }
-        for req in resolves {
-            let FsRequest::Resolve { specs, bases, extensions } = req else {
-                continue;
-            };
-            let _ = actions.send(resolved(specs, &bases, &extensions));
-        }
         // Asked when a file is opened or saved, which is when a repository made
         // since around the open ones is noticed.
         if !heads.is_empty()
@@ -756,6 +967,9 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
+        if debouncer.is_none() && !watches.diff().1.is_empty() {
+            debouncer = watcher(actions.clone(), interest.clone());
+        }
         watches.apply(debouncer.as_mut(), rearm);
         for path in listings {
             let listing = list_dir(&path);
@@ -771,13 +985,16 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
 /// along answers about a version nobody will want. Everything else keeps its
 /// place and its turn — a write, a rename, a delete is something the user asked
 /// for once, and two of them are two things that have to happen.
-fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
-    let bulk = Bulk::spawn(actions.clone());
+fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
+    let bulk = Arc::new(Bulk::spawn(actions.clone(), None));
+    // Those at work on something of this disk and another.
+    let mut crossings: Vec<Arc<Bulk>> = Vec::new();
     let mut queue: VecDeque<FsRequest> = VecDeque::new();
     while let Ok(first) = rx.recv() {
         queue.push_back(first);
         queue.extend(rx.try_iter());
         while let Some(req) = queue.pop_front() {
+            let _taken = Taken(&load, 1);
             // Coalesce, don't queue. A burst about one file — an archive
             // unpacking over it, a build writing it every second — is one read
             // of what it says now, not one read per event each answering about
@@ -790,10 +1007,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             }) {
                 continue;
             }
-            // Anything about a path the slow thread still has work on waits for
+            // Anything about a path a slow thread still has work on waits for
             // it there: "delete this, then make it again" is in that order.
-            if bulk.is_about(&req) {
-                bulk.send(req);
+            crossings.retain(|crossing| !crossing.is_idle());
+            if let Some(busy) = crossings.iter().rev().chain([&bulk]).find(|busy| busy.is_about(&req)) {
+                busy.send(req);
                 continue;
             }
             match req {
@@ -925,6 +1143,10 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     // UI thread adopts one for a map lookup.
                     let store = crate::user::undo::Store::load();
                     let _ = actions.send(Action::UndoHistoryLoaded(Box::new(store)));
+                }
+                FsRequest::Crossing(crossing, arrived) => {
+                    crossings.push(crossing);
+                    let _ = arrived.send(());
                 }
                 // Listings and watches belong to the tree thread.
                 FsRequest::ListDir(_)
@@ -1079,20 +1301,26 @@ fn renamed(actions: &Sender<Action>, from: &Path, to: &Path) {
 }
 
 /// The slow thread, and what it still has to do.
-struct Bulk {
+pub struct Bulk {
     tx: Sender<FsRequest>,
     /// The paths of each request it has not finished, in their order.
-    pending: std::sync::Arc<std::sync::Mutex<VecDeque<Vec<PathBuf>>>>,
+    pending: Arc<Mutex<VecDeque<Vec<PathBuf>>>>,
 }
 
 impl Bulk {
-    fn spawn(actions: Sender<Action>) -> Bulk {
+    /// `arrivals` is for what is about several disks: it starts when as many
+    /// have said that all they were asked before it is done.
+    fn spawn(actions: Sender<Action>, arrivals: Option<(Receiver<()>, usize)>) -> Bulk {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let pending: std::sync::Arc<std::sync::Mutex<VecDeque<Vec<PathBuf>>>> = Default::default();
+        let pending: Arc<Mutex<VecDeque<Vec<PathBuf>>>> = Default::default();
         let done = pending.clone();
         std::thread::Builder::new()
             .name("fs-bulk".into())
             .spawn(move || {
+                if let Some((arrivals, disks)) = arrivals {
+                    // One that is gone says no more, and has nothing left to do.
+                    for () in arrivals.iter().take(disks) {}
+                }
                 for req in rx {
                     bulk(req, &actions);
                     done.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
@@ -1106,6 +1334,10 @@ impl Bulk {
         let paths = req.changes().into_iter().map(Path::to_path_buf).collect();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).push_back(paths);
         let _ = self.tx.send(req);
+    }
+
+    fn is_idle(&self) -> bool {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     /// Whether `req` changes something it has still to work on.
@@ -2220,6 +2452,136 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
 mod tests {
     use super::*;
 
+    /// Two disks as far as the workers know, and a pipe on the first: reading
+    /// one blocks until somebody writes to it, as a share that is gone does.
+    #[cfg(unix)]
+    struct Mounted {
+        dead: PathBuf,
+        live: PathBuf,
+        pipe: PathBuf,
+        fs: FsHandle,
+        rx: Receiver<Action>,
+    }
+
+    #[cfg(unix)]
+    impl Mounted {
+        /// `pipe` is where it is, under the disk that is to stop.
+        fn new(pipe: &str) -> Mounted {
+            let root = crate::testing::temp_path("two-disks");
+            std::fs::create_dir_all(&root).unwrap();
+            let root = root.canonicalize().unwrap();
+            let (dead, live) = (root.join("dead"), root.join("live"));
+            let pipe = dead.join(pipe);
+            std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(&live).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+            let table = format!(
+                "1 0 8:1 / / rw - ext4 a rw\n2 1 0:1 / {} rw - nfs b rw\n3 1 8:2 / {} rw - ext4 c rw\n",
+                dead.display(),
+                live.display()
+            );
+            let (actions, rx) = crossbeam_channel::unbounded();
+            let (tree, tree_rx) = crossbeam_channel::unbounded();
+            let (io, io_rx) = crossbeam_channel::unbounded();
+            let mut trees = Lanes::new("fs-tree", actions.clone(), run_tree);
+            let mut ios = Lanes::new("fs-io", actions, run_io);
+            trees.patience = Duration::from_millis(50);
+            ios.patience = Duration::from_millis(50);
+            let mounts = table.clone();
+            std::thread::spawn(move || route_tree(tree_rx, trees, move || Disks::from_table(&mounts)));
+            std::thread::spawn(move || route_io(io_rx, ios, move || Disks::from_table(&table)));
+            Mounted { dead, live, pipe, fs: FsHandle { tree, io }, rx }
+        }
+
+        /// What comes until `last` does, that included.
+        fn until(&self, last: impl Fn(&Action) -> bool) -> Vec<Action> {
+            let mut seen = Vec::new();
+            loop {
+                seen.push(self.rx.recv_timeout(Duration::from_secs(10)).expect("no answer"));
+                if last(seen.last().unwrap()) {
+                    return seen;
+                }
+            }
+        }
+
+        fn answer(&self) {
+            std::fs::write(&self.pipe, "at last").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn saved(action: &Action, wanted: u64) -> bool {
+        matches!(action, Action::FileSaved { save, .. } if *save == wanted)
+    }
+
+    /// A save to a disk that answers does not wait for one that does not, which
+    /// is named meanwhile; and what waits there is done in its order.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_stops_holds_up_only_itself() {
+        let on = Mounted::new("pipe");
+        on.fs.read_file(on.pipe.clone(), false, None);
+        on.fs.write_file(1, on.dead.join("behind"), Rope::from_str("1"), None);
+        on.fs.write_file(2, on.live.join("beside"), Rope::from_str("2"), None);
+        let seen = on.until(|action| saved(action, 2));
+        assert!(!seen.iter().any(|action| saved(action, 1)));
+        let named = on.dead.display().to_string();
+        let said = |action: &Action| matches!(action, Action::Status(said) if said.contains(&named));
+        if !seen.iter().any(said) {
+            on.until(said);
+        }
+        on.answer();
+        let seen = on.until(|action| saved(action, 1));
+        assert!(seen.iter().any(|action| matches!(action, Action::FileLoaded { .. })));
+        assert!(!seen.iter().any(said), "said twice");
+    }
+
+    /// A move to another disk waits for what both were asked before it, what is
+    /// asked after it about either end waits for it, and nothing else does.
+    #[cfg(unix)]
+    #[test]
+    fn a_move_between_disks_keeps_its_place_on_both() {
+        let on = Mounted::new("pipe");
+        let (from, to) = (on.dead.join("file"), on.live.join("file"));
+        std::fs::write(&from, "old").unwrap();
+        on.fs.read_file(on.pipe.clone(), false, None);
+        on.fs.write_file(1, from.clone(), Rope::from_str("moved"), None);
+        on.fs.rename(from.clone(), to.clone());
+        on.fs.write_file(2, to.with_extension("not"), Rope::from_str("beside"), None);
+        on.until(|action| saved(action, 2));
+        assert!(!to.exists(), "moved before the save to it was written");
+        // Both ends, once the move is under way.
+        on.fs.write_file(3, from.clone(), Rope::from_str("new"), None);
+        on.answer();
+        on.until(|action| saved(action, 3));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "moved");
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "new");
+        on.fs.write_file(4, to.clone(), Rope::from_str("last"), None);
+        on.until(|action| saved(action, 4));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "last");
+    }
+
+    /// Folders of one disk are listed while another's branch cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_listed_while_another_disk_does_not_answer() {
+        let on = Mounted::new(".git/HEAD");
+        on.fs.git_head(on.dead.clone());
+        // In its own round, so the branch is what the disk is at.
+        on.until(|action| matches!(action, Action::Status(_)));
+        on.fs.list_dir(on.dead.clone());
+        on.fs.watch(WatchScope::Tree, vec![on.live.clone(), on.dead.clone()], Vec::new());
+        on.fs.list_dir(on.live.clone());
+        let listed = |action: &Action, wanted: &Path| matches!(action, Action::DirListed { path, .. } if path == wanted);
+        let seen = on.until(|action| listed(action, &on.live));
+        assert!(!seen.iter().any(|action| listed(action, &on.dead)));
+        // Its watch is on: a file made there is news.
+        std::fs::write(on.live.join("made"), "").unwrap();
+        on.until(|action| matches!(action, Action::FsChanged(paths) if paths.contains(&on.live.join("made"))));
+        on.answer();
+        on.until(|action| listed(action, &on.dead));
+    }
+
     /// A walk whose question has been asked again stops, and says nothing.
     ///
     /// Dropping its answers by generation is the safety net; this is the point
@@ -2376,8 +2738,8 @@ mod tests {
     /// file, a generator run in a loop: each notification asks for a re-read,
     /// and every answer but the last describes a version of the file that was
     /// already gone. They collapse onto the one read that says what the file
-    /// holds now — at most one more, for a read already under way when the rest
-    /// arrived, which is answered or dropped depending on how far it had got.
+    /// holds now. All of them asked before anything is read, here: one more is
+    /// answered for a read already under way when others arrive.
     #[test]
     fn a_burst_of_re_reads_of_one_file_collapses_onto_the_last() {
         use std::time::Duration;
@@ -2387,10 +2749,13 @@ mod tests {
         let path = root.join("built.txt");
         std::fs::write(&path, "the last word\n").unwrap();
 
-        let (workers, rx) = crate::workers::Workers::new();
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let (io, io_rx) = crossbeam_channel::unbounded();
+        let fs = FsHandle { tree: io.clone(), io };
         for _ in 0..20 {
-            workers.fs.reload_file(path.clone(), false, None, None, None);
+            fs.reload_file(path.clone(), false, None, None, None);
         }
+        std::thread::spawn(move || route_io(io_rx, Lanes::new("fs-io", actions, run_io), Disks::now));
 
         let mut answers: Vec<String> = Vec::new();
         while let Some(action) = about_a_file(&rx, Duration::from_millis(400)) {
@@ -2398,11 +2763,7 @@ mod tests {
                 answers.push(text.to_string());
             }
         }
-        assert!(
-            answers.len() <= 2,
-            "twenty events about one file were answered {} times",
-            answers.len()
-        );
+        assert_eq!(answers.len(), 1, "twenty events about one file");
         // And the answer that did come is about the file as it is now: the
         // request nothing follows is never the one dropped.
         assert_eq!(answers.last().map(String::as_str), Some("the last word\n"));
@@ -3125,7 +3486,7 @@ mod resolve_tests {
     /// a leading slash, and an import with the suffix left off.
     #[test]
     fn a_name_in_the_text_finds_the_file_it_means() {
-        let root = crate::testing::temp_root().join(format!("te-resolve-{}", std::process::id()));
+        let root = crate::testing::temp_path("te-resolve");
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("src/ui")).unwrap();
         std::fs::create_dir_all(root.join("src/lib/deep")).unwrap();
@@ -3166,7 +3527,7 @@ mod resolve_tests {
     /// of code comes down to, and is what the miss is reported as.
     #[test]
     fn the_first_reading_that_is_really_there_wins() {
-        let root = crate::testing::temp_root().join(format!("te-resolve-{}", std::process::id()));
+        let root = crate::testing::temp_path("te-resolve");
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("util.js"), "").unwrap();
