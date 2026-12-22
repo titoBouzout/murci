@@ -99,6 +99,9 @@
                 severity: Severity::Warning,
                 message: "value is never read".into(),
                 source: Some("rustc".into()),
+                unused: false,
+                deprecated: false,
+                related: Vec::new(),
             }]
             .into(),
         );
@@ -2669,7 +2672,7 @@
 
         // Clean: it follows the disk, and asks nothing.
         std::fs::write(&path, "theirs\n").unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
                 state.docs[doc].text == "theirs\n"
@@ -2684,14 +2687,14 @@
         // lose — and there is still nothing to ask, because the file is what
         // this buffer last read.
         state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(quiet(&rx, &path), "a file that did not change asked the user a question");
         assert!(state.win().dialog.is_none());
 
         // Dirty and really changed: it asks, and the answer that loses nothing
         // is the default.
         std::fs::write(&path, "theirs again\n").unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()));
         let dialog = state.win().dialog.as_ref().expect("it asks");
         assert_eq!(dialog.buttons.len(), 3);
@@ -2699,7 +2702,7 @@
         assert_eq!(dialog.buttons[dialog.default].caption, "Keep Mine");
 
         // A second event about the same change does not ask again.
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()));
 
         // "Keep Mine" leaves the buffer alone and lets the *next* change ask.
@@ -2709,7 +2712,7 @@
         assert_eq!(state.docs[doc].text.to_string(), "minetheirs\n");
 
         std::fs::write(&path, "theirs once more\n").unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(
             pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()),
             "a new change is a new question"
@@ -2748,7 +2751,7 @@
 
         // Something appears in it while the other window is in front.
         std::fs::write(dir.join("two.txt"), "two\n").unwrap();
-        state.apply(Action::FsChanged(vec![dir.join("two.txt")]), &w);
+        state.apply(Action::FsChanged(vec![(dir.join("two.txt"), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
                 state.tree_cache.listing(&dir).is_some_and(|listing| {
@@ -2787,7 +2790,7 @@
         state.docs[doc].disk = Some(crate::workers::fs::mark("here\n"));
 
         crate::workers::delete::file(&path).unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(quiet(&rx, &path), "a deleted file was answered");
         assert_eq!(state.docs[doc].text.to_string(), "here\n", "the buffer kept it");
 
@@ -2820,13 +2823,13 @@
             }
         };
         crate::workers::delete::file(&path).unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         settle(&mut state);
         assert!(state.docs[doc].is_dirty(), "the buffer is all that is left");
         assert_eq!(state.docs[doc].text.to_string(), "here\n");
 
         std::fs::write(&path, "here\n").unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         settle(&mut state);
         assert!(!state.docs[doc].is_dirty(), "the file is back as the buffer has it");
 
@@ -3014,7 +3017,7 @@
         // The user goes back to the first window, and the file changes.
         state.window = windows[0];
         std::fs::write(&path, "theirs\n").unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
                 state.win_by(holder).is_some_and(|win| win.dialog.is_some())
@@ -3158,7 +3161,7 @@
         // A save of this buffer, still in flight: the file is being written by
         // us, and reading it now would answer about neither version.
         state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state() });
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(quiet(&rx, &path), "a write of ours still in flight was read back");
         assert!(state.win().dialog.is_none(), "our own save is not news");
         state.saving.remove(&0);
@@ -3180,7 +3183,7 @@
         // And a change somebody else made is a change, however soon after ours:
         // the tab has unsaved work in it, so it is asked about.
         std::fs::write(&path, "theirs\n").unwrap();
-        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(
             pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()),
             "the file changed under the tab, unsaved work is at stake"
@@ -5272,6 +5275,9 @@
                         severity: Severity::Error,
                         message: "cannot find value\n\nin this scope".into(),
                         source: Some("rustc".into()),
+                        unused: false,
+                        deprecated: false,
+                        related: Vec::new(),
                     },
                     Diagnostic {
                         line: 0,
@@ -5281,6 +5287,9 @@
                         severity: Severity::Hint,
                         message: "consider importing it".into(),
                         source: None,
+                        unused: false,
+                        deprecated: false,
+                        related: Vec::new(),
                     },
                 ]
                 .into(),
@@ -6272,6 +6281,9 @@
             severity,
             message: format!("about line {}", line + 1),
             source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
         };
         let version = state.docs[doc].version;
         // Sorted by line, the way the worker sends them.
@@ -6335,6 +6347,9 @@
             severity: Severity::Error,
             message: String::new(),
             source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
         };
         let mut document = Document::new(None, state.docs[doc].text.clone());
         document.diagnostics.accept(0, vec![at(0), at(2), at(2), at(6)].into());
@@ -6646,6 +6661,7 @@
         state.asks.insert(
             request,
             PendingAsk {
+                footing: Footing::Alone,
                 kind: Ask::Hover,
                 view: tab,
                 anchor: 1,
@@ -8838,6 +8854,9 @@ fn main() { pri
             filter: label.to_string(),
             sort: label.to_string(),
             deprecated: false,
+            suffix: String::new(),
+            resolvable: false,
+            index: 0,
             start: None,
             extra: Vec::new(),
             preselect: false,
@@ -8852,6 +8871,7 @@ fn main() { pri
         state.asks.insert(
             request,
             PendingAsk {
+                footing: Footing::Alone,
                 kind: Ask::Complete,
                 view,
                 anchor: at,
@@ -8865,6 +8885,165 @@ fn main() { pri
             },
         );
         request
+    }
+
+    /// The import a server works out for the row accepted lands in the text
+    /// that is there by then, and is taken back with the name.
+    #[test]
+    fn an_import_that_comes_after_the_name_is_part_of_the_same_step() {
+        let accept = |typed: &str| {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = Rope::from_str("use std;\n\nHas\n");
+            state.docs[doc].version += 1;
+            state.docs[doc].lsp_open = true;
+            state.docs[doc].lsp_synced = state.docs[doc].version;
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 13, cursor: 13, goal_col: None, primary: true }]);
+            let request = complete(&mut state, tab, 13);
+            let row = crate::workers::lsp::Completion { resolvable: true, ..completion("HashMap", "HashMap") };
+            state.apply(
+                Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false } },
+                &w,
+            );
+            state.apply(Action::AcceptCompletion { index: None }, &w);
+            assert_eq!(state.docs[doc].text.to_string(), "use std;\n\nHashMap\n", "nothing waits for it");
+            let request = state.asks.iter().find(|(_, ask)| ask.kind == Ask::Resolve).map(|(id, _)| *id).expect("asked");
+            if !typed.is_empty() {
+                state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+            }
+            (state, w, tab, doc, request)
+        };
+        let import = |line| {
+            let span = crate::workers::lsp::Span { line, character: 0, end_line: line, end_character: 0 };
+            LspReply::Resolved(vec![(span, "use map;\n".to_string())])
+        };
+
+        let (mut state, w, tab, doc, request) = accept("");
+        state.apply(Action::LspReply { request, reply: import(1) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\nuse map;\n\nHashMap\n");
+        assert_eq!(state.views[&tab].cursor(), 26, "the caret stays after the name");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\n\nHas\n", "one press takes back both");
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\nuse map;\n\nHashMap\n");
+        assert_eq!(state.views[&tab].cursor(), 26);
+
+        // Typed on since: it still belongs above, as a step of its own.
+        let (mut state, w, tab, doc, request) = accept("x");
+        state.apply(Action::LspReply { request, reply: import(1) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\nuse map;\n\nHashMapx\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\n\nHashMapx\n");
+
+        // Below what has changed, its place is a guess.
+        let (mut state, w, _, doc, request) = accept("");
+        state.apply(Action::LspReply { request, reply: import(3) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\n\nHashMap\n");
+        assert!(state.win().status.contains("nothing was imported"), "{}", state.win().status);
+    }
+
+    /// Letters typed while the list is on its way are not a new question.
+    #[test]
+    fn a_question_is_carried_over_the_letters_typed_after_it() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("pr\n");
+        state.docs[doc].version += 1;
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 2, cursor: 2, goal_col: None, primary: true }]);
+        let request = complete(&mut state, tab, 2);
+        let path = state.docs[doc].path.clone().expect("a file");
+        let asked = popup::Asked { path, line: 0, character: 2, language: Language::Rust, root: None };
+        state.asks.get_mut(&request).unwrap().asked = Some(asked);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("i".into()) }, &w);
+        let waiting: Vec<u64> = state.asks.iter().filter(|(_, ask)| ask.kind == Ask::Complete).map(|(id, _)| *id).collect();
+        assert_eq!(waiting, [request], "still the one question");
+        let items = vec![completion("print", "print"), completion("prune", "prune")];
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false } }, &w);
+        let shown = state.completions().expect("a list for what is there now");
+        assert_eq!((shown.shown.len(), shown.at, shown.start), (1, 3, 0));
+    }
+
+    /// Edits worked out against a text that has changed are not made, in any
+    /// of the files they touch.
+    #[test]
+    fn a_rename_of_text_that_moved_on_is_refused_whole() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].lsp_open = true;
+        let (was, version) = (state.docs[doc].text.to_string(), state.docs[doc].version);
+        let path = state.docs[doc].path.clone().expect("a file");
+        let elsewhere = path.with_file_name("not-open.rs");
+        std::fs::write(&elsewhere, "main\n").unwrap();
+        let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 2 };
+        let fix = |path: &PathBuf, version| Fix::Edit { path: path.clone(), version, edits: vec![(span, "pub fn".into())] };
+        let moved_on = Footing::Texts(vec![(doc, version + 1)]);
+        assert!(!state.apply_fixes(vec![fix(&elsewhere, None), fix(&path, None)], &moved_on, &w));
+        assert!(!state.apply_fixes(vec![fix(&path, Some(version + 1))], &Footing::Alone, &w));
+        assert_eq!(state.docs[doc].text.to_string(), was);
+        assert!(state.win().status.contains("changed while"), "{}", state.win().status);
+        assert!(state.apply_fixes(vec![fix(&path, Some(version))], &moved_on, &w), "the server's word goes first");
+        assert_ne!(state.docs[doc].text.to_string(), was);
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "main\n");
+    }
+
+    /// What a server would draw stays on the names it is about while they are
+    /// typed around, and the next answer replaces it.
+    #[test]
+    fn hints_and_meanings_move_with_the_text() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("let foo = bar();\n");
+        state.docs[doc].version += 1;
+        let request = ask(&mut state, tab, Ask::Hints);
+        let hint = crate::workers::lsp::Hint { line: 0, character: 7, label: ": u8".into() };
+        state.apply(Action::LspReply { request, reply: LspReply::Hints(vec![hint]) }, &w);
+        let request = ask(&mut state, tab, Ask::Tokens);
+        let token = |character, length| crate::workers::lsp::Token { line: 0, character, length, scope: "variable" };
+        state.apply(Action::LspReply { request, reply: LspReply::Tokens(vec![token(4, 3), token(10, 3)]) }, &w);
+        let meant = |state: &AppState| -> Vec<(usize, usize)> {
+            state.views[&tab].meant.iter().map(|meant| (meant.start, meant.end)).collect()
+        };
+        assert_eq!(state.views[&tab].hints, [(7, "foo: u8".to_string())]);
+        assert_eq!(meant(&state), [(4, 7), (10, 13)]);
+        let caret = |at| vec![Caret { anchor: at, cursor: at, goal_col: None, primary: true }];
+        state.views.get_mut(&tab).unwrap().set_carets(caret(7));
+        state.apply(Action::Edit { tab, op: EditOp::Insert("t".into()) }, &w);
+        assert_eq!(meant(&state), [(4, 8), (11, 14)], "a name typed on is still that name");
+        state.apply(Action::Edit { tab, op: EditOp::Insert(" ".into()) }, &w);
+        assert_eq!(meant(&state), [(4, 8), (12, 15)], "and one with a space after it is no longer");
+        state.views.get_mut(&tab).unwrap().set_carets(caret(0));
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        assert_eq!(meant(&state), [(5, 9), (13, 16)]);
+        assert_eq!(state.views[&tab].hints[0].0, 8);
+    }
+
+    /// Another language is another server: the first is done with the file.
+    #[test]
+    fn a_file_said_to_be_another_language_leaves_its_server() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].language = Language::Rust;
+        state.docs[doc].lsp_open = true;
+        state.docs[doc].lsp_root = Some("/nowhere".into());
+        let version = state.docs[doc].version;
+        let complaint = document::Diagnostic {
+            line: 0,
+            start_u16: 0,
+            end_line: 0,
+            end_u16: 1,
+            severity: Severity::Error,
+            message: String::new(),
+            source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
+        };
+        state.docs[doc].diagnostics.accept(version, vec![complaint].into());
+        state.apply(Action::SetLanguage(Language::PlainText), &w);
+        let doc = &state.docs[doc];
+        assert_eq!(doc.language, Language::PlainText);
+        assert_ne!(doc.lsp_root.as_deref(), Some(Path::new("/nowhere")));
+        assert!(doc.diagnostics.get().is_none_or(|items| items.is_empty()), "what the old one said goes with it");
     }
 
     /// A rename is two questions with a field between them, and this is the
@@ -8925,6 +9104,7 @@ fn main() { pri
                 request,
                 reply: LspReply::Edits(vec![crate::workers::lsp::Fix::Edit {
                     path,
+                    version: None,
                     edits: vec![edit(0, 3, 7, "start")],
                 }]),
             },
@@ -9300,6 +9480,7 @@ fn main() { pri
         state.asks.insert(
             request,
             PendingAsk {
+                footing: Footing::Alone,
                 kind,
                 view,
                 anchor: 3,
@@ -11254,6 +11435,9 @@ fn main(el: DOMElement)
             severity: document::Severity::Error,
             message: message.into(),
             source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
         };
 
         state.apply(
@@ -11380,6 +11564,9 @@ fn main(el: DOMElement)
                     severity: document::Severity::Error,
                     message: "unknown word".into(),
                     source: Some("tester".into()),
+                    unused: false,
+                    deprecated: false,
+                    related: Vec::new(),
                 }],
             },
             &workers,
@@ -11531,6 +11718,7 @@ fn main(el: DOMElement)
         state.asks.insert(
             request,
             PendingAsk {
+                footing: Footing::Alone,
                 kind: Ask::Hover,
                 view: tab,
                 anchor,
@@ -11657,6 +11845,7 @@ fn main(el: DOMElement)
         state.asks.insert(
             request,
             PendingAsk {
+                footing: Footing::Alone,
                 kind: Ask::Occurrences,
                 view: tab,
                 anchor: inside,
@@ -11739,6 +11928,7 @@ fn main(el: DOMElement)
             state.asks.insert(
                 request,
                 PendingAsk {
+                    footing: Footing::Alone,
                     kind: Ask::Hover,
                     view: tab,
                     anchor,
@@ -15010,7 +15200,7 @@ fn main(el: DOMElement)
         // The write to it is what asks again, for the folders of the files
         // open under that repository.
         state.git_asks.clear();
-        state.apply(Action::FsChanged(vec![root.join(".git/HEAD")]), &w);
+        state.apply(Action::FsChanged(vec![(root.join(".git/HEAD"), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(
             state.git_asks.contains(&root),
             "the branch was not asked for again"
@@ -15020,7 +15210,7 @@ fn main(el: DOMElement)
         // objects and an index constantly, and a question per file of it is
         // a question per file of it.
         state.git_asks.clear();
-        state.apply(Action::FsChanged(vec![root.join(".git/index")]), &w);
+        state.apply(Action::FsChanged(vec![(root.join(".git/index"), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(state.git_asks.is_empty());
 
         let _ = crate::workers::delete::dir_all(&root);

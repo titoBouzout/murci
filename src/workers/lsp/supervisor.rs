@@ -5,13 +5,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
+use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use crate::state::action::Action;
-use crate::state::document::Change;
+use crate::state::document::{Change, Diagnostic};
 use crate::syntax::Language;
 
 /// Requests we are waiting on, shared with the reader thread — the one thing
@@ -19,12 +21,63 @@ use crate::syntax::Language;
 /// read and removed by the reader when the answer comes back; a lock held for
 /// one map operation, on neither the UI thread nor any hot path.
 ///
-/// Ours, the kind, and the file it was about. The file is only read by one
-/// answer — a formatter's, which is a list of edits with nothing in it saying
-/// what they are edits *to* — but it is put here for all of them rather than
-/// carried alongside, because a second map keyed by the same id is a second
-/// map to keep in step.
-pub(super) type Pending = Arc<Mutex<HashMap<i64, (u64, Ask, PathBuf)>>>;
+/// By the protocol's id. One map rather than a second keyed the same beside
+/// it, which would be a second map to keep in step.
+pub(super) type Pending = Arc<Mutex<HashMap<i64, Owed>>>;
+
+/// A question a server owes an answer to.
+pub(super) struct Owed {
+    /// Ours, which the answer goes back under. Nobody's for a question of the
+    /// worker's own ([`Ask::Pull`]).
+    pub(super) request: u64,
+    pub(super) kind: Ask,
+    /// The file it was about, for the answers with nothing in them saying so.
+    pub(super) about: PathBuf,
+    /// The version of it the server had been told of.
+    pub(super) version: u64,
+}
+
+/// When a question stops being worth waiting for.
+struct Waiting {
+    at: Instant,
+    id: i64,
+    patience: Duration,
+    /// Whether a server saying it is busy earns this one more time. Not where
+    /// somebody asked for the wait to be short.
+    extends: bool,
+}
+
+/// A question held for a server still starting: whether it answers this kind
+/// at all is only known once it has.
+struct HeldQuery {
+    id: i64,
+    kind: Ask,
+    detail: Detail,
+    body: String,
+}
+
+/// Where asking about one file's diagnostics has got to.
+#[derive(Default)]
+struct Pull {
+    inflight: bool,
+    /// The file changed while a question was out: ask once more after it.
+    dirty: bool,
+    /// The last answer's name, so an unchanged one costs a word.
+    last: Option<String>,
+    /// When to ask again, after being turned away, and how often that was.
+    again: Option<Instant>,
+    refused: u32,
+}
+
+/// The complaints about one file as the server wrote them, which is what a
+/// code action hands back: the protocol says its context is the diagnostics
+/// the server itself gave, some with a `data` blob only it can read. Apart by
+/// how they came, because a server may do both and each replaces its own.
+#[derive(Default)]
+pub(super) struct Complaints {
+    published: Vec<Value>,
+    pulled: Vec<Value>,
+}
 
 pub(super) struct Server {
     child: Child,
@@ -34,7 +87,7 @@ pub(super) struct Server {
     command: String,
     initialized: bool,
     /// Notifications held back until `initialized` has been sent.
-    queued: Vec<Value>,
+    queued: Vec<String>,
     /// Edits held back the same way — as edits, not as the message they would
     /// become. What a `didChange` may say depends on what the server asked
     /// for, and it has not said yet: rendering one now would freeze it into
@@ -44,7 +97,7 @@ pub(super) struct Server {
     /// thing that can only be decided once the server has answered
     /// `initialize` — whether it answers this kind of question at all — is
     /// decided when they go rather than assumed when they were asked.
-    queued_queries: Vec<(i64, Ask, Detail, Value)>,
+    queued_queries: Vec<HeldQuery>,
     open: HashMap<PathBuf, u64>,
     /// The files in `open` that *we* opened to answer a question, oldest
     /// first, rather than because somebody is looking at them.
@@ -67,17 +120,9 @@ pub(super) struct Server {
     /// Whether it takes a `didChange` as the splices or only as the whole
     /// file, which is the `textDocumentSync` it declared.
     incremental: bool,
-    /// The last complaints it published about each open file, exactly as it
-    /// wrote them.
-    ///
-    /// Kept as the server's own JSON because that is what a code action wants
-    /// to be asked about: the protocol says the `context.diagnostics` of a
-    /// `codeAction` request are the diagnostics the server itself published,
-    /// and several servers carry a `data` blob in one that only they can read
-    /// — parse it into our own shape and hand back a reconstruction and the
-    /// fix it offers is a fix for something else. Bounded by the files that
-    /// are open, and dropped with each of them.
-    diagnostics: HashMap<PathBuf, Vec<Value>>,
+    /// What it has against each open file. Dropped with each of them.
+    complaints: HashMap<PathBuf, Complaints>,
+    pulls: HashMap<PathBuf, Pull>,
     /// The last list of code actions this server offered, and the request it
     /// answered. Kept for the same reason the diagnostics are: what runs an
     /// offer is the offer itself, given back exactly as it arrived.
@@ -85,15 +130,22 @@ pub(super) struct Server {
     /// One list, not a list per request: a person is looking at one list of
     /// offers, and the numbers in an older one mean something else.
     offered: Option<(u64, Vec<Value>)>,
-    /// Questions sent and not yet answered, with when they stop being worth
-    /// waiting for. Pushed in order, so it is sorted by deadline and the next
-    /// one to expire is the front.
-    waiting: std::collections::VecDeque<(Instant, i64)>,
+    /// The last completions it listed, as it wrote them, and the request they
+    /// answered: resolving a row is giving the row back. One list, for the
+    /// reason there is one of the offers.
+    completed: Option<(u64, String)>,
+    /// Questions not yet answered. A handful: the state calls off its older
+    /// ones.
+    waiting: Vec<Waiting>,
+    /// When a server that has not answered `initialize` is given up on.
+    starting: Option<Instant>,
     /// Questions in a row that were never answered. A server that has stopped
     /// answering is not a server that has crashed — nothing dies, nothing is
     /// reported, and the editor waits forever — so this is what turns one into
     /// the other.
     silent: u32,
+    /// Whether it has said anything at all since a question last ran out.
+    heard: Arc<AtomicBool>,
     /// Protocol request ids. `1` is `initialize`, so queries start past it.
     next_id: i64,
 }
@@ -114,6 +166,18 @@ pub(super) const MAX_CRASHES: u32 = 3;
 /// wedged and killed — which is a crash as far as everything else here is
 /// concerned, so the files come back on its replacement.
 pub(super) const MAX_SILENT: u32 = 3;
+
+/// How many times a question's patience a server has to answer `initialize`:
+/// one that unpacks a runtime first takes far longer than a hover may.
+const STARTING_PATIENCE: u32 = 4;
+
+/// How long to leave a server that turned a pull away, and how often before
+/// taking it at its word.
+const PULL_AGAIN: Duration = Duration::from_millis(500);
+const MAX_REFUSED: u32 = 10;
+
+/// How long a server told to exit has to do it: enough to write out an index.
+const LEAVING: Duration = Duration::from_millis(500);
 
 /// How much of a server's stderr is kept: enough to read what it said about
 /// the last thing that went wrong, never a session's worth of chatter.
@@ -229,12 +293,9 @@ pub(super) fn run(
             Some(at) => crossbeam_channel::at(at),
             None => crossbeam_channel::never(),
         };
-        // The next question to run out of patience, across every server. One
-        // timer for all of them rather than one per request: they are pushed
-        // in the order they were sent and every one of them waits the same
-        // time, so the front of each queue is the only candidate, and with
+        // The next thing to run out of patience, across every server: with
         // nothing in flight there is nothing to wake up for.
-        let overdue = match servers.values().filter_map(|s| s.waiting.front()).map(|(at, _)| *at).min() {
+        let overdue = match servers.values().filter_map(Server::next_deadline).min() {
             Some(at) => crossbeam_channel::at(at),
             None => crossbeam_channel::never(),
         };
@@ -263,7 +324,7 @@ pub(super) fn run(
                         for key in dead {
                             let had_files = servers
                                 .remove(&key)
-                                .is_some_and(|server| retire(server, &actions, "the language server was stopped"));
+                                .is_some_and(|server| retire(server, &actions, "the language server was stopped", true));
                             pending.retain(|_, batch| batch.key != key);
                             logs.remove(&key);
                             // A root nobody is in should have no files in it
@@ -295,7 +356,7 @@ pub(super) fn run(
                         }
                         let had_files = servers
                             .remove(&key)
-                            .is_some_and(|server| retire(server, &actions, "the language server was stopped"));
+                            .is_some_and(|server| retire(server, &actions, "the language server was stopped", true));
                         pending.retain(|_, batch| batch.key != key);
                         // Asked for by name, so the strikes against it are
                         // forgiven: a restart is somebody trying again.
@@ -327,7 +388,16 @@ pub(super) fn run(
                             .filter(|server| server.child.id() == asked.pid);
                         if let Some(server) = server {
                             let result = choice.map_or(Value::Null, |title| json!({ "title": title }));
-                            let _ = server.writer.send(json!({ "jsonrpc": "2.0", "id": asked.id, "result": result }));
+                            server.writer.send(json!({ "jsonrpc": "2.0", "id": asked.id, "result": result }));
+                        }
+                    }
+
+                    LspMessage::Applied { asked, applied } => {
+                        let server = servers
+                            .get(&(asked.server, asked.root))
+                            .filter(|server| server.child.id() == asked.pid);
+                        if let Some(server) = server {
+                            server.writer.send(json!({ "jsonrpc": "2.0", "id": asked.id, "result": { "applied": applied } }));
                         }
                     }
 
@@ -346,15 +416,8 @@ pub(super) fn run(
                         // and edits to the version before it are not.
                         server.held.remove(&path);
                         server.open.insert(path.clone(), version);
-                        let params = json!({
-                            "textDocument": {
-                                "uri": file_uri(&path),
-                                "languageId": open_id(language),
-                                "version": version,
-                                "text": text.to_string(),
-                            }
-                        });
-                        send_notification(server, "textDocument/didOpen", params);
+                        announce(server, &path, open_id(language), version, &text);
+                        pull(server, &path, tuning.timeout);
                     }
 
                     LspMessage::DidChange { path, language, root, version, text, changes } => {
@@ -389,26 +452,24 @@ pub(super) fn run(
                     LspMessage::Cancel(request) => {
                         for server in servers.values_mut() {
                             let found = server.pending.lock().ok().and_then(|mut map| {
-                                let id = map.iter().find(|(_, (r, ..))| *r == request).map(|(id, _)| *id)?;
+                                let id = map.iter().find(|(_, owed)| owed.request == request && owed.kind != Ask::Pull).map(|(id, _)| *id)?;
                                 map.remove(&id);
                                 Some(id)
                             });
-                            if let Some(id) = found {
-                                server.waiting.retain(|(_, waiting)| *waiting != id);
-                                // Still held for a server that is starting: it never
-                                // goes, so there is nothing to call off there.
-                                let held = server.queued_queries.len();
-                                server.queued_queries.retain(|(queued, ..)| *queued != id);
-                                if server.queued_queries.len() < held {
-                                    break;
-                                }
-                                let _ = server.writer.send(json!({
+                            let Some(id) = found else { continue };
+                            server.waiting.retain(|waiting| waiting.id != id);
+                            // Still held for a server that is starting: it never
+                            // goes, so there is nothing to call off there.
+                            let held = server.queued_queries.len();
+                            server.queued_queries.retain(|query| query.id != id);
+                            if server.queued_queries.len() == held {
+                                server.writer.send(json!({
                                     "jsonrpc": "2.0",
                                     "method": "$/cancelRequest",
                                     "params": { "id": id },
                                 }));
-                                break;
                             }
+                            break;
                         }
                     }
 
@@ -433,7 +494,7 @@ pub(super) fn run(
                             if settings.is_null() {
                                 continue;
                             }
-                            send_notification(
+                            notify(
                                 server,
                                 "workspace/didChangeConfiguration",
                                 json!({ "settings": settings }),
@@ -441,15 +502,18 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Query { request, kind, path, language, root, line, character, detail } => {
-                        // Whatever is queued for this file goes first: an
-                        // answer about text the server has not been told about
-                        // yet is an answer about the wrong file.
-                        flush_one(&mut servers, &mut pending, &path);
-                        let given_up = registry.key(language, root.clone()).is_some_and(|key| given_up(&crashes, &key));
+                    LspMessage::Query { request, kind, path, language, root, line, character, detail, patience } => {
+                        // Whatever is queued for this server goes first: an
+                        // answer about text it has not been told about yet is
+                        // an answer about the wrong file.
+                        let key = registry.key(language, root.clone());
+                        if let Some(key) = &key {
+                            flush_server(&mut servers, &mut pending, key, tuning.timeout);
+                        }
+                        let given_up = key.is_some_and(|key| given_up(&crashes, &key));
                         let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
                             let why = match given_up {
-                                true => "it kept crashing: restart it to try again".to_string(),
+                                true => "it keeps failing: restart it to try again".to_string(),
                                 false => format!("no server for {}", language.name()),
                             };
                             let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(why) });
@@ -468,36 +532,31 @@ pub(super) fn run(
                         // to be told so. Only once it has said — before that
                         // the question waits with the rest.
                         if server.initialized && !provides(&server.caps, kind, &detail) {
-                            let _ = actions.send(Action::LspReply {
-                                request,
-                                reply: LspReply::Failed(format!(
-                                    "{} does not answer {}",
-                                    server.command,
-                                    kind.label()
-                                )),
-                            });
+                            let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(server.refusal(kind)) });
                             continue;
                         }
-                        let id = server.next_id;
-                        server.next_id += 1;
-                        if let Ok(mut map) = server.pending.lock() {
-                            map.insert(id, (request, kind, path.clone()));
-                        }
-                        let complaints = server.diagnostics.get(&path).cloned().unwrap_or_default();
+                        let complaints = server.complaints.get(&path);
                         let params = query_params(&path, kind, line, character, &detail, complaints);
-                        let msg = json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "method": kind.method(&detail),
-                            "params": params,
+                        ask(server, request, kind, &path, detail, &params, tuning.timeout, patience);
+                    }
+
+                    // The rest of a row just accepted. Nothing is flushed
+                    // first, which is the point: the row is about the text
+                    // before the name went in.
+                    LspMessage::Resolve { request, answer, index, path, language, root } => {
+                        let server = registry.key(language, root).and_then(|key| servers.get_mut(&key));
+                        let row = server.and_then(|server| {
+                            let (_, raw) = server.completed.as_ref().filter(|(from, _)| *from == answer)?;
+                            let row = completion_row(raw, index)?.to_owned();
+                            provides(&server.caps, Ask::Resolve, &Detail::None).then_some((server, row))
                         });
-                        if server.initialized {
-                            if let Some(timeout) = tuning.timeout {
-                                server.waiting.push_back((Instant::now() + timeout, id));
+                        match row {
+                            Some((server, row)) => {
+                                ask(server, request, Ask::Resolve, &path, Detail::None, &row, tuning.timeout, None)
                             }
-                            let _ = server.writer.send(msg);
-                        } else {
-                            server.queued_queries.push((id, kind, detail, msg));
+                            None => {
+                                let _ = actions.send(Action::LspReply { request, reply: LspReply::Empty });
+                            }
                         }
                     }
 
@@ -506,10 +565,9 @@ pub(super) fn run(
                     // An offer carries an edit, or a command, or both — and
                     // when it carries both the protocol is explicit about the
                     // order: the edit first, then the command. So the edit
-                    // goes back as this question's answer and the command
-                    // becomes a question of its own, which is the only reason
-                    // one message can turn into two.
-                    LspMessage::Invoke { request, answer, index, path, language, root } => {
+                    // goes back alone, and the command is asked for (`edited`)
+                    // once it is made and the server has been told of it.
+                    LspMessage::Invoke { request, answer, index, edited, path, language, root } => {
                         let reply = |reply| {
                             let _ = actions.send(Action::LspReply { request, reply });
                         };
@@ -517,8 +575,11 @@ pub(super) fn run(
                         // reason a query does it: a command run against text
                         // the server has not been told about is a command run
                         // against the wrong file.
-                        flush_one(&mut servers, &mut pending, &path);
-                        let server = registry.key(language, root).and_then(|key| servers.get_mut(&key));
+                        let key = registry.key(language, root);
+                        if let Some(key) = &key {
+                            flush_server(&mut servers, &mut pending, key, tuning.timeout);
+                        }
+                        let server = key.and_then(|key| servers.get_mut(&key));
                         let Some(server) = server else {
                             reply(LspReply::Failed(format!("no server for {}", language.name())));
                             continue;
@@ -533,9 +594,13 @@ pub(super) fn run(
                             reply(LspReply::Failed("that offer is no longer on the table".into()));
                             continue;
                         };
-                        let edit = item.get("edit").map(parse_workspace_edit).unwrap_or_default();
+                        let edit = item.get("edit").filter(|_| !edited).map(parse_workspace_edit).unwrap_or_default();
                         if !edit.is_empty() {
-                            reply(LspReply::Edits(edit));
+                            reply(match item.get("command").is_some() {
+                                true => LspReply::EditsThen(edit),
+                                false => LspReply::Edits(edit),
+                            });
+                            continue;
                         }
                         // A command is the server doing it on its own side,
                         // and what comes back from one is nothing: the changes
@@ -555,52 +620,53 @@ pub(super) fn run(
                             Some(_) => command.clone(),
                             None => item.clone(),
                         };
-                        let id = server.next_id;
-                        server.next_id += 1;
-                        if let Ok(mut map) = server.pending.lock() {
-                            map.insert(id, (request, Ask::Execute, path.clone()));
-                        }
-                        let msg = json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "method": "workspace/executeCommand",
-                            "params": {
-                                "command": command.get("command").cloned().unwrap_or(Value::Null),
-                                "arguments": command.get("arguments").cloned().unwrap_or(json!([])),
-                            },
+                        let params = json!({
+                            "command": command.get("command").cloned().unwrap_or(Value::Null),
+                            "arguments": command.get("arguments").cloned().unwrap_or(json!([])),
                         });
-                        if server.initialized {
-                            if let Some(timeout) = tuning.timeout {
-                                server.waiting.push_back((Instant::now() + timeout, id));
-                            }
-                            let _ = server.writer.send(msg);
-                        } else {
-                            server.queued_queries.push((id, Ask::Execute, Detail::None, msg));
-                        }
+                        ask(server, request, Ask::Execute, &path, Detail::None, &params, tuning.timeout, None);
                     }
 
-                    LspMessage::DidSave { path, language, root } => {
-                        flush_one(&mut servers, &mut pending, &path);
+                    LspMessage::DidSave { path, language, root, text } => {
+                        flush_one(&mut servers, &mut pending, &path, tuning.timeout);
                         if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
-                            send_notification(server, "textDocument/didSave", json!({
-                                "textDocument": { "uri": file_uri(&path) }
-                            }));
+                            let wanted = server.caps.pointer("/textDocumentSync/save/includeText") == Some(&Value::Bool(true));
+                            notify(server, "textDocument/didSave", Saved {
+                                text_document: Named { uri: file_uri(&path) },
+                                text: wanted.then_some(Text(&text)),
+                            });
+                            // What is on disk is what another file's
+                            // diagnostics may be read from.
+                            pull_all(server, tuning.timeout);
                         }
                     }
 
                     LspMessage::DidClose { path, language, root } => {
                         pending.remove(&path);
                         if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
-                            server.open.remove(&path);
-                            server.held.remove(&path);
-                            server.diagnostics.remove(&path);
-                            send_notification(server, "textDocument/didClose", json!({
-                                "textDocument": { "uri": file_uri(&path) }
-                            }));
+                            close(server, &path);
                         }
                     }
 
-                    LspMessage::Internal(Internal::Initialized(key, caps)) => {
+                    // A process killed on purpose may still be talking: its
+                    // replacement, if there is one, said none of it.
+                    LspMessage::Internal(key, pid, _) if servers.get(&key).is_none_or(|server| server.child.id() != pid) => {}
+
+                    // It will say the same however often it is started, so it
+                    // is not, until somebody asks for it by name.
+                    LspMessage::Internal(key, _, Said::Initialized(Err(why))) => {
+                        if let Some(server) = servers.remove(&key) {
+                            retire(server, &actions, &why, false);
+                        }
+                        pending.retain(|_, batch| batch.key != key);
+                        crashes.insert(key.clone(), (Instant::now(), MAX_CRASHES + 1));
+                        registry.announce(&actions, &key, LspStatus::Failed(why));
+                        for language in registry.languages(&key.0) {
+                            let _ = actions.send(Action::LspServerLost { language, root: key.1.clone(), reopen: false });
+                        }
+                    }
+
+                    LspMessage::Internal(key, _, Said::Initialized(Ok(caps))) => {
                         // Every language this one answers for: the trigger
                         // characters and the status below are the server's, and
                         // the editor files both of them per language.
@@ -638,9 +704,10 @@ pub(super) fn run(
                         }
                         if let Some(server) = servers.get_mut(&key) {
                             server.initialized = true;
+                            server.starting = None;
                             server.incremental = sync_kind(&caps) == 2;
                             server.caps = caps;
-                            let _ = server.writer.send(json!({
+                            server.writer.send(json!({
                                 "jsonrpc": "2.0",
                                 "method": "initialized",
                                 "params": {},
@@ -657,14 +724,14 @@ pub(super) fn run(
                                 .map(|s| s.settings.clone())
                                 .unwrap_or(Value::Null);
                             if !settings.is_null() {
-                                let _ = server.writer.send(json!({
+                                server.writer.send(json!({
                                     "jsonrpc": "2.0",
                                     "method": "workspace/didChangeConfiguration",
                                     "params": { "settings": settings },
                                 }));
                             }
                             for msg in std::mem::take(&mut server.queued) {
-                                let _ = server.writer.send(msg);
+                                server.writer.send_text(msg);
                             }
                             // Then the edits made while it was starting, in
                             // the form it has just asked for — after the
@@ -675,43 +742,35 @@ pub(super) fn run(
                             }
                             // The questions asked while it was starting, now
                             // that there is an answer to whether it takes them.
-                            for (id, kind, detail, msg) in std::mem::take(&mut server.queued_queries) {
+                            // Their wait starts here, but for the ones that
+                            // were only ever given a short one.
+                            server.extend_waits();
+                            for HeldQuery { id, kind, detail, body } in std::mem::take(&mut server.queued_queries) {
                                 if provides(&server.caps, kind, &detail) {
-                                    if let Some(timeout) = tuning.timeout {
-                                        server.waiting.push_back((Instant::now() + timeout, id));
-                                    }
-                                    let _ = server.writer.send(msg);
+                                    server.writer.send_text(body);
                                     continue;
                                 }
+                                server.waiting.retain(|waiting| waiting.id != id);
                                 let asked = server.pending.lock().ok().and_then(|mut m| m.remove(&id));
-                                if let Some((request, kind, _)) = asked {
+                                if let Some(owed) = asked {
                                     let _ = actions.send(Action::LspReply {
-                                        request,
-                                        reply: LspReply::Failed(format!(
-                                            "{} does not answer {}",
-                                            server.command,
-                                            kind.label()
-                                        )),
+                                        request: owed.request,
+                                        reply: LspReply::Failed(server.refusal(kind)),
                                     });
                                 }
                             }
+                            pull_all(server, tuning.timeout);
                             registry.announce(&actions, &key, LspStatus::Running(server.command.clone()));
                         }
                     }
 
-                    LspMessage::Internal(Internal::Working(key, what)) => {
+                    LspMessage::Internal(key, _, Said::Working(what)) => {
                         let Some(server) = servers.get_mut(&key) else { continue };
                         // A server that is talking is not a server that has
-                        // stopped: every question in flight gets its wait back,
-                        // and the tally of unanswered ones is cleared. Without
-                        // this the timeout kills exactly the servers that are
-                        // being honest about taking a while.
-                        if let Some(timeout) = tuning.timeout {
-                            let deadline = Instant::now() + timeout;
-                            for (at, _) in server.waiting.iter_mut() {
-                                *at = deadline;
-                            }
-                        }
+                        // stopped: every question in flight gets its wait back.
+                        // Without this the timeout kills exactly the servers
+                        // that are being honest about taking a while.
+                        server.extend_waits();
                         server.silent = 0;
                         let status = match what {
                             Some(what) => LspStatus::Working(what),
@@ -732,16 +791,22 @@ pub(super) fn run(
                         }
                         let events: Vec<(&PathBuf, Value)> = paths
                             .iter()
-                            .map(|path| {
-                                // 1 created, 2 changed, 3 deleted. The stat is
-                                // here rather than at the caller because here
-                                // is off the UI thread, and it is one per
-                                // change actually reported.
-                                let kind = if path.exists() { 2 } else { 3 };
+                            .map(|(path, touch)| {
+                                let kind = match touch {
+                                    Touch::Created => 1,
+                                    Touch::Changed => 2,
+                                    Touch::Deleted => 3,
+                                };
                                 (path, json!({ "uri": file_uri(path), "type": kind }))
                             })
                             .collect();
                         for ((_, root), server) in servers.iter_mut() {
+                            // One of ours to answer a question from is what the
+                            // disk said then: let go of, the next question
+                            // reads it again.
+                            for (path, _) in &paths {
+                                give_back(server, path);
+                            }
                             let changes: Vec<&Value> = events
                                 .iter()
                                 // Its own project, and whatever it has open
@@ -752,7 +817,7 @@ pub(super) fn run(
                             if changes.is_empty() {
                                 continue;
                             }
-                            send_notification(
+                            notify(
                                 server,
                                 "workspace/didChangeWatchedFiles",
                                 json!({ "changes": changes }),
@@ -760,56 +825,109 @@ pub(super) fn run(
                         }
                     }
 
-                    // The complaints as the server wrote them, kept for the
-                    // code action that will be asked about them. Only for a
-                    // file it still has open: a publish that crosses a close
-                    // would otherwise leave a file's worth of JSON behind
-                    // nothing ever asks about again.
-                    LspMessage::Internal(Internal::Offered(key, request, items)) => {
+                    LspMessage::Internal(key, _, Said::Offered(request, items)) => {
                         if let Some(server) = servers.get_mut(&key) {
                             server.offered = Some((request, items));
                         }
                     }
 
-                    LspMessage::Internal(Internal::Published(key, path, items)) => {
-                        if let Some(server) =
-                            servers.get_mut(&key).filter(|s| s.open.contains_key(&path))
-                        {
-                            server.diagnostics.insert(path, items);
+                    LspMessage::Internal(key, _, Said::Completed(request, raw)) => {
+                        if let Some(server) = servers.get_mut(&key) {
+                            server.completed = Some((request, raw));
                         }
                     }
 
-                    LspMessage::Internal(Internal::Configure(key, id, sections)) => {
+                    // Only for a file it still has open: a publish that crosses
+                    // a close would otherwise leave a file's worth of JSON
+                    // behind nothing ever asks about again.
+                    LspMessage::Internal(key, _, Said::Published { path, version, raw, items }) => {
+                        let Some(server) = servers.get_mut(&key).filter(|s| s.open.contains_key(&path)) else { continue };
+                        let complaints = server.complaints.entry(path.clone()).or_default();
+                        complaints.published = raw;
+                        let items = together(items, &complaints.pulled);
+                        let _ = actions.send(Action::Diagnostics { path, version, items });
+                    }
+
+                    LspMessage::Internal(key, _, Said::Pulled { path, version, outcome }) => {
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        let Some(state) = server.pulls.get_mut(&path) else { continue };
+                        state.inflight = false;
+                        match outcome {
+                            Pulled::Full { id, raw, items } => {
+                                state.last = id;
+                                state.refused = 0;
+                                let complaints = server.complaints.entry(path.clone()).or_default();
+                                complaints.pulled = raw;
+                                let items = together(items, &complaints.published);
+                                let _ = actions.send(Action::Diagnostics { path: path.clone(), version: Some(version), items });
+                            }
+                            Pulled::Unchanged { id } => {
+                                state.last = id.or(state.last.take());
+                                state.refused = 0;
+                            }
+                            Pulled::Refused { again } => {
+                                state.refused += 1;
+                                if again && state.refused <= MAX_REFUSED {
+                                    state.again = Some(Instant::now() + PULL_AGAIN);
+                                }
+                            }
+                        }
+                        if std::mem::take(&mut state.dirty) {
+                            pull(server, &path, tuning.timeout);
+                        }
+                    }
+
+                    LspMessage::Internal(key, _, Said::Repull) => {
+                        if let Some(server) = servers.get_mut(&key) {
+                            pull_all(server, tuning.timeout);
+                        }
+                    }
+
+                    // Edits that do not say which text they are for are for
+                    // what the server had last been told.
+                    LspMessage::Internal(key, pid, Said::Apply(id, mut fixes)) => {
+                        let Some(server) = servers.get(&key) else { continue };
+                        for fix in &mut fixes {
+                            if let Fix::Edit { path, version, .. } = fix
+                                && !server.borrowed.contains(path)
+                            {
+                                *version = version.or(server.open.get(path).copied());
+                            }
+                        }
+                        let (server, root) = key;
+                        let asked = ServerQuestion { server, root, pid, id };
+                        let _ = actions.send(Action::LspApplyEdit { asked, fixes });
+                    }
+
+                    LspMessage::Internal(key, _, Said::Configure(id, sections)) => {
                         let Some(server) = servers.get(&key) else { continue };
                         let settings = tuning.of(&server.command).map(|s| &s.settings);
                         let answer: Vec<Value> = sections
                             .iter()
                             .map(|section| match (settings, section) {
-                                (Some(settings), Some(section)) => crate::user::lsp::section_of(settings, section),
+                                (Some(settings), Some(section)) => match crate::user::lsp::section_of(settings, section) {
+                                    Value::Null => unsaid(section),
+                                    said => said,
+                                },
                                 // No section asked for is the whole of what we
-                                // were told; nothing configured is the honest
-                                // null, which every server reads as "use your
-                                // own defaults".
+                                // were told.
                                 (Some(settings), None) => settings.clone(),
-                                (None, _) => Value::Null,
+                                (None, Some(section)) => unsaid(section),
+                                (None, None) => Value::Null,
                             })
                             .collect();
-                        let _ = server.writer.send(json!({
+                        server.writer.send(json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": Value::Array(answer),
                         }));
                     }
 
-                    LspMessage::Internal(Internal::Exited(key, pid, why)) => {
-                        // A process killed on purpose saying so late: its
-                        // replacement, if there is one, is not the one that ended.
-                        if servers.get(&key).is_none_or(|server| server.child.id() != pid) {
-                            continue;
-                        }
+                    LspMessage::Internal(key, _, Said::Exited(why)) => {
                         // A reader that gave up on a garbled stream leaves the
                         // process running, and nothing else would ever end it.
-                        let had_files = servers.remove(&key).is_some_and(|server| retire(server, &actions, &why));
+                        let had_files = servers.remove(&key).is_some_and(|server| retire(server, &actions, &why, false));
+                        pending.retain(|_, batch| batch.key != key);
                         // A crash is not the end of the server, it is the end
                         // of *that* process: the files are still open in the
                         // editor and the user is still typing in them. Unless
@@ -843,6 +961,7 @@ pub(super) fn run(
                         if !server.open.contains_key(&path) { continue }
                         server.open.insert(path.clone(), batch.version);
                         send_change(server, &path, batch);
+                        pull(server, &path, tuning.timeout);
                     }
                 }
             }
@@ -854,25 +973,59 @@ pub(super) fn run(
                 let now = Instant::now();
                 let mut wedged: Vec<Key> = Vec::new();
                 for (key, server) in servers.iter_mut() {
-                    while server.waiting.front().is_some_and(|(at, _)| *at <= now) {
-                        let (_, id) = server.waiting.pop_front().expect("just looked at it");
+                    // A question out of time is only a sign of a wedged server
+                    // when it has said nothing else in the meantime either.
+                    let talking = server.waiting.iter().any(|waiting| waiting.at <= now)
+                        && server.heard.swap(false, Ordering::Relaxed);
+                    if talking {
+                        server.silent = 0;
+                    }
+                    let (late, waiting) = std::mem::take(&mut server.waiting).into_iter().partition(|waiting| waiting.at <= now);
+                    server.waiting = waiting;
+                    let late: Vec<Waiting> = late;
+                    for Waiting { id, .. } in late {
                         // Answered, and this is only the deadline outliving the
                         // reply: the reader takes it out of the map as it lands,
                         // which is the one place the two threads meet.
-                        let Some((request, kind, _)) = server.pending.lock().ok().and_then(|mut m| m.remove(&id))
-                        else {
-                            server.silent = 0;
+                        let Some(owed) = server.pending.lock().ok().and_then(|mut m| m.remove(&id)) else { continue };
+                        if owed.kind == Ask::Pull {
+                            if let Some(state) = server.pulls.get_mut(&owed.about) {
+                                state.inflight = false;
+                            }
                             continue;
+                        }
+                        let held = server.queued_queries.len();
+                        server.queued_queries.retain(|query| query.id != id);
+                        let sent = server.queued_queries.len() == held;
+                        if sent && !talking {
+                            server.silent += 1;
+                        }
+                        // Nobody is waiting for it now, and it may be the work
+                        // that is keeping the server from everything else.
+                        if sent {
+                            server.writer.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": id } }));
+                        }
+                        let why = match sent {
+                            true => format!("{} did not answer the {}", server.command, owed.kind.label()),
+                            false => format!("{} is still starting", server.command),
                         };
-                        server.silent += 1;
-                        let _ = actions.send(Action::LspReply {
-                            request,
-                            reply: LspReply::Failed(format!(
-                                "{} did not answer the {}",
-                                server.command,
-                                kind.label()
-                            )),
-                        });
+                        let _ = actions.send(Action::LspReply { request: owed.request, reply: LspReply::Failed(why) });
+                    }
+                    let again: Vec<PathBuf> = server
+                        .pulls
+                        .iter_mut()
+                        .filter(|(_, state)| state.again.is_some_and(|at| at <= now))
+                        .map(|(path, state)| {
+                            state.again = None;
+                            path.clone()
+                        })
+                        .collect();
+                    for path in again {
+                        pull(server, &path, tuning.timeout);
+                    }
+                    if server.starting.is_some_and(|at| at <= now) {
+                        server.starting = None;
+                        wedged.push(key.clone());
                     }
                     if server.silent >= MAX_SILENT {
                         wedged.push(key.clone());
@@ -894,14 +1047,9 @@ pub(super) fn run(
     // index on the way out gets to, and ten of them cost no more than one.
     let mut leaving: Vec<Server> = servers.drain().map(|(_, server)| server).collect();
     for server in &mut leaving {
-        let _ = server.writer.send(json!({
-            "jsonrpc": "2.0", "id": 9999, "method": "shutdown", "params": null
-        }));
-        let _ = server
-            .writer
-            .send(json!({ "jsonrpc": "2.0", "method": "exit", "params": null }));
+        server.dismiss();
     }
-    let until = Instant::now() + Duration::from_millis(500);
+    let until = Instant::now() + LEAVING;
     while Instant::now() < until && leaving.iter_mut().any(|server| matches!(server.child.try_wait(), Ok(None))) {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -911,12 +1059,22 @@ pub(super) fn run(
     }
 }
 
-pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, path: &Path) {
+pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, path: &Path, timeout: Option<Duration>) {
     if let Some(batch) = pending.remove(path)
         && let Some(server) = servers.get_mut(&batch.key) {
             server.open.insert(path.to_path_buf(), batch.version);
             send_change(server, path, batch);
+            pull(server, path, timeout);
         }
+}
+
+/// Every change one server has not been told of: a question may be about any
+/// file it has, a rename most of all.
+fn flush_server(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, key: &Key, timeout: Option<Duration>) {
+    let paths: Vec<PathBuf> = pending.iter().filter(|(_, batch)| batch.key == *key).map(|(path, _)| path.clone()).collect();
+    for path in paths {
+        flush_one(servers, pending, &path, timeout);
+    }
 }
 
 /// One `didChange`, said the way this server asked to be told.
@@ -944,29 +1102,221 @@ pub(super) fn send_change(server: &mut Server, path: &Path, batch: Batch) {
         }
         return;
     }
+    let text = &batch.text;
     let changes = match (server.incremental, &batch.changes) {
         (true, Some(changes)) => changes
             .iter()
-            .map(|c| {
-                json!({
-                    "range": {
-                        "start": { "line": c.line, "character": c.start_u16 },
-                        "end": { "line": c.end_line, "character": c.end_u16 },
-                    },
-                    "text": c.text,
-                })
+            .map(|c| Changed {
+                range: Some(ChangedRange {
+                    start: Place { line: c.line, character: c.start_u16 },
+                    end: Place { line: c.end_line, character: c.end_u16 },
+                }),
+                text: Content::Splice(&c.text),
             })
             .collect::<Vec<_>>(),
-        _ => vec![json!({ "text": batch.text.to_string() })],
+        _ => vec![Changed { range: None, text: Content::Whole(Text(text)) }],
     };
-    send_notification(
-        server,
-        "textDocument/didChange",
-        json!({
-            "textDocument": { "uri": file_uri(path), "version": batch.version },
-            "contentChanges": changes,
-        }),
-    );
+    notify(server, "textDocument/didChange", Changes {
+        text_document: Versioned { uri: file_uri(path), version: batch.version },
+        content_changes: changes,
+    });
+}
+
+/// A rope, written out as it is walked: a file on its way to a server is in
+/// memory once more as the message, and not as a string and a tree besides.
+struct Text<'a>(&'a Rope);
+
+impl Serialize for Text<'_> {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(self.0)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Content<'a> {
+    Splice(&'a str),
+    Whole(Text<'a>),
+}
+
+#[derive(Serialize)]
+struct Place {
+    line: usize,
+    character: usize,
+}
+
+#[derive(Serialize)]
+struct ChangedRange {
+    start: Place,
+    end: Place,
+}
+
+#[derive(Serialize)]
+struct Changed<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    range: Option<ChangedRange>,
+    text: Content<'a>,
+}
+
+#[derive(Serialize)]
+struct Named {
+    uri: String,
+}
+
+#[derive(Serialize)]
+struct Versioned {
+    uri: String,
+    version: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Changes<'a> {
+    text_document: Versioned,
+    content_changes: Vec<Changed<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved<'a> {
+    text_document: Named,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<Text<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Opened<'a> {
+    text_document: OpenedText<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedText<'a> {
+    uri: String,
+    language_id: &'a str,
+    version: u64,
+    text: Text<'a>,
+}
+
+fn announce(server: &mut Server, path: &Path, language_id: &str, version: u64, text: &Rope) {
+    let text_document = OpenedText { uri: file_uri(path), language_id, version, text: Text(text) };
+    notify(server, "textDocument/didOpen", Opened { text_document });
+}
+
+/// A file closed on a server, and everything kept about it here.
+fn close(server: &mut Server, path: &Path) {
+    server.open.remove(path);
+    server.held.remove(path);
+    server.complaints.remove(path);
+    server.pulls.remove(path);
+    notify(server, "textDocument/didClose", json!({ "textDocument": { "uri": file_uri(path) } }));
+}
+
+/// The answer for a section nobody has said anything about. A whole subject is
+/// an empty object, which is what an editor that knows its settings answers
+/// and what some servers read fields off without looking; one setting within
+/// it has no value to give.
+fn unsaid(section: &str) -> Value {
+    match section.contains('.') {
+        true => Value::Null,
+        false => json!({}),
+    }
+}
+
+/// What a server has just said about a file, with what it said the other way.
+fn together(mut items: Vec<Diagnostic>, other: &[Value]) -> Vec<Diagnostic> {
+    if !other.is_empty() {
+        items.extend(diagnostics_of(other));
+        sort_diagnostics(&mut items);
+    }
+    items
+}
+
+/// Put a question to a server, or hold it for one still starting.
+#[allow(clippy::too_many_arguments)]
+fn ask(
+    server: &mut Server,
+    request: u64,
+    kind: Ask,
+    about: &Path,
+    detail: Detail,
+    params: &impl Serialize,
+    timeout: Option<Duration>,
+    patience: Option<Duration>,
+) {
+    let id = server.next_id;
+    server.next_id += 1;
+    let message = Question { jsonrpc: "2.0", id, method: kind.method(&detail), params };
+    let Some(body) = written(&message) else { return };
+    let version = server.open.get(about).copied().unwrap_or(0);
+    if let Ok(mut map) = server.pending.lock() {
+        map.insert(id, Owed { request, kind, about: about.to_path_buf(), version });
+    }
+    if let Some(wait) = patience.or(timeout) {
+        server.waiting.push(Waiting { at: Instant::now() + wait, id, patience: wait, extends: patience.is_none() });
+    }
+    match server.initialized {
+        true => server.writer.send_text(body),
+        false => server.queued_queries.push(HeldQuery { id, kind, detail, body }),
+    }
+}
+
+/// Ask what is wrong with a file, of a server that waits to be asked. One
+/// question out per file; what changes meanwhile is asked about after it.
+fn pull(server: &mut Server, path: &Path, timeout: Option<Duration>) {
+    let Some(provider) = server.caps.get("diagnosticProvider").filter(|p| p.is_object()) else { return };
+    // Nobody is looking at one opened only to answer a question from.
+    if !server.initialized || !server.open.contains_key(path) || server.borrowed.iter().any(|held| held == path) {
+        return;
+    }
+    let state = server.pulls.entry(path.to_path_buf()).or_default();
+    if state.inflight {
+        state.dirty = true;
+        return;
+    }
+    state.inflight = true;
+    state.again = None;
+    let mut params = json!({ "textDocument": { "uri": file_uri(path) } });
+    if let Some(id) = provider.get("identifier") {
+        params["identifier"] = id.clone();
+    }
+    if let Some(last) = &state.last {
+        params["previousResultId"] = json!(last);
+    }
+    ask(server, 0, Ask::Pull, path, Detail::None, &params, timeout, None);
+}
+
+/// Bounded by the files this server has open.
+fn pull_all(server: &mut Server, timeout: Option<Duration>) {
+    let open: Vec<PathBuf> = server.open.keys().cloned().collect();
+    for path in open {
+        pull(server, &path, timeout);
+    }
+}
+
+impl Server {
+    fn next_deadline(&self) -> Option<Instant> {
+        let again = self.pulls.values().filter_map(|state| state.again);
+        self.waiting.iter().map(|waiting| waiting.at).chain(self.starting).chain(again).min()
+    }
+
+    fn extend_waits(&mut self) {
+        let now = Instant::now();
+        for waiting in self.waiting.iter_mut().filter(|waiting| waiting.extends) {
+            waiting.at = now + waiting.patience;
+        }
+    }
+
+    fn refusal(&self, kind: Ask) -> String {
+        format!("{} does not answer {}", self.command, kind.label())
+    }
+
+    /// Ask it to go, the way the protocol does it.
+    fn dismiss(&self) {
+        self.writer.send(json!({ "jsonrpc": "2.0", "id": self.next_id, "method": "shutdown", "params": null }));
+        self.writer.send(json!({ "jsonrpc": "2.0", "method": "exit", "params": null }));
+    }
 }
 
 /// What a server said it does with a `didChange`: `2` is the splices, anything
@@ -982,15 +1332,6 @@ pub(super) fn sync_kind(caps: &Value) -> u64 {
     }
 }
 
-/// Whether a server answers this kind of question at all, by what it said in
-/// its `initialize` reply. A provider is a boolean or the options it takes.
-///
-/// Only an explicit *no* is a no. Absent is not "it cannot": a server may
-/// register a capability later (`client/registerCapability`), and several
-/// under-declare what they will happily answer — so silence here is silence,
-/// and the question goes anyway. The round trip that costs is the one to a
-/// server that has said it does not do this, and that is the one this skips;
-/// anything else comes back empty or as an error, which is answered already.
 /// The `params` of one question.
 ///
 /// Every one of them names the file; most add the position, and the four that
@@ -1004,7 +1345,7 @@ pub(super) fn query_params(
     line: usize,
     character: usize,
     detail: &Detail,
-    complaints: Vec<Value>,
+    complaints: Option<&Complaints>,
 ) -> Value {
     let uri = json!({ "uri": file_uri(path) });
     let at = json!({ "line": line, "character": character });
@@ -1041,7 +1382,9 @@ pub(super) fn query_params(
             // ask about one line.
             let touching: Vec<Value> = complaints
                 .into_iter()
+                .flat_map(|said| said.published.iter().chain(&said.pulled))
                 .filter(|item| item.get("range").is_some_and(|r| overlaps(r, run)))
+                .cloned()
                 .collect();
             json!({
                 "textDocument": uri,
@@ -1066,6 +1409,7 @@ pub(super) fn query_params(
                 None => json!({ "textDocument": uri, "options": options }),
             }
         }
+        (Ask::Hints | Ask::Tokens, Detail::Run(run)) => json!({ "textDocument": uri, "range": span(run) }),
         _ => json!({ "textDocument": uri, "position": at }),
     }
 }
@@ -1089,6 +1433,15 @@ pub(super) fn overlaps(range: &Value, span: &Span) -> bool {
     start <= asked.1 && asked.0 <= end
 }
 
+/// Whether a server answers this kind of question at all, by what it said in
+/// its `initialize` reply. A provider is a boolean or the options it takes.
+///
+/// Only an explicit *no* is a no. Absent is not "it cannot": a server may
+/// register a capability later (`client/registerCapability`), and several
+/// under-declare what they will happily answer — so silence here is silence,
+/// and the question goes anyway. The round trip that costs is the one to a
+/// server that has said it does not do this, and that is the one this skips;
+/// anything else comes back empty or as an error, which is answered already.
 pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
     let field = match kind {
         Ask::Hover => "hoverProvider",
@@ -1119,6 +1472,15 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
             _ => "documentFormattingProvider",
         },
         Ask::Execute => "executeCommandProvider",
+        // Asked for by nobody, so only of a server that says it has them.
+        Ask::Resolve => return caps.pointer("/completionProvider/resolveProvider") == Some(&Value::Bool(true)),
+        Ask::Hints => return caps.get("inlayHintProvider").is_some_and(|p| *p != Value::Bool(false) && !p.is_null()),
+        Ask::Tokens => {
+            return caps
+                .pointer("/semanticTokensProvider/range")
+                .is_some_and(|p| *p != Value::Bool(false) && !p.is_null())
+        }
+        Ask::Pull => return caps.get("diagnosticProvider").is_some_and(Value::is_object),
     };
     !matches!(caps.get(field), Some(Value::Bool(false)))
 }
@@ -1129,7 +1491,7 @@ pub(super) const BORROWED: usize = 8;
 /// And how big one of them may be. A declaration file is a few hundred
 /// kilobytes; anything past this is not a file a question was meant to be
 /// answered from, and reading it would cost more than the answer is worth.
-pub(super) const MAX_BORROW: usize = 8 * 1024 * 1024;
+pub(super) const MAX_BORROW: u64 = 8 * 1024 * 1024;
 
 /// Tell the server about a file nobody here has open, so that it can answer a
 /// question about it.
@@ -1142,30 +1504,20 @@ pub(super) const MAX_BORROW: usize = 8 * 1024 * 1024;
 /// from a JavaScript file is TypeScript, whichever server the question goes
 /// to. Version zero: it is what is on disk, and nobody here is editing it.
 pub(super) fn borrow(server: &mut Server, path: &Path) {
+    // Its size first, and a plain file: this is the thread every server waits
+    // on, and what a name leads to may be a disk image or a pipe.
+    if !std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BORROW) {
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
-    if text.len() > MAX_BORROW {
-        return;
-    }
-    let params = json!({
-        "textDocument": {
-            "uri": file_uri(path),
-            "languageId": open_id(Language::from_path(path)),
-            "version": 0,
-            "text": text,
-        }
-    });
-    send_notification(server, "textDocument/didOpen", params);
+    announce(server, path, open_id(Language::from_path(path)), 0, &Rope::from_str(&text));
     server.open.insert(path.to_path_buf(), 0);
     server.borrowed.push_back(path.to_path_buf());
     while server.borrowed.len() > BORROWED {
         let Some(old) = server.borrowed.pop_front() else { break };
-        server.open.remove(&old);
-        server.diagnostics.remove(&old);
-        send_notification(server, "textDocument/didClose", json!({
-            "textDocument": { "uri": file_uri(&old) }
-        }));
+        close(server, &old);
     }
 }
 
@@ -1177,18 +1529,35 @@ pub(super) fn give_back(server: &mut Server, path: &Path) {
         return;
     };
     server.borrowed.remove(at);
-    server.open.remove(path);
-    send_notification(server, "textDocument/didClose", json!({
-        "textDocument": { "uri": file_uri(path) }
-    }));
+    close(server, path);
 }
 
-pub(super) fn send_notification(server: &mut Server, method: &str, params: Value) {
-    let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-    if server.initialized {
-        let _ = server.writer.send(msg);
-    } else {
-        server.queued.push(msg);
+#[derive(Serialize)]
+struct Notice<'a, P> {
+    jsonrpc: &'a str,
+    method: &'a str,
+    params: P,
+}
+
+#[derive(Serialize)]
+struct Question<'a, P> {
+    jsonrpc: &'a str,
+    id: i64,
+    method: &'a str,
+    params: P,
+}
+
+/// A message as text. Everything sent is plain data, so failing is a mistake
+/// here, and one worth saying rather than sending half of.
+fn written(message: &impl Serialize) -> Option<String> {
+    serde_json::to_string(message).inspect_err(|why| eprintln!("language server message: {why}")).ok()
+}
+
+pub(super) fn notify(server: &mut Server, method: &str, params: impl Serialize) {
+    let Some(body) = written(&Notice { jsonrpc: "2.0", method, params }) else { return };
+    match server.initialized {
+        true => server.writer.send_text(body),
+        false => server.queued.push(body),
     }
 }
 
@@ -1203,23 +1572,33 @@ pub(super) fn given_up(crashes: &HashMap<Key, (Instant, u32)>, key: &Key) -> boo
 /// and a save may be waiting behind one — and the questions it asked the user
 /// go too. Whether it had files open, which then need a server again.
 ///
-/// Killed, which a process that already ended shrugs off, and reaped on a
-/// thread of its own: a process never waited for stays in the process table
-/// until the editor exits, one per restart, and a wait must not hold up the
-/// supervisor.
-pub(super) fn retire(mut server: Server, actions: &Sender<Action>, why: &str) -> bool {
-    let _ = server.child.kill();
+/// Told to go first when `polite`, which is a server with nothing wrong with
+/// it: gone or killed within [`LEAVING`]. Reaped on a thread of its own: a
+/// process never waited for stays in the process table until the editor exits,
+/// one per restart, and a wait must not hold up the supervisor.
+pub(super) fn retire(server: Server, actions: &Sender<Action>, why: &str, polite: bool) -> bool {
+    if polite {
+        server.dismiss();
+    }
     let owed = server.pending.lock().map(|mut owed| std::mem::take(&mut *owed)).unwrap_or_default();
-    for (request, _, _) in owed.into_values() {
-        let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(why.to_string()) });
+    for owed in owed.into_values().filter(|owed| owed.kind != Ask::Pull) {
+        let _ = actions.send(Action::LspReply { request: owed.request, reply: LspReply::Failed(why.to_string()) });
     }
     let _ = actions.send(Action::LspProcessEnded(server.child.id()));
     let had_files = !server.open.is_empty();
     let mut child = server.child;
+    if !polite {
+        let _ = child.kill();
+    }
     // A thread that cannot start costs one zombie, and nothing else is lost.
     let _ = std::thread::Builder::new()
         .name("lsp-reaper".into())
         .spawn(move || {
+            let until = Instant::now() + LEAVING;
+            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.kill();
             let _ = child.wait();
         });
     had_files
@@ -1335,12 +1714,6 @@ pub(super) fn ensure<'a>(
         }
         match command.spawn() {
             Ok(c) => {
-                // Before a word is said to it, so nothing it forks is left in
-                // our unit. Failing that, it runs where it is, as it always did.
-                #[cfg(target_os = "linux")]
-                if let Err(why) = crate::workers::scope::adopt(c.id(), &spec.command) {
-                    eprintln!("{}: not in a scope of its own: {why}", spec.command);
-                }
                 spec_command = spec.command.clone();
                 child = Some(c);
                 break;
@@ -1399,29 +1772,34 @@ pub(super) fn ensure<'a>(
         });
     }
 
-    let writer = spawn_writer(stdin);
-    let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-    let reader_tx = self_tx.clone();
-    let reader_actions = actions.clone();
-    let reader_writer = writer.clone();
-    let reader_tail = Arc::clone(&stderr_tail);
-    let reader_pending = Arc::clone(&pending);
-    let reader_key = key.clone();
     let pid = child.id();
+    // Before a word is said to it, so nothing it forks is left in our unit.
+    // Failing that, it runs where it is. On the writer's thread, because it
+    // waits on systemd.
+    let what = spec_command.clone();
+    let writer = spawn_writer(stdin, move || {
+        #[cfg(target_os = "linux")]
+        if let Err(why) = crate::workers::scope::adopt(pid, &what) {
+            eprintln!("{what}: not in a scope of its own: {why}");
+        }
+        #[cfg(not(target_os = "linux"))]
+        drop(what);
+    });
+    let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+    let heard = Arc::new(AtomicBool::new(false));
+    let ears = Ears {
+        key: key.clone(),
+        pid,
+        supervisor: self_tx.clone(),
+        actions: actions.clone(),
+        writer: writer.clone(),
+        stderr_tail: Arc::clone(&stderr_tail),
+        pending: Arc::clone(&pending),
+        heard: Arc::clone(&heard),
+    };
     std::thread::Builder::new()
         .name(format!("lsp-reader-{}", label_of(&key.0)))
-        .spawn(move || {
-            read_loop(
-                stdout,
-                reader_key,
-                pid,
-                reader_tx,
-                reader_actions,
-                reader_writer,
-                reader_tail,
-                reader_pending,
-            )
-        })
+        .spawn(move || read_loop(stdout, ears))
         .ok()?;
 
     let root_uri = root.map(dir_uri);
@@ -1435,23 +1813,40 @@ pub(super) fn ensure<'a>(
         .of(&spec_command)
         .map(|s| s.initialization_options.clone())
         .unwrap_or(Value::Null);
-    let _ = writer.send(json!({
+    writer.send(json!({
         "jsonrpc": "2.0",
-        "id": 1,
+        "id": INITIALIZE,
         "method": "initialize",
         "params": {
             "processId": std::process::id(),
             "clientInfo": { "name": "murci", "version": env!("CARGO_PKG_VERSION") },
             "initializationOptions": options,
             "rootUri": root_uri,
-            "workspaceFolders": root.map(|w| json!([{
-                "uri": dir_uri(w),
-                "name": w.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            }])),
+            "workspaceFolders": root.map(workspace_folders),
             "capabilities": {
                 "textDocument": {
                     "synchronization": { "didSave": true, "dynamicRegistration": false },
-                    "publishDiagnostics": { "relatedInformation": false },
+                    "publishDiagnostics": {
+                        "relatedInformation": true,
+                        "versionSupport": true,
+                        "tagSupport": { "valueSet": [1, 2] },
+                    },
+                    // Some servers publish nothing to a client that can ask.
+                    "diagnostic": { "dynamicRegistration": false, "relatedDocumentSupport": false },
+                    "inlayHint": { "dynamicRegistration": false },
+                    "semanticTokens": {
+                        "dynamicRegistration": false,
+                        "requests": { "range": true, "full": false },
+                        "tokenTypes": [
+                            "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+                            "parameter", "variable", "property", "enumMember", "function", "method", "macro",
+                        ],
+                        "tokenModifiers": ["readonly"],
+                        "formats": ["relative"],
+                        "overlappingTokenSupport": false,
+                        "multilineTokenSupport": false,
+                        "augmentsSyntaxTokens": true,
+                    },
                     // Markdown, because the popup parses it: a signature in a
                     // fenced block is what gets syntax highlighting.
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
@@ -1490,6 +1885,15 @@ pub(super) fn ensure<'a>(
                             // which this client takes the insert half: see
                             // `parse_completions`.
                             "insertReplaceSupport": true,
+                            "labelDetailsSupport": true,
+                            "tagSupport": { "valueSet": [1] },
+                            // The one thing worth a second question, and only
+                            // about the row accepted: without it rust-analyzer
+                            // offers nothing that needs an import. The
+                            // documentation is named so that it is left out of
+                            // the list, where nobody reads it — and without it
+                            // rust-analyzer resolves nothing.
+                            "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
                         },
                     },
                     // The call you are typing inside. Markdown for the same
@@ -1566,7 +1970,13 @@ pub(super) fn ensure<'a>(
                     // gets to ask for — it would be asking for a recursive
                     // watch on the project, and there is not one to give.
                     "didChangeWatchedFiles": { "dynamicRegistration": false },
+                    "diagnostics": { "refreshSupport": true },
+                    "inlayHint": { "refreshSupport": true },
+                    "semanticTokens": { "refreshSupport": true },
                 },
+                // Without it a server says nothing of being busy, and one
+                // indexing a project looks exactly like one that is wedged.
+                "window": { "workDoneProgress": true },
                 // Every position in every message here — a caret, a splice, a
                 // squiggle — is counted in UTF-16 code units, because that is
                 // what the protocol counted before it offered a choice. Saying
@@ -1592,10 +2002,14 @@ pub(super) fn ensure<'a>(
             pending,
             caps: Value::Null,
             incremental: false,
-            diagnostics: HashMap::new(),
+            complaints: HashMap::new(),
+            pulls: HashMap::new(),
             offered: None,
-            waiting: std::collections::VecDeque::new(),
+            completed: None,
+            waiting: Vec::new(),
+            starting: tuning.timeout.map(|timeout| Instant::now() + timeout * STARTING_PATIENCE),
             silent: 0,
+            heard,
             next_id: 100,
         },
     );

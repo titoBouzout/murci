@@ -85,6 +85,12 @@ pub struct Settings {
     pub sticky_headers: bool,
     /// How many of those lines are pinned at most, the innermost ones.
     pub sticky_header_lines: usize,
+    /// Whether the types a language server works out are written at the ends
+    /// of the lines that leave them out.
+    pub inlay_hints: bool,
+    /// Whether names are coloured by what the language server says they are,
+    /// over what the grammar makes of their spelling.
+    pub semantic_colors: bool,
     /// Whether the gutter carries a mark, left of the line number, for each
     /// line the language server has complained about — an error or a warning
     /// icon in that severity's colour.
@@ -535,6 +541,8 @@ impl Default for Settings {
             folding: true,
             sticky_headers: true,
             sticky_header_lines: 5,
+            inlay_hints: false,
+            semantic_colors: false,
             gutter_diagnostics: true,
             color_scheme: super::color_scheme::DEFAULT.to_string(),
             warm_syntaxes: ["JavaScript", "CSS"].map(String::from).to_vec(),
@@ -1143,6 +1151,8 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("show_gutter", "Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code. Per view once a view says otherwise."),
     ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise."),
     ("sticky_headers", "Whether the lines heading the blocks the top of the view is inside — the function, the class around it — stay pinned above the text as it scrolls, up to sticky_header_lines of them. Clicking one goes there. Per view once a view says otherwise."),
+    ("inlay_hints", "Write the types a language server works out, and nobody wrote down, dimly at the end of their line. Some servers have to be told to send them: the \"settings\" of each are in lsp.json. Per view once a view says otherwise."),
+    ("semantic_colors", "Color names by what the language server says they are, a parameter or a constant or a type, over what their spelling suggests. Only the colors the color scheme has for those. Per view once a view says otherwise."),
     ("sticky_header_lines", "How many lines sticky_headers pins at most. In a block nested deeper than this the innermost ones are pinned. Never more than half the view."),
     ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise."),
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
@@ -1181,7 +1191,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("place_dwell_ms", "How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly."),
     ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference."),
     ("ensure_newline_at_eof_on_save", "Give a file that does not end in a line terminator one when saving, in the file's own line ending. An empty file stays empty. Off in one language through auto_edits_off."),
-    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers and folding. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name."),
+    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),

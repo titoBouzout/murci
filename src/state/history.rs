@@ -483,6 +483,36 @@ impl History {
         self.trim();
     }
 
+    /// Add edits already applied to the step the buffer is in, when that is
+    /// still `state`: something that belongs to an action but arrived after
+    /// it. `false` leaves the caller to record a step of its own.
+    ///
+    /// Not once that state is what the file holds: it is a name for that text.
+    pub fn extend(&mut self, state: u64, edits: &[Edit]) -> bool {
+        if self.state() != state || self.saved == Some(state) || !self.redo.is_empty() {
+            return false;
+        }
+        let Some(last) = self.undo.last_mut() else { return false };
+        let was = last.weight();
+        last.edits.extend_from_slice(edits);
+        let moved = crate::state::document::Moved::by(edits);
+        let after = last
+            .carets
+            .after()
+            .iter()
+            .map(|caret| Caret { anchor: moved.map(caret.anchor), cursor: moved.map(caret.cursor), ..*caret })
+            .collect();
+        last.carets.set_after(after);
+        last.bytes = Transaction::weigh_edits(&last.edits)
+            + Transaction::weigh_carets(last.carets.before())
+            + Transaction::weigh_carets(last.carets.after());
+        self.next_id += 1;
+        last.id = self.next_id;
+        self.bytes = self.bytes - was + last.weight();
+        self.trim();
+        true
+    }
+
     /// Take one step back: the carets it was recorded with, and the edits that
     /// undo it, in the order they must be applied. The caller owns the text
     /// and is what applies them.

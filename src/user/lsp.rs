@@ -212,13 +212,29 @@ impl Default for Lsp {
 /// desktop to a halt, before node ever reaches it. Everything else starts with
 /// nothing said about it, which is what "the server's defaults" means.
 fn default_servers() -> BTreeMap<String, Server> {
-    BTreeMap::from([(
-        "typescript-language-server".to_string(),
-        Server {
-            initialization_options: serde_json::json!({ "maxTsServerMemory": 4096 }),
-            ..Server::default()
-        },
-    )])
+    // Every one of these is off until said otherwise.
+    let hints = serde_json::json!({ "inlayHints": {
+        "includeInlayVariableTypeHints": true,
+        "includeInlayFunctionLikeReturnTypeHints": true,
+    } });
+    BTreeMap::from([
+        (
+            "typescript-language-server".to_string(),
+            Server {
+                initialization_options: serde_json::json!({ "maxTsServerMemory": 4096 }),
+                settings: serde_json::json!({ "typescript": hints, "javascript": hints }),
+                ..Server::default()
+            },
+        ),
+        (
+            "vscode-html-language-server".to_string(),
+            Server {
+                // It reads fields off this without looking whether it is there.
+                settings: serde_json::json!({ "js/ts": { "implicitProjectConfig": {} } }),
+                ..Server::default()
+            },
+        ),
+    ])
 }
 
 impl Lsp {

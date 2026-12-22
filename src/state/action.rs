@@ -98,6 +98,8 @@ pub enum Action {
     ToggleWhitespace,
     /// Rule a hairline down each level of indentation, or stop.
     ToggleIndentGuides,
+    ToggleInlayHints,
+    ToggleSemanticColors,
     /// Show or hide the strip down the left edge: the line numbers and the
     /// band that says which lines the carets are on.
     ToggleGutter,
@@ -1043,7 +1045,7 @@ pub enum Action {
     /// Bring this window to the front: another one sent us a file it does not
     /// hold, and the user is looking at that other window.
     RaiseWindow,
-    FsChanged(Vec<PathBuf>),
+    FsChanged(Vec<(PathBuf, crate::workers::lsp::Touch)>),
     /// Files that hold the query, with their lines, in walk order.
     SearchResults { generation: u64, files: Vec<crate::state::found::FileHits>, skipped: usize, done: bool },
     /// The walk has found this many matches and waits to be told whether to
@@ -1279,6 +1281,11 @@ pub enum Action {
     ///
     /// The last of those is why this is an `Action` rather than a reply to a
     /// question: it arrives unasked, at whatever moment the server finished.
-    LspApplyEdit { fixes: Vec<crate::workers::lsp::Fix> },
+    LspApplyEdit { asked: crate::workers::lsp::ServerQuestion, fixes: Vec<crate::workers::lsp::Fix> },
+    /// What a server would draw between and over the names may have changed
+    /// everywhere: every view of a file of this project asks again.
+    LspDecorationsStale,
+    /// Ask for the hints or the colours of the lines a view has on screen.
+    LspDecorate { view: TabId, kind: Ask, lines: (usize, usize) },
     Error(String),
 }

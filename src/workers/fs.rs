@@ -2,7 +2,7 @@
 //! The UI thread never calls into `std::fs` — every request here is
 //! fire-and-forget and comes back as an `Action`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,7 @@ use crate::state::found::{self, FileHits};
 use crate::state::shelf::Match;
 use crate::workers::delete;
 use crate::workers::disks::Disks;
+use crate::workers::lsp::Touch;
 
 /// Who wants a directory watched. There is one watcher for the whole
 /// application, and every module that cares about the filesystem declares a
@@ -654,11 +655,27 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
 /// reads it, the read is reported, the report reloads it again, forever. Only
 /// `Access(Close(Write))` is a real change — it is how some platforms announce
 /// a finished write.
-fn changes_content(kind: &EventKind) -> bool {
+///
+/// What it was, for the first path it names and for the last: only a rename
+/// that knows both its ends has two.
+fn touches(kind: &EventKind) -> Option<(Touch, Touch)> {
+    let one = |touch| Some((touch, touch));
     match kind {
-        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
-        EventKind::Access(_) => false,
-        _ => true,
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => one(Touch::Changed),
+        EventKind::Access(_) => None,
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => one(Touch::Created),
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => one(Touch::Deleted),
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => Some((Touch::Deleted, Touch::Created)),
+        _ => one(Touch::Changed),
+    }
+}
+
+/// Two things that happened to one path, as the one they come to.
+fn both(first: Touch, then: Touch) -> Touch {
+    match (first, then) {
+        (Touch::Deleted, Touch::Created) => Touch::Changed,
+        (Touch::Created, Touch::Changed) => Touch::Created,
+        (_, then) => then,
     }
 }
 
@@ -871,18 +888,23 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>) -> Optio
                     }
                 }
                 let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
-                let mut paths: Vec<PathBuf> = events
-                    .into_iter()
-                    .filter(|e| changes_content(&e.event.kind))
-                    .flat_map(|e| e.event.paths.clone())
-                    // Everything else in the folders we watch belongs to
-                    // somebody else. This is where it stops.
-                    .filter(|path| wanted.wants(path))
-                    .collect();
-                paths.sort();
-                paths.dedup();
-                if !paths.is_empty() {
-                    let _ = watch_actions.send(Action::FsChanged(paths));
+                let mut touched: BTreeMap<PathBuf, Touch> = BTreeMap::new();
+                for event in &events {
+                    let Some(touches) = touches(&event.event.kind) else { continue };
+                    let last = event.event.paths.len().saturating_sub(1);
+                    for (n, path) in event.event.paths.iter().enumerate() {
+                        // Everything else in the folders we watch belongs to
+                        // somebody else. This is where it stops.
+                        if !wanted.wants(path) {
+                            continue;
+                        }
+                        let now = if n == last { touches.1 } else { touches.0 };
+                        let first = touched.get(path).copied();
+                        touched.insert(path.clone(), first.map_or(now, |first| both(first, now)));
+                    }
+                }
+                if !touched.is_empty() {
+                    let _ = watch_actions.send(Action::FsChanged(touched.into_iter().collect()));
                 }
             }
         },
@@ -1258,7 +1280,7 @@ fn put(req: FsRequest, actions: &Sender<Action>) {
                     };
                     match result {
                         Ok(()) => {
-                            notify_parent(actions, &path);
+                            notify_parent(actions, &path, Touch::Created);
                             if !dir {
                                 let _ = actions.send(Action::OpenPath(path));
                             }
@@ -1292,8 +1314,8 @@ fn renamed(actions: &Sender<Action>, from: &Path, to: &Path) {
     // Before the listings: a tab still pointing at the old name is a tab whose
     // next save writes the file back into existence where it used to be.
     let _ = actions.send(Action::PathMoved { from: from.to_path_buf(), to: to.to_path_buf() });
-    notify_parent(actions, from);
-    notify_parent(actions, to);
+    notify_parent(actions, from, Touch::Deleted);
+    notify_parent(actions, to, Touch::Created);
     let _ = actions.send(Action::Status(format!(
         "renamed to {}",
         to.file_name().unwrap_or_default().to_string_lossy()
@@ -1396,7 +1418,7 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
                 match copy_path(&from, &to, &mut task) {
                     Ok(()) => {
                         task.finish(None);
-                        notify_parent(actions, &to);
+                        notify_parent(actions, &to, Touch::Created);
                         let _ = actions.send(Action::Status(format!(
                             "copied to {}",
                             to.file_name().unwrap_or_default().to_string_lossy()
@@ -1453,7 +1475,7 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
                     if !permanent {
                         match delete::to_trash(&path) {
                             Ok(()) => {
-                                notify_parent(actions, &path);
+                                notify_parent(actions, &path, Touch::Deleted);
                                 removed.push(path);
                             }
                             Err(e) => {
@@ -1467,7 +1489,7 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
                     }
                     match delete::any(&path) {
                         Ok(()) => {
-                            notify_parent(actions, &path);
+                            notify_parent(actions, &path, Touch::Deleted);
                             removed.push(path);
                         }
                         Err(e) => {
@@ -1516,8 +1538,8 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
 
 /// Report a path we just changed ourselves, so the tree refreshes without
 /// waiting out the watcher's debounce. Same shape as a change from outside.
-fn notify_parent(actions: &Sender<Action>, path: &Path) {
-    let _ = actions.send(Action::FsChanged(vec![path.to_path_buf()]));
+fn notify_parent(actions: &Sender<Action>, path: &Path, touch: Touch) {
+    let _ = actions.send(Action::FsChanged(vec![(path.to_path_buf(), touch)]));
 }
 
 /// What branch the repository holding `dir` is on, if any.
@@ -2477,7 +2499,7 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
     }
     out.push_str(&text[done..]);
     match crate::disk::replace(path, |to| to.write_all(out.as_bytes())) {
-        Ok(()) => notify_parent(actions, path),
+        Ok(()) => notify_parent(actions, path, Touch::Changed),
         Err(e) => {
             let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
         }
@@ -2613,7 +2635,7 @@ mod tests {
         assert!(!seen.iter().any(|action| listed(action, &on.dead)));
         // Its watch is on: a file made there is news.
         std::fs::write(on.live.join("made"), "").unwrap();
-        on.until(|action| matches!(action, Action::FsChanged(paths) if paths.contains(&on.live.join("made"))));
+        on.until(|action| matches!(action, Action::FsChanged(paths) if paths.contains(&(on.live.join("made"), Touch::Created))));
         on.answer();
         on.until(|action| listed(action, &on.dead));
     }

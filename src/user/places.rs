@@ -246,11 +246,13 @@ fn unpack(flags: u32) -> ViewPrefs {
     take(&mut prefs.show_line_numbers);
     take(&mut prefs.folding);
     take(&mut prefs.sticky_headers);
+    take(&mut prefs.inlay_hints);
+    take(&mut prefs.semantic_colors);
     prefs
 }
 
 /// The order the two halves agree on, and the only place it is written down.
-fn fields(prefs: &ViewPrefs) -> [Option<bool>; 9] {
+fn fields(prefs: &ViewPrefs) -> [Option<bool>; 11] {
     [
         prefs.word_wrap,
         prefs.minimap,
@@ -261,6 +263,8 @@ fn fields(prefs: &ViewPrefs) -> [Option<bool>; 9] {
         prefs.show_line_numbers,
         prefs.folding,
         prefs.sticky_headers,
+        prefs.inlay_hints,
+        prefs.semantic_colors,
     ]
 }
 

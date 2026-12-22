@@ -354,12 +354,16 @@ pub struct ViewPrefs {
     pub folding: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sticky_headers: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inlay_hints: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic_colors: Option<bool>,
 }
 
 impl ViewPrefs {
     /// Whether this view has said anything at all. What keeps a tab that
     /// simply followed the defaults out of `session.json` entirely, rather
-    /// than in it as nine nulls.
+    /// than in it as nulls.
     pub fn is_empty(&self) -> bool {
         *self == ViewPrefs::default()
     }
@@ -393,6 +397,8 @@ view_prefs!(
     show_line_numbers,
     folding,
     sticky_headers,
+    inlay_hints,
+    semantic_colors,
 );
 
 /// What a view has to say about an answer it was just given, which is nothing

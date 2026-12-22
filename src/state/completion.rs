@@ -34,6 +34,9 @@ pub struct Session {
     /// one must not type into the tab behind it.
     pub view: TabId,
     pub doc: DocId,
+    /// The question these rows answer, which is what the rest of one is asked
+    /// for by.
+    pub answer: u64,
     /// Where the run being replaced begins — what the server said its edit
     /// covers, else the start of the word the caret was in. The end is the
     /// caret, always: a completion replaces what has been typed towards it.

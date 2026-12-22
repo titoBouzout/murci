@@ -2,94 +2,255 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
+use serde::de::IgnoredAny;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::Value;
 use crate::state::document::{Diagnostic, Severity};
 
-/// `CompletionList` or a bare array of items, into the rows a list is made of.
+/// A row as the protocol writes it. What it says that is not here is dropped,
+/// for the reason [`Completion`] gives.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Row {
+    label: String,
+    label_details: Option<LabelDetails>,
+    kind: Option<u32>,
+    detail: Option<String>,
+    filter_text: Option<String>,
+    sort_text: Option<String>,
+    insert_text: Option<String>,
+    insert_text_format: Option<u32>,
+    text_edit: Option<RowEdit>,
+    additional_text_edits: Option<Vec<TextEdit>>,
+    deprecated: Option<bool>,
+    tags: Option<Vec<u32>>,
+    preselect: Option<bool>,
+    data: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct LabelDetails {
+    detail: Option<String>,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct At {
+    line: usize,
+    character: usize,
+}
+
+#[derive(Deserialize)]
+struct Range {
+    start: At,
+    end: At,
+}
+
+/// Either shape of an edit in place: `range`, or the two an
+/// `InsertReplaceEdit` offers, of which `insert` is the one taken — `replace`
+/// covers the rest of the word the caret is standing in, and eating text to
+/// the *right* of the caret is not what typing a name does.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RowEdit {
+    new_text: String,
+    insert: Option<Range>,
+    range: Option<Range>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextEdit {
+    range: Range,
+    new_text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RowList<'a> {
+    #[serde(borrow, default)]
+    items: Vec<&'a RawValue>,
+    is_incomplete: Option<bool>,
+}
+
+/// The rows of a completion answer, each as the text the server wrote: a
+/// `CompletionList` or a bare array.
+fn completion_rows(result: &str) -> (Vec<&RawValue>, bool) {
+    if let Ok(rows) = serde_json::from_str::<Vec<&RawValue>>(result) {
+        return (rows, false);
+    }
+    match serde_json::from_str::<RowList>(result) {
+        Ok(list) => (list.items, list.is_incomplete.unwrap_or(false)),
+        Err(_) => (Vec::new(), false),
+    }
+}
+
+/// One row of a completion answer, as the server wrote it.
+pub(super) fn completion_row(result: &str, index: usize) -> Option<&RawValue> {
+    completion_rows(result).0.get(index).copied()
+}
+
+/// A completion answer, into the rows a list is made of.
 ///
 /// The protocol has accumulated three ways to say what a row inserts — the
-/// label, `insertText`, and a `textEdit` carrying its own range — and two
-/// shapes of the last one (`TextEdit`, and the `InsertReplaceEdit` that offers
-/// a second range for eating the word the caret is inside). They collapse to
-/// two answers here: the string that goes in, and where the run it replaces
-/// begins. Everything else about the item is dropped rather than carried, for
-/// the reason [`Completion`] gives.
-pub(super) fn parse_completions(result: &Value) -> (Vec<Completion>, bool) {
-    let (array, incomplete) = match result {
-        Value::Array(items) => (items.as_slice(), false),
-        Value::Object(list) => (
-            list.get("items").and_then(|i| i.as_array()).map(|a| a.as_slice()).unwrap_or(&[]),
-            list.get("isIncomplete").and_then(|i| i.as_bool()).unwrap_or(false),
-        ),
-        _ => (&[][..], false),
-    };
-    let text = |value: Option<&Value>| -> Option<String> {
-        value.and_then(|v| v.as_str()).map(str::to_string).filter(|s| !s.is_empty())
-    };
-    let items = array
+/// label, `insertText`, and a `textEdit` carrying its own range. They collapse
+/// to two answers here: the string that goes in, and where the run it replaces
+/// begins. A row that cannot be read loses itself and no other.
+pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool) {
+    let (rows, incomplete) = completion_rows(result);
+    let some = |text: Option<String>| text.filter(|text| !text.is_empty());
+    let items = rows
         .iter()
-        .filter_map(|item| {
-            let label = text(item.get("label"))?;
-            // A `textEdit` says both what goes in and what it goes in place
-            // of. The `insert` range is the one to take from an
-            // `InsertReplaceEdit`: `replace` covers the rest of the word the
-            // caret is standing in, and eating text to the *right* of the
-            // caret is not what typing a name does.
-            let edit = item.get("textEdit");
-            let range = edit
-                .and_then(|e| e.get("insert").or_else(|| e.get("range")))
-                .and_then(|r| r.get("start"))
-                .and_then(|start| Some((
-                    start.get("line")?.as_u64()? as usize,
-                    start.get("character")?.as_u64()? as usize,
-                )));
-            let insert = text(edit.and_then(|e| e.get("newText")))
-                .or_else(|| text(item.get("insertText")))
-                .unwrap_or_else(|| label.clone());
-            let extra = item
-                .get("additionalTextEdits")
-                .and_then(|e| e.as_array())
-                .map(|edits| edits.iter().filter_map(one_edit).collect())
-                .unwrap_or_default();
+        .enumerate()
+        .filter_map(|(index, raw)| {
+            let row: Row = serde_json::from_str(raw.get()).ok()?;
+            let label = Some(row.label).filter(|label| !label.is_empty())?;
+            let (new_text, range) = match row.text_edit {
+                Some(edit) => (Some(edit.new_text), edit.insert.or(edit.range)),
+                None => (None, None),
+            };
+            let (suffix, description) = match row.label_details {
+                Some(details) => (some(details.detail), some(details.description)),
+                None => (None, None),
+            };
             Some(Completion {
-                filter: text(item.get("filterText")).unwrap_or_else(|| label.clone()),
-                sort: text(item.get("sortText")).unwrap_or_else(|| label.clone()),
-                detail: text(item.get("detail")).unwrap_or_default(),
-                kind: item.get("kind").and_then(|k| k.as_u64()).unwrap_or(0) as u32,
-                snippet: item.get("insertTextFormat").and_then(|f| f.as_u64()) == Some(2),
+                filter: some(row.filter_text).unwrap_or_else(|| label.clone()),
+                sort: some(row.sort_text).unwrap_or_else(|| label.clone()),
+                insert: some(new_text).or(some(row.insert_text)).unwrap_or_else(|| label.clone()),
+                suffix: suffix.unwrap_or_default(),
+                detail: some(row.detail).or(description).unwrap_or_default(),
+                kind: row.kind.unwrap_or(0),
+                snippet: row.insert_text_format == Some(2),
                 // Both spellings: `deprecated` is the old one and still what
                 // several servers send, `tags` carrying a `1` is the new.
-                deprecated: item.get("deprecated").and_then(|d| d.as_bool()).unwrap_or(false)
-                    || item
-                        .get("tags")
-                        .and_then(|t| t.as_array())
-                        .is_some_and(|tags| tags.iter().any(|t| t.as_u64() == Some(1))),
-                preselect: item.get("preselect").and_then(|p| p.as_bool()).unwrap_or(false),
-                start: range,
+                deprecated: row.deprecated == Some(true) || row.tags.is_some_and(|tags| tags.contains(&1)),
+                start: range.map(|range| (range.start.line, range.start.character)),
+                extra: row
+                    .additional_text_edits
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|TextEdit { range: Range { start, end }, new_text }| {
+                        let span = Span {
+                            line: start.line,
+                            character: start.character,
+                            end_line: end.line,
+                            end_character: end.character,
+                        };
+                        (span, new_text)
+                    })
+                    .collect(),
+                preselect: row.preselect == Some(true),
+                resolvable: row.data.is_some(),
+                index,
                 label,
-                insert,
-                extra,
             })
         })
         .collect();
     (items, incomplete)
 }
 
-/// One `TextEdit`: the span it covers and what goes in its place.
-pub(super) fn one_edit(value: &Value) -> Option<(Span, String)> {
-    let range = value.get("range")?;
-    let at = |end: &str, field: &str| -> Option<usize> {
-        Some(range.get(end)?.get(field)?.as_u64()? as usize)
+/// `InlayHint[]`: where each goes, and what it says. A label is a string or
+/// parts that each may be clicked, which are read as one here. The names of
+/// parameters are left out: they mean something only where they stand, inside
+/// the call, and what is drawn here is at the end of the line.
+pub(super) fn parse_hints(result: &Value) -> Vec<Hint> {
+    let mut hints: Vec<Hint> = result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("kind").and_then(Value::as_u64) != Some(2))
+        .filter_map(|item| {
+            let at = item.get("position")?;
+            let label = match item.get("label")? {
+                Value::String(label) => label.clone(),
+                Value::Array(parts) => parts.iter().filter_map(|part| part.get("value")?.as_str()).collect(),
+                _ => return None,
+            };
+            Some(Hint {
+                line: at.get("line")?.as_u64()? as usize,
+                character: at.get("character")?.as_u64()? as usize,
+                label: label.split_whitespace().collect::<Vec<_>>().join(" "),
+            })
+        })
+        .filter(|hint| !hint.label.is_empty())
+        .collect();
+    hints.sort_by_key(|hint| (hint.line, hint.character));
+    hints
+}
+
+/// What the numbers in a semantic token stand for with one server.
+#[derive(Default)]
+pub(super) struct Legend {
+    types: Vec<Option<&'static str>>,
+    /// The bit that says a name is never assigned to again.
+    readonly: u64,
+}
+
+pub(super) fn parse_legend(caps: &Value) -> Legend {
+    let names = |field: &str| {
+        caps.pointer(&format!("/semanticTokensProvider/legend/{field}"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|name| name.as_str().unwrap_or_default())
     };
-    Some((
-        Span {
-            line: at("start", "line")?,
-            character: at("start", "character")?,
-            end_line: at("end", "line")?,
-            end_character: at("end", "character")?,
-        },
-        value.get("newText")?.as_str()?.to_string(),
-    ))
+    // Keywords, strings, numbers and comments are left out: a grammar already
+    // knows those by their spelling, and colours what is inside them besides.
+    let scope = |name: &str| {
+        Some(match name {
+            "namespace" => "entity.name.namespace",
+            "type" | "class" | "enum" | "interface" | "struct" | "typeParameter" | "typeAlias" | "union"
+            | "builtinType" => "entity.name.type",
+            "function" | "method" | "macro" => "entity.name.function",
+            "parameter" => "variable.parameter",
+            "variable" => "variable",
+            "property" | "member" => "variable.other.member",
+            "enumMember" | "const" | "constParameter" => "constant",
+            _ => return None,
+        })
+    };
+    Legend {
+        types: names("tokenTypes").map(scope).collect(),
+        readonly: names("tokenModifiers").position(|name| name == "readonly").map_or(0, |bit| 1 << bit.min(63)),
+    }
+}
+
+/// `SemanticTokens`: five numbers each, the first two counted from the token
+/// before.
+pub(super) fn parse_tokens(result: &Value, legend: &Legend) -> Vec<Token> {
+    let numbers: Vec<u64> =
+        result.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
+    let (mut line, mut character) = (0, 0);
+    let mut tokens = Vec::new();
+    for &[lines, along, length, kind, modifiers] in numbers.as_chunks::<5>().0 {
+        if lines > 0 {
+            line += lines as usize;
+            character = 0;
+        }
+        character += along as usize;
+        let Some(scope) = legend.types.get(kind as usize).copied().flatten() else { continue };
+        let scope = match scope == "variable" && modifiers & legend.readonly != 0 {
+            true => "constant",
+            false => scope,
+        };
+        tokens.push(Token { line, character, length: length as usize, scope });
+    }
+    tokens
+}
+
+/// A `DocumentDiagnosticReport`: the whole list, or word that it is the one
+/// already given.
+pub(super) fn parse_pulled(mut report: Value) -> Pulled {
+    let id = report.get("resultId").and_then(Value::as_str).map(str::to_string);
+    if report.get("kind").and_then(Value::as_str) == Some("unchanged") {
+        return Pulled::Unchanged { id };
+    }
+    let raw = match report.get_mut("items").map(Value::take) {
+        Some(Value::Array(raw)) => raw,
+        _ => Vec::new(),
+    };
+    Pulled::Full { id, items: diagnostics_of(&raw), raw }
 }
 
 /// `Hover.contents`, in all three shapes the protocol has accumulated:
@@ -303,18 +464,17 @@ pub(super) fn parse_workspace_edit(edit: &Value) -> Vec<Fix> {
                 }
                 // No `kind` is a `TextDocumentEdit`: the file it is about is
                 // inside, and its version is the server saying which text it
-                // computed against. The version is not read here — the state
-                // knows what its own buffer is at, and that is the copy the
-                // answer has to still be true of.
+                // computed against.
                 _ => {
                     let uri = change
                         .get("textDocument")
                         .and_then(|d| d.get("uri"))
                         .and_then(|u| u.as_str())
                         .and_then(uri_to_path);
+                    let version = change.pointer("/textDocument/version").and_then(Value::as_u64);
                     let edits = change.get("edits").map(parse_edits).unwrap_or_default();
                     if let (Some(path), false) = (uri, edits.is_empty()) {
-                        out.push(Fix::Edit { path, edits });
+                        out.push(Fix::Edit { path, version, edits });
                     }
                 }
             }
@@ -326,7 +486,7 @@ pub(super) fn parse_workspace_edit(edit: &Value) -> Vec<Fix> {
             let Some(path) = uri_to_path(uri) else { continue };
             let edits = parse_edits(edits);
             if !edits.is_empty() {
-                out.push(Fix::Edit { path, edits });
+                out.push(Fix::Edit { path, version: None, edits });
             }
         }
     }
@@ -590,49 +750,66 @@ pub(super) fn parse_locations(result: &Value) -> Vec<Loc> {
 }
 
 pub(super) fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Option<u64>, Vec<Diagnostic>)> {
-    let uri = params.get("uri")?.as_str()?;
-    let path = uri_to_path(uri)?;
+    let path = params.get("uri")?.as_str().and_then(uri_to_path)?;
     // Which version of the file this is an opinion about, when the server says
     // — it is the one thing that tells an answer about the text on screen from
     // an answer about text that has been typed over since.
     let version = params.get("version").and_then(|v| v.as_u64());
-    let items = params.get("diagnostics")?.as_array()?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let range = item.get("range")?;
-        let start = range.get("start")?;
-        let end = range.get("end")?;
-        out.push(Diagnostic {
-            line: start.get("line")?.as_u64().unwrap_or(0) as usize,
-            start_u16: start.get("character")?.as_u64().unwrap_or(0) as usize,
-            end_line: end.get("line")?.as_u64().unwrap_or(0) as usize,
-            end_u16: end.get("character")?.as_u64().unwrap_or(0) as usize,
-            severity: match item.get("severity").and_then(|s| s.as_u64()).unwrap_or(1) {
-                1 => Severity::Error,
-                2 => Severity::Warning,
-                3 => Severity::Info,
-                _ => Severity::Hint,
-            },
-            message: item
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            source: item
-                .get("source")
-                .and_then(|s| s.as_str())
-                .map(|s| s.to_string()),
-        });
-    }
-    // Sorted here, on the worker, because everything that reads them wants
-    // them in this order: the gutter marks are the ones in the span of lines on
-    // screen, found by binary search, and "the next problem after the caret" is
-    // the one after the caret's line. A server publishes in whatever order it
-    // found them, and sorting once per publish off the UI thread is what keeps
-    // both of those proportional to the answer rather than to the file's
-    // problems. Severity second, so the worst on a line is the first of them.
-    out.sort_by_key(|d| (d.line, d.start_u16, d.severity));
-    Some((path, version, out))
+    Some((path, version, diagnostics_of(params.get("diagnostics")?.as_array()?)))
+}
+
+/// Complaints as a server writes them, into ours. One that cannot be read
+/// loses itself and no other.
+pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
+    let mut out: Vec<Diagnostic> = raw
+        .iter()
+        .filter_map(|item| {
+            let span = parse_span(item.get("range")?)?;
+            let tagged = |tag: u64| {
+                item.get("tags").and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|t| t.as_u64() == Some(tag)))
+            };
+            Some(Diagnostic {
+                line: span.line,
+                start_u16: span.character,
+                end_line: span.end_line,
+                end_u16: span.end_character,
+                severity: match item.get("severity").and_then(|s| s.as_u64()).unwrap_or(1) {
+                    1 => Severity::Error,
+                    2 => Severity::Warning,
+                    3 => Severity::Info,
+                    _ => Severity::Hint,
+                },
+                // A plain string, or markup where a server went ahead of the
+                // protocol.
+                message: item.get("message").map(markup_text).unwrap_or_default(),
+                source: item.get("source").and_then(Value::as_str).map(str::to_string),
+                unused: tagged(1),
+                deprecated: tagged(2),
+                related: item
+                    .get("relatedInformation")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|related| {
+                        let place = parse_locations(related.get("location")?).pop()?;
+                        let said = related.get("message").and_then(Value::as_str).unwrap_or_default();
+                        Some((place, said.to_string()))
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    sort_diagnostics(&mut out);
+    out
+}
+
+/// Sorted here, on the worker, because everything that reads them wants them
+/// in this order: the gutter marks are the ones in the span of lines on
+/// screen, found by binary search, and "the next problem after the caret" is
+/// the one after the caret's line. Severity last, so the worst at a place is
+/// the first of them.
+pub(super) fn sort_diagnostics(items: &mut [Diagnostic]) {
+    items.sort_by_key(|d| (d.line, d.start_u16, d.severity));
 }
 
 pub use crate::state::paths::file_url as file_uri;
@@ -642,3 +819,11 @@ pub(super) fn dir_uri(path: &Path) -> String {
 }
 
 pub(super) use crate::state::paths::of_uri as uri_to_path;
+
+/// `WorkspaceFolder[]` for a server rooted here.
+pub(super) fn workspace_folders(root: &Path) -> Value {
+    serde_json::json!([{
+        "uri": dir_uri(root),
+        "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+    }])
+}

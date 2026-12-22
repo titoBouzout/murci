@@ -2,6 +2,7 @@
 
 use super::*;
 use std::collections::HashMap;
+use std::path::Path;
 use crossbeam_channel::Sender;
 use crate::state::action::Action;
 use crate::syntax::Language;
@@ -268,12 +269,35 @@ pub(super) fn resolve(command: &str) -> String {
         return command.to_string();
     }
     for dir in crate::user::server_bin_dirs() {
-        let path = dir.join(command);
-        if path.is_file() {
+        if let Some(path) = executable_in(&dir, command, EXECUTABLE) {
+            return path.to_string_lossy().into_owned();
+        }
+    }
+    // The system finds a bare name on `PATH`, except on Windows, where it
+    // tries `.exe` alone: npm and the like install a `.cmd`.
+    if cfg!(windows) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let found = std::env::split_paths(&path).find_map(|dir| executable_in(&dir, command, EXECUTABLE));
+        if let Some(path) = found {
             return path.to_string_lossy().into_owned();
         }
     }
     command.to_string()
+}
+
+/// What an executable's name may end in here, best first.
+const EXECUTABLE: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+
+/// The file `command` names in a folder, under one of these endings.
+fn executable_in(dir: &Path, command: &str, endings: &[&str]) -> Option<PathBuf> {
+    endings
+        .iter()
+        // A name that already has its ending is that file.
+        .map(|ending| match command.ends_with(ending) {
+            true => dir.join(command),
+            false => dir.join(format!("{command}{ending}")),
+        })
+        .find(|path| path.is_file())
 }
 
 /// What to try for a language, in order. Overridable per language with e.g.
@@ -398,4 +422,24 @@ impl Registry {
 /// the id unique.
 pub fn label_of(id: &str) -> &str {
     id.split_whitespace().next().unwrap_or(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_found_under_the_endings_of_the_platform() {
+        let dir = crate::testing::temp_root().join("murci-endings");
+        std::fs::create_dir_all(&dir).unwrap();
+        // What npm leaves: a script for a shell, and one for Windows.
+        for name in ["server", "server.cmd"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let windows = &[".exe", ".cmd", ".bat"];
+        assert_eq!(executable_in(&dir, "server", windows), Some(dir.join("server.cmd")));
+        assert_eq!(executable_in(&dir, "server.cmd", windows), Some(dir.join("server.cmd")));
+        assert_eq!(executable_in(&dir, "server", &[""]), Some(dir.join("server")));
+        assert_eq!(executable_in(&dir, "absent", windows), None);
+    }
 }

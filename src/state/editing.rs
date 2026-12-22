@@ -914,6 +914,11 @@ impl AppState {
         // to move — a place in a file nobody is holding is a line in a file on
         // disk, which this edit is not about.
         let moved = document::Moved::by(edits);
+        if let Some(text) = self.docs.get(doc).map(|d| d.text.clone()) {
+            for view in self.views.values_mut().filter(|v| v.doc == doc) {
+                view.move_decorations(&moved, &text);
+            }
+        }
         for win in self.windows.iter_mut() {
             win.jumps.remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
         }

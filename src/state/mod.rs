@@ -292,6 +292,36 @@ struct PendingAsk {
     /// and that is what makes the popup after it possible. `None` for the
     /// questions that are not about a place in a file.
     asked: Option<popup::Asked>,
+    footing: Footing,
+}
+
+/// What an answer that changes text rests on, beyond the document asked about.
+#[derive(Clone, Default)]
+enum Footing {
+    /// Nothing: the version of that document is the whole of it.
+    #[default]
+    Alone,
+    /// The versions of every open document when it was asked: a rename or a
+    /// fix may touch any of them.
+    Texts(Vec<(DocId, u64)>),
+    /// The same for the command half of an offer, which is asked for once its
+    /// edit is made: the answer it was in, and its place there.
+    Offer { answer: u64, index: usize, texts: Vec<(DocId, u64)> },
+    /// The state of the history an accepted completion left, for its import to
+    /// be part of the same step.
+    Accepted(u64),
+}
+
+impl Footing {
+    /// The version `doc` was at, where that was written down.
+    fn version_of(&self, doc: DocId) -> Option<u64> {
+        match self {
+            Footing::Texts(texts) | Footing::Offer { texts, .. } => {
+                texts.iter().find(|(id, _)| *id == doc).map(|(_, version)| *version)
+            }
+            Footing::Alone | Footing::Accepted(_) => None,
+        }
+    }
 }
 
 /// How many servers' questions may wait for the dialog at once.
@@ -330,7 +360,7 @@ impl Refusal {
         // name the caret is in, the list a typed letter opens, the call a
         // bracket is inside, and a save that was to be formatted first. A
         // file with no server must not answer any of those back.
-        let quiet = kind == Ask::Occurrences
+        let quiet = matches!(kind, Ask::Occurrences | Ask::Hints | Ask::Tokens)
             || (auto && matches!(kind, Ask::Complete | Ask::Signature))
             || save;
         match self {
@@ -859,6 +889,12 @@ pub struct AppState {
     /// consumed by the announcement it is for, and cleared when the file it
     /// names is not the file being announced.
     referred: Option<(PathBuf, PathBuf)>,
+    /// The code actions last listed: the request they answered, and the texts
+    /// they were worked out from. The server keeps one list as well.
+    offered: Option<(u64, Footing)>,
+    /// Counts the times a server's hints and colours may have changed with no
+    /// edit here: a view asks again when it moves.
+    pub decoration_epoch: u64,
     /// The buffer state captured at the moment a save was dispatched — what
     /// the file will hold when the write lands, named so that undoing back to
     /// it later reads as clean. See `Document::saved`.
@@ -1225,6 +1261,8 @@ impl Default for AppState {
             git_asks: HashSet::new(),
             pending_goto: None,
             referred: None,
+            offered: None,
+            decoration_epoch: 0,
             saving: HashMap::new(),
             next_save: 0,
             journal: Journal::default(),
@@ -2436,6 +2474,16 @@ impl AppState {
             Action::ToggleWhitespace => {
                 self.toggle_pref(|p| &mut p.show_whitespace, crate::user::session::ViewPrefs::show_whitespace, "whitespace");
             }
+            Action::ToggleInlayHints => {
+                self.toggle_pref(|p| &mut p.inlay_hints, crate::user::session::ViewPrefs::inlay_hints, "inlay hints");
+            }
+            Action::ToggleSemanticColors => {
+                self.toggle_pref(
+                    |p| &mut p.semantic_colors,
+                    crate::user::session::ViewPrefs::semantic_colors,
+                    "semantic colors",
+                );
+            }
             Action::ToggleIndentGuides => {
                 self.toggle_pref(
                     |p| &mut p.indent_guides,
@@ -3366,7 +3414,12 @@ impl AppState {
             Action::LspInvoke { view, answer, index } => self.lsp_invoke(view, answer, index, w),
             // Changes a server asked for without being asked: what a code
             // action that runs a command sends back once it has run.
-            Action::LspApplyEdit { fixes } => self.apply_fixes(fixes, w),
+            Action::LspApplyEdit { asked, fixes } => {
+                let applied = self.apply_fixes(fixes, &Footing::Alone, w);
+                w.lsp.applied(asked, applied);
+            }
+            Action::LspDecorationsStale => self.decoration_epoch += 1,
+            Action::LspDecorate { view, kind, lines } => self.decorate(view, kind, lines, w),
         }
     }
 }
@@ -4901,7 +4954,10 @@ impl AppState {
 
             let language = crate::syntax::Language::from_path(new);
             let Some(doc) = self.docs.get_mut(*id) else { continue };
-            let was_open = doc.lsp_open;
+            // The server was told about a file at the old path, in the language
+            // it had there; that file is gone as far as it is concerned, and
+            // the project it belongs to is decided again on the way back in.
+            doc.withdraw(w);
             doc.path = Some(new.clone());
             // Moved, not deleted: the file is at the new name.
             doc.gone = false;
@@ -4913,17 +4969,6 @@ impl AppState {
             // it; only what they were *computed by* may have changed.
             doc.highlights.stale();
             doc.dirty.everything_from(0);
-            doc.lsp_open = false;
-            // The project it belongs to is decided again on the way back in:
-            // a file moved from one window's project into another's talks to
-            // that one's server now.
-            let was_root = doc.lsp_root.take();
-
-            // The server was told about a file at the old path; that file is
-            // gone as far as it is concerned.
-            if was_open {
-                w.lsp.did_close(old.clone(), doc.language, was_root);
-            }
             // And the claim on the path follows it, or a second process asked
             // to open the new name would be sent to whoever held it before.
             w.ipc.retract(old.clone());
@@ -7863,6 +7908,13 @@ fn diagnostics_markdown(doc: &Document, at: usize) -> (String, Vec<Severity>) {
                 out.push('\n');
             }
             out.push_str(line);
+        }
+        for (place, said) in &item.related {
+            let name = place.path.file_name().unwrap_or_default().to_string_lossy().replace(['[', ']'], "");
+            let (line, col) = (place.line + 1, place.character + 1);
+            let url = crate::state::paths::file_url(&place.path);
+            let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            out.push_str(&format!("\n[{name}:{line}]({url}#L{line},{col}): {said}"));
         }
         // The blank line keeps the next complaint from running into this one,
         // and — after the last — is the whole of what separates the complaints

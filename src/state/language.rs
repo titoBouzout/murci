@@ -61,6 +61,12 @@ impl AppState {
             }
         };
 
+        // Nothing to wait for: it answers no question before it has started,
+        // and a save must not take as long as that.
+        if save && matches!(self.lsp_status(language, &root), LspStatus::Starting(_)) {
+            return self.write_now(view, w);
+        }
+
         // A question about a file the server was never told about is a
         // question about whatever is on disk, or an error. It normally is
         // announced already and this does nothing; after a server crashed it
@@ -101,9 +107,14 @@ impl AppState {
             language,
             root: root.clone(),
         };
+        let footing = match kind {
+            Ask::Rename | Ask::Actions => Footing::Texts(self.docs.iter().map(|(id, doc)| (id, doc.version)).collect()),
+            _ => Footing::Alone,
+        };
         self.asks.insert(
             request,
             PendingAsk {
+                footing,
                 kind,
                 view,
                 anchor: pos,
@@ -132,7 +143,8 @@ impl AppState {
             }
             w.lsp.cancel(id);
         }
-        w.lsp.query(request, kind, path, language, root, line, character, detail);
+        let patience = save.then(|| std::time::Duration::from_millis(self.format_settings.timeout_ms));
+        w.lsp.query(request, kind, path, language, root, line, character, detail, patience);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
         }
@@ -462,6 +474,7 @@ impl AppState {
             0,
             0,
             Detail::Name(word),
+            None,
         );
     }
 
@@ -534,7 +547,7 @@ impl AppState {
         let (path, line, character) = (sent.path.clone(), sent.line, sent.character);
 
         let request = self.file_ask(kind, &sent, about, auto);
-        w.lsp.query(request, kind, path, language, sent.root.clone(), line, character, Detail::None);
+        w.lsp.query(request, kind, path, language, sent.root.clone(), line, character, Detail::None, None);
     }
 
     /// File a question about a place rather than about a view, and say which
@@ -552,6 +565,7 @@ impl AppState {
         self.asks.insert(
             request,
             PendingAsk {
+                footing: Footing::Alone,
                 kind,
                 view,
                 anchor,
@@ -572,6 +586,10 @@ impl AppState {
         let Some(ask) = self.asks.remove(&request) else {
             return;
         };
+        // About the text before the name went in, which has moved on by design.
+        if ask.kind == Ask::Resolve {
+            return self.complete_the_rest(&ask, reply, w);
+        }
         // Lazy, never stale: an answer describing text that has since been
         // edited is dropped rather than shown against the text that is there.
         // A save waiting behind it still happens — the point of the save is
@@ -583,6 +601,11 @@ impl AppState {
             return;
         }
         if !self.views.contains_key(&ask.view) {
+            // Closed while it was being laid out, with another view of it
+            // still up: the save was asked for all the same.
+            if ask.save {
+                self.write_doc(ask.doc, None, w);
+            }
             return;
         }
         // A step of a chase is not an answer to show: it says where to ask the
@@ -602,6 +625,15 @@ impl AppState {
         // Outside a chase, only the project-symbol palette asks for names.
         if ask.kind == Ask::Named {
             return self.project_symbols_answered(&ask, reply, w);
+        }
+        // Typed further into while the answer was coming: what is not the whole
+        // list for the shorter name says nothing about the longer one.
+        let whole = matches!(&reply, LspReply::Completions { items, incomplete: false } if !items.is_empty());
+        if ask.kind == Ask::Complete && !whole && self.typed_past(&ask) {
+            if self.views.get(&ask.view).is_some_and(|view| view.cursor() == ask.anchor) {
+                self.lsp_query(ask.view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
+            }
+            return;
         }
         match reply {
             LspReply::Hover(markdown) => self.answer(request, ask, markdown, w),
@@ -661,13 +693,14 @@ impl AppState {
             // question that has since been let go of.
             LspReply::Named(_) => {}
             LspReply::Completions { items, incomplete } => {
-                self.open_completions(&ask, items, incomplete)
+                self.open_completions(request, &ask, items, incomplete)
             }
             // What the server says is the name here: the field opens on it,
             // over the run the server named rather than over this editor's
             // idea of a word.
             LspReply::Naming { span, placeholder } => self.open_rename(&ask, span, placeholder),
             LspReply::Actions(offers) => {
+                self.offered = Some((request, ask.footing.clone()));
                 let palette = palette::Palette::actions(ask.view, request, &offers);
                 if let Some(window) = self.window_of_view(ask.view) {
                     self.window = window;
@@ -681,11 +714,22 @@ impl AppState {
             // A rename's answer, a formatter's, or a fix's: all three are a
             // list of changes to make, and there is one place that makes them.
             LspReply::Edits(fixes) => {
-                self.apply_fixes(fixes, w);
+                self.apply_fixes(fixes, &ask.footing, w);
                 if ask.save {
                     self.write_now(ask.view, w);
                 }
             }
+            LspReply::EditsThen(fixes) => {
+                if self.apply_fixes(fixes, &ask.footing, w)
+                    && let Footing::Offer { answer, index, .. } = ask.footing
+                {
+                    self.invoke(ask.view, answer, index, true, w);
+                }
+            }
+            LspReply::Hints(hints) => self.keep_hints(&ask, hints),
+            LspReply::Tokens(tokens) => self.keep_tokens(&ask, tokens),
+            // Asked by an accepted completion, and answered above.
+            LspReply::Resolved(_) => {}
             // The server did it on its own side. What it changed, if anything,
             // arrives separately as an edit to apply.
             LspReply::Done => self.set_status("done"),
@@ -758,6 +802,11 @@ impl AppState {
     /// is dropped rather than applied, which is what the version in there is
     /// for.
     pub(super) fn lsp_invoke(&mut self, view: TabId, answer: u64, index: usize, w: &Workers) {
+        self.invoke(view, answer, index, false, w);
+    }
+
+    /// The offer, or with `edited` only the command that follows its edit.
+    fn invoke(&mut self, view: TabId, answer: u64, index: usize, edited: bool, w: &Workers) {
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -769,11 +818,16 @@ impl AppState {
         let (Some(path), version, language) = (doc.path.clone(), doc.version, doc.language) else {
             return;
         };
+        let texts = match &self.offered {
+            Some((from, Footing::Texts(texts))) if *from == answer => texts.clone(),
+            _ => Vec::new(),
+        };
         let request = self.next_ask;
         self.next_ask += 1;
         self.asks.insert(
             request,
             PendingAsk {
+                footing: Footing::Offer { answer, index, texts },
                 kind: Ask::Actions,
                 view,
                 anchor: anchor.min(doc.len_chars()),
@@ -787,7 +841,7 @@ impl AppState {
             },
         );
         let root = self.query_root(doc_id, &path);
-        w.lsp.invoke(request, answer, index, path, language, root);
+        w.lsp.invoke(request, answer, index, edited, path, language, root);
     }
 
     /// Ask what call the caret is in, if the typing is the kind that changes
@@ -882,13 +936,19 @@ impl AppState {
     /// answered, superseded, dropped, refused, about text that has moved on —
     /// comes here, so a Ctrl+S is a file written whatever the server does.
     pub(super) fn write_now(&mut self, tab: TabId, w: &Workers) {
-        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
-            return;
-        };
+        if let Some(doc) = self.views.get(&tab).map(|v| v.doc) {
+            self.write_doc(doc, Some(tab), w);
+        }
+    }
+
+    /// The same for a document, whose asking view may have closed since.
+    fn write_doc(&mut self, doc_id: DocId, tab: Option<TabId>, w: &Workers) {
         let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
             return;
         };
-        self.tidy_for_save(tab, doc_id, w);
+        if let Some(tab) = tab.or_else(|| self.views.iter().find(|(_, view)| view.doc == doc_id).map(|(id, _)| *id)) {
+            self.tidy_for_save(tab, doc_id, w);
+        }
         let Some(doc) = self.docs.get(doc_id) else { return };
         // `saving` is what says the write is in flight; the reply says what
         // the file holds when it lands. Between the two, a notification about
@@ -1033,11 +1093,29 @@ impl AppState {
     /// something it talked to said so — but the refusal is *said*, because an
     /// answer that quietly lost half of itself is worse than one that names
     /// the half it lost.
-    pub(super) fn apply_fixes(&mut self, fixes: Vec<Fix>, w: &Workers) {
+    ///
+    /// And none of them is, when a file they touch has moved on from the text
+    /// they were worked out against: half a rename is worse than none, and one
+    /// in the wrong places is worse than either. Whether they were made.
+    pub(super) fn apply_fixes(&mut self, fixes: Vec<Fix>, footing: &Footing, w: &Workers) -> bool {
+        let stale = fixes.iter().any(|fix| {
+            let Fix::Edit { path, version, .. } = fix else { return false };
+            let Some(id) = self.doc_by_path(path) else { return false };
+            let Some(doc) = self.docs.get(id) else { return false };
+            match doc.lsp_open {
+                true => version.or(footing.version_of(id)).is_some_and(|version| version != doc.version),
+                // A server not told of it answered about what is on disk.
+                false => doc.edited(),
+            }
+        });
+        if stale {
+            self.set_status("error: the text changed while the answer was coming: nothing was changed");
+            return false;
+        }
         let (mut buffers, mut files, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize);
         for fix in fixes {
             match fix {
-                Fix::Edit { path, edits } => match self.doc_by_path(&path) {
+                Fix::Edit { path, edits, .. } => match self.doc_by_path(&path) {
                     Some(doc) => {
                         if self.apply_lsp_edits(doc, &edits, w) {
                             buffers += 1;
@@ -1076,6 +1154,7 @@ impl AppState {
                 said.join(", ")
             )),
         }
+        !said.is_empty()
     }
 
     /// Splice a server's edits into one open document, as one undo step.
@@ -1093,6 +1172,17 @@ impl AppState {
         &mut self,
         doc_id: DocId,
         edits: &[(crate::workers::lsp::Span, String)],
+        w: &Workers,
+    ) -> bool {
+        self.apply_spans(doc_id, edits, None, w)
+    }
+
+    /// As part of the step that left the history at `step`, where it still is.
+    fn apply_spans(
+        &mut self,
+        doc_id: DocId,
+        edits: &[(crate::workers::lsp::Span, String)],
+        step: Option<u64>,
         w: &Workers,
     ) -> bool {
         let Some(document) = self.docs.get(doc_id) else {
@@ -1119,12 +1209,22 @@ impl AppState {
             self.set_status("error: the language server's edits overlap: nothing was changed");
             return false;
         }
-        self.replace_runs(doc_id, ranges, w)
+        self.replace_in_step(doc_id, ranges, step, w)
     }
 
     /// Replace runs of a document's characters, as one undo step, carets of
     /// every view following. Runs must not overlap.
-    pub(super) fn replace_runs(&mut self, doc_id: DocId, mut ranges: Vec<(usize, usize, String)>, w: &Workers) -> bool {
+    pub(super) fn replace_runs(&mut self, doc_id: DocId, ranges: Vec<(usize, usize, String)>, w: &Workers) -> bool {
+        self.replace_in_step(doc_id, ranges, None, w)
+    }
+
+    fn replace_in_step(
+        &mut self,
+        doc_id: DocId,
+        mut ranges: Vec<(usize, usize, String)>,
+        step: Option<u64>,
+        w: &Workers,
+    ) -> bool {
         let Some(document) = self.docs.get(doc_id) else {
             return false;
         };
@@ -1146,12 +1246,15 @@ impl AppState {
             return false;
         };
         document.apply_edits(&edits);
+        let joined = step.is_some_and(|state| document.history.extend(state, &edits));
         self.follow_edits(None, doc_id, &edits);
-        self.record(
-            doc_id,
-            Transaction::new(Carets::Nobodys, edits),
-            history::Grouping::Alone,
-        );
+        if !joined {
+            self.record(
+                doc_id,
+                Transaction::new(Carets::Nobodys, edits),
+                history::Grouping::Alone,
+            );
+        }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
         true
@@ -1339,6 +1442,7 @@ impl AppState {
     /// has walked out of is an answer to a question nobody is asking any more.
     pub(super) fn open_completions(
         &mut self,
+        answer: u64,
         ask: &PendingAsk,
         items: Vec<crate::workers::lsp::Completion>,
         incomplete: bool,
@@ -1375,6 +1479,7 @@ impl AppState {
         let mut session = completion::Session {
             view: ask.view,
             doc: doc_id,
+            answer,
             start,
             items,
             shown: Vec::new(),
@@ -1391,6 +1496,37 @@ impl AppState {
             true => None,
             false => Some(session),
         };
+    }
+
+    /// Whether a question about what could be typed was carried along by the
+    /// letters typed after it: it stands on a later character than it asked
+    /// about.
+    fn typed_past(&self, ask: &PendingAsk) -> bool {
+        let Some(asked) = &ask.asked else { return false };
+        self.docs
+            .get(ask.doc)
+            .is_some_and(|doc| doc.lsp_position(ask.anchor.min(doc.len_chars())) != (asked.line, asked.character))
+    }
+
+    /// The question already out about this word, carried over the letter just
+    /// typed: the answer to the shorter name holds every longer one, so asking
+    /// again would only throw away the work done so far. Whether there was one.
+    fn carry_question(&mut self, view: TabId, doc: DocId, version: u64, caret: usize) -> bool {
+        // One splice, so one caret: a letter at several moves the text above
+        // the one asked about as well.
+        let out = self.asks.values_mut().find(|ask| {
+            ask.kind == Ask::Complete
+                && ask.view == view
+                && ask.doc == doc
+                && ask.version + 1 == version
+                && ask.anchor + 1 == caret
+        });
+        if let Some(ask) = out {
+            ask.version = version;
+            ask.anchor = caret;
+            return true;
+        }
+        false
     }
 
     /// Take down whatever list this view has up.
@@ -1485,6 +1621,9 @@ impl AppState {
         if !self.lsp_settings.complete_while_typing {
             return;
         }
+        if !trigger && typed.is_some_and(word) && self.carry_question(view, doc_id, version, caret) {
+            return;
+        }
         // A character the server asked to hear about (`.`, `::`), or a letter
         // being typed into a word. Not the first letter of every word in a
         // comment: the run has to reach the minimum, which is what stops a
@@ -1572,6 +1711,7 @@ impl AppState {
             false => (item.insert.clone(), None),
         };
         let extra = item.extra.clone();
+        let rest = (item.resolvable && extra.is_empty()).then_some((session.answer, item.index));
         let separators = self.settings().word_separators.clone();
         let Some(document) = self.docs.get(doc_id) else {
             return;
@@ -1640,6 +1780,9 @@ impl AppState {
         if edits.is_empty() {
             return;
         }
+        // Asked before the server hears of the edit, which is the text the row
+        // is about; what it says is put in when it comes.
+        let asked = rest.and_then(|(answer, index)| self.ask_the_rest(view, doc_id, answer, index, w));
         let Some(document) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -1670,8 +1813,66 @@ impl AppState {
             Transaction::new(Carets::Of(view, before, after), edits),
             history::Grouping::Alone,
         );
+        let state = self.docs.get(doc_id).map(|doc| doc.history.state());
+        if let Some(ask) = asked.and_then(|request| self.asks.get_mut(&request)) {
+            ask.footing = state.map_or(Footing::Alone, Footing::Accepted);
+        }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+    }
+
+    /// Ask for what accepting a row does elsewhere in the file, which is its
+    /// import: most servers work that out for one row and not for the list.
+    fn ask_the_rest(&mut self, view: TabId, doc: DocId, answer: u64, index: usize, w: &Workers) -> Option<u64> {
+        let document = self.docs.get(doc).filter(|doc| doc.lsp_open)?;
+        let (path, language, root) = (document.path.clone()?, document.language, document.lsp_root.clone());
+        let version = document.version;
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Resolve,
+                view,
+                anchor: 0,
+                doc,
+                version,
+                auto: true,
+                formatted: false,
+                save: false,
+                chase: None,
+                asked: None,
+                footing: Footing::Alone,
+            },
+        );
+        w.lsp.resolve(request, answer, index, path, language, root);
+        Some(request)
+    }
+
+    /// The import of a completion accepted a moment ago.
+    ///
+    /// Written for the text before the name went in, so it is good where that
+    /// text still stands: above the first line changed since, up to its start.
+    /// Part of the same undo step while nothing else has happened to the file.
+    fn complete_the_rest(&mut self, ask: &PendingAsk, reply: LspReply, w: &Workers) {
+        let spans = match reply {
+            LspReply::Resolved(spans) => spans,
+            LspReply::Failed(why) => return self.set_status(format!("nothing was imported: {why}")),
+            _ => return,
+        };
+        let Some(doc) = self.docs.get(ask.doc).filter(|_| !spans.is_empty()) else { return };
+        let changed = doc.changed_since(ask.version);
+        let stands = |span: &crate::workers::lsp::Span| {
+            changed.is_some_and(|line| (span.end_line, span.end_character) <= (line, 0))
+        };
+        if !spans.iter().all(|(span, _)| stands(span)) {
+            return self.set_status("nothing was imported: the text moved on first");
+        }
+        let step = match ask.footing {
+            Footing::Accepted(state) => Some(state),
+            _ => None,
+        };
+        self.apply_spans(ask.doc, &spans, step, w);
     }
 
     /// The complaint at a position on its own, as the popup a hover is.
@@ -1710,6 +1911,7 @@ impl AppState {
             save: false,
             chase: None,
             asked: None,
+            footing: Footing::Alone,
         };
         self.open_hover(ask, String::new(), w);
         true
@@ -1819,8 +2021,7 @@ impl AppState {
                         // A server that says nothing gets the benefit of the
                         // doubt, as it always has: for those, the newest
                         // publish is the best answer there is.
-                        let version = version.unwrap_or(doc.version);
-                        doc.diagnostics.accept(version, items.into());
+                        doc.accept_diagnostics(version.unwrap_or(doc.version), items);
                     }
     }
 
@@ -1942,6 +2143,53 @@ impl AppState {
                 }
     }
 
+    /// Ask what a server would draw on the lines on screen.
+    pub(super) fn decorate(&mut self, view: TabId, kind: Ask, lines: (usize, usize), w: &Workers) {
+        let Some(doc) = self.doc_of(view) else { return };
+        let last = doc.len_lines().saturating_sub(1);
+        let (line, character) = (lines.0.min(last), 0);
+        let (end_line, end_character) = match lines.1 > last {
+            true => doc.lsp_position(doc.len_chars()),
+            false => (lines.1, 0),
+        };
+        let run = crate::workers::lsp::Span { line, character, end_line, end_character };
+        self.lsp_query(view, Question { auto: true, detail: Detail::Run(run), ..Question::about(kind) }, w);
+    }
+
+    /// Hints as the ends of lines say them: `name: Type`, the name read off
+    /// the text the hint follows.
+    fn keep_hints(&mut self, ask: &PendingAsk, hints: Vec<crate::workers::lsp::Hint>) {
+        let Some(doc) = self.docs.get(ask.doc) else { return };
+        let separators = &self.settings().word_separators;
+        let kept = hints
+            .into_iter()
+            .map(|hint| {
+                let at = doc.char_of_lsp(hint.line, hint.character);
+                let (start, _) = word_at(&doc.text, at, separators);
+                (at, format!("{}{}", doc.text.slice(start.min(at)..at), hint.label))
+            })
+            .collect();
+        if let Some(view) = self.views.get_mut(&ask.view) {
+            view.hints = kept;
+        }
+    }
+
+    fn keep_tokens(&mut self, ask: &PendingAsk, tokens: Vec<crate::workers::lsp::Token>) {
+        let Some(doc) = self.docs.get(ask.doc) else { return };
+        let kept = tokens
+            .into_iter()
+            .map(|token| tab::Meant {
+                start: doc.char_of_lsp(token.line, token.character),
+                end: doc.char_of_lsp(token.line, token.character + token.length),
+                scope: token.scope,
+            })
+            .filter(|meant| meant.end > meant.start)
+            .collect();
+        if let Some(view) = self.views.get_mut(&ask.view) {
+            view.meant = kept;
+        }
+    }
+
     pub(super) fn lsp_server_lost(&mut self, language: Language, root: Option<PathBuf>, reopen: bool, w: &Workers) {
                 // The server that knew about these documents is gone, so they
                 // are not announced anywhere any more — say so first, or
@@ -1956,6 +2204,7 @@ impl AppState {
                     .filter(|(_, doc)| doc.lsp_open && doc.language == language && doc.lsp_root == root)
                     .map(|(id, _)| id)
                     .collect();
+                self.decoration_epoch += 1;
                 for id in &lost {
                     if let Some(doc) = self.docs.get_mut(*id) {
                         doc.lsp_open = false;

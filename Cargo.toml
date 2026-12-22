@@ -103,7 +103,7 @@ ropey = { version = "1.6.1", default-features = false, features = ["cr_lines", "
 # adding it.
 rustc-hash = "2.1.4"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 slotmap = "1.1.1"
 # The desktop's own trash, so a file deleted here is a file the file manager
 # can put back: the freedesktop.org spec on Linux and the BSDs, `NSFileManager`

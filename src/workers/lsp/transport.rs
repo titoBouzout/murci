@@ -1,10 +1,14 @@
 //! The wire: a writer thread per server, and the reader that turns its stdout into messages.
 
 use super::*;
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ChildStdin;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use crate::state::action::Action;
 
@@ -17,16 +21,23 @@ use crate::state::action::Action;
 pub(super) struct Writer(pub(super) Sender<String>);
 
 impl Writer {
-    pub(super) fn send(&self, msg: Value) -> Result<(), crossbeam_channel::SendError<String>> {
-        self.0.send(msg.to_string())
+    pub(super) fn send(&self, msg: Value) {
+        self.send_text(msg.to_string());
+    }
+
+    /// A message already written out. The channel closes only when the writer
+    /// thread has, which is the process gone, and its reader is what says so.
+    pub(super) fn send_text(&self, body: String) {
+        let _ = self.0.send(body);
     }
 }
 
 /// A dedicated writer thread: a server that stops reading its stdin must never
-/// block the supervisor.
-pub(super) fn spawn_writer(mut stdin: ChildStdin) -> Writer {
+/// block the supervisor. `before` runs first and holds the first word back.
+pub(super) fn spawn_writer(mut stdin: ChildStdin, before: impl FnOnce() + Send + 'static) -> Writer {
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
     std::thread::spawn(move || {
+        before();
         while let Ok(body) = rx.recv() {
             if write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).is_err() {
                 break;
@@ -48,401 +59,411 @@ pub(super) fn spawn_writer(mut stdin: ChildStdin) -> Writer {
 /// to stop reading it rather than to make room.
 pub(super) const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
+/// The longest header line worth reading, for the same reason.
+pub(super) const MAX_HEADER: u64 = 64 * 1024;
+
 /// How large a message buffer is worth keeping between messages. Past this the
 /// buffer is let go rather than held for the rest of the session.
 pub(super) const KEEP_BUFFER: usize = 1024 * 1024;
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn read_loop(
-    // Any reader, so the loop can be tested with a pipe of bytes rather than
-    // only with a server on the end of it: what it does with a header nobody
-    // should send is exactly what a test wants to pin.
-    stdout: impl std::io::Read,
-    key: Key,
-    // The process this reads, so its end is never taken for a replacement's.
-    pid: u32,
-    supervisor: Sender<LspMessage>,
-    actions: Sender<Action>,
-    writer: Writer,
-    stderr_tail: Log,
-    pending: Pending,
-) {
-    // Give the stderr drain a moment to catch a startup failure message.
-    let why = |fallback: &str| -> String {
-        std::thread::sleep(Duration::from_millis(120));
-        let tail = read_log(&stderr_tail);
-        let last = tail.lines().rev().find(|l| !l.trim().is_empty());
-        match last {
-            Some(line) => line.trim().to_string(),
-            None => fallback.to_string(),
+/// How often a server's progress reaches the status line: one indexing a
+/// project reports far faster than anybody reads.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+/// What the reader of one server is given.
+pub(super) struct Ears {
+    pub(super) key: Key,
+    /// The process this reads, so nothing it says is taken for a
+    /// replacement's.
+    pub(super) pid: u32,
+    pub(super) supervisor: Sender<LspMessage>,
+    pub(super) actions: Sender<Action>,
+    pub(super) writer: Writer,
+    pub(super) stderr_tail: Log,
+    pub(super) pending: Pending,
+    /// Set by every message: a server that says anything is not wedged.
+    pub(super) heard: Arc<AtomicBool>,
+}
+
+/// A message, with what it is about left as text until it is known what to
+/// read it as.
+#[derive(Deserialize)]
+struct Envelope<'a> {
+    id: Option<Value>,
+    #[serde(borrow)]
+    method: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    params: Option<&'a RawValue>,
+    #[serde(borrow)]
+    result: Option<&'a RawValue>,
+    error: Option<Value>,
+}
+
+/// Text left unread, as a tree. Null for nothing, which is what the protocol
+/// means by it.
+fn tree(raw: Option<&RawValue>) -> Value {
+    raw.and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or(Value::Null)
+}
+
+/// The jobs a server says it is in the middle of (`$/progress`), oldest
+/// first: several run at once, and the end of one is not the end of all.
+#[derive(Default)]
+struct Progress {
+    running: Vec<(Value, String, String)>,
+    said: Option<Instant>,
+}
+
+impl Progress {
+    /// Take one report in, and what the status line should say if it is due.
+    fn take(&mut self, params: &Value) -> Option<Option<String>> {
+        let token = params.get("token")?;
+        let value = params.get("value")?;
+        let word = |field: &str| {
+            value.get(field).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
+        };
+        let message = || {
+            let percent = value.get("percentage").and_then(Value::as_u64).map(|n| format!("{n}%"));
+            [word("message"), percent].into_iter().flatten().collect::<Vec<_>>().join(" ")
+        };
+        let at = self.running.iter().position(|(known, ..)| known == token);
+        match value.get("kind").and_then(Value::as_str)? {
+            "begin" => {
+                self.running.retain(|(known, ..)| known != token);
+                self.running.push((token.clone(), word("title").unwrap_or_default(), message()));
+            }
+            "report" => {
+                self.running[at?].2 = message();
+                if self.said.is_some_and(|at| at.elapsed() < PROGRESS_EVERY) {
+                    return None;
+                }
+            }
+            "end" => {
+                self.running.remove(at?);
+            }
+            _ => return None,
         }
-    };
-    let mut reader = BufReader::new(stdout);
+        self.said = Some(Instant::now());
+        Some(self.running.last().map(|(_, title, message)| {
+            let said: Vec<&str> = [title.as_str(), message.as_str()].into_iter().filter(|t| !t.is_empty()).collect();
+            match said.is_empty() {
+                true => "working".to_string(),
+                false => said.join(": "),
+            }
+        }))
+    }
+}
+
+/// Read a server until its stdout ends, or stops making sense.
+// Any reader, so the loop can be tested with a pipe of bytes.
+pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
+    let mut stdout = BufReader::new(stdout);
+    let mut listener = Listener { ears, legend: Legend::default(), progress: Progress::default() };
     // One buffer for every message this server ever sends, rather than one
     // allocation per message: a server publishing diagnostics as a project
     // builds sends thousands of them.
     let mut body: Vec<u8> = Vec::new();
-    loop {
-        // Headers.
-        let mut length: Option<usize> = None;
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => {
-                    let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
-                        key,
-                        pid,
-                        why("server closed stdout"),
-                    )));
-                    return;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    let _ = supervisor
-                        .send(LspMessage::Internal(Internal::Exited(key, pid, why(&e.to_string()))));
-                    return;
-                }
-            }
-            let trimmed = line.trim_end();
-            if trimmed.is_empty() {
-                break;
-            }
-            if let Some(rest) = trimmed
-                .strip_prefix("Content-Length:")
-                .or_else(|| trimmed.strip_prefix("content-length:"))
-            {
-                length = rest.trim().parse().ok();
-            }
+    let why = loop {
+        match read_message(&mut stdout, &mut body) {
+            Ok(true) => listener.hear(&body),
+            Ok(false) => {}
+            Err(why) => break why,
         }
-
-        let Some(len) = length else { continue };
-        // The length is the *server's* word for how much to allocate, and
-        // until this it was believed: a header saying a terabyte was a
-        // terabyte asked for, and `panic = "abort"` means the editor goes with
-        // it. Nothing this side of it asks a question whose answer is anywhere
-        // near [`MAX_MESSAGE`] — the largest is a workspace symbol list — so a
-        // header past that is a server this cannot talk to rather than a
-        // message to make room for.
-        if len > MAX_MESSAGE {
-            let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
-                key,
-                pid,
-                format!("message of {len} bytes, past what this reads"),
-            )));
-            return;
-        }
-        body.clear();
-        body.resize(len, 0);
-        if reader.read_exact(&mut body).is_err() {
-            let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
-                key,
-                pid,
-                why("truncated message"),
-            )));
-            return;
-        }
-        let parsed = serde_json::from_slice::<Value>(&body);
         // A reply that was once enormous must not leave its buffer that way
         // for the rest of the session; anything ordinary is kept and reused.
         if body.capacity() > KEEP_BUFFER {
             body = Vec::new();
         }
-        let Ok(msg) = parsed else {
-            continue;
+    };
+    let why = match why {
+        Lost::Garbled(why) => why,
+        // Its own last words say more than ours, once the stderr drain has
+        // had a moment to catch them.
+        Lost::Ended(why) => {
+            std::thread::sleep(Duration::from_millis(120));
+            let tail = read_log(&listener.ears.stderr_tail);
+            tail.lines().rev().map(str::trim).find(|line| !line.is_empty()).map_or(why, str::to_string)
+        }
+    };
+    listener.tell(Said::Exited(why));
+}
+
+enum Lost {
+    Ended(String),
+    Garbled(String),
+}
+
+/// One message into `body`. `false` for headers that promise none.
+fn read_message(stdout: &mut impl BufRead, body: &mut Vec<u8>) -> Result<bool, Lost> {
+    let mut length: Option<usize> = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = stdout.by_ref().take(MAX_HEADER).read_until(b'\n', &mut line);
+        match read {
+            Ok(0) => return Err(Lost::Ended("server closed stdout".into())),
+            Ok(n) if n as u64 == MAX_HEADER && !line.ends_with(b"\n") => {
+                return Err(Lost::Garbled("a header longer than any there is".into()))
+            }
+            Ok(_) => {}
+            Err(e) => return Err(Lost::Ended(e.to_string())),
+        }
+        let header = String::from_utf8_lossy(&line);
+        let header = header.trim();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().ok();
+        }
+    }
+    let Some(length) = length else { return Ok(false) };
+    if length > MAX_MESSAGE {
+        return Err(Lost::Garbled(format!("message of {length} bytes, past what this reads")));
+    }
+    body.clear();
+    body.resize(length, 0);
+    stdout.read_exact(body).map_err(|_| Lost::Ended("truncated message".into()))?;
+    Ok(true)
+}
+
+struct Listener {
+    ears: Ears,
+    /// What the numbers of a semantic token mean, from `initialize`.
+    legend: Legend,
+    progress: Progress,
+}
+
+impl Listener {
+    fn tell(&self, said: Said) {
+        let _ = self.ears.supervisor.send(LspMessage::Internal(self.ears.key.clone(), self.ears.pid, said));
+    }
+
+    fn act(&self, action: Action) {
+        let _ = self.ears.actions.send(action);
+    }
+
+    fn answer(&self, id: &Value, result: Value) {
+        self.ears.writer.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    fn asked(&self, id: &Value) -> ServerQuestion {
+        let (server, root) = self.ears.key.clone();
+        ServerQuestion { server, root, pid: self.ears.pid, id: id.clone() }
+    }
+
+    fn hear(&mut self, body: &[u8]) {
+        let Ok(message) = serde_json::from_slice::<Envelope>(body) else { return };
+        self.ears.heard.store(true, Ordering::Relaxed);
+        match (message.method.as_deref(), &message.id) {
+            (None, Some(id)) if id == &json!(INITIALIZE) => self.initialized(&message),
+            (None, Some(id)) => self.replied(id, &message),
+            (Some(method), Some(id)) => self.requested(method, id, message.params),
+            (Some(method), None) => self.notified(method, message.params),
+            (None, None) => {}
+        }
+    }
+
+    /// What it can do is the difference between asking it what it answers and
+    /// finding out by being refused.
+    fn initialized(&mut self, message: &Envelope) {
+        if let Some(error) = &message.error {
+            return self.tell(Said::Initialized(Err(error_text(error))));
+        }
+        let caps = tree(message.result).get_mut("capabilities").map(Value::take).unwrap_or(Value::Null);
+        self.legend = parse_legend(&caps);
+        self.tell(Said::Initialized(Ok(caps)));
+    }
+
+    /// A response to a query of ours. Anything we did not ask for is not ours
+    /// to answer, and the map is what tells the two apart.
+    fn replied(&self, id: &Value, message: &Envelope) {
+        let owed = id.as_i64().and_then(|id| self.ears.pending.lock().ok()?.remove(&id));
+        let Some(Owed { request, kind, about, version }) = owed else { return };
+        if kind == Ask::Pull {
+            let outcome = match &message.error {
+                Some(error) => Pulled::Refused { again: worth_asking_again(error) },
+                None => parse_pulled(tree(message.result)),
+            };
+            return self.tell(Said::Pulled { path: about, version, outcome });
+        }
+        let reply = match &message.error {
+            Some(error) => LspReply::Failed(error_text(error)),
+            None => self.read_reply(request, kind, about, message.result),
         };
+        self.act(Action::LspReply { request, reply });
+    }
 
-        let method = msg.get("method").and_then(|m| m.as_str());
-        let id = msg.get("id").cloned();
+    fn read_reply(&self, request: u64, kind: Ask, about: PathBuf, raw: Option<&RawValue>) -> LspReply {
+        fn some<T>(items: Vec<T>, reply: impl FnOnce(Vec<T>) -> LspReply) -> LspReply {
+            match items.is_empty() {
+                true => LspReply::Empty,
+                false => reply(items),
+            }
+        }
+        // The one answer with thousands of things in it, read without a tree.
+        if kind == Ask::Complete {
+            let Some(raw) = raw else { return LspReply::Empty };
+            let (items, incomplete) = parse_completions(raw.get());
+            if items.iter().any(|item| item.resolvable) {
+                self.tell(Said::Completed(request, raw.get().to_string()));
+            }
+            return some(items, |items| LspReply::Completions { items, incomplete });
+        }
+        let result = &tree(raw);
+        match kind {
+            Ask::Hover => parse_hover(result).map_or(LspReply::Empty, LspReply::Hover),
+            Ask::Named => some(parse_named(result), LspReply::Named),
+            Ask::Symbols => some(parse_symbols(result), LspReply::Symbols),
+            Ask::Occurrences => some(parse_ranges(result), LspReply::Ranges),
+            Ask::Signature => parse_signature(result).map_or(LspReply::Empty, LspReply::Signature),
+            Ask::Naming => parse_naming(result)
+                .map_or(LspReply::Empty, |(span, placeholder)| LspReply::Naming { span, placeholder }),
+            // A rename and a code action carrying an edit are the same
+            // answer: a `WorkspaceEdit`.
+            Ask::Rename => some(parse_workspace_edit(result), LspReply::Edits),
+            Ask::Actions => {
+                let (rows, raw) = parse_code_actions(result);
+                // The offers themselves stay with the worker: running one is
+                // handing it back untouched.
+                self.tell(Said::Offered(request, raw));
+                some(rows, LspReply::Actions)
+            }
+            Ask::Format => some(parse_edits(result), |edits| {
+                LspReply::Edits(vec![Fix::Edit { path: about, version: None, edits }])
+            }),
+            // What else a completion turned out to need.
+            Ask::Resolve => some(
+                result.get("additionalTextEdits").map(parse_edits).unwrap_or_default(),
+                LspReply::Resolved,
+            ),
+            Ask::Hints => LspReply::Hints(parse_hints(result)),
+            Ask::Tokens => LspReply::Tokens(parse_tokens(result, &self.legend)),
+            // A command run on the server's side answers with nothing worth
+            // showing; what it *changed* arrives separately, as a request to
+            // apply an edit.
+            Ask::Execute => LspReply::Done,
+            Ask::Complete | Ask::Pull => LspReply::Empty,
+            Ask::Definition | Ask::TypeDefinition | Ask::Implementation | Ask::Declaration | Ask::References => {
+                some(parse_locations(result), LspReply::Locations)
+            }
+        }
+    }
 
-        match (method, &id) {
-            // Response to our `initialize`. What it can do comes with it, and
-            // is the difference between asking it what it answers and finding
-            // out by being refused.
-            (None, Some(id)) if id == &json!(1) => {
-                let caps = msg
-                    .get("result")
-                    .and_then(|r| r.get("capabilities"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let _ = supervisor.send(LspMessage::Internal(Internal::Initialized(
-                    key.clone(),
-                    caps,
-                )));
-            }
-            // A response to a query of ours. Anything we did not ask for is
-            // not ours to answer, and the map is what tells the two apart.
-            (None, Some(id)) => {
-                let Some(id) = id.as_i64() else { continue };
-                let Some((request, kind, about)) = pending.lock().ok().and_then(|mut m| m.remove(&id))
-                else {
-                    continue;
-                };
-                let reply = match msg.get("error") {
-                    Some(error) => LspReply::Failed(
-                        error
-                            .get("message")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("request failed")
-                            .to_string(),
-                    ),
-                    None => {
-                        let result = msg.get("result").unwrap_or(&Value::Null);
-                        match kind {
-                            Ask::Hover => match parse_hover(result) {
-                                Some(text) => LspReply::Hover(text),
-                                None => LspReply::Empty,
-                            },
-                            Ask::Named => {
-                                let named = parse_named(result);
-                                match named.is_empty() {
-                                    true => LspReply::Empty,
-                                    false => LspReply::Named(named),
-                                }
-                            }
-                            Ask::Symbols => {
-                                let symbols = parse_symbols(result);
-                                match symbols.is_empty() {
-                                    true => LspReply::Empty,
-                                    false => LspReply::Symbols(symbols),
-                                }
-                            }
-                            Ask::Occurrences => {
-                                let ranges = parse_ranges(result);
-                                match ranges.is_empty() {
-                                    true => LspReply::Empty,
-                                    false => LspReply::Ranges(ranges),
-                                }
-                            }
-                            Ask::Complete => {
-                                let (items, incomplete) = parse_completions(result);
-                                match items.is_empty() {
-                                    true => LspReply::Empty,
-                                    false => LspReply::Completions { items, incomplete },
-                                }
-                            }
-                            Ask::Signature => match parse_signature(result) {
-                                Some(signature) => LspReply::Signature(signature),
-                                None => LspReply::Empty,
-                            },
-                            Ask::Naming => match parse_naming(result) {
-                                Some((span, placeholder)) => {
-                                    LspReply::Naming { span, placeholder }
-                                }
-                                None => LspReply::Empty,
-                            },
-                            // A rename and a code action carrying an edit are
-                            // the same answer: a `WorkspaceEdit`.
-                            Ask::Rename => {
-                                let fixes = parse_workspace_edit(result);
-                                match fixes.is_empty() {
-                                    true => LspReply::Empty,
-                                    false => LspReply::Edits(fixes),
-                                }
-                            }
-                            Ask::Actions => {
-                                let (rows, raw) = parse_code_actions(result);
-                                // The offers themselves stay with the worker:
-                                // running one is handing it back untouched.
-                                let _ = supervisor.send(LspMessage::Internal(Internal::Offered(
-                                    key.clone(),
-                                    request,
-                                    raw,
-                                )));
-                                match rows.is_empty() {
-                                    true => LspReply::Empty,
-                                    false => LspReply::Actions(rows),
-                                }
-                            }
-                            Ask::Format => {
-                                let edits = parse_edits(result);
-                                match edits.is_empty() {
-                                    true => LspReply::Empty,
-                                    false => LspReply::Edits(vec![Fix::Edit {
-                                        path: about.clone(),
-                                        edits,
-                                    }]),
-                                }
-                            }
-                            // A command run on the server's side answers with
-                            // nothing worth showing; what it *changed* arrives
-                            // separately, as a request to apply an edit.
-                            Ask::Execute => LspReply::Done,
-                            _ => {
-                                let locations = parse_locations(result);
-                                if locations.is_empty() {
-                                    LspReply::Empty
-                                } else {
-                                    LspReply::Locations(locations)
-                                }
-                            }
-                        }
-                    }
-                };
-                let _ = actions.send(Action::LspReply { request, reply });
-            }
-            (Some("textDocument/publishDiagnostics"), _) => {
-                if let Some(params) = msg.get("params") {
+    fn notified(&mut self, method: &str, params: Option<&RawValue>) {
+        match method {
+            "textDocument/publishDiagnostics" => {
+                let mut params = tree(params);
+                if let Some((path, version, items)) = parse_diagnostics(&params) {
                     // The server's own words, kept for the code action that
-                    // will be asked about them, before ours are made out of
-                    // them. Both from the one message: a second copy asked for
-                    // later would be a copy of something else.
-                    if let Some(path) = params
-                        .get("uri")
-                        .and_then(|u| u.as_str())
-                        .and_then(uri_to_path)
-                    {
-                        let raw = params
-                            .get("diagnostics")
-                            .and_then(|d| d.as_array())
-                            .cloned()
-                            .unwrap_or_default();
-                        let _ = supervisor.send(LspMessage::Internal(Internal::Published(
-                            key.clone(),
-                            path,
-                            raw,
-                        )));
-                    }
-                    if let Some((path, version, items)) = parse_diagnostics(params) {
-                        let _ = actions.send(Action::Diagnostics { path, version, items });
-                    }
+                    // will be asked about them.
+                    let raw = params.get_mut("diagnostics").map(Value::take);
+                    let raw = match raw {
+                        Some(Value::Array(raw)) => raw,
+                        _ => Vec::new(),
+                    };
+                    self.tell(Said::Published { path, version, raw, items });
                 }
             }
-            // What it is busy with. `begin` and `report` carry a title and a
-            // message between them — "Indexing", "38/912" — and `end` says it
-            // is over; anything else in the value is for a progress bar this
-            // editor does not have.
-            (Some("$/progress"), _) => {
-                let value = msg.get("params").and_then(|p| p.get("value"));
-                let kind = value.and_then(|v| v.get("kind")).and_then(|k| k.as_str());
-                let word = |field: &str| {
-                    value
-                        .and_then(|v| v.get(field))
-                        .and_then(|t| t.as_str())
-                        .map(str::to_string)
-                        .filter(|t| !t.trim().is_empty())
-                };
-                let what = match kind {
-                    Some("end") => None,
-                    _ => Some(match (word("title"), word("message")) {
-                        (Some(title), Some(message)) => format!("{title}: {message}"),
-                        (Some(one), None) | (None, Some(one)) => one,
-                        (None, None) => "working".to_string(),
-                    }),
-                };
-                let _ = supervisor.send(LspMessage::Internal(Internal::Working(key.clone(), what)));
-            }
-            // A server with something to say to the user. Errors and warnings
-            // are the user's business — a project that will not load, a
-            // toolchain that is missing; `info` and `log` are the server
-            // talking to its own developers, and go nowhere.
-            (Some("window/showMessage"), _) => {
-                let params = msg.get("params");
-                let level = params.and_then(|p| p.get("type")).and_then(|t| t.as_u64());
-                let text = params
-                    .and_then(|p| p.get("message"))
-                    .and_then(|m| m.as_str())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if matches!(level, Some(1) | Some(2)) && !text.is_empty() {
-                    let _ = actions.send(Action::Error(format!("{}: {text}", label_of(&key.0))));
+            "$/progress" => {
+                if let Some(what) = self.progress.take(&tree(params)) {
+                    self.tell(Said::Working(what));
                 }
             }
+            // Errors and warnings are the user's business — a project that
+            // will not load, a toolchain that is missing; `info` and `log` are
+            // the server talking to its own developers, and go nowhere.
+            "window/showMessage" => {
+                let params = tree(params);
+                let level = params.get("type").and_then(Value::as_u64);
+                let text = params.get("message").and_then(Value::as_str).unwrap_or_default().trim();
+                if matches!(level, Some(1 | 2)) && !text.is_empty() {
+                    self.act(Action::Error(format!("{}: {text}", label_of(&self.ears.key.0))));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A server-to-client request: it will wait forever if we stay silent.
+    fn requested(&mut self, method: &str, id: &Value, params: Option<&RawValue>) {
+        match method {
             // The server changing the user's files, which is what a code
-            // action that runs a command comes to: it does the work on its
-            // side and sends back the edits it wants made.
-            //
-            // Answered `applied` before it has been: what applies it is the UI
-            // thread, several channel hops away, and the alternative is
-            // holding a language server's request open across a frame. What
-            // the answer is *for* is a server deciding whether to try
-            // something else, and there is nothing else for it to try — the
-            // edits are on their way to the one place that can apply them.
-            (Some("workspace/applyEdit"), Some(id)) => {
-                let fixes = msg
-                    .get("params")
-                    .and_then(|p| p.get("edit"))
-                    .map(parse_workspace_edit)
-                    .unwrap_or_default();
-                let _ = writer.send(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": { "applied": !fixes.is_empty() },
-                }));
-                if !fixes.is_empty() {
-                    let _ = actions.send(Action::LspApplyEdit { fixes });
+            // action that runs a command comes to. Answered by the state,
+            // which is what knows whether the edits still fit.
+            "workspace/applyEdit" => {
+                let fixes = tree(params).get("edit").map(parse_workspace_edit).unwrap_or_default();
+                match fixes.is_empty() {
+                    true => self.answer(id, json!({ "applied": false })),
+                    false => self.tell(Said::Apply(id.clone(), fixes)),
                 }
             }
             // A question for the user, with the answers it offers: a project
             // to reload, a toolchain to fetch. Asked through the state, which
             // owns the dialogs; the answer comes back as `LspMessage::Answer`.
-            (Some("window/showMessageRequest"), Some(id)) => {
-                let params = msg.get("params");
-                let message = params
-                    .and_then(|p| p.get("message"))
-                    .and_then(|m| m.as_str())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                let choices: Vec<String> = params
-                    .and_then(|p| p.get("actions"))
-                    .and_then(|a| a.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| item.get("title")?.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let asked = ServerQuestion { server: key.0.clone(), root: key.1.clone(), pid, id: id.clone() };
-                let _ = actions.send(Action::LspQuestion { asked, message, choices });
+            "window/showMessageRequest" => {
+                let params = tree(params);
+                let message = params.get("message").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+                let choices = params
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.get("title")?.as_str().map(str::to_string))
+                    .collect();
+                self.act(Action::LspQuestion { asked: self.asked(id), message, choices });
             }
-            // What it was configured with. Answered by the supervisor, which
-            // is where what the user said lives — see [`Internal::Configure`].
-            (Some("workspace/configuration"), Some(id)) => {
-                let sections: Vec<Option<String>> = msg
-                    .get("params")
-                    .and_then(|p| p.get("items"))
-                    .and_then(|i| i.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .map(|item| {
-                                item.get("section")
-                                    .and_then(|s| s.as_str())
-                                    .map(str::to_string)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_else(|| vec![None]);
-                let _ = supervisor.send(LspMessage::Internal(Internal::Configure(
-                    key.clone(),
-                    id.clone(),
-                    sections,
-                )));
+            // Answered by the supervisor, which is where what the user said
+            // lives.
+            "workspace/configuration" => {
+                let params = tree(params);
+                let sections = params.get("items").and_then(Value::as_array).map(|items| {
+                    items
+                        .iter()
+                        .map(|item| item.get("section").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                });
+                self.tell(Said::Configure(id.clone(), sections.unwrap_or_else(|| vec![None])));
             }
-            // Server-to-client request: it will wait forever if we stay silent.
-            (Some(m), Some(id)) => {
-                let result = match m {
-                    // The folder this server was started for. Null here is
-                    // "the client has no folders", which is a thing we told it
-                    // otherwise in `initialize`: a server asking again should
-                    // hear the same answer, not a different one.
-                    "workspace/workspaceFolders" => match &key.1 {
-                        Some(root) => json!([{
-                            "uri": dir_uri(root),
-                            "name": root
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default(),
-                        }]),
-                        None => Value::Null,
-                    },
-                    _ => Value::Null,
-                };
-                let _ = writer.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+            // The folder this server was started for: what `initialize` said.
+            "workspace/workspaceFolders" => {
+                let folders = self.ears.key.1.as_deref().map_or(Value::Null, workspace_folders);
+                self.answer(id, folders);
             }
-            _ => {}
+            "workspace/diagnostic/refresh" => {
+                self.answer(id, Value::Null);
+                self.tell(Said::Repull);
+            }
+            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => {
+                self.answer(id, Value::Null);
+                self.act(Action::LspDecorationsStale);
+            }
+            "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" => {
+                self.answer(id, Value::Null);
+            }
+            _ => self.ears.writer.send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": METHOD_NOT_FOUND, "message": format!("{method} is not answered here") },
+            })),
         }
     }
+}
+
+/// The protocol id of `initialize`, the one question that is not a query.
+pub(super) const INITIALIZE: i64 = 1;
+
+const METHOD_NOT_FOUND: i64 = -32601;
+
+fn error_text(error: &Value) -> String {
+    error.get("message").and_then(Value::as_str).unwrap_or("request failed").to_string()
+}
+
+/// Whether an error is a server dropping a question because something changed
+/// under it, rather than refusing it: `RequestCancelled`, `ContentModified`
+/// and `ServerCancelled`, the last of which may say not to.
+fn worth_asking_again(error: &Value) -> bool {
+    let retrigger = error.pointer("/data/retriggerRequest").and_then(Value::as_bool);
+    matches!(error.get("code").and_then(Value::as_i64), Some(-32802..=-32800)) && retrigger != Some(false)
 }

@@ -105,7 +105,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
         let Some(item) = session.items.get(*index as usize) else {
             continue;
         };
-        label_w = label_w.max(measure(&item.label, &font));
+        label_w = label_w.max(measure(&item.label, &font) + measure(&item.suffix, &font));
         if !item.detail.is_empty() {
             detail_w = detail_w.max(measure(&item.detail, &mono));
         }
@@ -255,13 +255,16 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                                 font.clone(),
                                 text,
                             );
-                            cut(&mut job, room);
                             if item.deprecated {
                                 for section in &mut job.sections {
                                     section.format.strikethrough =
                                         Stroke::new(m.border, theme.text_dim);
                                 }
                             }
+                            // What it takes, or where it would come from.
+                            let plain = egui::TextFormat::simple(font.clone(), theme.text_dim);
+                            job.append(&item.suffix.replace('\n', " "), 0.0, plain);
+                            cut(&mut job, room);
                             let galley = ui.painter().layout_job(job);
                             ui.painter().galley(
                                 Pos2::new(name_x, rect.center().y - galley.size().y * 0.5),

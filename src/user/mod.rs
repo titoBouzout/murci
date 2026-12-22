@@ -684,6 +684,8 @@ pub fn server_bin_dirs() -> Vec<PathBuf> {
     };
     vec![
         root.join("bin"),
+        // Where npm puts them on Windows: the prefix itself.
+        root.clone(),
         root.join("venv").join("bin"),
         root.join("venv").join("Scripts"),
         root.join("gems").join("bin"),

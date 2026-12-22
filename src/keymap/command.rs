@@ -298,6 +298,8 @@ pub enum Command {
     ToggleWhitespace,
     /// Rule a hairline down each level of indentation, or stop.
     ToggleIndentGuides,
+    ToggleInlayHints,
+    ToggleSemanticColors,
     /// Show or hide the strip down the left edge of the editor.
     ToggleGutter,
     /// Show or hide the numbers in it, leaving the strip.
@@ -1151,6 +1153,8 @@ impl Command {
             ("Toggle Current Line".into(), Command::ToggleCurrentLine),
             ("Toggle Whitespace".into(), Command::ToggleWhitespace),
             ("Toggle Indentation Guides".into(), Command::ToggleIndentGuides),
+            ("Toggle Inlay Hints".into(), Command::ToggleInlayHints),
+            ("Toggle Semantic Colors".into(), Command::ToggleSemanticColors),
             ("Toggle Scroll Past End".into(), Command::ToggleScrollPastEnd),
             ("Toggle Gutter".into(), Command::ToggleGutter),
             ("Toggle Line Numbers".into(), Command::ToggleLineNumbers),
@@ -1432,6 +1436,10 @@ impl Command {
             Command::ToggleWhitespace => {
                 Self::view_pref(state, view, crate::user::session::ViewPrefs::show_whitespace)?
             }
+            Command::ToggleInlayHints => Self::view_pref(state, view, crate::user::session::ViewPrefs::inlay_hints)?,
+            Command::ToggleSemanticColors => {
+                Self::view_pref(state, view, crate::user::session::ViewPrefs::semantic_colors)?
+            }
             Command::ToggleIndentGuides => {
                 Self::view_pref(state, view, crate::user::session::ViewPrefs::indent_guides)?
             }
@@ -1590,6 +1598,8 @@ impl Command {
             "toggle_minimap_scrollbar" | "minimap_scrollbar" => Command::ToggleMinimapScrollbar,
             "toggle_current_line" | "current_line" => Command::ToggleCurrentLine,
             "toggle_whitespace" | "show_whitespace" => Command::ToggleWhitespace,
+            "toggle_inlay_hints" | "inlay_hints" => Command::ToggleInlayHints,
+            "toggle_semantic_colors" | "semantic_colors" => Command::ToggleSemanticColors,
             "toggle_indent_guides" | "indent_guides" => Command::ToggleIndentGuides,
             "toggle_scroll_past_end" | "scroll_past_end" => Command::ToggleScrollPastEnd,
             "toggle_gutter" | "gutter" => Command::ToggleGutter,
@@ -2345,6 +2355,8 @@ impl Command {
             Command::ToggleCurrentLine => Action::ToggleCurrentLine,
             Command::ToggleWhitespace => Action::ToggleWhitespace,
             Command::ToggleIndentGuides => Action::ToggleIndentGuides,
+            Command::ToggleInlayHints => Action::ToggleInlayHints,
+            Command::ToggleSemanticColors => Action::ToggleSemanticColors,
             Command::ToggleScrollPastEnd => Action::ToggleScrollPastEnd,
             Command::ToggleGutter => Action::ToggleGutter,
             Command::ToggleLineNumbers => Action::ToggleLineNumbers,

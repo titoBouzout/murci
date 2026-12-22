@@ -10,7 +10,7 @@ use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
-use crate::state::tab::{Caret, EditOp, EditorView, Matches, TabId};
+use crate::state::tab::{Caret, EditOp, EditorView, Matches, Meant, TabId};
 use crate::ui::caret;
 use crate::ui::theme::Theme;
 use crate::user::color_scheme::{Font, Style, Underline};
@@ -1402,6 +1402,7 @@ fn draw(
 
     actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w));
     actions.extend(occurrence_watch(cx, ui, response.id, tab));
+    actions.extend(decoration_watch(cx, ui, response.id, tab, &layout, rows_fit));
 
     // Anything this view opened hangs off the character it was asked about,
     // and draws through this very function: a popup is a view like any other,
@@ -1574,6 +1575,15 @@ impl Page<'_> {
         let Page { state, scheme, g, view, doc, layout, m, font, painter, carets, highlights, rect, gutter_edge, row_h, char_w, top, frac, lead, scroll_x, tab_width, has_keyboard, .. } = *self;
         let guides = view.prefs.indent_guides(state.settings(), state.syntax_of(view.doc)).then(|| indents(layout));
         let tab_stop = tab_width.max(1) as u32;
+        let (settings, syntax) = (state.settings(), state.syntax_of(view.doc));
+        let hints: &[(usize, String)] = match view.prefs.inlay_hints(settings, syntax) {
+            true => &view.hints,
+            false => &[],
+        };
+        let meant: &[Meant] = match view.prefs.semantic_colors(settings, syntax) {
+            true => &view.meant,
+            false => &[],
+        };
         let Marks { matched, brackets, tag_names, symbol: symbol_mark, banding } = *marks;
         let mut fold_marks: Vec<(Rect, usize)> = Vec::new();
     for (index, row) in layout.rows.iter().enumerate() {
@@ -1645,6 +1655,16 @@ impl Page<'_> {
                 row_matches.dedup();
             }
         }
+        let told: Vec<Told> = doc
+            .diagnostics_over(line.line)
+            .filter(|item| item.unused || item.deprecated)
+            .map(|item| Told {
+                start: doc.char_of_lsp(item.line, item.start_u16),
+                end: doc.char_of_lsp(item.end_line, item.end_u16),
+                unused: item.unused,
+                deprecated: item.deprecated,
+            })
+            .collect();
         let runs = text_runs(&RowText {
             scheme,
             doc,
@@ -1660,6 +1680,8 @@ impl Page<'_> {
             brackets,
             tags: tag_names,
             matches: &row_matches,
+            meant,
+            told: &told,
         });
         for run in &runs {
             if let Some(bg) = run.drawn.bg {
@@ -1796,6 +1818,15 @@ impl Page<'_> {
                 g.gutter_foreground,
             );
             fold_marks.push((mark, line.line));
+        } else if !hints.is_empty() && row_end == n {
+            // At the end of the line and not where they belong, so what they
+            // say moves nothing that is really there.
+            let first = hints.partition_point(|(at, _)| *at < line.start);
+            let mut x = x_of(n) + char_w * 2.0;
+            for (_, label) in hints[first..].iter().take_while(|(at, _)| *at <= line.end) {
+                let drawn = painter.text(Pos2::new(x, y + lead), Align2::LEFT_TOP, label, font.clone(), g.gutter_foreground);
+                x = drawn.right() + char_w * 2.0;
+            }
         }
     }
         fold_marks
@@ -1914,6 +1945,11 @@ impl Page<'_> {
                 let mid = cluster.col as f32 + cluster.width as f32 / 2.0 - base;
                 glyphs(painter, Pos2::new(m.text_x0 + mid * char_w, y + lead), Align2::CENTER_TOP, &cluster.text, font, color, style);
             }
+            if run.drawn.struck {
+                let x2 = m.text_x0 + (b as f32 - base) * char_w;
+                let middle = y + row_h * 0.5;
+                painter.line_segment([Pos2::new(at.x, middle), Pos2::new(x2, middle)], Stroke::new(1.0, color));
+            }
             if style.underline != Underline::None {
                 let x2 = m.text_x0 + (b as f32 - base) * char_w;
                 underline_at(painter, at.x, x2, y + row_h - lead - 1.0, color, style.underline);
@@ -2018,7 +2054,11 @@ impl Page<'_> {
 
         // Diagnostic underlines, for the part of the range on this row.
         {
-            for item in doc.diagnostics_over(line.line) {
+            // One that is only drawn faded or struck through has said all of it.
+            let quiet = |item: &&crate::state::document::Diagnostic| {
+                item.severity == Severity::Hint && (item.unused || item.deprecated)
+            };
+            for item in doc.diagnostics_over(line.line).filter(|item| !quiet(item)) {
                 let s = match item.line == line.line {
                     true => doc.char_of_lsp(item.line, item.start_u16) - line.start,
                     false => 0,
@@ -3417,6 +3457,59 @@ fn occurrence_watch(cx: &Ctx<'_>, ui: &egui::Ui, id: egui::Id, tab: TabId) -> Ve
     actions
 }
 
+/// How long the text and the lines on screen stay as they are before a server
+/// is asked what it would draw on them.
+const DECORATION_REST: f64 = 0.2;
+
+/// Ask what a server would write and colour on the lines on screen, once they
+/// have stood still. In blocks of a screen and one either side, so scrolling
+/// by a line is not a question.
+fn decoration_watch(
+    cx: &Ctx<'_>,
+    ui: &egui::Ui,
+    id: egui::Id,
+    tab: TabId,
+    layout: &Layout,
+    rows_fit: usize,
+) -> Vec<Action> {
+    use crate::workers::lsp::Ask;
+    /// What was asked about: the text, the server's say, and the blocks.
+    type About = (u64, u64, usize, usize);
+    let state = cx.state;
+    let (Some(view), Some(doc)) = (state.views.get(&tab), state.doc_of(tab)) else { return Vec::new() };
+    let (Some(first), Some(last)) = (layout.lines.first(), layout.lines.last()) else { return Vec::new() };
+    if state.is_popup(tab) || doc.path.is_none() {
+        return Vec::new();
+    }
+    let (settings, syntax) = (state.settings(), state.syntax_of(view.doc));
+    let block = rows_fit.max(1);
+    let about: About = (doc.version, state.decoration_epoch, first.line / block, last.line / block);
+    let lines = (about.2.saturating_sub(1) * block, (about.3 + 2) * block);
+    let now = ui.input(|i| i.time);
+    let wanted = [
+        (Ask::Hints, view.prefs.inlay_hints(settings, syntax)),
+        (Ask::Tokens, view.prefs.semantic_colors(settings, syntax)),
+    ];
+    let mut actions = Vec::new();
+    for (kind, on) in wanted {
+        let id = id.with(kind.method(&crate::workers::lsp::Detail::None));
+        if !on {
+            ui.data_mut(|d| d.remove::<(About, f64, bool)>(id));
+            continue;
+        }
+        let was = ui.data(|d| d.get_temp::<(About, f64, bool)>(id)).filter(|(was, ..)| *was == about);
+        let (since, asked) = was.map_or((now, false), |(_, since, asked)| (since, asked));
+        let due = since + DECORATION_REST - now;
+        if !asked && due > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(due));
+        } else if !asked {
+            actions.push(Action::LspDecorate { view: tab, kind, lines });
+        }
+        ui.data_mut(|d| d.insert_temp(id, (about, since, asked || due <= 0.0)));
+    }
+    actions
+}
+
 /// Underline a character range, one segment per visual row it covers — a
 /// wrapped link is still one link. Bounded by the rows on screen, like
 /// everything else here.
@@ -3512,6 +3605,7 @@ struct Drawn {
     fg: Color32,
     bg: Option<Color32>,
     font: Font,
+    struck: bool,
 }
 
 /// A run of one row drawn alike, in character offsets into its line.
@@ -3539,7 +3633,22 @@ struct RowText<'a> {
     tags: &'a [(usize, usize)],
     /// Other places the search matches, absolute.
     matches: &'a [(usize, usize)],
+    /// What the server says the names on screen are, absolute and sorted.
+    meant: &'a [Meant],
+    /// What it says is unused or deprecated on this line, absolute.
+    told: &'a [Told],
 }
+
+/// Code a server says nobody uses, or nobody should.
+struct Told {
+    start: usize,
+    end: usize,
+    unused: bool,
+    deprecated: bool,
+}
+
+/// How much of its colour text nobody uses keeps.
+const FADED: f32 = 0.5;
 
 /// The runs of a row, each drawn alike, neighbours of one look merged: a
 /// string and the quotes round it are one draw call. Cut wherever a
@@ -3572,6 +3681,16 @@ fn text_runs(row: &RowText) -> Vec<Run> {
         for &(s, e) in row.matches {
             cuts.extend([local(s), local(e)]);
         }
+    }
+    let (from, to) = (line.start + row_start, line.start + row_end);
+    let first = row.meant.partition_point(|meant| meant.end <= from);
+    let meant = &row.meant[first..];
+    let meant = &meant[..meant.partition_point(|meant| meant.start < to)];
+    for &Meant { start, end, .. } in meant {
+        cuts.extend([local(start), local(end)]);
+    }
+    for told in row.told {
+        cuts.extend([local(told.start), local(told.end)]);
     }
     cuts.sort_unstable();
     cuts.dedup();
@@ -3618,7 +3737,17 @@ fn text_runs(row: &RowText) -> Vec<Run> {
         let first = cuts.partition_point(|&c| c <= from);
         for &cut in cuts[first..].iter().take_while(|&&c| c < to).chain(std::iter::once(&to)) {
             let abs = line.start + at;
-            let mut drawn = Drawn { fg, bg: style.bg, font: style.font };
+            let mut drawn = Drawn { fg, bg: style.bg, font: style.font, struck: false };
+            let named = meant[..meant.partition_point(|meant| meant.start <= abs)].last().filter(|meant| abs < meant.end);
+            if let Some(color) = named.and_then(|meant| scheme.of_named(meant.scope)) {
+                drawn.fg = color;
+            }
+            for told in row.told.iter().filter(|told| abs >= told.start && abs < told.end) {
+                drawn.struck |= told.deprecated;
+                if told.unused {
+                    drawn.fg = g.background.lerp_to_gamma(drawn.fg, FADED);
+                }
+            }
             // A selected match is a selection, drawn as one.
             if row.selections.iter().any(|&(s, e)| abs >= s && abs < e) {
                 let own = style.selection_fg.or((row.selection_fg.a() > 0).then_some(row.selection_fg));

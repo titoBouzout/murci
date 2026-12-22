@@ -1759,7 +1759,7 @@ impl AppState {
                             let language = doc.language;
                             let root = doc.lsp_root.clone();
                             if doc.lsp_open {
-                                w.lsp.did_save(path.clone(), language, root);
+                                w.lsp.did_save(path.clone(), language, root, doc.text.clone());
                             }
                         }
                 // Written out: whatever the disagreement was, it is settled,
@@ -1802,7 +1802,7 @@ impl AppState {
                 });
     }
 
-    pub(super) fn fs_changed(&mut self, paths: Vec<PathBuf>, w: &Workers) {
+    pub(super) fn fs_changed(&mut self, touched: Vec<(PathBuf, crate::workers::lsp::Touch)>, w: &Workers) {
                 // The servers hear about it too. A branch switched in a
                 // terminal or a dependency installed changes files nobody has
                 // open, and a server told nothing goes on answering about the
@@ -1810,12 +1810,13 @@ impl AppState {
                 // is bounded by the folders on screen — this starts no watch
                 // and walks nothing.
                 w.lsp.watched(
-                    paths
+                    touched
                         .iter()
-                        .filter(|path| crate::user::user_file(path).is_none())
+                        .filter(|(path, _)| crate::user::user_file(path).is_none())
                         .cloned()
                         .collect(),
                 );
+                let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
                 // A repository's `HEAD` changed — somebody switched branches,
                 // here or in a terminal. Ask what it says now, for the files

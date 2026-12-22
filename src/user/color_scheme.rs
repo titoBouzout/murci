@@ -126,6 +126,7 @@ pub const NAMED: &[&str] = &[
     "entity.name.namespace",
     "variable",
     "variable.other.member",
+    "variable.parameter",
     "constant",
     "constant.numeric",
     "string",

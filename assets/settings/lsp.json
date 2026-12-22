@@ -40,7 +40,30 @@
       "initialization_options": {
         "maxTsServerMemory": 4096
       },
-      "settings": null
+      "settings": {
+        "javascript": {
+          "inlayHints": {
+            "includeInlayFunctionLikeReturnTypeHints": true,
+            "includeInlayVariableTypeHints": true
+          }
+        },
+        "typescript": {
+          "inlayHints": {
+            "includeInlayFunctionLikeReturnTypeHints": true,
+            "includeInlayVariableTypeHints": true
+          }
+        }
+      }
+    },
+    "vscode-html-language-server": {
+      "args": [],
+      "env": {},
+      "initialization_options": null,
+      "settings": {
+        "js/ts": {
+          "implicitProjectConfig": {}
+        }
+      }
     }
   }
 }

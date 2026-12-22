@@ -91,6 +91,14 @@ pub struct Occurrences {
     pub ranges: Vec<(usize, usize)>,
 }
 
+/// A name on screen, and the scope of what the server says it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meant {
+    pub start: usize,
+    pub end: usize,
+    pub scope: &'static str,
+}
+
 /// Every place in this document the search on the shelf above it matches.
 ///
 /// The one thing here that is proportional to the *document* rather than to
@@ -214,6 +222,12 @@ pub struct EditorView {
     /// Per view, like the carets that decide it: two views of one file have
     /// their carets in two different names.
     pub occurrences: Option<Occurrences>,
+    /// What the server would write on the lines last asked about, by the
+    /// character each belongs after. Sorted, and moved with the text until the
+    /// next answer replaces them.
+    pub hints: Vec<(usize, String)>,
+    /// What the names on those lines are, the same way.
+    pub meant: Vec<Meant>,
     /// Every match of the search on the row above this view, when there is
     /// one. Per view rather than per document, because the question is: two
     /// views of one file may be looking for two different things, and one of
@@ -244,10 +258,34 @@ impl EditorView {
             center_cursor: false,
             prefs: Default::default(),
             occurrences: None,
+            hints: Vec::new(),
+            meant: Vec::new(),
             matches: Derived::default(),
             folds: super::fold::Folds::default(),
             grown: Vec::new(),
         }
+    }
+
+    /// Carry what the server said along with an edit to the text, which is
+    /// `text` by now. Bounded by the lines it was asked about.
+    pub fn move_decorations(&mut self, moved: &super::document::Moved, text: &ropey::Rope) {
+        for (at, _) in &mut self.hints {
+            *at = moved.map(*at);
+        }
+        let word = |from: usize, to: usize| {
+            text.get_slice(from..to).is_some_and(|name| name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        };
+        self.meant.retain_mut(|meant| {
+            let was = meant.end - meant.start;
+            // Text arriving right before a name pushes it along, and right
+            // after it is more of the name when it reads as one.
+            meant.start = moved.map(meant.start + 1).saturating_sub(1);
+            let end = moved.map(meant.end).max(meant.start);
+            let past = moved.map(meant.end + 1).saturating_sub(1);
+            meant.end = if past > end && word(end, past) { past } else { end };
+            let now = meant.end - meant.start;
+            now > 0 && (now <= was || word(meant.start, meant.end))
+        });
     }
 
     pub fn carets(&self) -> &[Caret] {

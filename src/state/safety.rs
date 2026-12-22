@@ -114,7 +114,7 @@ fn every_file_changed_under_a_buffer_is_asked_about() {
         type_in(&mut state, &w, tab, "mine");
         std::fs::write(path, "theirs\n").unwrap();
     }
-    state.apply(Action::FsChanged(paths.clone()), &w);
+    state.apply(Action::FsChanged(paths.iter().map(|path| (path.clone(), crate::workers::lsp::Touch::Changed)).collect()), &w);
     until(&mut state, &w, &rx, "both questions", |state| state.conflicts.len() == 2);
     let mut asked = Vec::new();
     while let Some(dialog) = &state.win().dialog {
@@ -495,7 +495,7 @@ fn a_file_turned_into_utf8_is_read_as_utf8() {
     };
     assert_eq!(read(&state).1, Some("windows-1252"));
     std::fs::write(&paths[0], "café naïve, now in UTF-8\n").unwrap();
-    state.apply(Action::FsChanged(vec![paths[0].clone()]), &w);
+    state.apply(Action::FsChanged(vec![(paths[0].clone(), crate::workers::lsp::Touch::Changed)]), &w);
     until(&mut state, &w, &rx, "the reload", |state| read(state).0.contains("now"));
     assert_eq!(read(&state), ("café naïve, now in UTF-8\n".into(), None));
 
@@ -506,7 +506,7 @@ fn a_file_turned_into_utf8_is_read_as_utf8() {
     state.docs[doc].text = Rope::from_str("Ã©");
     state.docs[doc].disk = None;
     std::fs::write(&paths[0], "éé").unwrap();
-    state.apply(Action::FsChanged(vec![paths[0].clone()]), &w);
+    state.apply(Action::FsChanged(vec![(paths[0].clone(), crate::workers::lsp::Touch::Changed)]), &w);
     until(&mut state, &w, &rx, "the reload", |state| read(state).0 != "Ã©");
     assert_eq!(read(&state), ("Ã©Ã©".into(), Some("windows-1252")));
 }

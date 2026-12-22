@@ -8,11 +8,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use crossbeam_channel::Sender;
 use ropey::Rope;
 use serde_json::Value;
 use crate::state::action::Action;
-use crate::state::document::Change;
+use crate::state::document::{Change, Diagnostic};
 use crate::syntax::Language;
 
 mod install;
@@ -163,6 +164,19 @@ pub enum Ask {
     /// to be waited on like any other or a command that failed would fail
     /// silently.
     Execute,
+    /// The rest of a completion just accepted (`completionItem/resolve`): the
+    /// import it needs, which servers work out for one row and not for all.
+    Resolve,
+    /// What the server would write between the lines on screen
+    /// (`textDocument/inlayHint`): the types nobody wrote down.
+    Hints,
+    /// What the names on screen are, by their meaning rather than their
+    /// spelling (`textDocument/semanticTokens/range`).
+    Tokens,
+    /// What is wrong with this file, from a server that waits to be asked
+    /// (`textDocument/diagnostic`). The worker's own question: nobody outside
+    /// it sends one, and its answer goes where a published one does.
+    Pull,
 }
 
 /// What a question needs beyond the character it is asked at.
@@ -181,8 +195,8 @@ pub enum Detail {
     /// A name: what a rename renames to, and what a `workspace/symbol` query
     /// is looking for.
     Name(String),
-    /// The run a code action is offered for: what is selected, or the line the
-    /// caret is on when nothing is.
+    /// The run a code action is offered for — what is selected, or the line the
+    /// caret is on when nothing is — or the lines hints and tokens are for.
     Run(Span),
     /// How this file is indented, for the formatter being told to lay it out
     /// again — and the run to lay out, when it is not the whole file.
@@ -219,6 +233,10 @@ impl Ask {
                 _ => "textDocument/formatting",
             },
             Ask::Execute => "workspace/executeCommand",
+            Ask::Resolve => "completionItem/resolve",
+            Ask::Hints => "textDocument/inlayHint",
+            Ask::Tokens => "textDocument/semanticTokens/range",
+            Ask::Pull => "textDocument/diagnostic",
         }
     }
 
@@ -243,6 +261,10 @@ impl Ask {
             Ask::Actions => "code actions",
             Ask::Format => "formatting",
             Ask::Execute => "command",
+            Ask::Resolve => "import",
+            Ask::Hints => "inlay hints",
+            Ask::Tokens => "semantic colours",
+            Ask::Pull => "diagnostics",
         }
     }
 }
@@ -325,8 +347,9 @@ pub struct Declared {
 /// reason: the document is what turns a line and a UTF-16 column into an
 /// offset, and the document is not here.
 ///
-/// Everything a *list* needs and nothing more. There is no documentation field
-/// and nothing is resolved (`completionItem/resolve`): a paragraph about the
+/// Everything a *list* needs and nothing more. There is no documentation field,
+/// and only the row accepted is resolved (`completionItem/resolve`), for the
+/// import it needs: a paragraph about the
 /// thing under the caret is what the hover is for, and asking for one per row
 /// is a round trip per arrow key. `detail` is the one line servers already
 /// send with the row — a signature, a type — and it is drawn beside the name.
@@ -334,6 +357,9 @@ pub struct Declared {
 pub struct Completion {
     /// What the row says, and what most servers also mean to insert.
     pub label: String,
+    /// What follows the name (`labelDetails.detail`): the arguments a function
+    /// takes, or where an import would come from. Drawn after it, dim.
+    pub suffix: String,
     /// The server's one-line gloss, empty when it offers none.
     pub detail: String,
     /// `CompletionItemKind` from the protocol: 3 is a function, 6 a variable.
@@ -372,6 +398,12 @@ pub struct Completion {
     pub extra: Vec<(Span, String)>,
     /// The server's pick: what the list opens on rather than the first row.
     pub preselect: bool,
+    /// The server kept something back to work the rest of this row out from
+    /// (`data`), so there may be an import to ask it for.
+    pub resolvable: bool,
+    /// Where this was in the list the server sent, which is how it is asked
+    /// about again.
+    pub index: usize,
 }
 
 /// One thing a `WorkspaceEdit` asks for.
@@ -388,7 +420,10 @@ pub enum Fix {
     /// coordinates, like everything else here: the document is what turns a
     /// line and a UTF-16 column into an offset, and the document is not here —
     /// and for a file nobody has open there is no document at all.
-    Edit { path: PathBuf, edits: Vec<(Span, String)> },
+    ///
+    /// `version` is the text they were computed against, where that is known:
+    /// against any other they land in the wrong places.
+    Edit { path: PathBuf, version: Option<u64>, edits: Vec<(Span, String)> },
     /// A file to move. `rust-analyzer` answers a rename of a module with one
     /// of these, and a rename that changed every mention of the name but left
     /// the file called what it was is a rename that half happened.
@@ -442,6 +477,24 @@ pub struct Signature {
     pub count: usize,
 }
 
+/// One thing the server would write into a line (`textDocument/inlayHint`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    pub line: usize,
+    pub character: usize,
+    pub label: String,
+}
+
+/// One name and what it is, as a scope [`crate::user::color_scheme::NAMED`]
+/// lists: only the ones a grammar cannot tell from the spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub line: usize,
+    pub character: usize,
+    pub length: usize,
+    pub scope: &'static str,
+}
+
 /// What came back. Versioned by the request id, not by content: the state that
 /// asked knows which document and which buffer version the answer belongs to,
 /// and drops it when that has moved on.
@@ -471,6 +524,16 @@ pub enum LspReply {
     /// it. What a rename answers, and what a code action carrying an edit
     /// comes to.
     Edits(Vec<Fix>),
+    /// The same from a code action that has a command to run after them, which
+    /// must not start before the server has been told of the edits.
+    EditsThen(Vec<Fix>),
+    /// What else accepting a completion does to the file: its import.
+    Resolved(Vec<(Span, String)>),
+    /// What the server would write on the lines asked about, in order. Empty
+    /// is an answer: nothing there is worth saying.
+    Hints(Vec<Hint>),
+    /// What the names on the lines asked about are, in order.
+    Tokens(Vec<Token>),
     /// What could be done about the text here, in the order the server offered
     /// it. A row is run by its number in this list — see
     /// [`LspMessage::Invoke`].
@@ -537,6 +600,20 @@ pub enum LspMessage {
         /// What this kind of question needs beyond the position. `None` for
         /// most of them.
         detail: Detail,
+        /// How long this one may wait, where that is less than any other: a
+        /// save does not hold a file back as long as a hover may take.
+        patience: Option<Duration>,
+    },
+    /// Ask for the rest of a completion just accepted, by its place in the
+    /// answer it came in. Before the edit it makes is told of: what a server
+    /// kept back is about the text it was asked about.
+    Resolve {
+        request: u64,
+        answer: u64,
+        index: usize,
+        path: PathBuf,
+        language: Language,
+        root: Root,
     },
     /// Run one of the code actions a server offered, by its number in the
     /// answer it came in.
@@ -553,6 +630,8 @@ pub enum LspMessage {
         request: u64,
         answer: u64,
         index: usize,
+        /// Only the command of an offer whose edit has been made.
+        edited: bool,
         path: PathBuf,
         language: Language,
         root: Root,
@@ -580,7 +659,7 @@ pub enum LspMessage {
         changes: Option<Vec<Change>>,
     },
     /// Paths the filesystem worker saw change, for the servers to hear about.
-    Watched(Vec<PathBuf>),
+    Watched(Vec<(PathBuf, Touch)>),
     /// Stop working on a question whose answer nobody will read: the pointer
     /// has moved on, or the document has. Dropping the reply is not enough —
     /// the server is still doing the work, and for the servers that hurt, the
@@ -604,6 +683,8 @@ pub enum LspMessage {
         path: PathBuf,
         language: Language,
         root: Root,
+        /// What was saved, for a server that asks for it with the news.
+        text: Rope,
     },
     DidClose {
         path: PathBuf,
@@ -616,46 +697,69 @@ pub enum LspMessage {
     /// What the user picked in answer to a server's `showMessageRequest`, by
     /// title, or `None` when they dismissed it.
     Answer { asked: ServerQuestion, choice: Option<String> },
+    /// Whether the edits a server asked for (`workspace/applyEdit`) were made.
+    Applied { asked: ServerQuestion, applied: bool },
     Shutdown,
-    Internal(Internal),
+    /// What a server said, by its key and its pid: one killed on purpose may
+    /// still be talking after its replacement has started.
+    Internal(Key, u32, Said),
 }
 
-pub enum Internal {
-    /// The server answered `initialize`, with what it says it can do. Kept:
-    /// what it will accept as a change, and which questions it answers at all,
-    /// are things it has told us rather than things to find out by being
-    /// refused.
-    Initialized(Key, Value),
-    /// The server said it is working on something (`$/progress`), and what.
-    /// `None` when it says it has finished.
+/// What a server's reader hears that is the supervisor's to act on.
+pub enum Said {
+    /// It answered `initialize`: with what it can do, which is kept, or with
+    /// why it will not start.
+    Initialized(Result<Value, String>),
+    /// It said it is working on something (`$/progress`), and what. `None`
+    /// when it has finished.
     ///
     /// Which is the difference between a server that is thinking and one that
-    /// is wedged — the only difference there is from out here, and without it
-    /// a cold rust-analyzer telling us it is indexing looks exactly like one
-    /// that has stopped answering, and gets killed for saying so.
-    Working(Key, Option<String>),
-    /// A server's process ended, by its pid: one killed on purpose may still
-    /// be saying so after its replacement has started.
-    Exited(Key, u32, String),
-    /// The code actions a server just offered, exactly as it wrote them, on
-    /// their way to being kept until one of them is picked. See
+    /// is wedged: a cold rust-analyzer indexing looks exactly like one that
+    /// has stopped answering, but for this.
+    Working(Option<String>),
+    /// Its process ended, and why.
+    Exited(String),
+    /// The code actions it just offered, exactly as it wrote them. See
     /// [`Server::offered`].
-    Offered(Key, u64, Vec<Value>),
-    /// The complaints a server published about one file, exactly as it wrote
-    /// them, on their way to being kept for the next code action. The parsed
-    /// ones go straight to the state from the reader; these are the copy a
-    /// `codeAction` request has to be able to hand back — see
-    /// [`Server::diagnostics`].
-    Published(Key, PathBuf, Vec<Value>),
-    /// The server is asking what it has been configured with
+    Offered(u64, Vec<Value>),
+    /// The completions it just listed, as it wrote them. See
+    /// [`Server::completed`].
+    Completed(u64, String),
+    /// The complaints it published about one file: parsed, and as it wrote
+    /// them, which is what a `codeAction` request hands back.
+    Published { path: PathBuf, version: Option<u64>, raw: Vec<Value>, items: Vec<Diagnostic> },
+    /// The same from a server that was asked, about the version it was asked
+    /// about.
+    Pulled { path: PathBuf, version: u64, outcome: Pulled },
+    /// What it said about every file may have changed: ask again.
+    Repull,
+    /// It asks for edits to be made, by the id its request waits under.
+    Apply(Value, Vec<Fix>),
+    /// It is asking what it has been configured with
     /// (`workspace/configuration`), and which sections it wants.
     ///
     /// Forwarded from the reader rather than answered there so that there is
     /// one copy of what the user said: the settings live with the supervisor
-    /// and change while a server is running, and a reader answering from a
-    /// snapshot taken when it started would tell a server something that
-    /// stopped being true. `id` is the protocol's, handed back untouched.
-    Configure(Key, Value, Vec<Option<String>>),
+    /// and change while a server is running.
+    Configure(Value, Vec<Option<String>>),
+}
+
+/// What asking a server for a file's diagnostics came to.
+pub enum Pulled {
+    /// All of them, and the name of this answer for the next question.
+    Full { id: Option<String>, raw: Vec<Value>, items: Vec<Diagnostic> },
+    /// The same as the answer named in the question.
+    Unchanged { id: Option<String> },
+    /// None: `again` when something changed under the question.
+    Refused { again: bool },
+}
+
+/// What became of a file on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    Created,
+    Changed,
+    Deleted,
 }
 
 #[derive(Clone)]
@@ -698,7 +802,7 @@ impl LspHandle {
         });
     }
     /// What changed on disk under the folders the editor is watching.
-    pub fn watched(&self, paths: Vec<PathBuf>) {
+    pub fn watched(&self, paths: Vec<(PathBuf, Touch)>) {
         if !paths.is_empty() {
             let _ = self.tx.send(LspMessage::Watched(paths));
         }
@@ -717,8 +821,8 @@ impl LspHandle {
             servers,
         });
     }
-    pub fn did_save(&self, path: PathBuf, language: Language, root: Root) {
-        let _ = self.tx.send(LspMessage::DidSave { path, language, root });
+    pub fn did_save(&self, path: PathBuf, language: Language, root: Root, text: Rope) {
+        let _ = self.tx.send(LspMessage::DidSave { path, language, root, text });
     }
     pub fn did_close(&self, path: PathBuf, language: Language, root: Root) {
         let _ = self.tx.send(LspMessage::DidClose { path, language, root });
@@ -734,6 +838,7 @@ impl LspHandle {
         line: usize,
         character: usize,
         detail: Detail,
+        patience: Option<Duration>,
     ) {
         let _ = self.tx.send(LspMessage::Query {
             request,
@@ -744,14 +849,22 @@ impl LspHandle {
             line,
             character,
             detail,
+            patience,
         });
     }
+    /// Ask for the rest of the completion at `index` of the answer to
+    /// `answer`.
+    pub fn resolve(&self, request: u64, answer: u64, index: usize, path: PathBuf, language: Language, root: Root) {
+        let _ = self.tx.send(LspMessage::Resolve { request, answer, index, path, language, root });
+    }
     /// Run the code action at `index` of the answer to `answer`.
+    #[allow(clippy::too_many_arguments)]
     pub fn invoke(
         &self,
         request: u64,
         answer: u64,
         index: usize,
+        edited: bool,
         path: PathBuf,
         language: Language,
         root: Root,
@@ -760,6 +873,7 @@ impl LspHandle {
             request,
             answer,
             index,
+            edited,
             path,
             language,
             root,
@@ -770,6 +884,9 @@ impl LspHandle {
     }
     pub fn answer(&self, asked: ServerQuestion, choice: Option<String>) {
         let _ = self.tx.send(LspMessage::Answer { asked, choice });
+    }
+    pub fn applied(&self, asked: ServerQuestion, applied: bool) {
+        let _ = self.tx.send(LspMessage::Applied { asked, applied });
     }
     pub fn shutdown(&self) {
         let _ = self.tx.send(LspMessage::Shutdown);
@@ -813,28 +930,29 @@ mod tests {
     #[test]
     fn a_header_promising_more_than_can_be_read_ends_the_conversation() {
         let key: Key = ("test-server".to_string(), None);
-        let plumbing = || {
+        let plumbing = |pid| {
             let (supervisor, heard) = crossbeam_channel::unbounded::<LspMessage>();
-            let (actions, _actions_rx) = crossbeam_channel::unbounded::<Action>();
-            let (writer, _writer_rx) = crossbeam_channel::unbounded::<String>();
-            (supervisor, heard, actions, Writer(writer), _actions_rx, _writer_rx)
+            let (actions, actions_rx) = crossbeam_channel::unbounded::<Action>();
+            let (writer, writer_rx) = crossbeam_channel::unbounded::<String>();
+            let ears = Ears {
+                key: key.clone(),
+                pid,
+                supervisor,
+                actions,
+                writer: Writer(writer),
+                stderr_tail: Arc::new(Mutex::new(Vec::new())),
+                pending: Arc::new(Mutex::new(HashMap::new())),
+                heard: Arc::default(),
+            };
+            (ears, heard, actions_rx, writer_rx)
         };
 
         // Sixty-four megabytes is far past anything asked for here; a
         // petabyte is a server that has lost its place in its own stream.
-        let (supervisor, heard, actions, writer, _a, _w) = plumbing();
-        read_loop(
-            std::io::Cursor::new(b"Content-Length: 1125899906842624\r\n\r\n".to_vec()),
-            key.clone(),
-            0,
-            supervisor,
-            actions,
-            writer,
-            Arc::new(Mutex::new(Vec::new())),
-            Arc::new(Mutex::new(HashMap::new())),
-        );
+        let (ears, heard, _a, _w) = plumbing(0);
+        read_loop(std::io::Cursor::new(b"Content-Length: 1125899906842624\r\n\r\n".to_vec()), ears);
         let said = heard.try_iter().find_map(|msg| match msg {
-            LspMessage::Internal(Internal::Exited(_, _, why)) => Some(why),
+            LspMessage::Internal(_, _, Said::Exited(why)) => Some(why),
             _ => None,
         });
         let said = said.expect("the reader gave up on it");
@@ -842,25 +960,13 @@ mod tests {
 
         // And a message of an ordinary size is read and handed on: the reply
         // to a request that is in the map comes back as that request's answer.
-        let (supervisor, heard, actions, writer, actions_rx, _w) = plumbing();
-        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        pending
-            .lock()
-            .unwrap()
-            .insert(7, (99, Ask::Hover, PathBuf::from("/tmp/x.rs")));
+        let (ears, heard, actions_rx, _w) = plumbing(0);
+        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0 };
+        ears.pending.lock().unwrap().insert(7, owed);
         let body = json!({ "jsonrpc": "2.0", "id": 7, "result": { "contents": "the word" } })
             .to_string();
         let msg = format!("Content-Length: {}\r\n\r\n{body}", body.len());
-        read_loop(
-            std::io::Cursor::new(msg.into_bytes()),
-            key.clone(),
-            0,
-            supervisor,
-            actions,
-            writer,
-            Arc::new(Mutex::new(Vec::new())),
-            pending,
-        );
+        read_loop(std::io::Cursor::new(msg.into_bytes()), ears);
         let answer = actions_rx.try_iter().find_map(|action| match action {
             Action::LspReply { request, reply } => Some((request, reply)),
             _ => None,
@@ -874,21 +980,12 @@ mod tests {
 
         // A question for the user goes to the state with the process that
         // asked it, which is the only one its answer may go back to.
-        let (supervisor, _heard, actions, writer, actions_rx, _w) = plumbing();
+        let (ears, _heard, actions_rx, _w) = plumbing(41);
         let body = json!({ "jsonrpc": "2.0", "id": "q1", "method": "window/showMessageRequest",
             "params": { "type": 3, "message": "Reload?", "actions": [{ "title": "Reload" }] } })
             .to_string();
         let msg = format!("Content-Length: {}\r\n\r\n{body}", body.len());
-        read_loop(
-            std::io::Cursor::new(msg.into_bytes()),
-            key,
-            41,
-            supervisor,
-            actions,
-            writer,
-            Arc::new(Mutex::new(Vec::new())),
-            Arc::new(Mutex::new(HashMap::new())),
-        );
+        read_loop(std::io::Cursor::new(msg.into_bytes()), ears);
         let asked = actions_rx.try_iter().find_map(|action| match action {
             Action::LspQuestion { asked, message, choices } => Some((asked, message, choices)),
             _ => None,
@@ -1012,18 +1109,19 @@ mod tests {
                 { "kind": "delete", "uri": "file:///tmp/gone.rs" },
             ],
         });
-        let edit = Fix::Edit {
+        let edit = |version| Fix::Edit {
             path: PathBuf::from("/tmp/one.rs"),
+            version,
             edits: vec![(
                 Span { line: 2, character: 4, end_line: 2, end_character: 7 },
                 "new".to_string(),
             )],
         };
-        assert_eq!(parse_workspace_edit(&older), vec![edit.clone()]);
+        assert_eq!(parse_workspace_edit(&older), vec![edit(None)]);
         assert_eq!(
             parse_workspace_edit(&newer),
             vec![
-                edit,
+                edit(Some(3)),
                 Fix::Moved {
                     from: PathBuf::from("/tmp/one.rs"),
                     to: PathBuf::from("/tmp/two.rs"),
@@ -1131,7 +1229,7 @@ mod tests {
     #[test]
     fn completions_come_out_of_every_shape_the_protocol_has() {
         // A bare array is a complete list.
-        let (items, incomplete) = parse_completions(&json!([{ "label": "len" }]));
+        let (items, incomplete) = parse_completions(r#"[{ "label": "len" }]"#);
         assert_eq!(items.len(), 1);
         assert!(!incomplete);
         // The label stands in for everything the item did not say.
@@ -1139,7 +1237,7 @@ mod tests {
         assert_eq!(items[0].filter, "len");
         assert_eq!(items[0].sort, "len");
 
-        let (items, incomplete) = parse_completions(&json!({
+        let answer = json!({
             "isIncomplete": true,
             "items": [
                 { "label": "push", "insertText": "push($0)", "insertTextFormat": 2, "kind": 2 },
@@ -1162,10 +1260,19 @@ mod tests {
                     }],
                 },
                 { "label": "old", "tags": [1] },
+                { "label": "bad", "additionalTextEdits": 3 },
+                { "label": "far", "data": { "id": 7 },
+                  "labelDetails": { "detail": "(use std::far)", "description": "far::far" } },
             ],
-        }));
+        })
+        .to_string();
+        let (items, incomplete) = parse_completions(&answer);
         assert!(incomplete, "the server wants asking again");
-        assert_eq!(items.len(), 3);
+        assert_eq!(items.len(), 4, "a row that cannot be read loses only itself");
+        let far = &items[3];
+        assert_eq!((far.suffix.as_str(), far.detail.as_str(), far.resolvable), ("(use std::far)", "far::far", true));
+        assert!(completion_row(&answer, far.index).unwrap().get().contains("\"id\":7"), "found again by its place");
+        assert!(!items[0].resolvable);
         assert!(items[0].snippet);
         assert_eq!(items[0].insert, "push($0)");
         // The edit says both what goes in and where the run it replaces
@@ -1181,10 +1288,10 @@ mod tests {
         assert!(!items[0].deprecated);
 
         // Nothing at all, in both spellings, is no rows rather than a row.
-        assert!(parse_completions(&Value::Null).0.is_empty());
-        assert!(parse_completions(&json!({ "items": [] })).0.is_empty());
+        assert!(parse_completions("null").0.is_empty());
+        assert!(parse_completions(r#"{ "items": [] }"#).0.is_empty());
         // A row with no label is a row with nothing to show.
-        assert!(parse_completions(&json!([{ "detail": "x" }])).0.is_empty());
+        assert!(parse_completions(r#"[{ "detail": "x" }]"#).0.is_empty());
     }
 
     /// Three shapes of `Hover.contents`, one markdown string out. Servers in
@@ -1403,7 +1510,7 @@ while True:
 
         // The hover is answered with the file as the server has it, and the
         // query flushes the changes ahead of itself.
-        handle.query(7, Ask::Hover, path, Language::Toml, None, 0, 0, Detail::None);
+        handle.query(7, Ask::Hover, path, Language::Toml, None, 0, 0, Detail::None, None);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let reply = loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1458,7 +1565,7 @@ while True:
         // Straight to the question: no `did_open`, because nothing here is
         // showing that file. The echo server answers a hover with the text it
         // was given, so the answer *is* whether it was given any.
-        handle.query(9, Ask::Hover, path, Language::Yaml, None, 0, 0, Detail::None);
+        handle.query(9, Ask::Hover, path, Language::Yaml, None, 0, 0, Detail::None, None);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let reply = loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1476,6 +1583,208 @@ while True:
             other => panic!("expected the file back, got {other:?}"),
         }
         handle.shutdown();
+    }
+
+    /// A server that asks as much as it is asked, and answers a hover with
+    /// everything it was told.
+    const NOSY_SERVER: &str = r#"
+import sys, json
+def read():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: sys.exit(0)
+        line = line.strip()
+        if not line: break
+        key, _, value = line.decode().partition(':')
+        if key.strip().lower() == 'content-length': length = int(value.strip())
+    return json.loads(sys.stdin.buffer.read(length))
+def send(msg):
+    body = json.dumps(dict(jsonrpc='2.0', **msg)).encode()
+    sys.stdout.buffer.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
+    sys.stdout.buffer.flush()
+def ranged(line, a, b): return {'start': {'line': line, 'character': a}, 'end': {'line': line, 'character': b}}
+told, pulls, uri, held = {}, 0, '', None
+while True:
+    msg = read()
+    method, id = msg.get('method'), msg.get('id')
+    params = msg.get('params') or {}
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'hoverProvider': True,
+            'completionProvider': {'resolveProvider': True}, 'diagnosticProvider': {}}}})
+        send({'id': 'c', 'method': 'workspace/configuration',
+              'params': {'items': [{'section': 'css'}, {'section': 'css.lint'}, {}]}})
+        send({'id': 'u', 'method': 'no/suchThing'})
+    elif method == 'textDocument/didOpen':
+        uri = params['textDocument']['uri']
+        send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri, 'diagnostics': [
+            {'range': ranged(0, 0, 1), 'message': 'pushed', 'tags': [1]}, {'message': 'nowhere'}]}})
+    elif method == 'textDocument/diagnostic':
+        pulls += 1
+        if pulls == 1:
+            send({'id': id, 'error': {'code': -32802, 'message': 'busy', 'data': {'retriggerRequest': True}}})
+        else:
+            send({'id': id, 'result': {'kind': 'full', 'resultId': 'r', 'items': [
+                {'range': ranged(0, 2, 3), 'message': 'pulled ' + str(params.get('previousResultId'))}]}})
+    elif method == 'textDocument/completion':
+        send({'id': id, 'result': [{'label': 'plain'}, {'label': 'far', 'data': 5}]})
+    elif method == 'completionItem/resolve':
+        send({'id': id, 'result': dict(params, additionalTextEdits=[
+            {'range': ranged(0, 0, 0), 'newText': 'import %d\n' % params['data']}])})
+    elif method == 'textDocument/hover':
+        held = id
+        send({'id': 'e', 'method': 'workspace/applyEdit', 'params': {'edit': {'changes': {
+            uri: [{'range': ranged(0, 0, 1), 'newText': 'y'}]}}}})
+    elif method is None and id == 'e':
+        told['e'] = msg.get('result')
+        send({'id': held, 'result': {'contents': json.dumps(told)}})
+    elif method is None and id in ('c', 'u'):
+        told[id] = msg['result'] if 'result' in msg else msg['error']['code']
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+
+    #[test]
+    fn a_server_that_asks_is_answered_and_one_that_waits_is_asked() {
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = crate::testing::temp_root().join("murci-lsp-nosy");
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("nosy-server.py");
+        std::fs::write(&script, NOSY_SERVER).expect("write the server");
+        // Php, because nothing else in the tests goes near it.
+        unsafe {
+            std::env::set_var("MURCI_LSP_PHP", format!("python3 {}", script.display()));
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        let path = dir.join("x.php");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let wait = |want: &mut dyn FnMut(&Action) -> bool| loop {
+            match rx.recv_deadline(until) {
+                Ok(action) if want(&action) => return action,
+                Ok(_) => {}
+                Err(_) => panic!("nothing came"),
+            }
+        };
+        handle.did_open(path.clone(), Language::Php, None, 3, Rope::from_str("x y\n"));
+
+        // Pushed and pulled are one list, the unreadable one lost, and being
+        // turned away the first time is asked again.
+        let said = wait(&mut |action| matches!(action, Action::Diagnostics { items, .. } if items.len() == 2));
+        let Action::Diagnostics { items, .. } = said else { unreachable!() };
+        assert_eq!((items[0].message.as_str(), items[0].unused), ("pushed", true));
+        assert_eq!((items[1].message.as_str(), items[1].unused), ("pulled None", false));
+
+        // The rest of a row is asked for by its place in the answer.
+        handle.query(1, Ask::Complete, path.clone(), Language::Php, None, 0, 1, Detail::None, None);
+        let listed = wait(&mut |action| matches!(action, Action::LspReply { request: 1, .. }));
+        let Action::LspReply { reply: LspReply::Completions { items, .. }, .. } = listed else { panic!("no list") };
+        assert!(!items[0].resolvable && items[1].resolvable);
+        handle.resolve(2, 1, items[1].index, path.clone(), Language::Php, None);
+        let rest = wait(&mut |action| matches!(action, Action::LspReply { request: 2, .. }));
+        let Action::LspReply { reply: LspReply::Resolved(edits), .. } = rest else { panic!("no import") };
+        assert_eq!(edits[0].1, "import 5\n");
+        // One of a list since replaced is nothing to add, not a failure.
+        handle.resolve(3, 99, 0, path.clone(), Language::Php, None);
+        let gone = wait(&mut |action| matches!(action, Action::LspReply { request: 3, .. }));
+        assert!(matches!(gone, Action::LspReply { reply: LspReply::Empty, .. }));
+
+        // An edit it asks for says which text it is for, and it hears whether
+        // that was still the text.
+        handle.query(4, Ask::Hover, path.clone(), Language::Php, None, 0, 1, Detail::None, None);
+        let wanted = wait(&mut |action| matches!(action, Action::LspApplyEdit { .. }));
+        let Action::LspApplyEdit { asked, fixes } = wanted else { unreachable!() };
+        assert!(matches!(&fixes[..], [Fix::Edit { version: Some(3), .. }]), "{fixes:?}");
+        handle.applied(asked, false);
+        let told = wait(&mut |action| matches!(action, Action::LspReply { request: 4, .. }));
+        let Action::LspReply { reply: LspReply::Hover(told), .. } = told else { panic!("no hover") };
+        let told: Value = serde_json::from_str(&told).expect("what it was told");
+        assert_eq!(told["e"], json!({ "applied": false }));
+        assert_eq!(told["c"], json!([{}, null, null]), "a subject is an object, a setting in it is nothing");
+        assert_eq!(told["u"], json!(-32601), "a question nobody knows is refused, not left");
+        handle.shutdown();
+    }
+
+    /// One that will not start says why, once, and is not tried again; and one
+    /// that says nothing keeps no question longer than it is worth.
+    #[test]
+    fn a_server_that_does_not_start_holds_nothing_up() {
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = crate::testing::temp_root().join("murci-lsp-refuses");
+        let _ = std::fs::create_dir_all(&dir);
+        let refuses = dir.join("refuses.py");
+        let error = FAKE_SERVER.replace("'result': {'capabilities': {}}", "'error': {'code': 1, 'message': 'no project here'}");
+        std::fs::write(&refuses, error).expect("write the server");
+        let mute = dir.join("mute.py");
+        std::fs::write(&mute, "import sys\nsys.stdin.buffer.read()\n").expect("write the server");
+        unsafe {
+            std::env::set_var("MURCI_LSP_JAVA", format!("python3 {}", refuses.display()));
+            std::env::set_var("MURCI_LSP_C", format!("python3 {}", mute.display()));
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        let failed = |language: Language, within: u64| {
+            let until = std::time::Instant::now() + Duration::from_secs(within);
+            while let Ok(action) = rx.recv_deadline(until) {
+                if let Action::LspStatusChanged { language: of, status: LspStatus::Failed(why), .. } = action
+                    && of == language
+                {
+                    return Some(why);
+                }
+            }
+            None
+        };
+        let java = dir.join("X.java");
+        handle.did_open(java.clone(), Language::Java, None, 1, Rope::from_str("class X {}\n"));
+        assert_eq!(failed(Language::Java, 15).as_deref(), Some("no project here"));
+        handle.did_open(java, Language::Java, None, 1, Rope::from_str("class X {}\n"));
+        assert_eq!(failed(Language::Java, 1), None, "started again");
+
+        handle.settings(200, Default::default());
+        let c = dir.join("x.c");
+        handle.query(8, Ask::Format, c, Language::C, None, 0, 0, Detail::None, Some(Duration::from_millis(50)));
+        let asked = std::time::Instant::now();
+        let reply = loop {
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(Action::LspReply { request: 8, reply }) => break reply,
+                Ok(_) => {}
+                Err(_) => panic!("the question was never answered"),
+            }
+        };
+        assert!(matches!(&reply, LspReply::Failed(why) if why.contains("still starting")), "{reply:?}");
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        assert!(failed(Language::C, 15).is_some(), "one that never answers is given up on");
+        handle.shutdown();
+    }
+
+    #[test]
+    fn meaning_and_hints_are_read_off_the_wire() {
+        let legend = parse_legend(&json!({ "semanticTokensProvider": { "legend": {
+            "tokenTypes": ["keyword", "variable", "method"], "tokenModifiers": ["declaration", "readonly"] } } }));
+        // A keyword is the grammar's, a constant is a variable never written.
+        let data = json!({ "data": [1, 2, 3, 0, 0, 0, 4, 5, 1, 0, 0, 6, 1, 1, 2, 2, 1, 4, 2, 0] });
+        assert_eq!(
+            parse_tokens(&data, &legend),
+            [
+                Token { line: 1, character: 6, length: 5, scope: "variable" },
+                Token { line: 1, character: 12, length: 1, scope: "constant" },
+                Token { line: 3, character: 1, length: 4, scope: "entity.name.function" },
+            ]
+        );
+        let hints = parse_hints(&json!([
+            { "position": { "line": 2, "character": 9 }, "label": "x:", "kind": 2 },
+            { "position": { "line": 2, "character": 5 }, "label": [{ "value": ": " }, { "value": "Vec<u8>" }], "kind": 1 },
+            { "label": "nowhere" },
+        ]));
+        assert_eq!(
+            hints,
+            [Hint { line: 2, character: 5, label: ": Vec<u8>".into() }],
+            "the name of a parameter has nothing to say at the end of a line"
+        );
     }
 
     /// Enough of a server to answer one question, spoken over real pipes.
@@ -1538,7 +1847,7 @@ while True:
             1,
             Rope::from_str("function f() end\n"),
         );
-        handle.query(42, Ask::Hover, path, Language::Lua, None, 0, 9, Detail::None);
+        handle.query(42, Ask::Hover, path, Language::Lua, None, 0, 9, Detail::None, None);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let hover = loop {
@@ -1618,7 +1927,7 @@ while True:
 
         // A question the server never answers — the stand-in ignores what it
         // does not know — is failed when the server goes, not left owed.
-        handle.query(7, Ask::Definition, path.clone(), Language::Go, None, 0, 0, Detail::None);
+        handle.query(7, Ask::Definition, path.clone(), Language::Go, None, 0, 0, Detail::None, None);
         handle.server(ServerOp::Restart, Language::Go, None);
         let owed = wait(&|a| matches!(a, Action::LspReply { request: 7, .. }));
         assert!(matches!(owed, Action::LspReply { reply: LspReply::Failed(_), .. }));
@@ -1694,7 +2003,7 @@ while True:
         open();
         assert_eq!(starts(Duration::from_millis(500)), (0, 0), "started again after giving up");
         // Asked about by name, it says why there is no answer.
-        handle.query(5, Ask::Hover, path.clone(), Language::Ruby, None, 0, 0, Detail::None);
+        handle.query(5, Ask::Hover, path.clone(), Language::Ruby, None, 0, 0, Detail::None, None);
         let reply = loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(Action::LspReply { request: 5, reply }) => break reply,
@@ -1702,7 +2011,7 @@ while True:
                 Err(_) => panic!("the question was never answered"),
             }
         };
-        assert!(matches!(&reply, LspReply::Failed(why) if why.contains("kept crashing")), "{reply:?}");
+        assert!(matches!(&reply, LspReply::Failed(why) if why.contains("keeps failing")), "{reply:?}");
         handle.server(ServerOp::Restart, Language::Ruby, None);
         open();
         assert_eq!(starts(Duration::from_secs(10)).0, 1, "a restart forgives it");

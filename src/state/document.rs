@@ -416,6 +416,12 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
     pub source: Option<String>,
+    /// Code nothing uses, drawn faded.
+    pub unused: bool,
+    /// Something that should not be used any more, drawn struck through.
+    pub deprecated: bool,
+    /// Other places this is about, and what each has to do with it.
+    pub related: Vec<(crate::workers::lsp::Loc, String)>,
 }
 
 /// What the server has said about a file, and the two numbers the status bar
@@ -443,6 +449,64 @@ impl From<Vec<Diagnostic>> for Diagnostics {
             warnings: items.iter().filter(|d| d.severity == Severity::Warning).count(),
             longest: items.iter().map(|d| d.end_line.saturating_sub(d.line)).max().unwrap_or(0),
             items,
+        }
+    }
+}
+
+impl Diagnostics {
+    /// Follow a change to the text. Only what reaches past where it starts,
+    /// and, where no line was added or taken, only what is on its lines.
+    fn shift(&mut self, shift: &Shift) {
+        let first = self.items.partition_point(|d| d.line < shift.start.0.saturating_sub(self.longest));
+        let moves_lines = shift.end.0 != shift.new_end.0;
+        for item in &mut self.items[first..] {
+            if !moves_lines && item.line > shift.end.0 {
+                break;
+            }
+            let from = shift.map((item.line, item.start_u16), true);
+            let to = shift.map((item.end_line, item.end_u16), false).max(from);
+            (item.line, item.start_u16) = from;
+            (item.end_line, item.end_u16) = to;
+            self.longest = self.longest.max(to.0 - from.0);
+        }
+    }
+}
+
+/// Where a change to the text moved the places after it, as a server counts
+/// them: lines, and UTF-16 units along one.
+#[derive(Clone, Copy, Debug)]
+struct Shift {
+    start: (usize, usize),
+    end: (usize, usize),
+    new_end: (usize, usize),
+}
+
+impl Shift {
+    fn of(change: &Change) -> Shift {
+        let start = (change.line, change.start_u16);
+        let feeds = change.text.matches('\n').count();
+        let last = change.text.rsplit('\n').next().unwrap_or_default();
+        let units: usize = last.chars().map(char::len_utf16).sum();
+        let new_end = match feeds {
+            0 => (start.0, start.1 + units),
+            _ => (start.0 + feeds, units),
+        };
+        Shift { start, end: (change.end_line, change.end_u16), new_end }
+    }
+
+    /// A place inside what was replaced is where that began. `pushed` says
+    /// what text arriving exactly at a place does to it: a mark's start goes
+    /// along, its end stays.
+    fn map(&self, at: (usize, usize), pushed: bool) -> (usize, usize) {
+        if at < self.start || (at == self.start && !pushed) {
+            return at;
+        }
+        if at < self.end {
+            return self.start;
+        }
+        match at.0 == self.end.0 {
+            true => (self.new_end.0, self.new_end.1 + at.1 - self.end.1),
+            false => (self.new_end.0 + at.0 - self.end.0, at.1),
         }
     }
 }
@@ -744,6 +808,9 @@ pub struct Document {
     /// edit (`changed_since`). Only `apply_edit` writes it, so a version made
     /// any other way is a gap, and a gap is the answer "all of it".
     changes: std::collections::VecDeque<(u64, usize)>,
+    /// The same versions as the places they moved, for what a server says
+    /// about one of them after the next. Only while a server has the file.
+    shifts: std::collections::VecDeque<(u64, Shift)>,
     /// What this file ends its lines with — detected when it is read, changed
     /// from the status bar, and what a newline typed into it inserts.
     pub line_ending: LineEnding,
@@ -846,6 +913,7 @@ impl Document {
             bands: Vec::new(),
             touched: Touched::All,
             changes: Default::default(),
+            shifts: Default::default(),
             line_ending,
             indent_tabs,
             read_only: false,
@@ -1127,6 +1195,19 @@ impl Document {
         self.text.char_to_line(char_idx.min(self.len_chars()))
     }
 
+    /// Take this document off the server it was announced to, along with what
+    /// that server said about it.
+    pub fn withdraw(&mut self, w: &crate::workers::Workers) {
+        if !std::mem::take(&mut self.lsp_open) {
+            return;
+        }
+        let root = self.lsp_root.take();
+        if let Some(path) = self.path.clone() {
+            w.lsp.did_close(path, self.language, root);
+        }
+        self.diagnostics.accept(self.version, Vec::new().into());
+    }
+
     /// The first line any edit since `version` changed: everything above it is
     /// the text it was then, at the same line numbers. `usize::MAX` when
     /// nothing has changed, and `None` when the record does not reach back
@@ -1403,6 +1484,33 @@ impl Document {
         }
     }
 
+    /// One change on its way to the server, which is about to make the next
+    /// version: what the server said of this one moves with the text.
+    fn changed(&mut self, change: Change) {
+        let shift = Shift::of(&change);
+        if let Some(items) = self.diagnostics.get_mut() {
+            items.shift(&shift);
+        }
+        self.shifts.push_back((self.version + 1, shift));
+        if self.shifts.len() > CHANGES_KEPT {
+            self.shifts.pop_front();
+        }
+        self.lsp_changes.push(change);
+    }
+
+    /// What the server says about `version`, brought up to the text on screen:
+    /// it answers a pause behind the typing, and a line added since would leave
+    /// every mark under it a line too high.
+    pub fn accept_diagnostics(&mut self, version: u64, items: Vec<Diagnostic>) {
+        let mut items = Diagnostics::from(items);
+        let since = self.shifts.iter().filter(|(at, _)| *at > version);
+        // All of them or none: one missing is a place nobody can work out.
+        if version < self.version && since.clone().count() as u64 == self.version - version {
+            since.for_each(|(_, shift)| items.shift(shift));
+        }
+        self.diagnostics.accept(version, items);
+    }
+
     fn rebuild(&mut self, edits: &[Edit], splices: &Splices) {
         let (Some(first), Some(last)) = (splices.at.first(), splices.at.last()) else { return };
         let (old_end, new_end) = (last.old + last.removed, last.new + last.inserted);
@@ -1424,7 +1532,7 @@ impl Document {
         if self.lsp_open {
             let ((line, start_u16), (end_line, end_u16)) = asked;
             let text = self.text.slice(first.new..new_end).to_string();
-            self.lsp_changes.push(Change { line, start_u16, end_line, end_u16, text });
+            self.changed(Change { line, start_u16, end_line, end_u16, text });
         }
         let line = was.char_to_line(from);
         self.version += 1;
@@ -1489,7 +1597,7 @@ impl Document {
         if self.lsp_open {
             let (start_line, start_u16) = self.lsp_position(start);
             let (end_line, end_u16) = self.lsp_position(old_end);
-            self.lsp_changes.push(Change {
+            self.changed(Change {
                 line: start_line,
                 start_u16,
                 end_line,
@@ -1702,6 +1810,44 @@ mod tests {
     }
 
 
+    /// A mark stays on the text it is about while the server catches up, and an
+    /// answer about text a line shorter lands a line lower.
+    #[test]
+    fn marks_follow_the_text_they_are_about() {
+        let mark = |line, from, to| Diagnostic {
+            line,
+            start_u16: from,
+            end_line: line,
+            end_u16: to,
+            severity: Severity::Error,
+            message: String::new(),
+            source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
+        };
+        let mut d = Document::new(Some("/tmp/marks.rs".into()), Rope::from_str("one\ntwo bad\nbad\n"));
+        d.lsp_open = true;
+        let asked = d.version;
+        let said = vec![mark(1, 4, 7), mark(2, 0, 3)];
+        d.accept_diagnostics(asked, said.clone());
+        let at = |d: &Document| -> Vec<_> {
+            d.diagnostics.get().unwrap().iter().map(|m| (m.line, m.start_u16, m.end_line, m.end_u16)).collect()
+        };
+        // A line above, then two letters before the first of them on its line.
+        d.apply_edit(&Edit { start: 0, removed: String::new(), inserted: "zero\n".into() });
+        d.apply_edit(&Edit { start: 9, removed: String::new(), inserted: "a𝄞".into() });
+        let now = vec![(2, 7, 2, 10), (3, 0, 3, 3)];
+        assert_eq!(at(&d), now);
+        d.accept_diagnostics(asked, said);
+        assert_eq!(at(&d), now, "the same of an answer that comes late");
+        // Typed on at the end of one, it does not grow; deleted, it is a point.
+        d.apply_edit(&Edit { start: 18, removed: String::new(), inserted: "x".into() });
+        assert_eq!(at(&d)[0], (2, 7, 2, 10));
+        d.apply_edit(&Edit { start: 15, removed: "badx".into(), inserted: String::new() });
+        assert_eq!(at(&d)[0], (2, 7, 2, 7));
+    }
+
     /// The two numbers the status bar shows are counted where the list is
     /// built, not where they are drawn: the bar used to walk every complaint
     /// in the file twice per frame for them.
@@ -1715,6 +1861,9 @@ mod tests {
             severity,
             message: String::new(),
             source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
         };
         let items = Diagnostics::from(vec![
             at(Severity::Error),

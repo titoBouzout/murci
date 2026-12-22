@@ -1059,11 +1059,17 @@ impl AppState {
                 if let Some(id) = self.active_tab_id().and_then(|t| self.views.get(&t)).map(|v| v.doc)
                 {
                     if let Some(doc) = self.docs.get_mut(id) {
+                        // A server is chosen by language, so the one that has
+                        // this file is told it is gone before the name changes.
+                        if doc.language != language {
+                            doc.withdraw(w);
+                        }
                         doc.language = language;
                         doc.highlights.stale();
                         doc.dirty.everything_from(0);
                     }
                     self.request_highlight(id, w);
+                    self.announce_if_shown(id, w);
                 }
     }
 
