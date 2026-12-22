@@ -1,122 +1,113 @@
 # Murci
 
-A native, multiplatform code editor in pure Rust. `eframe`/`egui` shell, a
-command palette, a tab bar, a sidebar holding a lazy file tree, and a viewport-virtualized editor widget with Sublime-syntax
-highlighting and an LSP client.
+A native code editor for Linux, macOS and Windows, written in Rust.
+
+- **Sublime Text's syntaxes and color schemes**, compiled in, and your own from
+  a folder.
+- **Language servers**: completion, hovers, problems, renames, go to definition.
+  Murci offers to install most of them, beside itself.
+- **Several carets everywhere**, and several windows onto the same files.
+- **Go To Anything, find in files, a command palette**, and a Git menu.
+- **Everything is a command**: any of them can have a key, a mouse button or a
+  menu entry.
+- **One folder**: the program and all it keeps. Move it and it all moves.
 
 Short for *murciélago* — a bat, which is what the icon is.
 
-## Installing
+## Download
 
-**Ready-made**, for Linux, macOS and Windows: the
-[nightly build](https://github.com/titoBouzout/murci/releases/tag/nightly),
-made of every push that passes the tests, and the versions beside it under
-[Releases](https://github.com/titoBouzout/murci/releases). Unpack it anywhere:
-the folder is the whole editor. The builds are not signed, so Windows and macOS
-ask before they open one; on a Mac, `xattr -dr com.apple.quarantine murci` in
-the folder it was unpacked in answers for good.
+**[Nightly build](https://github.com/titoBouzout/murci/releases/tag/nightly)** ·
+[all releases](https://github.com/titoBouzout/murci/releases)
 
-**From the source:**
+| system | file |
+| --- | --- |
+| Linux, x86-64 | `murci-linux-x86_64.tar.gz` |
+| macOS, Apple chip | `murci-macos-aarch64.tar.gz` |
+| macOS, Intel chip | `murci-macos-x86_64.tar.gz` |
+| Windows, x86-64 | `murci-windows-x86_64.zip` |
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/titoBouzout/murci/master/install.sh | sh
-```
+Unpack it somewhere you can write to and start `murci` in the folder. There is
+no installer. To update, unpack a newer one over it: your settings are in a
+folder the download does not have.
 
-It clones the repository, runs `make install` and deletes the clone. Arguments
-go to `make`: `| sh -s -- INSTALL_DIR=/somewhere/murci`.
+The nightly is replaced on every change that passes the tests on the three
+systems. It is used on Linux every day; on macOS and Windows it is tested and has
+hardly been used, so please [say what is wrong](https://github.com/titoBouzout/murci/issues).
 
-It needs **git, make, a C compiler and Rust**, plus `mold` on x86-64 Linux (Rust from
-[rustup](https://rustup.rs), or your distribution if it is new enough — see
-"What you need" below):
+- **Windows and macOS will warn** that they do not know who made it: the builds
+  are not signed. On Windows it is *More info*, then *Run anyway*. On a Mac, in
+  the folder you unpacked it in: `xattr -dr com.apple.quarantine murci`.
+- **Linux** needs a system about as new as Ubuntu 22.04, and OpenGL.
+- `SHA256SUMS`, beside the files, says what each should be:
+  `sha256sum -c --ignore-missing SHA256SUMS`.
 
-```sh
-sudo dnf install git make gcc mold                    # Fedora
-sudo apt install git make gcc mold                    # Debian, Ubuntu
-xcode-select --install                                # macOS
-curl --proto '=https' -sSf https://sh.rustup.rs | sh  # Rust, anywhere
-```
+## Install from source
 
-Linux and macOS only: Windows has no `sh` or `make` to run it with, and has the
-ready-made build above.
-
-## Building
+On Linux and macOS:
 
 ```sh
-make help       # every command, what it costs, and which of them block
-make            # release build -> target/release/murci
-make install    # one portable folder -> INSTALL_DIR, plus a .desktop entry
+git clone https://github.com/titoBouzout/murci.git
+cd murci
+./install.sh
 ```
 
-**`make help` is the list.** It is generated from the `Makefile`, so it is the
-only place the commands are written down and it cannot fall out of step with
-them — this file does not repeat it, and neither does `AGENTS.md`.
+`install.sh` is short: it looks for what the build needs, says what is missing,
+and runs `make install`. You can run that yourself instead. Both take the folder
+to install to, which is `~/.local/opt/murci` unless you say:
 
-Everything there is non-interactive and runs under a time budget, so a hang
-stops with a message naming the budget rather than holding the terminal. The
-one exception is `make run`, which opens a window and does not return; it
-declines to start unless its output is a terminal, so a script or an agent
-cannot strand itself on it (`make run FORCE=1` insists).
+```sh
+./install.sh INSTALL_DIR=/somewhere/murci
+```
 
-`make install` puts everything in **one folder**: the binary, and the `user/`,
-`servers/` and `run/` folders the editor keeps beside it. Moving that folder
-moves the editor and everything it knows; deleting it leaves nothing behind.
-It defaults to `~/.local/opt/murci`; name your own in an untracked `local.mk`
-(`INSTALL_DIR = /somewhere/murci`) or on the command line
-(`make install INSTALL_DIR=/media/stick/murci`).
+To keep that answer, put `INSTALL_DIR = /somewhere/murci` in a file named
+`local.mk`. On Linux it is added to the applications menu too. To update, `git
+pull` and run it again. To remove it, `make uninstall` takes it out of the menu,
+and deleting the folder does the rest.
 
-### What you need
+On Windows, `cargo build --release` in the clone makes `target\release\murci.exe`.
 
-- **A Rust toolchain**, as new as the newest `rust-version` among the
-  dependencies (`cargo metadata` lists them); built and tested here with a
-  current stable.
-- **`mold`.** `.cargo/config.toml` links with it unconditionally
-  (`dnf install mold`, `apt install mold`). Without it the build **fails at
-  the link step** rather than falling back — deliberately, because the memory
-  figures that file records are measured with it. Drop that `rustflags` line
-  if you would rather use the default linker.
-- **A C compiler.** `wayland-backend`, under winit, compiles a small C shim.
-  The regex engine does not need one: it is Ferroni,
-  Oniguruma ported to Rust. Nothing needs development headers: winit dlopens Wayland,
-  X11 and xkbcommon at *runtime* (`wayland-dlopen`, `x11-dlopen`), so a
-  desktop that runs anything else already has them.
-- **`curl` at runtime**, for the prose checker (it is how a check reaches the
-  LanguageTool server) and for **Update Sublime Syntaxes…**, which also needs
-  `tar`. Linux, macOS and Windows all ship both.
-- **`clippy`**, for `make check` only (`rustup component add clippy`, or your
-  distribution's `clippy` package).
-- **Network for crates.io**, once. Not for the syntax definitions: `.syntaxes/`
-  is committed, so the compiled-in syntax set is built from
-  what the clone already has. `make syntaxes` is what asks upstream for a
-  fresh look; no other build does.
+### What it needs
 
-`.cargo/config.toml` also caps the build at six jobs, which is about memory
-rather than speed — the comment there has the numbers. `cargo build -j16`
-overrides it on a machine with the headroom.
+- **Rust**, a recent stable: from [rustup.rs](https://rustup.rs), or your
+  distribution if its version is new enough. The build says so if it is not.
+- **git, make and a C compiler**, and on x86-64 Linux the **`mold`** linker:
 
-## Checking your work
+  ```sh
+  sudo dnf install git make gcc mold    # Fedora
+  sudo apt install git make gcc mold    # Debian, Ubuntu
+  xcode-select --install                # macOS
+  ```
 
-`make check` is the gate: clippy over every target, plus the syntax tests when
-you have touched anything they are about. A plain `cargo test` does not prove
-the syntax pipeline, because every test that loads the compiled syntax set is
-`#[ignore]`d to keep an ordinary run fast — `make help` lists the targets that
-do run them, along with the corpus, the benchmark and the clipboard tests.
+- **A network**, the first time, for the crates. The syntax definitions are in
+  the repository.
+
+No development headers are needed: Wayland and X11 are looked for when it runs.
+The build is held to a few jobs at once, for memory; `.cargo/config.toml` says
+why, and `cargo build -j16` overrides it.
+
+## Using it
+
+`Ctrl+Shift+P` (`⌘⇧P`) is every command by name, with its key beside it.
+`Ctrl+P` (`⌘P`) goes to a file. **Edit Settings…** in the palette is a page with
+every setting on it.
+
+Some things use a program of yours when there is one: `git`, formatters,
+language servers already installed, and `curl` for the prose checker and for
+**Update Sublime Syntaxes…**. The prose checker needs a
+[LanguageTool](https://languagetool.org) server, which `language-tool.json` names.
 
 ## Configuring it
 
-Everything the editor keeps lives in `user/` beside the binary — settings,
-theme, keymap, menus, session — as JSON with comments, one folder per
-question. The defaults are built in and never copied there: a file holds only
-what you changed, read over the built-in answers, and "Default …" in the
-palette shows each built-in file. "Edit …" makes your file when you first ask
-for it. `$MURCI_USER_DIR` moves the whole folder;
-the platform's config directory is used only when the install folder cannot be
-written to.
+What you change is kept in `user/` beside the program — settings, theme, keys,
+menus, session — as JSON with comments. A file there holds only what differs
+from the built-in one, which "Default …" in the palette shows and "Edit …" makes
+yours. If Murci's folder cannot be written to, the system's own settings folder
+is used, and `$MURCI_USER_DIR` names another.
 
-The rest is drop-in: a `.sublime-syntax` in `user/syntaxes/` adds a language
-with no rebuild, a `.tmTheme` or `.sublime-color-scheme` in
-`user/color-schemes/` colours the code and its page (customize one the way
-Sublime Text does, with a file of the same name), and
-a font in `user/fonts/`.
+The rest is drop-in, with no rebuild: a `.sublime-syntax` in `user/syntaxes/` is
+a language, a `.tmTheme` or `.sublime-color-scheme` in `user/color-schemes/` is a
+color scheme (one of the same name customizes it, as in Sublime Text), and a font
+goes in `user/fonts/`.
 
 ## Environment
 
@@ -135,6 +126,28 @@ Nothing here has to be set — each names a default the editor is already using.
 | `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |
 | `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match: `MURCI_REGEN=1 cargo test` |
 
+## Working on it
+
+```sh
+make help       # every command, what it costs, and which of them block
+make            # release build -> target/release/murci
+make check      # lints and tests: the gate for every change
+```
+
+`make help` is the list; it is made from the `Makefile`. Everything runs under a
+time budget, so a hang stops with a message. `make run` is the exception: it opens
+the editor and waits, and only from a terminal.
+
+A plain `cargo test` skips the tests that load the syntax set, to stay fast. `make
+check` runs them when you have touched what they are about, and `make
+syntax-tests` always. It needs `clippy` (`rustup component add clippy`, or your
+distribution's package).
+
+There is no design document: the reasons are in comments at the code they
+explain. [`AGENTS.md`](AGENTS.md) has the rules that hold across the program —
+what may not block the UI thread, why there is never a single caret, why one file
+is never two buffers — and the layout of the tree.
+
 ## Licensing
 
 Murci is **dual licensed**:
@@ -146,13 +159,5 @@ Murci is **dual licensed**:
 [`LICENSE.md`](LICENSE.md) has both, and says what a contribution has to come
 with. What this program redistributes — the crates, the vendored dependencies,
 the syntax definitions and colour schemes compiled into the binary, and the
-icon font — is other people's work under its own licence, listed in
+icon and emoji fonts — is other people's work under its own licence, listed in
 [`THIRD-PARTY.md`](THIRD-PARTY.md).
-
-## Where the rest is written down
-
-There is no design document. The rationale lives in comments at the code it
-explains, where it cannot drift out of step with it. [`AGENTS.md`](AGENTS.md)
-has the rules that hold across the whole program — what may not block the UI
-thread, why there is never a single caret, why one file is never two buffers —
-and the layout of the tree.
