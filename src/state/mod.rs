@@ -386,6 +386,26 @@ impl Refusal {
     }
 }
 
+/// A question about a file whose project is still being looked for, and the
+/// version of the text its place is in.
+struct Unasked {
+    path: PathBuf,
+    language: Language,
+    view: TabId,
+    version: u64,
+    question: Question,
+}
+
+/// What is known of the project a file is in.
+#[derive(Default)]
+struct Found {
+    /// `None` until the disk has answered once; then the project, or none.
+    root: Option<Root>,
+    asking: bool,
+    /// Something changed while it was being asked: ask once more.
+    again: bool,
+}
+
 /// One question, as the state puts it: which of them, where, and whatever else
 /// that kind needs.
 ///
@@ -632,6 +652,12 @@ pub struct AppState {
     /// what it said when it started, keyed like `lsp`. Read on exactly one
     /// thing: whether the character just typed is worth a round trip.
     pub lsp_triggers: HashMap<(Language, Root), Vec<char>>,
+    /// Which project the open files are in, as the disk says it: by path and
+    /// language, so a file with another name or read as another language is one
+    /// not asked about yet.
+    projects: HashMap<(PathBuf, Language), Found>,
+    /// Questions about files whose project is still being looked for.
+    unasked: Vec<Unasked>,
     /// Servers' questions waiting for the dialog to be free, oldest first,
     /// with their message and answers. A few at most: past
     /// `SERVER_QUESTIONS` the oldest is told no.
@@ -1263,6 +1289,8 @@ impl Default for AppState {
             git_asks: HashSet::new(),
             pending_goto: None,
             referred: None,
+            projects: HashMap::new(),
+            unasked: Vec::new(),
             offered: None,
             decoration_epoch: 0,
             saving: HashMap::new(),
@@ -2351,8 +2379,7 @@ impl AppState {
     fn served_root(&self, doc: &Document) -> Root {
         match (doc.lsp_open, doc.path.as_deref()) {
             (true, _) => doc.lsp_root.clone(),
-            (false, Some(path)) => self.root_for(path),
-            (false, None) => None,
+            (false, _) => self.root_of(doc),
         }
     }
 
@@ -3389,6 +3416,7 @@ impl AppState {
                     self.decoration_epoch += 1;
                 }
             }
+            Action::ProjectFound { path, language, root } => self.project_found(path, language, root, w),
             Action::LspTriggers { language, root, chars } => {
                 self.lsp_triggers.insert((language, root), chars);
             }
@@ -3900,6 +3928,7 @@ impl AppState {
                 shown.keys().copied().filter(|doc| !self.shown_told.contains_key(doc)).collect();
             self.shown_told = shown;
             for doc in arrived {
+                self.project_again(doc, w);
                 self.notify_lsp_open(doc, w);
             }
         }
@@ -4293,8 +4322,119 @@ impl AppState {
         self.request_highlight(doc, w);
     }
 
-    /// Which project a file belongs to, and so which server it talks to: the
-    /// innermost folder any window is showing that holds it, else the folder
+    /// Which project a document is in, and so which server it talks to.
+    ///
+    /// Its own project first, where that is one being worked in. Then the
+    /// server that sent somebody to it, which is how a dependency is come by:
+    /// that server has it already, and one rooted at the dependency would know
+    /// nothing of who uses it. Then whatever its place on the disk says.
+    fn root_of(&self, doc: &Document) -> Root {
+        let path = doc.path.as_deref()?;
+        let project = self.project_of(path, doc.language).cloned().flatten();
+        let worked_in = !crate::workers::project::is_installed(path) && self.folder_containing(path).is_some();
+        project
+            .clone()
+            .filter(|_| worked_in)
+            .or_else(|| doc.lsp_sender.clone())
+            .or(project)
+            .or_else(|| self.folder_for(path))
+    }
+
+    /// The project a file is in, or none, once that is known. A language no
+    /// project is looked for in has none to wait for.
+    fn project_of(&self, path: &Path, language: Language) -> Option<&Root> {
+        const NONE: &Root = &None;
+        match crate::workers::project::has_marks(language) {
+            true => self.projects.get(&(path.to_path_buf(), language))?.root.as_ref(),
+            false => Some(NONE),
+        }
+    }
+
+    /// Whether the project a file is in is known, asked for where it is not:
+    /// [`project_found`](Self::project_found) goes on from there.
+    fn project_known(&mut self, path: &Path, language: Language, w: &Workers) -> bool {
+        let known = self.project_of(path, language).is_some();
+        if !known && self.projects.get(&(path.to_path_buf(), language)).is_none_or(|found| !found.asking) {
+            self.find_project(path, language, w);
+        }
+        known
+    }
+
+    /// Look again where a document coming on screen belongs: a manifest made in
+    /// a folder that is collapsed is one nobody heard of.
+    fn project_again(&mut self, doc: DocId, w: &Workers) {
+        let Some((path, language)) = self.docs.get(doc).and_then(|doc| Some((doc.path.clone()?, doc.language))) else {
+            return;
+        };
+        if self.projects.contains_key(&(path.clone(), language)) {
+            self.find_project(&path, language, w);
+        }
+    }
+
+    /// Ask which project a file is in, again where that was known.
+    fn find_project(&mut self, path: &Path, language: Language, w: &Workers) {
+        let found = self.projects.entry((path.to_path_buf(), language)).or_default();
+        found.again = found.asking;
+        if !std::mem::replace(&mut found.asking, true) {
+            w.fs.find_project(path.to_path_buf(), language);
+        }
+    }
+
+    /// The disk said which project a file is in: it is announced to the server
+    /// there, away from another where that is news, and what was asked about it
+    /// meanwhile goes out.
+    fn project_found(&mut self, path: PathBuf, language: Language, root: Root, w: &Workers) {
+        let Some(found) = self.projects.get_mut(&(path.clone(), language)) else {
+            return;
+        };
+        found.asking = false;
+        let again = std::mem::take(&mut found.again);
+        let moved = found.root.replace(root.clone()).is_some_and(|was| was != root);
+        if again {
+            self.find_project(&path, language, w);
+        }
+        let doc = self.doc_by_path(&path).filter(|id| self.docs.get(*id).is_some_and(|doc| doc.language == language));
+        if let Some(id) = doc {
+            let elsewhere = self.docs.get(id).is_some_and(|doc| doc.lsp_open && moved && self.root_of(doc) != doc.lsp_root);
+            if elsewhere {
+                self.withdraw(id, w);
+            }
+            self.announce_if_shown(id, w);
+            if elsewhere {
+                self.sync_lsp_roots(w);
+            }
+        }
+        let (due, rest): (Vec<Unasked>, Vec<Unasked>) =
+            std::mem::take(&mut self.unasked).into_iter().partition(|unasked| unasked.path == path && unasked.language == language);
+        self.unasked = rest;
+        for Unasked { view, version, question, .. } in due {
+            // Typed in since, it is about another place by now.
+            if self.doc_of(view).is_some_and(|doc| doc.version == version) {
+                self.lsp_query(view, question, w);
+            }
+        }
+    }
+
+    /// Files a project is known by came, went or changed: the open files under
+    /// them are looked up again. Bounded by what is open.
+    fn projects_touched(&mut self, touched: &[PathBuf], w: &Workers) {
+        let mut under: Vec<&Path> = touched
+            .iter()
+            .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(crate::workers::project::is_mark))
+            .filter_map(|path| path.parent())
+            .collect();
+        under.dedup();
+        if under.is_empty() {
+            return;
+        }
+        let asked: Vec<(PathBuf, Language)> = self.projects.keys().filter(|(path, _)| under.iter().any(|dir| path.starts_with(dir))).cloned().collect();
+        for (path, language) in asked {
+            self.find_project(&path, language, w);
+        }
+    }
+
+    /// The folder that stands for a project where nothing marks one: the
+    /// innermost any window is showing that holds the file, else the folder
     /// the file is *in*, when that is a folder worth rooting a server at.
     ///
     /// The dirname is a guess and it is refused where it would be a bad one —
@@ -4306,7 +4446,7 @@ impl AppState {
     /// else — which is what a loose file is.
     ///
     /// Bounded by the number of windows, which is what a person opened by hand.
-    pub fn root_for(&self, path: &Path) -> Option<PathBuf> {
+    pub fn folder_for(&self, path: &Path) -> Option<PathBuf> {
         self.folder_containing(path).or_else(|| {
             path.parent()
                 .filter(|dir| worth_showing(dir))
@@ -4322,14 +4462,14 @@ impl AppState {
     /// The folder a path is actually *inside*, deepest one wins — and nothing
     /// when it is inside none of them.
     ///
-    /// The difference from [`root_for`] is the guess: a file under no folder
+    /// The difference from [`folder_for`] is the guess: a file under no folder
     /// at all gets its own dirname there, which is the right answer when the
     /// file is being opened and needs somewhere to be, and the wrong one every
     /// time afterwards. Anything re-deciding where a file already lives asks
     /// this, so a folder closing or opening moves only the files it actually
     /// contains.
     ///
-    /// [`root_for`]: Self::root_for
+    /// [`folder_for`]: Self::folder_for
     /// Every folder this window is working in: the sidebar's roots, in the
     /// order the user put them in.
     ///
@@ -4394,8 +4534,15 @@ impl AppState {
             .collect();
         kept.sort();
         kept.dedup();
-        self.lsp.retain(|(_, root), _| kept.binary_search(root).is_ok());
-        self.lsp_triggers.retain(|(_, root), _| kept.binary_search(root).is_ok());
+        // The worker keeps those of the projects on show for a while, and says
+        // nothing again about one that is still running.
+        let keeps = |root: &Root| {
+            kept.binary_search(root).is_ok() || root.as_deref().is_some_and(|root| crate::workers::lsp::on_sidebar(root, &on_show))
+        };
+        self.lsp.retain(|(_, root), _| keeps(root));
+        self.lsp_triggers.retain(|(_, root), _| keeps(root));
+        let open: HashSet<&Path> = self.docs.values().filter_map(|doc| doc.path.as_deref()).collect();
+        self.projects.retain(|(path, _), found| found.asking || open.contains(path.as_path()));
         w.lsp.roots(roots, on_show);
     }
 
@@ -4411,15 +4558,14 @@ impl AppState {
             .iter()
             .filter(|(_, doc)| doc.lsp_open)
             .filter_map(|(id, doc)| {
-                // Containment, not `root_for`: a file that is inside no
-                // project stays with the server it was announced to. Asking
-                // `root_for` here moved every such file into whichever
-                // window's project was focused at the time — so opening a
-                // folder in a second window quietly took the first window's
-                // files with it, and closing that window took their server.
-                let root = self.folder_containing(doc.path.as_deref()?)?;
-                (Some(&root) != doc.lsp_root.as_ref())
-                    .then_some(id)
+                // Only a file in a folder on show: one that is in none stays
+                // with the server it was announced to. Asking the windows
+                // about it moved every such file into whichever project was
+                // focused at the time — so opening a folder in a second
+                // window quietly took the first window's files with it, and
+                // closing that window took their server.
+                self.folder_containing(doc.path.as_deref()?)?;
+                (self.root_of(doc) != doc.lsp_root).then_some(id)
             })
             .collect();
         for id in moved {
@@ -4459,22 +4605,31 @@ impl AppState {
         // file — a definition in a dependency is in rust-analyzer's own VFS,
         // and in gopls's module cache — so it can answer about it, while a
         // root worked out from the path could only produce a second server
-        // that has never seen a manifest. Taken rather than read: the referral
-        // is for this announcement and no later one.
+        // that has never seen a manifest. Kept by the file, so it goes back to
+        // the same one after a crash.
         // Taken only when it is *this* file's. A jump's file is usually still
         // being read when the referral is recorded, and anything else
         // announced in between — a tab restored, a file the pointer opened —
         // would otherwise consume it and leave the jump to guess.
-        let referred = self.referred.as_ref().filter(|(at, _)| *at == path).map(|(_, root)| root.clone());
-        let root = referred.clone().or_else(|| self.root_for(&path));
-        // A server stopped by name stays stopped: showing one of its files is
-        // not asking for it back. Restarting it is — and the referral waits
-        // for that, rather than being spent on an announcement that never went.
-        if self.docs.get(doc).is_some_and(|d| self.lsp_status(d.language, &root) == LspStatus::Stopped) {
+        if let Some((_, sender)) = self.referred.take_if(|(at, _)| *at == path)
+            && let Some(document) = self.docs.get_mut(doc)
+        {
+            document.lsp_sender = Some(sender);
+        }
+        let Some(document) = self.docs.get(doc) else {
+            return;
+        };
+        let language = document.language;
+        if crate::workers::lsp::serves(language) && !self.project_known(&path, language, w) {
             return;
         }
-        if referred.is_some() {
-            self.referred = None;
+        let Some(root) = self.docs.get(doc).map(|document| self.root_of(document)) else {
+            return;
+        };
+        // A server stopped by name stays stopped: showing one of its files is
+        // not asking for it back. Restarting it is.
+        if self.lsp_status(language, &root) == LspStatus::Stopped {
+            return;
         }
         let Some(document) = self.docs.get_mut(doc) else {
             return;
@@ -4909,6 +5064,7 @@ impl AppState {
             self.withdraw(*id, w);
             let Some(doc) = self.docs.get_mut(*id) else { continue };
             doc.path = Some(new.clone());
+            doc.lsp_sender = None;
             // Moved, not deleted: the file is at the new name.
             doc.gone = false;
             // The name decides the language, so a `.txt` renamed to `.rs` is

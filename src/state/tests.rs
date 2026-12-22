@@ -7289,6 +7289,29 @@
         );
     }
 
+    /// Announce a document whose project the disk has nothing to say about.
+    fn announce(state: &mut AppState, doc: DocId, w: &Workers) {
+        no_project(state, doc);
+        state.notify_lsp_open(doc, w);
+    }
+
+    /// Known to be in no project, and nothing done about it.
+    fn no_project(state: &mut AppState, doc: DocId) {
+        let (path, language) = (state.docs[doc].path.clone().expect("a file"), state.docs[doc].language);
+        known_project(state, path, language, None);
+    }
+
+    fn known_project(state: &mut AppState, path: PathBuf, language: Language, root: Root) {
+        state.projects.insert((path, language), Found { root: Some(root), ..Found::default() });
+    }
+
+    /// The disk's answer about a document that is open.
+    fn in_project(state: &mut AppState, doc: DocId, root: Root, w: &Workers) {
+        let (path, language) = (state.docs[doc].path.clone().expect("a file"), state.docs[doc].language);
+        state.projects.entry((path.clone(), language)).or_default();
+        state.apply(Action::ProjectFound { path, language, root }, w);
+    }
+
     fn with_a_file() -> (AppState, Workers, TabId) {
         let (workers, _rx) = Workers::new();
         let mut state = AppState::default();
@@ -7299,6 +7322,7 @@
             Rope::from_str("fn main() {}\n"),
         ));
         state.open_doc_tab(doc);
+        no_project(&mut state, doc);
         let tab = state.active_tab_id().unwrap();
         (state, workers, tab)
     }
@@ -9517,7 +9541,7 @@ fn main() { pri
         // What the query would have carried: a popup keeps it, and a word in
         // the answer is chased from it.
         let asked = state.docs[doc].path.clone().map(|path| popup::Asked {
-            root: state.query_root(doc, &path),
+            root: state.query_root(doc, &path, Language::JavaScript),
             path,
             line: 0,
             character: 3,
@@ -10589,7 +10613,7 @@ fn main(el: DOMElement)
         state.apply(
             Action::LspStatusChanged {
                 language: Language::Rust,
-                root: state.root_for(&path),
+                root: state.folder_for(&path),
                 status: LspStatus::NotInstalled("rust-analyzer".into()),
             },
             &w,
@@ -11633,6 +11657,7 @@ fn main(el: DOMElement)
             Some(crate::testing::temp_path("in-front.rs")),
             Rope::from_str("fn main() {}\n"),
         ));
+        no_project(&mut state, front);
         state.open_doc_tab(front);
         state.announce_if_shown(hidden, &w);
         state.announce_if_shown(front, &w);
@@ -11723,7 +11748,7 @@ fn main(el: DOMElement)
     fn what_the_server_has_been_told_is_kept_by_the_numbers() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert_eq!(state.docs[doc].lsp_synced, state.docs[doc].version);
 
         state.docs[doc].apply_edit(&document::Edit {
@@ -11760,7 +11785,7 @@ fn main(el: DOMElement)
             inserted: "y".into(),
         });
         state.docs[doc].lsp_open = false;
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert!(state.docs[doc].lsp_changes.is_empty());
         assert_eq!(state.docs[doc].lsp_synced, state.docs[doc].version);
     }
@@ -11844,11 +11869,15 @@ fn main(el: DOMElement)
         state.open_doc_tab(answer);
         let view = state.active_tab_id().unwrap();
 
-        // The linked word: a question, filed and waiting for an answer.
+        // The linked word: a question, filed and waiting for an answer, once
+        // the disk has said whose the file is.
         state.apply(
             Action::LspQuery { view, kind: Ask::Hover, at: Some(at + 3), auto: false },
             &w,
         );
+        assert!(state.asks.is_empty());
+        let linked = state.projects.keys().find(|(path, _)| path.ends_with("lib.es5.d.ts")).cloned().expect("looked for");
+        state.apply(Action::ProjectFound { path: linked.0, language: linked.1, root: None }, &w);
         assert_eq!(state.asks.len(), 1, "the linked word was not asked about");
         assert!(!state.win().status.starts_with("no file"));
 
@@ -11877,14 +11906,14 @@ fn main(el: DOMElement)
         let doc = state.views[&tab].doc;
         let bundle = "x".repeat(5_000);
         state.docs[doc].text = Rope::from_str(&bundle);
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert!(!state.docs[doc].lsp_open);
         state.apply(Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(1), auto: false }, &w);
         assert!(state.asks.is_empty());
         assert!(state.win().status.starts_with("a generated file"));
 
         state.docs[doc].text = Rope::from_str("fn main() {}\n");
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert!(state.docs[doc].lsp_open);
     }
 
@@ -11896,7 +11925,7 @@ fn main(el: DOMElement)
     fn a_crashed_server_gets_the_open_files_announced_again() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         let language = state.docs[doc].language;
         let root = state.docs[doc].lsp_root.clone();
         assert!(state.docs[doc].lsp_open);
@@ -12136,6 +12165,7 @@ fn main(el: DOMElement)
             Rope::from_str("fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\n"),
         ));
         state.open_doc_tab(doc);
+        no_project(&mut state, doc);
         let tab = state.active_tab_id().unwrap();
         let ctx = egui::Context::default();
         let frame = |state: &AppState, ctx: &egui::Context, time: f64, events: Vec<egui::Event>| {
@@ -12455,12 +12485,12 @@ fn main(el: DOMElement)
     fn a_stopped_server_stays_stopped_until_restarted() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        let root = state.root_for(state.docs[doc].path.as_deref().unwrap());
+        let root = state.folder_for(state.docs[doc].path.as_deref().unwrap());
         state.apply(
             Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status: LspStatus::Stopped },
             &w,
         );
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert!(!state.docs[doc].lsp_open, "showing the file restarted the server");
         // And the status line, reading a file announced nowhere, says so.
         assert_eq!(state.doc_lsp_status(&state.docs[doc]), LspStatus::Stopped);
@@ -12573,7 +12603,7 @@ fn main(el: DOMElement)
         state.apply(
             Action::LspStatusChanged {
                 language: Language::Rust,
-                root: state.root_for(&path),
+                root: state.folder_for(&path),
                 status: LspStatus::NotInstalled("rust-analyzer".into()),
             },
             &w,
@@ -13764,19 +13794,19 @@ fn main(el: DOMElement)
 
         // A file is filed under the folder that holds it, not under the window
         // that is in front.
-        assert_eq!(state.root_for(Path::new("/a/src/x.rs")), Some(PathBuf::from("/a")));
-        assert_eq!(state.root_for(Path::new("/b/src/x.rs")), Some(PathBuf::from("/b")));
+        assert_eq!(state.folder_for(Path::new("/a/src/x.rs")), Some(PathBuf::from("/a")));
+        assert_eq!(state.folder_for(Path::new("/b/src/x.rs")), Some(PathBuf::from("/b")));
         // Under neither: its own folder, and never the window in front — that
         // guess is what rooted a server at whatever was open at the time.
         assert_eq!(
-            state.root_for(Path::new("/elsewhere/x.rs")),
+            state.folder_for(Path::new("/elsewhere/x.rs")),
             Some(PathBuf::from("/elsewhere"))
         );
         // And the innermost of two that both hold it — a folder opened inside
         // another one is its own project.
         state.win_mut().tree.add_root(PathBuf::from("/a/inner"), true);
         assert_eq!(
-            state.root_for(Path::new("/a/inner/x.rs")),
+            state.folder_for(Path::new("/a/inner/x.rs")),
             Some(PathBuf::from("/a/inner"))
         );
 
@@ -13786,7 +13816,7 @@ fn main(el: DOMElement)
             Some(PathBuf::from("/a/src/x.rs")),
             Rope::from_str("fn main() {}\n"),
         ));
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/a")));
         state.window = second;
         state.notify_lsp_change(doc, &w);
@@ -13865,7 +13895,7 @@ fn main(el: DOMElement)
             .docs
             .insert(Document::new(Some(path.clone()), Rope::from_str("let a = 1\n")));
         state.open_doc_tab(doc);
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         // Inside no folder on show, so its own folder — never `/editor/md`,
         // which is a folder somebody else is working in and is exactly where a
         // `pota` file's server used to end up.
@@ -13886,7 +13916,7 @@ fn main(el: DOMElement)
         // its own folder rather than at anybody else's.
         let loose = PathBuf::from("/elsewhere/x.js");
         assert_eq!(state.folder_containing(&loose), None);
-        assert_eq!(state.root_for(&loose), Some(PathBuf::from("/elsewhere")));
+        assert_eq!(state.folder_for(&loose), Some(PathBuf::from("/elsewhere")));
     }
 
     /// A second window comes and goes; the file in the first one keeps talking
@@ -13909,9 +13939,9 @@ fn main(el: DOMElement)
             .docs
             .insert(Document::new(Some(path.clone()), Rope::from_str("let a = 1\n")));
         state.open_doc_tab(doc);
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/x")));
-        assert_eq!(state.query_root(doc, &path), Some(PathBuf::from("/x")));
+        assert_eq!(state.query_root(doc, &path, Language::JavaScript), Some(PathBuf::from("/x")));
 
         // A second window, working in a project of its own.
         state.apply(Action::NewWindow, &w);
@@ -13928,7 +13958,7 @@ fn main(el: DOMElement)
         state.apply(Action::CloseWindow(second), &w);
         assert!(state.docs[doc].lsp_open, "the file is still announced");
         assert_eq!(
-            state.query_root(doc, &path),
+            state.query_root(doc, &path, Language::JavaScript),
             Some(PathBuf::from("/x")),
             "the question goes to the server that has the file"
         );
@@ -13940,7 +13970,7 @@ fn main(el: DOMElement)
             .docs
             .insert(Document::new(Some(inside.clone()), Rope::from_str("let b = 2\n")));
         state.open_doc_tab(other);
-        state.notify_lsp_open(other, &w);
+        announce(&mut state, other, &w);
         state.win_mut().tree.add_root(PathBuf::from("/z"), true);
         state.resync_lsp_roots(&w);
         assert_eq!(state.docs[other].lsp_root, Some(PathBuf::from("/z")));
@@ -13954,8 +13984,8 @@ fn main(el: DOMElement)
         // still asked of that server: it is the one holding the file. What the
         // windows would say about the path now is not the question.
         state.docs[doc].lsp_root = Some(PathBuf::from("/gone"));
-        assert_eq!(state.root_for(&path), Some(PathBuf::from("/x")));
-        assert_eq!(state.query_root(doc, &path), Some(PathBuf::from("/gone")));
+        assert_eq!(state.folder_for(&path), Some(PathBuf::from("/x")));
+        assert_eq!(state.query_root(doc, &path, Language::JavaScript), Some(PathBuf::from("/gone")));
     }
 
     /// A folder arriving is a folder arriving *beside* what is there. Every
@@ -14061,13 +14091,13 @@ fn main(el: DOMElement)
         // What the path alone would say: its own folder, which has no
         // manifest above it and is nobody's project.
         assert_eq!(
-            state.root_for(&dep),
+            state.folder_for(&dep),
             Some(PathBuf::from("/home/me/.cargo/registry/src/serde-1.0.219/src"))
         );
 
         // What the jump says: the server that sent us there.
         state.referred = Some((dep.clone(), PathBuf::from("/project")));
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/project")));
         assert!(state.referred.is_none(), "the referral was for this announcement");
 
@@ -14078,8 +14108,136 @@ fn main(el: DOMElement)
             .docs
             .insert(Document::new(Some(other.clone()), Rope::from_str("fn y() {}\n")));
         state.open_doc_tab(doc);
-        state.notify_lsp_open(doc, &w);
+        announce(&mut state, doc, &w);
         assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/elsewhere")));
+    }
+
+    fn opened(state: &mut AppState, path: &str) -> DocId {
+        let doc = state.docs.insert(Document::new(Some(path.into()), Rope::from_str("let a = 1\n")));
+        state.open_doc_tab(doc);
+        doc
+    }
+
+    /// One folder on the sidebar, projects in it with nothing to do with each
+    /// other: a server each.
+    #[test]
+    fn projects_in_one_folder_have_a_server_each() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(shown_root("/www"), &w);
+        for project in ["/www/one", "/www/two"] {
+            let doc = opened(&mut state, &format!("{project}/src/a.ts"));
+            state.notify_lsp_open(doc, &w);
+            assert!(!state.docs[doc].lsp_open, "announced before it is known where to");
+            in_project(&mut state, doc, Some(project.into()), &w);
+            assert_eq!(state.docs[doc].lsp_root, Some(project.into()));
+            // The folder is not the project, however often it is asked.
+            state.resync_lsp_roots(&w);
+            assert_eq!(state.docs[doc].lsp_root, Some(project.into()));
+        }
+        // Their servers' states outlive their files, as the servers do.
+        let running = LspStatus::Running("x".into());
+        for root in ["/www/one", "/gone"] {
+            state.apply(Action::LspStatusChanged { language: Language::TypeScript, root: Some(root.into()), status: running.clone() }, &w);
+        }
+        while !state.win().tabs.is_empty() && state.docs.len() > 1 {
+            state.apply(Action::CloseTab(0), &w);
+        }
+        state.sync_lsp_roots(&w);
+        assert_eq!(state.lsp_status(Language::TypeScript, &Some("/www/one".into())), running);
+        assert_eq!(state.lsp_status(Language::TypeScript, &Some("/gone".into())), LspStatus::NotConfigured);
+    }
+
+    /// A question about a file whose project is still being looked for goes
+    /// out when it is found, to the server there; a save does not wait.
+    #[test]
+    fn a_question_waits_for_the_project() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = opened(&mut state, "/www/one/a.ts");
+        let view = state.active_tab_id().unwrap();
+        for at in [1, 4] {
+            state.apply(Action::LspQuery { view, kind: Ask::Hover, at: Some(at), auto: false }, &w);
+        }
+        assert!(state.asks.is_empty());
+        assert_eq!(state.unasked.len(), 1, "the later of two of a kind");
+        in_project(&mut state, doc, Some("/www/one".into()), &w);
+        assert!(state.unasked.is_empty());
+        assert_eq!(state.asks.len(), 1);
+        let asked = state.asks.values().next().and_then(|ask| ask.asked.clone()).expect("asked");
+        assert_eq!((asked.root, asked.character), (Some("/www/one".into()), 4));
+    }
+
+    /// Typed in meanwhile, the place it was about is another.
+    #[test]
+    fn a_question_does_not_wait_past_an_edit() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = opened(&mut state, "/www/one/a.ts");
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::LspQuery { view, kind: Ask::Hover, at: Some(4), auto: false }, &w);
+        state.docs[doc].apply_edit(&document::Edit { start: 0, removed: String::new(), inserted: "x".into() });
+        in_project(&mut state, doc, None, &w);
+        assert!(state.unasked.is_empty() && state.asks.is_empty());
+    }
+
+    /// A project that appears, or goes, takes its open files with it.
+    #[test]
+    fn a_manifest_that_comes_or_goes_moves_the_files_under_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(shown_root("/www"), &w);
+        let doc = opened(&mut state, "/www/one/a.ts");
+        announce(&mut state, doc, &w);
+        assert_eq!(state.docs[doc].lsp_root, Some("/www".into()));
+        let key = (PathBuf::from("/www/one/a.ts"), Language::TypeScript);
+
+        let touch = |path: &str| Action::FsChanged(vec![(path.into(), crate::workers::lsp::Touch::Created)]);
+        for elsewhere in ["/www/two/package.json", "/www/one/b.ts"] {
+            state.apply(touch(elsewhere), &w);
+            assert!(!state.projects[&key].asking, "{elsewhere}");
+        }
+        state.apply(touch("/www/one/package.json"), &w);
+        assert!(state.projects[&key].asking);
+        assert!(state.docs[doc].lsp_open, "served by the old one until it is known");
+        // Again meanwhile: once more, after the answer.
+        state.apply(touch("/www/one/node_modules"), &w);
+        in_project(&mut state, doc, Some("/www/one".into()), &w);
+        assert!(state.projects[&key].asking);
+        assert_eq!(state.docs[doc].lsp_root, Some("/www/one".into()));
+        in_project(&mut state, doc, None, &w);
+        assert!(!state.projects[&key].asking);
+        assert_eq!(state.docs[doc].lsp_root, Some("/www".into()));
+        assert!(state.docs[doc].lsp_open);
+
+        // And one nobody saw arrive is found when the file is looked at.
+        state.shown_told.clear();
+        state.sync_showing(&w);
+        assert!(state.projects[&key].asking);
+    }
+
+    /// A jump into another project on show is a file of that project; one into
+    /// a dependency stays with who uses it, after a crash as well.
+    #[test]
+    fn a_jump_lands_on_the_server_the_file_belongs_to() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(shown_root("/www"), &w);
+        let sender = PathBuf::from("/www/one/packages/a");
+        for (path, project, expected) in [
+            ("/www/two/a.ts", "/www/two", "/www/two"),
+            ("/www/one/node_modules/x/index.d.ts", "/www/one", "/www/one/packages/a"),
+            ("/cache/x/index.ts", "/cache/x", "/www/one/packages/a"),
+        ] {
+            let doc = opened(&mut state, path);
+            state.referred = Some((path.into(), sender.clone()));
+            state.notify_lsp_open(doc, &w);
+            in_project(&mut state, doc, Some(project.into()), &w);
+            let root: Root = Some(expected.into());
+            assert_eq!(state.docs[doc].lsp_root, root, "{path}");
+            state.apply(Action::LspServerLost { language: Language::TypeScript, root: root.clone(), reopen: true }, &w);
+            assert_eq!(state.docs[doc].lsp_root, root, "{path} after a crash");
+        }
     }
 
     /// A loose file is rooted at its own folder — but never at `$HOME`, never
@@ -14094,9 +14252,9 @@ fn main(el: DOMElement)
         let home = paths::home().unwrap_or_else(|| "/root".into());
 
         // Straight under home: no root at all rather than home itself.
-        assert_eq!(state.root_for(&home.join("notes.rs")), None);
+        assert_eq!(state.folder_for(&home.join("notes.rs")), None);
         // And the root of the disk, for the same reason.
-        assert_eq!(state.root_for(Path::new("/passwd.rs")), None);
+        assert_eq!(state.folder_for(Path::new("/passwd.rs")), None);
         assert!(!worth_showing(&home));
         assert!(!worth_showing(Path::new("/")));
         assert!(worth_showing(&home.join("code")));
@@ -14104,10 +14262,10 @@ fn main(el: DOMElement)
         // A folder above one on show is where somebody keeps their projects,
         // not the project of a file sitting in it.
         state.apply(shown_root(PathBuf::from("/work/editor")), &w);
-        assert_eq!(state.root_for(Path::new("/work/loose.rs")), None);
+        assert_eq!(state.folder_for(Path::new("/work/loose.rs")), None);
         // The folder itself still answers for what is inside it.
         assert_eq!(
-            state.root_for(Path::new("/work/editor/src/main.rs")),
+            state.folder_for(Path::new("/work/editor/src/main.rs")),
             Some(PathBuf::from("/work/editor"))
         );
     }

@@ -214,6 +214,8 @@ pub enum FsRequest {
     /// path and one small read — never a `git` subprocess, and never anything
     /// proportional to the repository.
     GitHead(PathBuf),
+    /// Which project a file is in, for a server of that language.
+    FindProject { path: PathBuf, language: crate::syntax::Language },
     /// Where a word is written in a file, starting at a line: the read half
     /// of chasing a name in a language server's answer to a real position.
     ///
@@ -418,6 +420,9 @@ impl FsHandle {
     }
     pub fn git_head(&self, dir: PathBuf) {
         let _ = self.tree.send(FsRequest::GitHead(dir));
+    }
+    pub fn find_project(&self, path: PathBuf, language: crate::syntax::Language) {
+        let _ = self.tree.send(FsRequest::FindProject { path, language });
     }
     /// Apply a server's edits to a file that is not open.
     ///
@@ -635,6 +640,7 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                 }
                 FsRequest::ListDir(path) => lanes.send(disks.of(&path), FsRequest::ListDir(path)),
                 FsRequest::GitHead(dir) => lanes.send(disks.of(&dir), FsRequest::GitHead(dir)),
+                FsRequest::FindProject { path, language } => lanes.send(disks.of(&path), FsRequest::FindProject { path, language }),
                 req @ FsRequest::Probe { .. } => lanes.send(pointer.clone(), req),
                 // Each may look on every disk with a folder open, and a key was
                 // pressed for it: none of them waits for another.
@@ -962,6 +968,10 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                     if !heads.contains(&dir) => {
                         heads.push(dir);
                     }
+                FsRequest::FindProject { path, language } => {
+                    let root = super::project::of(&path, language);
+                    let _ = actions.send(Action::ProjectFound { path, language, root });
+                }
                 _ => {}
             }
         }
@@ -1185,6 +1195,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                 FsRequest::ListDir(_)
                 | FsRequest::Watch { .. }
                 | FsRequest::Rewatch
+                | FsRequest::FindProject { .. }
                 | FsRequest::GitHead(_) => {}
                 // In its turn, so it is of what the saves before it wrote, and
                 // then on its own thread: a big folder must not hold up a save.

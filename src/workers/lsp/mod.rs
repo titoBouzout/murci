@@ -6,7 +6,7 @@
 //! missing, slow, or wedged degrades the diagnostics layer and nothing else.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use crossbeam_channel::Sender;
@@ -21,7 +21,7 @@ mod parse;
 mod registry;
 mod supervisor;
 mod transport;
-mod typescript;
+pub mod typescript;
 
 pub use install::{install_plans, Plan, PlanStep};
 pub use registry::{candidates, serves};
@@ -576,6 +576,12 @@ pub type Root = Option<PathBuf>;
 /// was opened on.
 type Key = (ServerId, Root);
 
+/// Whether a project is one of those the sidebar shows: in a folder there, or
+/// what a folder there is a part of.
+pub fn on_sidebar(root: &Path, folders: &[PathBuf]) -> bool {
+    folders.iter().any(|folder| root.starts_with(folder) || folder.starts_with(root))
+}
+
 /// Which server, as [`Registry::key`] spells it — the argv, not the language.
 type ServerId = String;
 
@@ -683,7 +689,7 @@ pub enum LspMessage {
     /// which is about which server it is.
     Settings {
         answer_timeout_ms: u64,
-        native_typescript: bool,
+        native_typescript: crate::user::lsp::NativeTypescript,
         servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     },
     DidSave {
@@ -821,7 +827,7 @@ impl LspHandle {
     pub fn settings(
         &self,
         answer_timeout_ms: u64,
-        native_typescript: bool,
+        native_typescript: crate::user::lsp::NativeTypescript,
         servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     ) {
         let _ = self.tx.send(LspMessage::Settings {
@@ -1782,7 +1788,7 @@ while True:
         handle.did_open(java, Language::Java, None, 1, Rope::from_str("class X {}\n"));
         assert_eq!(failed(Language::Java, 1), None, "started again");
 
-        handle.settings(200, false, Default::default());
+        handle.settings(200, Default::default(), Default::default());
         let c = dir.join("x.c");
         handle.query(8, Ask::Format, c, Language::C, None, 0, 0, Detail::None, Some(Duration::from_millis(50)));
         let asked = std::time::Instant::now();
@@ -2149,7 +2155,7 @@ while True:
             ask(request, Ask::Format, Some(Duration::from_millis(50)));
             wait(5_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)).expect("given up on");
         }
-        handle.settings(300, false, Default::default());
+        handle.settings(300, Default::default(), Default::default());
         for (request, kind) in [(10, Ask::Hover), (11, Ask::Occurrences), (12, Ask::Definition), (13, Ask::References)] {
             ask(request, kind, None);
         }
@@ -2177,6 +2183,33 @@ while True:
         }
         open();
         assert!(wait(5_000, &|a| matches!(a, Action::LspNotOpened(at) if *at == path)).is_some());
+        handle.shutdown();
+    }
+
+    /// The server of a project inside a folder on show outlives its last file
+    /// for a while, and not for good.
+    #[test]
+    fn a_projects_server_goes_a_while_after_its_last_file() {
+        let Some((handle, path, wait)) = stand_in(Language::Json, "murci-lsp-idle", FAKE_SERVER) else { return };
+        let root = path.parent().expect("in a folder").to_path_buf();
+        let folder = root.parent().expect("in a folder").to_path_buf();
+        let declare = |open: bool| {
+            let shown = Some(folder.clone());
+            handle.roots(if open { vec![shown, Some(root.clone())] } else { vec![shown] }, vec![folder.clone()]);
+        };
+        declare(true);
+        handle.did_open(path.clone(), Language::Json, Some(root.clone()), 1, Rope::from_str("{}\n"));
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
+        let ended = |a: &Action| matches!(a, Action::LspProcessEnded(_));
+        assert!(wait(2_500, &ended).is_none(), "gone with its file open");
+        handle.did_close(path.clone(), Language::Json, Some(root.clone()));
+        declare(false);
+        assert!(wait(1_000, &ended).is_none(), "gone with its last file");
+        assert!(wait(10_000, &ended).is_some(), "kept for a project nobody is in");
+        // And back when a file of it is.
+        declare(true);
+        handle.did_open(path, Language::Json, Some(root), 1, Rope::from_str("{}\n"));
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs again");
         handle.shutdown();
     }
 

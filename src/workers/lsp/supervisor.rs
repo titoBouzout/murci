@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::state::action::Action;
 use crate::state::document::{Change, Channel};
 use crate::syntax::Language;
+use crate::user::lsp::NativeTypescript;
 
 /// Requests we are waiting on, shared with the reader thread — the one thing
 /// the two sides both touch. Written by the supervisor when a query goes out,
@@ -146,6 +147,8 @@ pub(super) struct Server {
     /// the other.
     silent: u32,
     silent_at: Option<Instant>,
+    /// When it was last given something to do.
+    used: Instant,
     /// Whether it has said anything at all since a question last ran out.
     heard: Arc<AtomicBool>,
     /// Protocol request ids. `1` is `initialize`, so queries start past it.
@@ -180,6 +183,10 @@ const MAX_REFUSED: u32 = 10;
 
 /// How long a server told to exit has to do it: enough to write out an index.
 const LEAVING: Duration = Duration::from_millis(500);
+
+/// How long the server of a project that is only *in* a folder on show is kept
+/// with none of its files open. The folder itself keeps its server.
+pub(super) const IDLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 * 60 });
 
 /// How much of a server's stderr is kept: enough to read what it said about
 /// the last thing that went wrong, never a session's worth of chatter.
@@ -230,7 +237,7 @@ pub(super) struct Tuning {
     /// waiting off, and then nothing is ever given up on.
     timeout: Option<Duration>,
     /// Whether TypeScript's own server is for every project.
-    native_typescript: bool,
+    native_typescript: NativeTypescript,
     /// What the user said about each server, by the name it is started under.
     /// Empty until the settings arrive, which is before any server does: the
     /// first thing the state does with `lsp.json` is send it here.
@@ -245,7 +252,7 @@ impl Default for Tuning {
     fn default() -> Tuning {
         Tuning {
             timeout: Some(Duration::from_secs(30)),
-            native_typescript: false,
+            native_typescript: NativeTypescript::Never,
             servers: Arc::new(BTreeMap::new()),
         }
     }
@@ -306,7 +313,7 @@ pub(super) fn run(
         };
         // The next thing to run out of patience, across every server: with
         // nothing in flight there is nothing to wake up for.
-        let overdue = match servers.values().filter_map(Server::next_deadline).min() {
+        let overdue = match servers.iter().flat_map(|((_, root), server)| server.next_deadline().into_iter().chain(server.idle_at(root, &on_show))).min() {
             Some(at) => crossbeam_channel::at(at),
             None => crossbeam_channel::never(),
         };
@@ -329,7 +336,9 @@ pub(super) fn run(
                         // an open.
                         let dead: Vec<Key> = servers
                             .keys()
-                            .filter(|(_, root)| !roots.contains(root))
+                            // One in a folder on show stays a while without
+                            // files: see [`IDLE`].
+                            .filter(|(_, root)| !roots.contains(root) && !root.as_deref().is_some_and(|root| on_sidebar(root, &on_show)))
                             .cloned()
                             .collect();
                         for key in dead {
@@ -420,7 +429,7 @@ pub(super) fn run(
                         // conversation before this one: the server is about to
                         // be given the text itself.
                         pending.remove(&path);
-                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &path, &on_show, &self_tx, &actions, &tuning) else {
+                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
                             // Said, or it would be taken for announced: the
                             // edits after it would go to whatever server comes
                             // next, on top of what the disk holds.
@@ -494,14 +503,18 @@ pub(super) fn run(
                             servers: configured,
                         });
                         if native_typescript != before.native_typescript {
-                            // Those the new answer may replace, started again,
-                            // the ones given up on included.
+                            // Those another server would answer for now, started
+                            // again, the ones given up on included.
                             let gone = crashes.keys().filter(|key| !servers.contains_key(*key)).map(|key| (key, None));
                             for (key, server) in servers.iter().map(|(key, server)| (key, Some(server))).chain(gone) {
                                 let Some(language) = registry.languages(&key.0).next() else { continue };
-                                let native = registry.specs(language).iter().find(|spec| spec.found == Found::Typescript);
-                                let settled = |native: &ServerSpec| server.is_some_and(|server| (server.command == native.command) == native_typescript);
-                                if native.is_some_and(|native| !settled(native)) {
+                                let specs = registry.specs(language);
+                                if !specs.iter().any(|spec| spec.found == Found::Typescript) {
+                                    continue;
+                                }
+                                let wanted = launches(specs, key.1.as_deref(), crate::user::servers_dir().as_deref(), native_typescript);
+                                let wanted = wanted.first().map(|launch| &launch.spec.command);
+                                if server.is_none_or(|server| wanted != Some(&server.command)) {
                                     let _ = self_tx.send(LspMessage::Server { op: ServerOp::Restart, language, root: key.1.clone() });
                                 }
                             }
@@ -535,7 +548,7 @@ pub(super) fn run(
                             flush_server(&mut servers, &mut pending, key, tuning.timeout);
                         }
                         let given_up = key.is_some_and(|key| given_up(&crashes, &key));
-                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &path, &on_show, &self_tx, &actions, &tuning) else {
+                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
                             let why = match given_up {
                                 true => "it keeps failing: restart it to try again".to_string(),
                                 false => format!("no server for {}", language.name()),
@@ -675,6 +688,7 @@ pub(super) fn run(
                         pending.remove(&path);
                         if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
                             close(server, &path);
+                            server.used = Instant::now();
                         }
                     }
 
@@ -826,7 +840,7 @@ pub(super) fn run(
                                 (path, json!({ "uri": file_uri(path), "type": kind }))
                             })
                             .collect();
-                        for ((_, root), server) in servers.iter_mut() {
+                        for ((id, root), server) in servers.iter_mut() {
                             // One of ours to answer a question from is what the
                             // disk said then: let go of, the next question
                             // reads it again.
@@ -837,7 +851,15 @@ pub(super) fn run(
                                 .iter()
                                 // Its own project, and whatever it has open
                                 // outside it — a dependency it sent us to.
-                                .filter(|(path, _)| watches(root.as_deref(), path) || server.open.contains_key(*path))
+                                // And the code of the projects beside it, which
+                                // it may use: not their manifests, which would
+                                // have it load itself again.
+                                .filter(|(path, _)| {
+                                    watches(root.as_deref(), path)
+                                        || server.open.contains_key(*path)
+                                        || root.as_deref().is_some_and(|root| beside(root, path, &on_show))
+                                            && registry.languages(id).any(|language| language == Language::from_path(path))
+                                })
                                 .map(|(_, event)| event)
                                 .collect();
                             if changes.is_empty() {
@@ -993,6 +1015,18 @@ pub(super) fn run(
             // status line said "hover…" for the rest of the afternoon.
             recv(overdue) -> _ => {
                 let now = Instant::now();
+                // No file is lost with one: it has none but what we lent it.
+                let idle: Vec<Key> = servers
+                    .iter()
+                    .filter(|((_, root), server)| server.idle_at(root, &on_show).is_some_and(|at| at <= now))
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for key in idle {
+                    if let Some(server) = servers.remove(&key) {
+                        retire(server, &actions, "the language server was stopped", true);
+                    }
+                    logs.remove(&key);
+                }
                 let mut wedged: Vec<Key> = Vec::new();
                 for (key, server) in servers.iter_mut() {
                     // A question out of time is only a sign of a wedged server
@@ -1323,6 +1357,12 @@ fn pull_all(server: &mut Server, timeout: Option<Duration>) {
 }
 
 impl Server {
+    /// When it is let go of for want of files, one that `root` does not keep.
+    fn idle_at(&self, root: &Root, on_show: &[PathBuf]) -> Option<Instant> {
+        let kept = root.as_ref().is_none_or(|root| on_show.contains(root));
+        (!kept && self.open.len() == self.borrowed.len()).then(|| self.used + IDLE)
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         let again = self.pulls.values().filter_map(|state| state.again);
         self.waiting.iter().map(|waiting| waiting.at).chain(self.starting).chain(again).min()
@@ -1646,6 +1686,11 @@ pub(super) fn watches(root: Option<&Path>, path: &Path) -> bool {
     root.is_none_or(|root| path.starts_with(root))
 }
 
+/// Whether a folder on show holds both a project and a path outside it.
+pub(super) fn beside(root: &Path, path: &Path, on_show: &[PathBuf]) -> bool {
+    on_show.iter().any(|folder| root.starts_with(folder) && path.starts_with(folder))
+}
+
 /// Where a server is *run*, which is not the same question as what it is
 /// rooted at.
 ///
@@ -1654,13 +1699,13 @@ pub(super) fn watches(root: Option<&Path>, path: &Path) -> bool {
 /// server has somewhere to look at all. The working directory is where
 /// everything the server shells out to runs — a build script, a formatter, a
 /// linter reading a relative config — and a guess is not good enough for that.
-/// So a root the user actually put on a sidebar is used, and anything else
+/// So a root on a sidebar, or of a project there, is used, and anything else
 /// runs in a folder of ours under the system's temp directory.
 ///
 /// This is the whole reason `Window::workspace` went: a file opened from home
 /// used to root a server at home, and everything that server ran, ran there.
 pub(super) fn working_dir(root: Option<&Path>, on_show: &[PathBuf]) -> Option<PathBuf> {
-    match root.filter(|root| on_show.iter().any(|shown| shown == *root)) {
+    match root.filter(|root| on_sidebar(root, on_show)) {
         Some(root) => Some(root.to_path_buf()),
         None => crate::user::subprocess_dir(),
     }
@@ -1679,7 +1724,6 @@ pub(super) fn ensure<'a>(
     registry: &Registry,
     language: Language,
     root: Root,
-    file: &Path,
     on_show: &[PathBuf],
     self_tx: &Sender<LspMessage>,
     actions: &Sender<Action>,
@@ -1696,7 +1740,9 @@ pub(super) fn ensure<'a>(
         return None;
     };
     if servers.contains_key(&key) {
-        return servers.get_mut(&key);
+        let server = servers.get_mut(&key)?;
+        server.used = Instant::now();
+        return Some(server);
     }
     // Given up on: it died more often than `MAX_CRASHES` inside the window,
     // and starting it for the next file that asks is the respawn loop the
@@ -1710,7 +1756,7 @@ pub(super) fn ensure<'a>(
     // Never empty: a language has a key only when it has candidates.
     let specs = registry.specs(language);
 
-    let launches = launches(specs, file, crate::user::servers_dir().as_deref(), tuning.native_typescript);
+    let launches = launches(specs, root, crate::user::servers_dir().as_deref(), tuning.native_typescript);
     let mut spec_command = launches.first().map_or(&specs[0], |launch| launch.spec).command.clone();
 
     registry.announce(actions, &key, LspStatus::Starting(spec_command.clone()));
@@ -1792,7 +1838,7 @@ pub(super) fn ensure<'a>(
         return None;
     };
 
-    if tuning.native_typescript
+    if tuning.native_typescript == NativeTypescript::Always
         && specs.iter().any(|spec| spec.found == Found::Typescript)
         && !launches.iter().any(|launch| launch.spec.found == Found::Typescript)
     {
@@ -2048,6 +2094,7 @@ pub(super) fn ensure<'a>(
             queued: Vec::new(),
             held: HashMap::new(),
             queued_queries: Vec::new(),
+            used: Instant::now(),
             open: HashMap::new(),
             borrowed: std::collections::VecDeque::new(),
             pending,

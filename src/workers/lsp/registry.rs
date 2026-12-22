@@ -6,6 +6,7 @@ use std::path::Path;
 use crossbeam_channel::Sender;
 use crate::state::action::Action;
 use crate::syntax::Language;
+use crate::user::lsp::NativeTypescript;
 
 
 /// The plugin registry: one row per language server.
@@ -121,7 +122,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 npm!("typescript-language-server", "typescript@5"),
                 "needs npm"
             ),
-            // First instead where the project has it: see [`launches`].
+            // First instead where it is asked for: see [`launches`].
             Known {
                 command: "tsc",
                 args: &["--lsp", "--stdio"],
@@ -350,19 +351,17 @@ pub(super) struct Launch<'a> {
     pub(super) program: Option<PathBuf>,
 }
 
-/// What to try for a file, best first. A project's own TypeScript server goes
-/// before everything, and with `native` the one under `servers` does too.
-///
-/// There is one server per folder on the sidebar, so in one holding projects of
-/// several versions the first file to need it decides.
-pub(super) fn launches<'a>(specs: &'a [ServerSpec], file: &Path, servers: Option<&Path>, native: bool) -> Vec<Launch<'a>> {
+/// What to try for a project, best first. TypeScript's own server goes before
+/// everything where `native` asks for it: the project's, then the one under
+/// `servers`. Not asked for, ours is still there for want of the others.
+pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers: Option<&Path>, native: NativeTypescript) -> Vec<Launch<'a>> {
     let mut found: Vec<Launch> = Vec::with_capacity(specs.len());
     for spec in specs {
         match spec.found {
             Found::Named => found.push(Launch { spec, program: None }),
             Found::Typescript => {
-                let theirs = typescript::of_project(file);
-                let first = theirs.is_some() || native;
+                let theirs = root.filter(|_| native != NativeTypescript::Never).and_then(typescript::of_project);
+                let first = theirs.is_some() || native == NativeTypescript::Always;
                 if let Some(program) = theirs.or_else(|| typescript::installed_in(servers?)) {
                     let at = if first { 0 } else { found.len() };
                     found.insert(at, Launch { spec, program: Some(program) });
@@ -484,34 +483,33 @@ mod tests {
         assert_eq!(executable_in(&dir, "absent", windows), None);
     }
 
+    /// Which TypeScript answers is the setting's, and the project's: never the
+    /// file's that happened to need it first.
     #[test]
-    fn a_project_with_a_native_typescript_is_served_by_it() {
+    fn a_native_typescript_is_used_where_it_is_asked_for() {
+        use NativeTypescript::{Always, Never, Projects};
         let root = crate::testing::temp_root().join("murci-native-typescript");
         let program = typescript::pretend(&root.join("new"), "7.1.2").expect("write");
         typescript::pretend(&root.join("old"), "5.9.3").expect("write");
-        for language in [Language::JavaScript, Language::TypeScript, Language::Tsx] {
-            let specs = specs_for(language);
-            let first = |project: &str| {
-                let file = root.join(project).join("src/a.ts");
-                launches(&specs, &file, None, false).into_iter().next().map(|launch| (launch.spec.command.clone(), launch.program))
-            };
-            assert_eq!(first("new"), Some(("tsc".to_string(), Some(program.clone()))));
-            assert_eq!(first("old"), Some(("typescript-language-server".to_string(), None)));
-        }
-        // Ours is for a project that has none, first only when that is asked for.
         let servers = root.join("servers");
         let ours = typescript::pretend(&servers.join(typescript::OURS), "7.1.2").expect("write");
-        let specs = specs_for(Language::TypeScript);
-        let order = |project: &str, native: bool| -> Vec<(String, Option<PathBuf>)> {
-            let file = root.join(project).join("a.ts");
-            launches(&specs, &file, Some(&servers), native).into_iter().take(2).map(|launch| (launch.spec.command.clone(), launch.program)).collect()
-        };
         let tsc = |program: &PathBuf| ("tsc".to_string(), Some(program.clone()));
         let other = ("typescript-language-server".to_string(), None);
-        assert_eq!(order("old", false), [other.clone(), tsc(&ours)]);
-        assert_eq!(order("old", true), [tsc(&ours), other.clone()]);
-        assert_eq!(order("new", true), [tsc(&program), other]);
+        for language in [Language::JavaScript, Language::TypeScript, Language::Tsx] {
+            let specs = specs_for(language);
+            let order = |project: &str, native| -> Vec<(String, Option<PathBuf>)> {
+                let project = root.join(project);
+                launches(&specs, Some(&project), Some(&servers), native).into_iter().take(2).map(|launch| (launch.spec.command.clone(), launch.program)).collect()
+            };
+            for project in ["new", "old"] {
+                assert_eq!(order(project, Never), [other.clone(), tsc(&ours)]);
+            }
+            assert_eq!(order("new", Projects), [tsc(&program), other.clone()]);
+            assert_eq!(order("old", Projects), [other.clone(), tsc(&ours)]);
+            assert_eq!(order("new", Always), [tsc(&program), other.clone()]);
+            assert_eq!(order("old", Always), [tsc(&ours), other.clone()]);
+        }
         let rust = specs_for(Language::Rust);
-        assert!(launches(&rust, &root.join("new/a.rs"), Some(&servers), true).iter().all(|launch| launch.program.is_none()));
+        assert!(launches(&rust, Some(&root.join("new")), Some(&servers), Always).iter().all(|launch| launch.program.is_none()));
     }
 }

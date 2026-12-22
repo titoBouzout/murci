@@ -1817,6 +1817,7 @@ impl AppState {
                         .collect(),
                 );
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
+                self.projects_touched(&paths, w);
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
                 // A repository's `HEAD` changed — somebody switched branches,
                 // here or in a terminal. Ask what it says now, for the files

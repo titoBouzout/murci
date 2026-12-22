@@ -6,18 +6,22 @@ use std::path::{Path, PathBuf};
 /// The first release whose server runs a project's content mappers.
 pub(super) const FROM: (u32, u32) = (7, 1);
 
+const MANIFEST: &str = "package.json";
+
 /// Our own copy's folder under `servers/`. Apart from the other npm packages,
 /// where `typescript` is the one `typescript-language-server` drives.
 pub(super) const OURS: &str = "typescript";
 
-/// The one a file's project has, when it is new enough. The nearest package
-/// decides, as it does for node: an older one there is the project's answer.
-pub(super) fn of_project(file: &Path) -> Option<PathBuf> {
-    file.ancestors()
-        .skip(1)
-        .map(package_under)
-        .find(|package| package.join("package.json").is_file())
-        .and_then(|package| server_in(&package))
+/// The one a project has, when it is new enough. The nearest package decides,
+/// as it does for node: an older one there is the project's answer.
+pub(super) fn of_project(root: &Path) -> Option<PathBuf> {
+    root.ancestors().map(package_under).find(|package| package.join(MANIFEST).is_file()).and_then(|package| server_in(&package))
+}
+
+/// The TypeScript that files in a folder are for: where it is installed, and
+/// its version.
+pub fn installed_for(dir: &Path) -> Option<(PathBuf, String)> {
+    dir.ancestors().find_map(|dir| Some((dir.to_path_buf(), version_of(&package_under(dir))?)))
 }
 
 /// The one installed from here, into the folder of servers.
@@ -29,17 +33,20 @@ fn package_under(dir: &Path) -> PathBuf {
     dir.join("node_modules").join("typescript")
 }
 
-/// The native executable of an installed package. Run itself rather than
-/// through `bin/tsc`, which needs node, and which on some systems stays as a
-/// parent: killing it would leave the server running.
-fn server_in(package: &Path) -> Option<PathBuf> {
+fn version_of(package: &Path) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Manifest {
         version: String,
     }
-    let manifest = std::fs::read(package.join("package.json")).ok()?;
-    let manifest: Manifest = serde_json::from_slice(&manifest).ok()?;
-    if release(&manifest.version)? < FROM {
+    let manifest = std::fs::read(package.join(MANIFEST)).ok()?;
+    Some(serde_json::from_slice::<Manifest>(&manifest).ok()?.version)
+}
+
+/// The native executable of an installed package. Run itself rather than
+/// through `bin/tsc`, which needs node, and which on some systems stays as a
+/// parent: killing it would leave the server running.
+fn server_in(package: &Path) -> Option<PathBuf> {
+    if release(&version_of(package)?)? < FROM {
         return None;
     }
     let program = Path::new("node_modules")
@@ -78,10 +85,10 @@ fn arch() -> &'static str {
 
 /// A package tree as npm leaves one, for the tests.
 #[cfg(test)]
-pub(super) fn pretend(dir: &Path, version: &str) -> std::io::Result<PathBuf> {
+pub fn pretend(dir: &Path, version: &str) -> std::io::Result<PathBuf> {
     let package = package_under(dir);
     std::fs::create_dir_all(&package)?;
-    std::fs::write(package.join("package.json"), serde_json::json!({ "version": version }).to_string())?;
+    std::fs::write(package.join(MANIFEST), serde_json::json!({ "version": version }).to_string())?;
     let lib = dir.join(format!("node_modules/@typescript/typescript-{}-{}/lib", platform(), arch()));
     std::fs::create_dir_all(&lib)?;
     let program = lib.join(format!("tsc{}", std::env::consts::EXE_SUFFIX));
@@ -117,9 +124,8 @@ mod tests {
         let root = crate::testing::temp_root().join("murci-typescript-of");
         let new = pretend(&root, "7.1.2").expect("write");
         pretend(&root.join("old"), "6.0.3").expect("write");
-        assert_eq!(of_project(&root.join("src/deep/a.ts")), Some(new));
-        assert_eq!(of_project(&root.join("old/src/a.ts")), None);
-        assert_eq!(of_project(Path::new("/a.ts")), None);
+        assert_eq!(of_project(&root.join("src/deep")), Some(new));
+        assert_eq!(of_project(&root.join("old/src")), None);
     }
 
     /// The package is a link into a store, and what it needs is beside it there.
@@ -135,7 +141,7 @@ mod tests {
         if !link.exists() {
             std::os::unix::fs::symlink(package_under(&store), &link).expect("link");
         }
-        let found = of_project(&project.join("a.ts")).expect("found");
+        let found = of_project(&project).expect("found");
         assert_eq!(found, dunce::canonicalize(program).expect("real"));
     }
 }

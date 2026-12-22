@@ -59,6 +59,21 @@ impl AppState {
             }
             None => linked_place(doc, pos),
         };
+        // Which server to ask is not known until its project is. A save does
+        // not wait for that, no more than for a server that is starting.
+        if let Some((path, language, ..)) = &place
+            && crate::workers::lsp::serves(*language)
+            && self.asked_of(doc_id, path).is_none()
+            && !self.project_known(path, *language, w)
+        {
+            if save {
+                return self.write_now(view, w);
+            }
+            self.unasked.retain(|unasked| unasked.view != view || unasked.question.kind != kind);
+            let question = Question { kind, at: Some(pos), auto, detail, save, chase };
+            self.unasked.push(Unasked { path: path.clone(), language: *language, view, version, question });
+            return;
+        }
         let (path, language, line, character, root) = match self.askable(doc_id, place) {
             Ok(askable) => askable,
             Err(why) => {
@@ -175,7 +190,7 @@ impl AppState {
         if own_file.is_some_and(|d| self.lsp_settings.is_generated(&d.text)) {
             return Err(Refusal::Generated);
         }
-        let root = self.query_root(doc, &path);
+        let root = self.query_root(doc, &path, language);
         match self.lsp_status(language, &root) {
             LspStatus::NotInstalled(_) => return Err(Refusal::NotInstalled),
             LspStatus::Stopped => return Err(Refusal::Stopped),
@@ -930,7 +945,7 @@ impl AppState {
                 hovered: None,
             },
         );
-        let root = self.query_root(doc_id, &path);
+        let root = self.query_root(doc_id, &path, language);
         w.lsp.invoke(request, answer, index, edited, path, language, root);
     }
 
@@ -1388,7 +1403,7 @@ impl AppState {
         let config = std::sync::Arc::new(config);
         w.lsp.settings(
             config.answer_timeout_ms,
-            config.native_typescript_everywhere,
+            config.native_typescript,
             std::sync::Arc::new(config.servers.clone()),
         );
         self.lsp_settings = config;
@@ -1401,22 +1416,37 @@ impl AppState {
     /// is announced, and every message about it since — every `didChange` —
     /// has gone there.
     ///
-    /// Working it out again from the windows is what broke: `root_for` answers
-    /// with the focused window's project for a file that is inside no project,
-    /// so opening and closing a second window changed the answer for a file
-    /// nobody had touched. The question then went to a server that had never
-    /// heard of the file — spawning an empty one — while the buffer carried on
-    /// talking to the one that had. That is the fourth rule from the server's
-    /// side: one file, one buffer, one server.
+    /// Working it out again from the windows is what broke: opening and closing
+    /// a second window changed the answer for a file nobody had touched. The
+    /// question then went to a server that had never heard of the file —
+    /// spawning an empty one — while the buffer carried on talking to the one
+    /// that had. That is the fourth rule from the server's side: one file, one
+    /// buffer, one server.
     ///
-    /// A path that is *not* this document — a place linked from an answer, in
-    /// a file that need not be open at all — has no announcement to go by, so
-    /// it is asked of whichever project contains it.
-    pub(super) fn query_root(&self, doc: DocId, path: &Path) -> Option<PathBuf> {
-        match self.docs.get(doc).filter(|d| d.path.as_deref() == Some(path)) {
-            Some(document) => self.served_root(document),
-            None => self.root_for(path),
+    /// A path that is *not* this document is a place linked from an answer: it
+    /// is asked of the server whose answer that was, which named it.
+    pub(super) fn query_root(&self, doc: DocId, path: &Path, language: Language) -> Root {
+        self.asked_of(doc, path).unwrap_or_else(|| {
+            let open = self.doc_by_path(path).and_then(|id| self.docs.get(id));
+            match open {
+                Some(document) => self.served_root(document),
+                None => self.project_of(path, language).cloned().flatten().or_else(|| self.folder_for(path)),
+            }
+        })
+    }
+
+    /// The server a question about `path` belongs to whatever its project is:
+    /// the one it is announced to, or the one whose answer, with no file of its
+    /// own, `doc` is.
+    fn asked_of(&self, doc: DocId, path: &Path) -> Option<Root> {
+        if let Some(document) = self.doc_by_path(path).and_then(|id| self.docs.get(id)).filter(|document| document.lsp_open) {
+            return Some(document.lsp_root.clone());
         }
+        if self.docs.get(doc).is_none_or(|doc| doc.path.is_some()) {
+            return None;
+        }
+        let answers = |popup: &&popup::Popup| self.views.get(&popup.id).is_some_and(|view| view.doc == doc);
+        self.all_popups().find(answers).and_then(|popup| popup.asked.as_ref()).map(|asked| asked.root.clone())
     }
 
     /// File the server's answer about where a name is used, in the view that

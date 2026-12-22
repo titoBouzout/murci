@@ -117,6 +117,12 @@ impl AppState {
         };
         w.lsp.server(op, language, root);
         if op == ServerOp::Restart {
+            // And its projects are looked at afresh: what was installed since
+            // may be why it is being restarted.
+            let known: Vec<(PathBuf, Language)> = self.projects.keys().cloned().collect();
+            for (path, language) in known {
+                self.find_project(&path, language, w);
+            }
             self.set_status(format!("restarting the {} language server", language.name()));
         }
         if op == ServerOp::Stop {

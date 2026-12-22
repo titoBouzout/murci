@@ -12,6 +12,7 @@ pub mod ipc;
 pub mod languagetool;
 pub mod lsp;
 pub mod os;
+pub mod project;
 #[cfg(target_os = "linux")]
 pub mod scope;
 pub mod syntaxes;

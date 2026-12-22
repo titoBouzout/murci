@@ -224,6 +224,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
             ("block", "Block"),
             ("underline", "Underline"),
         ]),
+        "native_typescript" => Kind::Choice(&[("never", "Never"), ("projects", "Projects That Have It"), ("always", "Always")]),
         "binary_files" => Kind::Choice(&[
             ("desktop", "Hand It to the Desktop"),
             ("open", "Open It Here Anyway"),

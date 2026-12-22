@@ -1233,6 +1233,8 @@ pub enum Action {
         ok: bool,
         detail: String,
     },
+    /// The project a file is in, or none: what `FsHandle::find_project` found.
+    ProjectFound { path: PathBuf, language: Language, root: Root },
     /// What a server is doing, filed against every language it answers for
     /// in the project it was started for.
     LspStatusChanged { language: Language, root: Root, status: LspStatus },
