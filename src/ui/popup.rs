@@ -179,10 +179,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             .max(1.0) as usize;
         // Everything past `MEASURED` is worth one row, because the height is
         // capped long before that many rows fit.
-        doc.text
-            .lines()
-            .take(MEASURED)
-            .map(|l| l.len_chars().max(1).div_ceil(cols))
+        (0..line_count.min(MEASURED))
+            .map(|line| crate::tabs::editor::wrap_ranges(doc, state.tab_width(doc), cols, line).len())
             .sum::<usize>()
             + doc.len_lines().saturating_sub(MEASURED)
     };

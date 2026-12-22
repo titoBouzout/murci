@@ -1600,7 +1600,7 @@ impl Page<'_> {
         // Absolute character range of this visual row.
         let (abs_start, abs_end) = (line.start + row_start, line.start + row_end);
         let n = line.end - line.start;
-        let base = line.col(row_start) as f32;
+        let base = line.base(row_start) as f32;
         let x_of = |offset: usize| m.text_x0 + (line.col(offset) as f32 - base) * char_w;
         let at = RowAt { line, y, range: row.range, base };
 
@@ -1913,13 +1913,10 @@ impl Page<'_> {
 
     /// The text of a row, and what stands for the characters that draw nothing.
     fn text(&self, row: &RowAt, runs: &[Run]) {
-        let Page { theme, g, doc, m, font, painter, row_h, char_w, lead, .. } = *self;
+        let Page { theme, g, m, font, painter, row_h, char_w, lead, .. } = *self;
         let RowAt { line, y, range: (row_start, row_end), base } = *row;
         // Text, one draw call per run drawn alike, clipped to this row.
         //
-        // The runs this line wants heavier — a hover's emphasis, and nothing
-        // at all in a file. Found by binary search, so a row pays for its own.
-        let strong = doc.emphasis_on(line.line);
         let chars = &line.chars;
         // The columns as the text pass draws them: a grapheme drawn on its own
         // is a blank in the run around it.
@@ -1957,20 +1954,6 @@ impl Page<'_> {
             if style.underline != Underline::None {
                 let x2 = m.text_x0 + (b as f32 - base) * char_w;
                 underline_at(painter, at.x, x2, y + row_h - lead - 1.0, color, style.underline);
-            }
-            // Emphasis without a bold font, the way `glyphs` draws bold.
-            for emphasis in strong {
-                let (s, e) = ((emphasis.start as usize).max(from), (emphasis.end as usize).min(to));
-                if e <= s || style.bold {
-                    continue;
-                }
-                let (a2, b2) = (line.col(s) as usize, line.col(e) as usize);
-                if b2 <= a2 || a2 >= chars.len() {
-                    continue;
-                }
-                let over = run_text(a2, b2);
-                let at = Pos2::new(m.text_x0 + (a2 as f32 - base) * char_w, y + lead);
-                glyphs(painter, at, Align2::LEFT_TOP, &over, font, color, Font { bold: true, glow: false, ..style });
             }
         }
 
@@ -3712,6 +3695,12 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     for told in row.told {
         cuts.extend([local(told.start), local(told.end)]);
     }
+    // The runs this line wants heavier: a hover's emphasis, and nothing at all
+    // in a file.
+    let emphasis = doc.emphasis_on(line.line);
+    for run in emphasis {
+        cuts.extend([run.start as usize, run.end as usize]);
+    }
     cuts.sort_unstable();
     cuts.dedup();
     // The pieces the spans make, gaps between them in the plain style, each
@@ -3758,6 +3747,10 @@ fn text_runs(row: &RowText) -> Vec<Run> {
         for &cut in cuts[first..].iter().take_while(|&&c| c < to).chain(std::iter::once(&to)) {
             let abs = line.start + at;
             let mut drawn = Drawn { fg, bg: style.bg, font: style.font, struck: false };
+            for run in emphasis.iter().filter(|run| (run.start as usize..run.end as usize).contains(&at)) {
+                drawn.font.bold |= !run.slanted;
+                drawn.font.italic |= run.slanted;
+            }
             let named = meant[..meant.partition_point(|meant| meant.start <= abs)].last().filter(|meant| abs < meant.end);
             if let Some(color) = named.and_then(|meant| scheme.of_named(meant.scope)) {
                 drawn.fg = color;
@@ -3909,9 +3902,20 @@ struct LineLayout {
     /// Its indentation, `None` when blank: what says whether a block starts
     /// here, read off the text already in hand (`Layout::foldable`).
     indent: Option<u32>,
+    /// How far in the rows after its first start.
+    hang: u32,
 }
 
 impl LineLayout {
+    /// The column drawn at the left edge of the row starting at `row_start`:
+    /// the row's own, less how far in it is drawn.
+    fn base(&self, row_start: usize) -> u32 {
+        match row_start {
+            0 => 0,
+            _ => self.col(row_start).saturating_sub(self.hang),
+        }
+    }
+
     /// The column character `at` starts at. Past what is laid out, a column
     /// a character from where it stopped, which only a wide one exceeds: the
     /// view follows a caret there, and the next frame lays it out.
@@ -4213,6 +4217,7 @@ impl Layout {
             let (start, n, whole) = walk.at(line);
             let end = start + n;
             let index = layout.lines.len();
+            let hang = doc.hang(line);
             let above = if index == 0 { skip } else { 0 };
             let wanted = above + max_rows - layout.rows.len();
             // A first guess at how much of the line is drawn, doubled until it
@@ -4234,7 +4239,7 @@ impl Layout {
                 }
                 let expanded = expand(&raw, tab_width, whitespace);
                 let ranges = match wrap {
-                    Some(width) => wrap_rows(&raw, &expanded.cols, laid, width.max(1)),
+                    Some(width) => wrap_rows(&raw, &expanded.cols, laid, width.max(1), hang),
                     None => vec![(0, n)],
                 };
                 // Past the rows wanted, the last of them is whole.
@@ -4265,6 +4270,7 @@ impl Layout {
                 clusters,
                 folded: folds.fold_at(line),
                 // Out of what is in hand, unless the line was cut short of it.
+                hang: wrap.map_or(0, |width| hang.min(width / 2)) as u32,
                 indent: match laid == n {
                     true => crate::state::fold::indent_of(raw.chars(), tab_width),
                     false => crate::state::fold::indent_of(whole.chars(), tab_width),
@@ -4366,7 +4372,7 @@ impl Layout {
         }
         let (row_start, row_end) = row.range;
         let cols = &line.cols;
-        let base = line.col(row_start);
+        let base = line.base(row_start);
         let want = ((pos.x - m.text_x0) / m.char_w).round().max(0.0) as u32 + base;
 
         // cols is non-decreasing: find the character whose column is nearest,
@@ -4404,7 +4410,7 @@ impl Layout {
         let row = self.rows.get(rel.floor() as usize)?;
         let line = &self.lines[row.line];
         let (row_start, row_end) = row.range;
-        let base = line.col(row_start);
+        let base = line.base(row_start);
         let x = (pos.x - m.text_x0) / m.char_w;
         if x < 0.0 {
             return None;
@@ -4412,7 +4418,7 @@ impl Layout {
         // The column the pointer is *in*, not the boundary it is nearest: this
         // is a containment test, so the cell after the last character is out.
         let col = x.floor() as u32 + base;
-        if col >= line.col(row_end) {
+        if col < line.col(row_start) || col >= line.col(row_end) {
             return None;
         }
         // The character whose cells hold that column: the last to start at or
@@ -4427,7 +4433,7 @@ impl Layout {
     fn x_of(&self, m: &Metrics, row: &VisualRow, abs: usize) -> f32 {
         let line = &self.lines[row.line];
         let n = line.end - line.start;
-        let base = line.col(row.range.0) as f32;
+        let base = line.base(row.range.0) as f32;
         let offset = abs.saturating_sub(line.start).min(n);
         m.text_x0 + (line.col(offset) as f32 - base) * m.char_w
     }
@@ -4452,7 +4458,7 @@ impl Layout {
                 continue;
             }
             let n = line.end - line.start;
-            let base = line.col(row_start) as f32;
+            let base = line.base(row_start) as f32;
             let offset = (cursor - line.start).min(n);
             return Some((index, m.text_x0 + (line.col(offset) as f32 - base) * m.char_w));
         }
@@ -4462,11 +4468,13 @@ impl Layout {
 
 /// Break one line into rows no wider than `width` display columns, preferring
 /// to break after a space so words stay whole. A word longer than the width is
-/// cut, because the alternative is a row wider than the window.
-fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usize)> {
+/// cut, because the alternative is a row wider than the window. Rows after the
+/// first are `hang` narrower.
+fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize, hang: usize) -> Vec<(usize, usize)> {
     if n == 0 || (cols[n] as usize) <= width {
         return vec![(0, n)];
     }
+    let hang = hang.min(width / 2);
     // `i` only ever steps forward by one, so the chars are walked alongside it.
     let mut chars = raw.chars();
     let mut ch = chars.next();
@@ -4475,7 +4483,8 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
     let mut last_break: Option<usize> = None;
     let mut i = 0usize;
     while i < n {
-        if (cols[i + 1] - cols[start]) as usize > width && i > start {
+        let room = if start == 0 { width } else { width - hang };
+        if (cols[i + 1] - cols[start]) as usize > room && i > start {
             let cut = last_break.filter(|b| *b > start && *b <= i).unwrap_or(i);
             // Never inside a grapheme: before it, or after it when it is wider
             // than the row on its own.
@@ -4745,7 +4754,7 @@ pub fn wrap_ranges(
     let wrap = || {
         let raw: String = slice.to_string();
         let cols = expand(&raw, tab_width, false).cols;
-        std::sync::Arc::from(wrap_rows(&raw, &cols, n, width.max(1)))
+        std::sync::Arc::from(wrap_rows(&raw, &cols, n, width.max(1), doc.hang(line)))
     };
     match n < WrapCache::LONG {
         true => wrap(),
@@ -6545,6 +6554,7 @@ mod tests {
                 clusters,
                 folded: None,
                 indent: None,
+                hang: 0,
             });
         }
         // The blank between 4 and 8 takes the narrower of the two; the one
@@ -6846,7 +6856,7 @@ mod tests {
         for (text, width) in [("let x = 1;", 10), ("\tx", 5), ("\tx", 4), ("caf\u{e9} au lait", 8), ("a b c d e", 4)] {
             let doc = crate::state::document::Document::new(None, ropey::Rope::from_str(text));
             let raw = text.to_string();
-            let laid_out = wrap_rows(&raw, &expand(&raw, 4, false).cols, raw.chars().count(), width);
+            let laid_out = wrap_rows(&raw, &expand(&raw, 4, false).cols, raw.chars().count(), width, 0);
             assert_eq!(*wrap_ranges(&doc, 4, width, 0), laid_out[..], "{text:?} at {width}");
         }
     }
@@ -7026,6 +7036,7 @@ cccc"),
                 clusters: Vec::new(),
                 folded: None,
                 indent: None,
+                hang: 0,
             });
             layout.rows.push(VisualRow {
                 line: i,
@@ -7066,7 +7077,7 @@ cccc"),
         let check = |text: &str, width: usize| -> Vec<String> {
             let chars: Vec<char> = text.chars().collect();
             let cols = expand(text, 4, false).cols;
-            let rows = wrap_rows(text, &cols, chars.len(), width);
+            let rows = wrap_rows(text, &cols, chars.len(), width, 0);
             // Contiguous, in order, covering the line.
             assert_eq!(rows.first().unwrap().0, 0);
             assert_eq!(rows.last().unwrap().1, chars.len());
@@ -7095,7 +7106,7 @@ cccc"),
         let m = metrics(0, 0.0);
         let text = "the quick brown fox";
         let Expanded { chars, cols, .. } = expand(text, 4, false);
-        let rows = wrap_rows(text, &cols, chars.len(), 10);
+        let rows = wrap_rows(text, &cols, chars.len(), 10, 0);
         let layout = Layout {
             lines: vec![LineLayout {
                 line: 0,
@@ -7107,6 +7118,7 @@ cccc"),
                 clusters: Vec::new(),
                 folded: None,
                 indent: None,
+                hang: 0,
             }],
             rows: rows
                 .into_iter()
@@ -7148,6 +7160,7 @@ cccc"),
                 clusters: Vec::new(),
                 folded: None,
                 indent: None,
+                hang: 0,
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
             ends: false,
@@ -7546,6 +7559,7 @@ cccc"),
                 clusters,
                 folded: None,
                 indent: None,
+                hang: 0,
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
             ends: false,
@@ -7565,6 +7579,16 @@ cccc"),
         assert_eq!((over(1.2), over(2.8)), (Some(101), Some(101)));
     }
 
+    /// The rows under a list item's first start past its bullet, and are that
+    /// much narrower, so they end where the first does.
+    #[test]
+    fn wrapped_rows_hang() {
+        let text = "• aaaa bbbb cccc dddd eeee";
+        let cols = expand(text, 4, false).cols;
+        let rows = wrap_rows(text, &cols, text.chars().count(), 12, 2);
+        assert_eq!(rows, [(0, 12), (12, 22), (22, 26)][..]);
+    }
+
     /// Wrapping never breaks a grapheme across two rows — not where it would
     /// have fallen, and not on a row too narrow to hold it.
     #[test]
@@ -7574,7 +7598,7 @@ cccc"),
         let n = text.chars().count();
         let inside = |b: usize| b > 0 && b < n && cols[b] == cols[b - 1];
         for width in 1..=8 {
-            let rows = wrap_rows(text, &cols, n, width);
+            let rows = wrap_rows(text, &cols, n, width, 0);
             assert_eq!(rows.first().unwrap().0, 0);
             assert_eq!(rows.last().unwrap().1, n);
             for pair in rows.windows(2) {

@@ -24,13 +24,17 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::ops::Range;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 use crate::state::action::Action;
 use crate::syntax::Language;
+use crate::syntax::markdown::fence_tag;
+use crate::syntax::signature::split_note;
 
 /// Fenced blocks formatted in one reply. A server that sends more than this is
 /// not sending a signature any more.
@@ -104,63 +108,40 @@ pub fn compose(
 /// everything around them exactly as it was.
 fn format_fences(markdown: &str, default: Language, width: usize) -> String {
     let mut out = String::with_capacity(markdown.len());
-    let mut fence: Option<(String, Language, String)> = None;
     let mut done = 0usize;
-    for raw in markdown.lines() {
-        let trimmed = raw.trim_start();
-        match &mut fence {
-            Some((marker, language, code)) => {
-                if trimmed.starts_with(marker.as_str()) {
-                    let formatted = (done < MAX_BLOCKS && code.len() <= MAX_CODE)
-                        .then(|| run(*language, code, width))
-                        .flatten();
-                    match formatted {
-                        Some(text) => {
-                            done += 1;
-                            out.push_str(text.trim_end());
-                        }
-                        None => out.push_str(code.trim_end()),
-                    }
-                    out.push('\n');
-                    out.push_str(raw);
-                    out.push('\n');
-                    fence = None;
+    let mut copied = 0usize;
+    let mut fence: Option<(Language, Range<usize>)> = None;
+    for (event, at) in Parser::new(markdown).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                let tag = fence_tag(&info);
+                let language = if tag.is_empty() { Some(default) } else { Language::from_id(tag) };
+                fence = language.map(|language| (language, at.end..at.start));
+            }
+            // One event a line inside a quote or a list, whose margin is not code:
+            // those keep the lines they came in.
+            Event::Text(_) if let Some((_, code)) = &mut fence => {
+                *code = code.start.min(at.start)..code.end.max(at.end);
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                let Some((language, code)) = fence.take().filter(|(_, code)| !code.is_empty()) else { continue };
+                let margin = markdown[..code.start].rsplit('\n').next().unwrap_or("");
+                if done >= MAX_BLOCKS || code.len() > MAX_CODE || !margin.is_empty() {
                     continue;
                 }
-                code.push_str(raw);
-                code.push('\n');
-            }
-            None => {
-                if let Some((marker, tag)) = fence_start(trimmed) {
-                    let language = Language::from_id(&tag).unwrap_or(default);
-                    fence = Some((marker, language, String::new()));
+                if let Some(text) = run(language, &markdown[code.clone()], width) {
+                    done += 1;
+                    out.push_str(&markdown[copied..code.start]);
+                    out.push_str(text.trim_end());
+                    out.push('\n');
+                    copied = code.end;
                 }
-                out.push_str(raw);
-                out.push('\n');
             }
+            _ => {}
         }
     }
-    // A fence nobody closed: what was collected is still the text.
-    if let Some((_, _, code)) = fence {
-        out.push_str(&code);
-    }
+    out.push_str(&markdown[copied..]);
     out
-}
-
-/// ```` ```rust ```` -> the marker to look for and the tag it carried.
-fn fence_start(line: &str) -> Option<(String, String)> {
-    for marker in ["```", "~~~"] {
-        if let Some(rest) = line.strip_prefix(marker) {
-            let tag = rest
-                .trim()
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            return Some((marker.to_string(), tag));
-        }
-    }
-    None
 }
 
 /// The formatter a language is written with, told how wide the popup is.
@@ -569,26 +550,6 @@ fn splits_types(language: Language) -> bool {
         language,
         Language::TypeScript | Language::Tsx | Language::JavaScript
     )
-}
-
-/// `…: void (+1 overload)` -> the declaration, and the note a server put after
-/// it. `None` for anything else that happens to end in a bracket: only a group
-/// opened by `(+` and closed at the very end, with no brackets of its own
-/// inside, is one of these.
-fn split_note(code: &str) -> (&str, Option<&str>) {
-    let trimmed = code.trim_end();
-    let Some(open) = trimmed.rfind("(+") else {
-        return (code, None);
-    };
-    let note = &trimmed[open..];
-    if !note.ends_with(')') || note[1..note.len() - 1].contains(['(', ')']) {
-        return (code, None);
-    }
-    let before = trimmed[..open].trim_end();
-    if before.is_empty() {
-        return (code, None);
-    }
-    (before, Some(note))
 }
 
 /// `(property) Foo.bar: T` -> the tag and what follows it.

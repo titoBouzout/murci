@@ -14,6 +14,7 @@ pub mod conformance;
 pub mod color;
 pub mod embed;
 pub mod markdown;
+pub mod signature;
 pub mod sublime;
 pub mod untangle;
 
@@ -55,9 +56,31 @@ pub struct Segment {
     /// The file the lines are from, whose name picks the syntax the way it
     /// would for the file itself: a tab of results shows lines of many.
     pub path: Option<std::sync::Arc<std::path::Path>>,
+    /// The first line as the grammar is given it, column for column, where what
+    /// is shown is not something it can read ([`signature::reading`]).
+    pub shadow: Option<std::sync::Arc<str>>,
+    /// A line read before the first, and never shown.
+    pub prelude: Option<&'static str>,
+    /// Runs that are something of their own, over what the grammar said.
+    /// Disjoint, and sorted by line.
+    pub inline: Vec<Inline>,
 }
 
-/// A run of characters a document wants drawn heavier than the rest.
+/// A run of characters named outright: a word between backticks in a hover's
+/// prose, a heading, a link.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Inline {
+    pub line: usize,
+    /// Character columns within the line, end exclusive.
+    pub start: u32,
+    pub end: u32,
+    /// The scopes it is in, as a syntax definition writes them.
+    pub scopes: &'static str,
+    /// The language to read it in, inside those scopes.
+    pub code: Option<Language>,
+}
+
+/// A run of characters a document wants drawn heavier than the rest, or slanted.
 ///
 /// Nothing a grammar produces — it is what a hover's `**bold**` leaves behind
 /// once the markers themselves are gone. Sorted by line, so the rows on screen
@@ -68,6 +91,8 @@ pub struct Emphasis {
     /// Character columns within the line, end exclusive.
     pub start: u32,
     pub end: u32,
+    /// Slanted rather than heavier.
+    pub slanted: bool,
 }
 
 /// A run of characters that means a URL the text does not say.

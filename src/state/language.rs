@@ -122,6 +122,7 @@ impl AppState {
                 version,
                 auto,
                 formatted: false,
+                argument: None,
                 save,
                 chase,
                 asked: Some(sent),
@@ -573,6 +574,7 @@ impl AppState {
                 version,
                 auto,
                 formatted: false,
+                argument: None,
                 save: false,
                 chase,
                 asked: Some(sent.clone()),
@@ -583,7 +585,7 @@ impl AppState {
 
     /// What a server said, if it is still about the text that was asked about.
     pub(super) fn lsp_reply(&mut self, request: u64, reply: LspReply, w: &Workers) {
-        let Some(ask) = self.asks.remove(&request) else {
+        let Some(mut ask) = self.asks.remove(&request) else {
             return;
         };
         // About the text before the name went in, which has moved on by design.
@@ -708,6 +710,7 @@ impl AppState {
                 self.win_mut().palette = Some(palette);
             }
             LspReply::Signature(signature) => {
+                ask.argument = signature.active.map(|run| (signature.label.clone(), run));
                 let markdown = self.signature_markdown(&ask, signature);
                 self.answer(request, ask, markdown, w)
             }
@@ -835,6 +838,7 @@ impl AppState {
                 version,
                 auto: false,
                 formatted: false,
+                argument: None,
                 save: false,
                 chase: None,
                 asked: None,
@@ -1015,9 +1019,9 @@ impl AppState {
     /// Markdown because a hover is markdown, and this is the same kind of
     /// thing said about the same place: it goes through the same formatter and
     /// is composed into the same kind of popup. The signature goes in a fenced
-    /// block so it is coloured by its own grammar, the active argument on the
-    /// line under it so that it can be marked at all (nothing inside a fence
-    /// can be), and whatever is said about that argument below that.
+    /// block so it is coloured by its own grammar, and whatever is said about
+    /// the active argument below it; the argument itself is marked where it is,
+    /// once the signature has been laid out (`open_signature`).
     pub(super) fn signature_markdown(&self, ask: &PendingAsk, signature: crate::workers::lsp::Signature) -> String {
         let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
         let mut markdown = String::new();
@@ -1025,15 +1029,6 @@ impl AppState {
             markdown.push_str(&format!("{} of {}\n\n", signature.index + 1, signature.count));
         }
         markdown.push_str(&format!("```{}\n{}\n```\n", language.lsp_id(), signature.label));
-        // The argument is cut out of the label here, before the formatter is
-        // handed the block: the offsets the server sent are about the line it
-        // sent, and that line is about to be broken across several.
-        if let Some((from, to)) = signature.active {
-            let argument: String = signature.label.chars().take(to).skip(from).collect();
-            if !argument.trim().is_empty() {
-                markdown.push_str(&format!("\n**{}**\n", argument.trim()));
-            }
-        }
         if !signature.doc.trim().is_empty() {
             markdown.push_str(&format!("\n{}\n", signature.doc.trim()));
         }
@@ -1052,15 +1047,10 @@ impl AppState {
         if rendered.text.trim().is_empty() {
             return;
         }
-        let mut composed = Document::composed(
-            ask.kind.label().to_string(),
-            Rope::from_str(&rendered.text),
-            language,
-            rendered.segments,
-        );
-        composed.emphasis = rendered.emphasis;
-        composed.links = rendered.links;
-        composed.rules = rendered.rules;
+        let mut composed = Document::rendered(ask.kind.label().to_string(), rendered, language);
+        if let Some((label, run)) = &ask.argument {
+            composed.mark_argument(label, *run);
+        }
         let doc = self.docs.insert(composed);
         let mut view = self.new_view(doc);
         view.prefs.word_wrap = Some(true);
@@ -1873,6 +1863,7 @@ impl AppState {
                 version,
                 auto: true,
                 formatted: false,
+                argument: None,
                 save: false,
                 chase: None,
                 asked: None,
@@ -1942,6 +1933,7 @@ impl AppState {
             version,
             auto,
             formatted: true,
+            argument: None,
             save: false,
             chase: None,
             asked: None,

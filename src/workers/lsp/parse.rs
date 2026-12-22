@@ -267,15 +267,11 @@ pub(super) fn parse_hover(result: &Value) -> Option<String> {
     fn one(value: &Value, out: &mut String) {
         let piece = match value {
             Value::String(s) => s.clone(),
-            Value::Object(map) => match (map.get("kind"), map.get("value"), map.get("language")) {
-                // MarkupContent: already markdown (or plain text, which reads
-                // as markdown well enough).
-                (Some(_), Some(Value::String(v)), _) => v.clone(),
-                (None, Some(Value::String(v)), Some(Value::String(lang))) => {
+            Value::Object(map) => match (map.get("value"), map.get("language")) {
+                (Some(Value::String(v)), Some(Value::String(lang))) => {
                     format!("```{lang}\n{v}\n```")
                 }
-                (_, Some(Value::String(v)), _) => v.clone(),
-                _ => return,
+                _ => markup_text(value),
             },
             _ => return,
         };
@@ -634,15 +630,16 @@ pub(super) fn parse_signature(result: &Value) -> Option<Signature> {
 }
 
 /// A `string | MarkupContent`, as the string in it.
+fn written(value: &Value) -> Option<&str> {
+    value.as_str().or_else(|| value.get("value")?.as_str())
+}
+
+/// The same, as markdown.
 pub(super) fn markup_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Object(_) => value
-            .get("value")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        _ => String::new(),
+    let text = written(value).unwrap_or_default();
+    match value.get("kind").and_then(|kind| kind.as_str()) {
+        Some("plaintext") => crate::syntax::markdown::as_written(text),
+        _ => text.to_string(),
     }
 }
 
@@ -780,7 +777,7 @@ pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
                 },
                 // A plain string, or markup where a server went ahead of the
                 // protocol.
-                message: item.get("message").map(markup_text).unwrap_or_default(),
+                message: item.get("message").and_then(written).unwrap_or_default().to_string(),
                 source: said_by(item),
                 unused: tagged(1),
                 deprecated: tagged(2),

@@ -5310,12 +5310,11 @@
         assert_eq!(bands.len(), 2, "{:?} for\n{}", bands, rendered.text);
         assert_eq!(bands[0].severity, Severity::Error);
         assert_eq!(bands[1].severity, Severity::Hint);
-        // Disjoint, in order, and one line each: a complaint written over two
-        // lines is one paragraph, joined by the renderer and wrapped by the
-        // box, and the blank line inside its message is collapsed rather than
+        // Disjoint and in order. A complaint keeps the lines it was written on,
+        // and the blank one inside its message is collapsed rather than
         // splitting it into a third complaint.
         assert!(bands[0].to <= bands[1].from);
-        assert_eq!(bands[0].to - bands[0].from, 1);
+        assert_eq!(bands[0].to - bands[0].from, 2);
         assert_eq!(bands[1].to - bands[1].from, 1);
         // And nothing is banded below the complaints, where the answer lives.
         assert!(bands.iter().all(|b| b.to <= markdown.lines().count()));
@@ -6669,6 +6668,7 @@
                 version: state.docs[doc].version,
                 auto: true,
                 formatted: true,
+                argument: None,
                 save: false,
                 chase: None,
                 asked: None,
@@ -8879,6 +8879,7 @@ fn main() { pri
                 version: state.docs[doc].version,
                 auto: true,
                 formatted: true,
+                argument: None,
                 save: false,
                 chase: None,
                 asked: None,
@@ -9531,6 +9532,7 @@ fn main() { pri
                 // The tests hand a reply straight in; the formatter round trip
                 // is a worker, and not what any of them are about.
                 formatted: true,
+                argument: None,
                 save: false,
                 chase: None,
                 asked,
@@ -9564,10 +9566,10 @@ fn main() { pri
         let doc = &state.docs[state.views[&popup.id].doc];
         assert!(doc.read_only);
         // The fence markers are gone and the code kept its own language: the
-        // signature is Rust and the prose around it is markdown.
+        // signature is Rust and the prose around it is no language's.
         assert_eq!(doc.text.to_string(), "fn main()\n\nThe entry point.");
         assert_eq!(doc.segments[0].language, Language::Rust);
-        assert_eq!(doc.segments[1].language, Language::Markdown);
+        assert_eq!(doc.segments[1].language, Language::PlainText);
         // And it is not a tab.
         assert_eq!(state.win().tabs.len(), 1);
     }
@@ -11768,6 +11770,7 @@ fn main(el: DOMElement)
                 version: state.docs[doc].version,
                 auto: true,
                 formatted: true,
+                argument: None,
                 save: false,
                 chase: None,
                 asked: None,
@@ -11895,6 +11898,7 @@ fn main(el: DOMElement)
                 version: state.docs[doc].version,
                 auto: true,
                 formatted: true,
+                argument: None,
                 save: false,
                 chase: None,
                 asked: None,
@@ -11978,6 +11982,7 @@ fn main(el: DOMElement)
                     version: state.docs[doc].version,
                     auto: true,
                     formatted: true,
+                    argument: None,
                     save: false,
                     chase: None,
                     asked: None,

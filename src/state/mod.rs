@@ -50,6 +50,7 @@ use slotmap::SlotMap;
 use crate::keymap::{Keymaps, Layer};
 use crate::keymap::command::Command;
 use crate::syntax::{Language, Segment};
+use crate::syntax::markdown::as_written;
 use crate::state::popup::PickTarget;
 use crate::tabs::editor::{Chrome, EditorTab};
 use crate::ui::theme::Theme;
@@ -275,6 +276,9 @@ struct PendingAsk {
     /// answer that comes back is built into a popup instead of being sent
     /// round again.
     formatted: bool,
+    /// The signature this was answered with and the argument the caret is in,
+    /// as characters of it: found again once the signature is laid out.
+    argument: Option<(String, (usize, usize))>,
     /// The file is to be saved once this has been answered: what
     /// `format.on_save` comes to when the language server is the one laying
     /// the file out, and only ever set on a formatting question.
@@ -3944,6 +3948,7 @@ impl AppState {
                             .map(|name| std::sync::Arc::from(name.as_str())),
                     },
                     path: file.map(|(path, _)| std::sync::Arc::from(path)),
+                    ..Segment::default()
                 })
                 .collect(),
         )
@@ -4642,16 +4647,9 @@ impl AppState {
         if same {
             return;
         }
-        let mut composed = Document::composed(
-            ask.kind.label().to_string(),
-            Rope::from_str(&rendered.text),
-            language,
-            rendered.segments,
-        );
-        composed.emphasis = rendered.emphasis;
-        composed.links = rendered.links;
-        composed.bands = bands_for(&rendered.text, complaint.lines().count(), &severities);
-        composed.rules = rendered.rules;
+        let bands = bands_for(&rendered.text, complaint.lines().count(), &severities);
+        let mut composed = Document::rendered(ask.kind.label().to_string(), rendered, language);
+        composed.bands = bands;
         let doc = self.docs.insert(composed);
         let mut view = self.new_view(doc);
         // A hover always wraps, whatever `settings.json` says about documents.
@@ -7849,27 +7847,6 @@ fn line_indent(doc: &Document, line: usize) -> String {
         .collect()
 }
 
-/// A line of plain text, as the markdown that reads the same: `__init__` in a
-/// complaint is a name. What is between backticks is code there as here.
-fn as_written(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut pieces = line.split('`').enumerate().peekable();
-    while let Some((n, piece)) = pieces.next() {
-        // One that nothing closes opens nothing.
-        let code = n % 2 == 1 && pieces.peek().is_some();
-        if n > 0 {
-            out.push_str(if n % 2 == 1 && !code { "\\`" } else { "`" });
-        }
-        for c in piece.chars() {
-            if !code && matches!(c, '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '\\') {
-                out.push('\\');
-            }
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// Run one operation at every caret, splicing as it goes.
 ///
 /// Each caret's edits are built against the rope as it stands *after* the
@@ -7915,24 +7892,14 @@ fn diagnostics_markdown(doc: &Document, at: usize) -> (String, Vec<Severity>) {
         out.push_str(":** ");
         // A message is prose, and a server is free to write several lines of
         // it. They are kept; the blank ones between them are not.
-        for (n, line) in item
-            .message
-            .trim()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .enumerate()
-        {
-            if n > 0 {
-                out.push('\n');
-            }
-            out.push_str(&as_written(line));
-        }
+        let message: Vec<&str> = item.message.trim().lines().filter(|l| !l.trim().is_empty()).collect();
+        out.push_str(&as_written(&message.join("\n")));
         for (place, said) in &item.related {
             let name = place.path.file_name().unwrap_or_default().to_string_lossy().replace(['[', ']'], "");
             let (line, col) = (place.line + 1, place.character + 1);
             let url = crate::state::paths::file_url(&place.path);
             let said = as_written(&said.split_whitespace().collect::<Vec<_>>().join(" "));
-            out.push_str(&format!("\n[{name}:{line}]({url}#L{line},{col}): {said}"));
+            out.push_str(&format!("\\\n[{name}:{line}]({url}#L{line},{col}): {said}"));
         }
         // The blank line keeps the next complaint from running into this one,
         // and — after the last — is the whole of what separates the complaints

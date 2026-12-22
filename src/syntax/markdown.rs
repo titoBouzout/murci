@@ -1,548 +1,705 @@
-//! Just enough markdown to render what a language server says.
+//! What a language server says, as a document a popup can show.
 //!
 //! Hover replies are markdown: a fenced signature, a rule, then prose. The
-//! popup shows them in a real document, so this turns that markdown into
-//! *text plus segments* — the fenced blocks keep the language they were tagged
-//! with, everything else is markdown — and the highlight worker colours each
-//! segment with its own grammar. Nothing here renders; it only decides what
-//! text there is and which grammar covers which lines.
+//! popup shows them in a real document, so this turns that markdown into *text
+//! plus what the text is* — fenced blocks keep the language they were tagged
+//! with, a word between backticks is code in the language of the file, and
+//! the marks that said so are gone. Nothing here draws: the highlight worker
+//! colours what is named here, and the editor paints it.
 //!
-//! Bounded on purpose: a document that is only ever read in a popup is capped
-//! at [`MAX_LINES`] lines and [`MAX_COLS`] columns, so an enthusiastic server
-//! cannot hand us a megabyte of prose to lay out.
+//! Bounded on purpose: a document that is only ever read in a popup is capped,
+//! so an enthusiastic server cannot hand us a megabyte of prose to lay out.
 
-use super::{Emphasis, Language, Link, Segment};
+use pulldown_cmark::{Alignment, BrokenLink, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use unicode_width::UnicodeWidthStr;
+
+use super::{Emphasis, Inline, Language, Link, Segment, signature};
 
 /// Lines a hover document may hold. Past this it is cut, with a marker.
 pub const MAX_LINES: usize = 400;
-/// Characters a hover line may hold, before an ellipsis takes over. A line as
-/// it *arrives*: paragraphs are joined out of several of them (see `flows`), so
-/// what a line of the finished document may hold is [`MAX_PARAGRAPH`].
-pub const MAX_COLS: usize = 200;
-/// Characters a joined paragraph may reach before the next line starts a new
-/// one instead. It is one line to the reader either way — the box wraps it —
-/// and this is only what stops a server's novel from becoming a single line
-/// the layout has to walk end to end on every frame it is on screen.
+/// Characters a paragraph may reach before what follows starts a line of its
+/// own: a line is laid out end to end on every frame it is on screen.
 pub const MAX_PARAGRAPH: usize = 2_000;
-/// Characters the whole document may hold. `MAX_LINES` alone stopped bounding
-/// it once lines began joining, since joining never adds a line.
-pub const MAX_CHARS: usize = MAX_LINES * MAX_COLS;
+/// Characters the whole document may hold. A paragraph is one line however
+/// long, so `MAX_LINES` alone bounds nothing.
+pub const MAX_CHARS: usize = 80_000;
+/// How wide a table may be and still have its columns lined up. A wider one
+/// would be broken by the box, and a column cut in half is not a column.
+const MAX_TABLE: usize = 100;
 
-/// What a popup shows: the text, the segments that colour it, and the runs
-/// that are emphasised.
+/// What a popup shows, and what each part of it is. All of it in lines and
+/// character columns of `text`, sorted by line.
+#[derive(Default)]
 pub struct Rendered {
     pub text: String,
     pub segments: Vec<Segment>,
-    /// Where the `**` used to be, in character columns of the text that is
-    /// left. Sorted by line, which is what lets the painter find a row's runs
-    /// by binary search.
     pub emphasis: Vec<Emphasis>,
-    /// Where a `[text](url)` used to be, and what it pointed at. Same
-    /// coordinates, same ordering, and for the same reason: the target left the
-    /// text, so the words that are left have to carry it.
+    /// The words of a `[text](url)`, and what they pointed at.
     pub links: Vec<Link>,
-    /// Lines that were a `---`. They are left empty in the text and named here
-    /// instead: a horizontal rule is a line drawn across the popup, not three
-    /// hyphens for the reader to recognise. Sorted, like everything else here.
+    /// Lines that were a `---`: empty in the text, drawn as a line across.
     pub rules: Vec<usize>,
+    /// How far in the rows a line wraps to start, for the lines that say.
+    pub hangs: Vec<(usize, u32)>,
 }
 
-/// Turn markdown into the text a popup shows, the segments that colour it and
-/// the runs it draws heavier.
+/// Turn markdown into the text a popup shows and what is said about it.
 ///
 /// `default` is the language of the file the hover came from: an untagged code
-/// fence in a Rust hover is Rust, which is exactly what most servers emit.
+/// fence in a Rust hover is Rust, which is exactly what most servers emit, and
+/// so is what is between backticks.
 ///
 /// `code_width` is how wide a line of *code* may be. Prose is left as long as
-/// it is — a paragraph is one line and the box it lands in decides where it
-/// breaks — and code is the other way round: it is mostly types, it is read by
-/// its shape, and it is worth more lines to be narrow enough to take in. The
-/// language's own formatter has usually done this already (see
-/// `workers::format`); this is the same width applied to the lines it did not
-/// reach, and to every hover in a language nobody has a formatter for. `None`
-/// leaves code exactly as it arrived.
+/// it is — the box it lands in decides where it breaks — and code is read by
+/// its shape: what the language's own formatter did not reach is broken at its
+/// brackets. `None` leaves code exactly as it arrived.
 pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> Rendered {
-    let mut lines: Vec<String> = Vec::new();
-    let mut segments: Vec<Segment> = Vec::new();
-    let mut emphasis: Vec<Emphasis> = Vec::new();
-    let mut links: Vec<Link> = Vec::new();
-    let mut rules: Vec<usize> = Vec::new();
-    // The language covering the run of lines being accumulated.
-    let mut run: Option<(usize, Language)> = None;
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    // `[`Vec`]` with nothing to say where it points is a name in brackets.
+    let names = |link: BrokenLink| link.reference.starts_with('`').then(|| (CowStr::from(""), CowStr::from("")));
+    let events: Vec<Event> = Parser::new_with_broken_link_callback(markdown, options, Some(names)).collect();
+    let mut page = Page { default, code_width, ..Page::default() };
+    for (at, event) in events.iter().enumerate() {
+        if page.lines.len() >= MAX_LINES || page.written >= MAX_CHARS {
+            page.end_line();
+            page.lines.push("…".into());
+            break;
+        }
+        page.take(event, &events[at + 1..]);
+    }
+    page.finish()
+}
 
-    let mut close = |lines: &Vec<String>, run: &mut Option<(usize, Language)>| {
-        if let Some((start, language)) = run.take()
-            && lines.len() > start {
-                segments.push(Segment {
-                    start_line: start,
-                    end_line: lines.len(),
-                    language,
-                                    ..Default::default()
+/// Something said about a run of characters.
+#[derive(Clone, Debug)]
+enum Mark {
+    Strong,
+    Slanted,
+    Link(String),
+    /// What it is, and the language to read it in when it is code.
+    Scoped(&'static str, Option<Language>),
+}
+
+/// A line being written, with the marks on it.
+#[derive(Clone, Default)]
+struct Line {
+    text: String,
+    len: usize,
+    marks: Vec<(usize, usize, Mark)>,
+}
+
+impl Line {
+    fn push(&mut self, text: &str) -> (usize, usize) {
+        let start = self.len;
+        self.text.push_str(text);
+        self.len += text.chars().count();
+        (start, self.len)
+    }
+
+    fn mark(&mut self, (start, end): (usize, usize), mark: Mark) {
+        if end > start {
+            self.marks.push((start, end, mark));
+        }
+    }
+
+    fn append(&mut self, other: &Line) {
+        let (at, _) = self.push(&other.text);
+        self.marks.extend(other.marks.iter().map(|(s, e, mark)| (at + s, at + e, mark.clone())));
+    }
+}
+
+/// What the lines being written are inside of, and so start with.
+enum Around {
+    Quote,
+    /// The bullet or number, until the first line has taken it, and its width.
+    Item(Option<String>, usize),
+}
+
+#[derive(Default)]
+struct Table {
+    columns: Vec<Alignment>,
+    rows: Vec<Vec<Line>>,
+}
+
+#[derive(Default)]
+struct Page {
+    default: Language,
+    code_width: Option<usize>,
+    lines: Vec<String>,
+    written: usize,
+    segments: Vec<Segment>,
+    emphasis: Vec<Emphasis>,
+    links: Vec<Link>,
+    rules: Vec<usize>,
+    hangs: Vec<(usize, u32)>,
+    /// Marks on the prose since the last block of code, and its first line.
+    inline: Vec<Inline>,
+    prose_from: usize,
+    /// The line being written, and how much of it is what it starts with.
+    line: Option<(Line, usize)>,
+    around: Vec<Around>,
+    /// The next number of each list open, `None` for bullets.
+    lists: Vec<Option<u64>>,
+    /// What the text now arriving is inside of, innermost last.
+    styles: Vec<Style>,
+    /// Between a `<code>` and its end.
+    code_tag: bool,
+    /// An image whose words are not worth showing.
+    hidden: usize,
+    /// The code of a block, and the tag it carried.
+    code: Option<(String, String)>,
+    table: Option<Table>,
+    /// The last block was a `@param` or its like.
+    after_tag: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Style {
+    Heading,
+    Strong,
+    Slanted,
+    /// A documentation tag: `@param`.
+    Tag,
+    Link(String),
+}
+
+impl Page {
+    fn take(&mut self, event: &Event, next: &[Event]) {
+        match event {
+            Event::Start(tag) => self.start(tag, next),
+            Event::End(tag) => self.end(tag),
+            Event::Text(text) => match &mut self.code {
+                Some((_, code)) => code.push_str(text),
+                None if self.code_tag => self.code_run(text),
+                None => self.text(text),
+            },
+            Event::Code(code) => self.code_run(code),
+            Event::Html(html) | Event::InlineHtml(html) => self.html(html),
+            Event::SoftBreak => match self.line.as_ref().is_some_and(|(line, _)| line.len >= MAX_PARAGRAPH) {
+                true => self.end_line(),
+                false => self.text(" "),
+            },
+            Event::HardBreak => self.end_line(),
+            Event::Rule => self.rule(),
+            Event::TaskListMarker(done) => self.text(if *done { "[x] " } else { "[ ] " }),
+            Event::FootnoteReference(name) => self.text(name),
+            Event::InlineMath(text) | Event::DisplayMath(text) => self.text(text),
+        }
+    }
+
+    fn start(&mut self, tag: &Tag, next: &[Event]) {
+        match tag {
+            Tag::Paragraph => {
+                // Tags are a list: no blank line between one and the next.
+                let is_tag = matches!(next, [Event::Start(Tag::Emphasis), Event::Text(word), ..] if word.starts_with('@'))
+                    || matches!(next, [Event::Text(word), ..] if word.starts_with('@'));
+                let listed = is_tag && self.after_tag;
+                self.block(!listed);
+                self.after_tag = is_tag;
+            }
+            Tag::Heading { .. } => {
+                self.block(true);
+                self.styles.push(Style::Heading);
+            }
+            Tag::HtmlBlock => self.block(true),
+            Tag::BlockQuote(_) => {
+                self.block(true);
+                self.around.push(Around::Quote);
+            }
+            Tag::CodeBlock(kind) => {
+                self.block(true);
+                let tag = match kind {
+                    CodeBlockKind::Fenced(info) => fence_tag(info),
+                    CodeBlockKind::Indented => "",
+                };
+                self.code = Some((tag.to_string(), String::new()));
+            }
+            Tag::List(first) => {
+                // One inside an item goes on under it.
+                self.block(self.lists.is_empty());
+                self.lists.push(*first);
+            }
+            Tag::Item => {
+                self.end_line();
+                let marker = match self.lists.last_mut() {
+                    Some(Some(number)) => {
+                        *number += 1;
+                        format!("{}. ", *number - 1)
+                    }
+                    _ => "• ".to_string(),
+                };
+                let width = marker.width();
+                self.around.push(Around::Item(Some(marker), width));
+            }
+            Tag::Table(columns) => {
+                self.block(true);
+                self.table = Some(Table { columns: columns.clone(), rows: Vec::new() });
+            }
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.rows.push(Vec::new());
+                }
+            }
+            Tag::TableCell => self.line = Some((Line::default(), 0)),
+            Tag::Strong => self.styles.push(Style::Strong),
+            Tag::Emphasis => {
+                let is_tag = matches!(next, [Event::Text(word), ..] if word.starts_with('@'));
+                self.styles.push(if is_tag { Style::Tag } else { Style::Slanted });
+            }
+            Tag::Link { dest_url, .. } => self.styles.push(Style::Link(dest_url.to_string())),
+            Tag::Image { dest_url, .. } => {
+                self.styles.push(Style::Link(dest_url.to_string()));
+                // A picture carried in the answer is decoration, and so is its name.
+                if self.hidden > 0 || dest_url.starts_with("data:") {
+                    self.hidden += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, tag: &TagEnd) {
+        match tag {
+            TagEnd::Paragraph | TagEnd::HtmlBlock => {
+                self.end_line();
+                self.code_tag = false;
+            }
+            TagEnd::Heading(_) => {
+                self.end_line();
+                self.styles.pop();
+            }
+            TagEnd::BlockQuote(_) | TagEnd::Item => {
+                self.end_line();
+                self.around.pop();
+            }
+            TagEnd::List(_) => {
+                self.lists.pop();
+            }
+            TagEnd::CodeBlock => self.end_code(),
+            TagEnd::TableCell => {
+                if let (Some((cell, _)), Some(table)) = (self.line.take(), &mut self.table)
+                    && let Some(row) = table.rows.last_mut()
+                {
+                    row.push(cell);
+                }
+            }
+            TagEnd::Table => self.end_table(),
+            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Link => {
+                self.styles.pop();
+            }
+            TagEnd::Image => {
+                self.styles.pop();
+                self.hidden = self.hidden.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+
+    /// Something new starts here: the line before it is over, and there is a
+    /// blank one between the two when `apart`.
+    fn block(&mut self, apart: bool) {
+        self.end_line();
+        self.after_tag = false;
+        let first_in_item = matches!(self.around.last(), Some(Around::Item(Some(_), _)));
+        if apart && !first_in_item && self.lines.last().is_some_and(|line| !line.trim().is_empty()) {
+            self.lines.push(String::new());
+        }
+    }
+
+    /// What a line starts with here: the bars of the quotes it is in, and the
+    /// marker of its item or the room one takes.
+    fn opening(&mut self) -> Line {
+        let mut line = Line::default();
+        for around in &mut self.around {
+            match around {
+                Around::Quote => {
+                    let run = line.push("│ ");
+                    line.mark(run, Mark::Scoped("comment", None));
+                }
+                Around::Item(marker, width) => match marker.take() {
+                    Some(marker) => {
+                        let run = line.push(&marker);
+                        line.mark(run, Mark::Scoped("punctuation.definition.list_item.markdown", None));
+                    }
+                    None => {
+                        line.push(&" ".repeat(*width));
+                    }
+                },
+            }
+        }
+        line
+    }
+
+    /// Put words on the line being written, marked with all they are inside of.
+    fn write(&mut self, text: &str, code: Option<Mark>) {
+        if self.hidden > 0 {
+            return;
+        }
+        let (mut line, opening) = self.line.take().unwrap_or_else(|| {
+            let line = self.opening();
+            let opening = line.len;
+            (line, opening)
+        });
+        let text = match line.len == opening {
+            true if code.is_none() => text.trim_start_matches(' '),
+            _ => text,
+        };
+        // A space nothing breaks at is a space: the box breaks where it must.
+        let run = line.push(&text.replace('\u{a0}', " "));
+        let mut scope = None;
+        for style in &self.styles {
+            match style {
+                Style::Heading => {
+                    line.mark(run, Mark::Strong);
+                    scope = Some("markup.heading.markdown entity.name.section.markdown");
+                }
+                Style::Strong => {
+                    line.mark(run, Mark::Strong);
+                    scope = scope.or(Some("markup.bold.markdown"));
+                }
+                Style::Slanted => {
+                    line.mark(run, Mark::Slanted);
+                    scope = scope.or(Some("markup.italic.markdown"));
+                }
+                Style::Tag => scope = Some("keyword.other.documentation"),
+                Style::Link(url) => {
+                    // Only what can be opened: a relative one is relative to
+                    // a page that is not here.
+                    if url.contains("://") || url.starts_with("www.") {
+                        line.mark(run, Mark::Link(url.clone()));
+                        scope = Some("markup.underline.link.markdown");
+                    }
+                }
+            }
+        }
+        if let Some(mark) = code.or(scope.map(|scope| Mark::Scoped(scope, None))) {
+            line.mark(run, mark);
+        }
+        self.line = Some((line, opening));
+    }
+
+    fn text(&mut self, text: &str) {
+        let text = text.replace('\n', " ");
+        let mut rest = text.as_str();
+        while let Some((at, _)) = rest.char_indices().nth(MAX_PARAGRAPH) {
+            self.write(&rest[..at], None);
+            self.end_line();
+            rest = &rest[at..];
+        }
+        self.write(rest, None);
+    }
+
+    fn code_run(&mut self, code: &str) {
+        let code: String = code.chars().take(MAX_PARAGRAPH).map(|c| if c == '\n' { ' ' } else { c }).collect();
+        let language = Some(self.default).filter(|language| *language != Language::PlainText);
+        self.write(&code, Some(Mark::Scoped("markup.raw.inline.markdown", language)));
+    }
+
+    /// HTML in the prose: the tags that lay text out do so, and anything else
+    /// in angle brackets is what somebody wrote — `Vec<T>`.
+    fn html(&mut self, html: &str) {
+        let mut rest = html;
+        while let Some(open) = rest.find('<') {
+            if open > 0 {
+                self.text(&rest[..open]);
+            }
+            rest = &rest[open..];
+            if let Some(comment) = rest.strip_prefix("<!--") {
+                rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+                continue;
+            }
+            let Some(close) = rest.find('>') else { break };
+            let (tag, after) = rest.split_at(close + 1);
+            rest = after;
+            let inside = tag[1..close].trim_end_matches('/');
+            let (closing, inside) = match inside.strip_prefix('/') {
+                Some(inside) => (true, inside),
+                None => (false, inside),
+            };
+            let name = inside.split_whitespace().next().unwrap_or("");
+            match name.to_ascii_lowercase().as_str() {
+                "br" | "p" | "ul" | "ol" => self.end_line(),
+                "li" => {
+                    self.end_line();
+                    if !closing {
+                        self.text("• ");
+                    }
+                }
+                "code" | "tt" | "kbd" | "pre" => self.code_tag = !closing,
+                "b" | "strong" => self.toggle(Style::Strong, closing),
+                "i" | "em" => self.toggle(Style::Slanted, closing),
+                "a" | "span" | "sub" | "sup" | "img" => {}
+                _ => self.text(tag),
+            }
+        }
+        if !rest.is_empty() {
+            self.text(rest);
+        }
+    }
+
+    fn toggle(&mut self, style: Style, closing: bool) {
+        match closing {
+            false => self.styles.push(style),
+            true => {
+                if let Some(at) = self.styles.iter().rposition(|open| *open == style) {
+                    self.styles.remove(at);
+                }
+            }
+        }
+    }
+
+    /// Put the line being written down. One that turned out to hold nothing
+    /// but what a line starts with is not one.
+    fn end_line(&mut self) {
+        let Some((line, opening)) = self.line.take() else { return };
+        if line.text.chars().skip(opening).all(char::is_whitespace) {
+            return;
+        }
+        self.put(line, opening);
+    }
+
+    fn put(&mut self, line: Line, hang: usize) {
+        let at = self.lines.len();
+        let text = line.text.trim_end().to_string();
+        let len = text.chars().count();
+        for (start, end, mark) in line.marks {
+            let end = end.min(len);
+            if end <= start {
+                continue;
+            }
+            let (start, end) = (start as u32, end as u32);
+            match mark {
+                Mark::Strong => self.emphasis.push(Emphasis { line: at, start, end, slanted: false }),
+                Mark::Slanted => self.emphasis.push(Emphasis { line: at, start, end, slanted: true }),
+                Mark::Link(url) => self.links.push(Link { line: at, start, end, url }),
+                Mark::Scoped(scopes, code) => self.inline.push(Inline { line: at, start, end, scopes, code }),
+            }
+        }
+        if hang > 0 {
+            self.hangs.push((at, hang as u32));
+        }
+        self.written += len;
+        self.lines.push(text);
+    }
+
+    /// The prose since the last block of code is a segment.
+    fn end_prose(&mut self) {
+        let (start_line, end_line) = (self.prose_from, self.lines.len());
+        if end_line > start_line {
+            let inline = std::mem::take(&mut self.inline);
+            self.segments.push(Segment { start_line, end_line, inline, ..Segment::default() });
+        }
+        self.prose_from = end_line;
+    }
+
+    fn end_code(&mut self) {
+        let Some((tag, code)) = self.code.take() else { return };
+        let code = code.trim_end();
+        if code.trim().is_empty() {
+            return;
+        }
+        let known = match tag.is_empty() {
+            true => Some(self.default),
+            false => Language::from_id(&tag),
+        };
+        let language = known.unwrap_or(Language::PlainText);
+        self.end_prose();
+        let mut start_line = self.lines.len();
+        let margin = self.opening();
+        let (margin, mut inline) = (margin.text, Vec::new());
+        let blank = " ".repeat(margin.chars().count());
+        let indent = blank.len();
+        let mut reading = signature::Reading::default();
+        for raw in code.lines() {
+            let raw: String = raw.chars().take(MAX_PARAGRAPH).collect();
+            let pieces = match self.code_width {
+                Some(width) => signature::broken(&raw, width, language),
+                None => vec![raw.trim_end().to_string()],
+            };
+            for piece in pieces {
+                let at = self.lines.len();
+                if at >= MAX_LINES {
+                    break;
+                }
+                let lead = if at == self.prose_from { &margin } else { &blank };
+                if at == start_line + 1 && signature::starts_over(&self.lines[start_line], &piece, language) {
+                    self.segments.push(Segment { start_line, end_line: at, language, ..Segment::default() });
+                    start_line = at;
+                }
+                let (before, note) = signature::split_note(&piece);
+                if let Some(note) = note {
+                    let start = before.chars().count() + piece[before.len()..].chars().take_while(|c| *c == ' ').count();
+                    let (start, end) = (indent + start, indent + start + note.chars().count());
+                    inline.push(Inline { line: at, start: start as u32, end: end as u32, scopes: signature::TAG, code: None });
+                }
+                if at == start_line && indent == 0 {
+                    reading = signature::reading(&piece, language);
+                    inline.extend(reading.covered.iter().map(|&(start, end, scopes)| Inline {
+                        line: at,
+                        start: start as u32,
+                        end: end as u32,
+                        scopes,
+                        code: None,
+                    }));
+                }
+                let inner = piece.chars().take_while(|c| *c == ' ').count();
+                self.hangs.push((at, (indent + inner + 4) as u32));
+                self.written += piece.chars().count();
+                self.lines.push(match piece.is_empty() {
+                    true => piece,
+                    false => format!("{lead}{piece}"),
                 });
             }
-    };
-
-    let mut fence: Option<(String, Language)> = None;
-    // Whether the line last put down was prose a following line may flow into.
-    let mut flowing = false;
-    // What has been put down, in characters: the other half of the bound, and
-    // the half that survives a document of one enormous paragraph.
-    let mut written = 0usize;
-    for raw in markdown.lines() {
-        if lines.len() >= MAX_LINES || written >= MAX_CHARS {
-            lines.push("…".into());
-            break;
         }
-        let trimmed = raw.trim_start();
-        match &fence {
-            // Inside a fence: everything is code until one as long closes it.
-            Some((marker, _)) => {
-                let is_mark = |c: char| marker.starts_with(c);
-                if trimmed.starts_with(marker.as_str()) && trimmed.trim_end().chars().all(is_mark) {
-                    close(&lines, &mut run);
-                    fence = None;
-                    // A blank line after a block of code, always: prose that
-                    // starts on the line under a signature reads as part of
-                    // it. It belongs to the run that follows — the blank
-                    // between two fences is prose with nothing in it — and if
-                    // nothing follows, the trailing trim takes it away again.
-                    run = Some((lines.len(), Language::Markdown));
-                    lines.push(String::new());
-                    flowing = false;
-                    continue;
-                }
-                // Code is wrapped here and nowhere else: what the popup shows
-                // *is* these lines, so the box never has to be narrow for the
-                // sake of the code in it, and the prose beside it is free to
-                // take the whole width.
-                for piece in wrap_code(&clip(raw), code_width) {
-                    if lines.len() >= MAX_LINES {
-                        break;
-                    }
-                    written += piece.chars().count();
-                    lines.push(piece);
-                }
-                flowing = false;
+        self.segments.push(Segment {
+            start_line,
+            end_line: self.lines.len(),
+            language,
+            // One this editor has no row for may still have a syntax.
+            name: known.is_none().then(|| tag.as_str().into()),
+            shadow: reading.shadow.map(Into::into),
+            prelude: reading.prelude,
+            inline,
+            ..Segment::default()
+        });
+        self.prose_from = self.lines.len();
+    }
+
+    /// A rule takes the place of the blank line between what it separates.
+    fn rule(&mut self) {
+        self.end_line();
+        self.after_tag = false;
+        match self.lines.last() {
+            None => return,
+            Some(last) if last.trim().is_empty() => {}
+            Some(_) => self.lines.push(String::new()),
+        }
+        let at = self.lines.len() - 1;
+        if self.rules.last() != Some(&at) {
+            self.rules.push(at);
+        }
+    }
+
+    fn end_table(&mut self) {
+        let Some(table) = self.table.take() else { return };
+        let mut widths = vec![0usize; table.columns.len()];
+        for row in &table.rows {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = (*width).max(cell.text.width());
             }
-            None => {
-                if let Some((marker, tag)) = fence_start(trimmed) {
-                    close(&lines, &mut run);
-                    let language = Language::from_id(&tag).unwrap_or(default);
-                    run = Some((lines.len(), language));
-                    fence = Some((marker, language));
-                    flowing = false;
-                    continue;
+        }
+        const BETWEEN: &str = " │ ";
+        let aligned = widths.iter().sum::<usize>() + BETWEEN.width() * widths.len() <= MAX_TABLE;
+        for (index, row) in table.rows.iter().enumerate() {
+            let mut line = self.opening();
+            let opening = line.len;
+            for (n, cell) in row.iter().enumerate() {
+                if n > 0 {
+                    let run = line.push(BETWEEN);
+                    line.mark(run, Mark::Scoped("comment", None));
                 }
-                // A horizontal rule is a mark, not text: the line is left empty
-                // and named, and the popup draws a line across it. Three
-                // hyphens for the reader to recognise as a divider is markdown
-                // showing through the thing that was supposed to render it.
-                if is_rule(trimmed) {
-                    if run.is_none() {
-                        run = Some((lines.len(), Language::Markdown));
-                    }
-                    rules.push(lines.len());
-                    lines.push(String::new());
-                    flowing = false;
-                    continue;
-                }
-                // A blank run of any length reads as one blank line.
-                // Cut before it is read, not after: what is looked for in a line
-                // is looked for to the end of it, once for each `[` in it.
-                let cut = raw.char_indices().nth(MAX_PARAGRAPH).map_or(raw.len(), |(at, _)| at);
-                let (text, strong, targets) = inline(&raw[..cut]);
-                if text.trim().is_empty() && lines.last().map(|l| l.trim().is_empty()) == Some(true)
-                {
-                    flowing = false;
-                    continue;
-                }
-                if run.is_none() {
-                    run = Some((lines.len(), Language::Markdown));
-                }
-                // A paragraph is one line.
-                //
-                // The newlines inside one are the author's terminal, not the
-                // reader's: a doc comment is written to eighty columns, and a
-                // popup that kept those breaks and then wrapped what was left
-                // over is text broken twice — once at a width nobody is
-                // looking at, once at the one they are — which is the ragged
-                // right-hand edge of a mail written for a terminal and read on
-                // a phone. Markdown says the same thing: a single newline
-                // inside a paragraph is a space, and every renderer but this
-                // one has always shown it that way.
-                //
-                // So consecutive flowing lines are joined and the box decides
-                // where they break. Only *flowing* ones: a heading, a bullet,
-                // a quote, a table row and an indented block are lines because
-                // of what they are, and a blank line, a rule and a fence end
-                // the paragraph they follow. Code is untouched — it is inside
-                // a fence, which never reaches here, and the wrapping it has
-                // is the wrapping its own formatter gave it.
-                let this_flows = flows(raw);
-                let joining = flowing
-                    && this_flows
-                    && !text.trim().is_empty()
-                    && lines
-                        .last()
-                        .is_some_and(|l| !l.trim().is_empty() && l.chars().count() < MAX_PARAGRAPH);
-                let (at, offset) = match joining {
-                    // What the marks in this line are measured from once it
-                    // has been appended: past what is already on the line and
-                    // the space joining them, less the indent the continuation
-                    // loses.
-                    true => {
-                        let last = lines.last().map(|l| l.chars().count()).unwrap_or(0);
-                        let dropped = text.chars().count() - text.trim_start().chars().count();
-                        (lines.len() - 1, last as isize + 1 - dropped as isize)
-                    }
-                    false => (lines.len(), 0),
+                let spare = match aligned {
+                    true => widths.get(n).map_or(0, |width| width.saturating_sub(cell.text.width())),
+                    false => 0,
                 };
-                let moved = |column: usize| (column as isize + offset).max(0) as u32;
-                for (start, end) in strong {
-                    emphasis.push(Emphasis {
-                        line: at,
-                        start: moved(start),
-                        end: moved(end),
-                    });
+                let before = match table.columns.get(n) {
+                    Some(Alignment::Right) => spare,
+                    Some(Alignment::Center) => spare / 2,
+                    _ => 0,
+                };
+                line.push(&" ".repeat(before));
+                let start = line.len;
+                line.append(cell);
+                if index == 0 {
+                    line.mark((start, line.len), Mark::Strong);
                 }
-                for (start, end, url) in targets {
-                    links.push(Link {
-                        line: at,
-                        start: moved(start),
-                        end: moved(end),
-                        url,
-                    });
-                }
-                let added = clip(if joining { text.trim_start() } else { &text });
-                written += added.chars().count();
-                match joining {
-                    true => {
-                        let last = lines.last_mut().expect("joining onto a line that is there");
-                        last.push(' ');
-                        last.push_str(&added);
-                    }
-                    false => lines.push(added),
-                }
-                flowing = this_flows;
+                line.push(&" ".repeat(spare - before));
+            }
+            self.put(line, opening);
+            if index == 0 && aligned {
+                let mut line = self.opening();
+                let bars: Vec<String> = widths.iter().map(|width| "─".repeat(*width)).collect();
+                let run = line.push(&bars.join("─┼─"));
+                line.mark(run, Mark::Scoped("comment", None));
+                self.put(line, opening);
             }
         }
     }
-    close(&lines, &mut run);
 
-    // Nothing but blank lines at either end, and nothing but a rule: a popup
-    // sized around them would be mostly empty, and a horizontal rule with no
-    // text above it separates nothing from nothing.
-    let blank = |l: &String| l.trim().is_empty() || is_rule(l);
-    while lines.last().map(&blank) == Some(true) {
-        lines.pop();
-    }
-    let lead = lines.iter().take_while(|l| blank(l)).count();
-    lines.drain(..lead);
-    // An indent every remaining line shares is an indent that means nothing:
-    // servers wrap docs in one, and in a popup it is just a margin the popup
-    // already has. Relative indentation — the shape of the code — survives,
-    // because only what *all* of them have is taken.
-    let indent = lines
-        .iter()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.chars().take_while(|c| *c == ' ').count())
-        .min()
-        .unwrap_or(0);
-    if indent > 0 {
-        for line in &mut lines {
-            let cut = line.chars().take(indent).take_while(|c| *c == ' ').count();
-            line.drain(..cut);
+    fn finish(mut self) -> Rendered {
+        self.end_line();
+        // Nothing dangling at the end: a rule under everything separates it
+        // from nothing.
+        while self.lines.last().is_some_and(|line| line.trim().is_empty()) {
+            self.lines.pop();
         }
-    }
-    let text = lines.join("\n");
-    // The drain moved every line up by `lead`, emphasis included, and a run on
-    // a line that is gone goes with it.
-    emphasis.retain_mut(|e| {
-        let kept = e.line >= lead && e.line - lead < lines.len();
-        e.line = e.line.saturating_sub(lead);
-        // The shared indent came off the front of every line.
-        e.start = e.start.saturating_sub(indent as u32);
-        e.end = e.end.saturating_sub(indent as u32);
-        kept && e.end > e.start
-    });
-    // Same moves, same reasons.
-    links.retain_mut(|l| {
-        let kept = l.line >= lead && l.line - lead < lines.len();
-        l.line = l.line.saturating_sub(lead);
-        l.start = l.start.saturating_sub(indent as u32);
-        l.end = l.end.saturating_sub(indent as u32);
-        kept && l.end > l.start
-    });
-    rules.retain_mut(|r| {
-        let kept = *r >= lead && *r - lead < lines.len();
-        *r = r.saturating_sub(lead);
-        kept
-    });
-    // The pops at either end can leave a segment reaching past what is left of
-    // the document, and the drain moved every line up by `lead`.
-    let count = lines.len();
-    segments.retain_mut(|s| {
-        s.start_line = s.start_line.saturating_sub(lead);
-        s.end_line = s.end_line.saturating_sub(lead).min(count);
-        s.start_line < s.end_line
-    });
-    Rendered {
-        text,
-        segments,
-        emphasis,
-        links,
-        rules,
+        let count = self.lines.len();
+        self.rules.retain(|rule| *rule < count);
+        self.end_prose();
+        Rendered {
+            text: self.lines.join("\n"),
+            segments: self.segments,
+            emphasis: self.emphasis,
+            links: self.links,
+            rules: self.rules,
+            hangs: self.hangs,
+        }
     }
 }
 
-/// Break one line of code so it stays inside `width` columns.
-///
-/// The formatter the language has is the one that knows how to do this; what
-/// reaches here is what it did not — a language with no formatter installed, a
-/// fragment it refused, a line it left long. So the break is the crude one that
-/// is still right about code: after a space or a comma, whichever is nearest
-/// the edge, and never inside a word. What comes back is the same text, on more
-/// lines, which is what a type wants: it is read by its shape.
-///
-/// Continuations are indented past the line's own indent, so a break reads as
-/// one line continued rather than as a second declaration under the first.
-fn wrap_code(line: &str, width: Option<usize>) -> Vec<String> {
-    let chars: Vec<char> = line.chars().collect();
-    let Some(width) = width.map(|w| w.max(16)).filter(|w| chars.len() > *w) else {
-        return vec![line.to_string()];
-    };
-    let hang = chars.iter().take_while(|c| **c == ' ').count() + 4;
-    let mut out: Vec<String> = Vec::new();
-    let mut rest: &[char] = &chars;
-    while !rest.is_empty() {
-        let lead = if out.is_empty() { 0 } else { hang };
-        // At least a few characters on a line, whatever the indent has eaten.
-        let room = width.saturating_sub(lead).max(8);
-        if rest.len() <= room {
-            out.push(piece(lead, rest));
-            break;
-        }
-        // The last place a break is allowed at or before the edge; the edge
-        // itself when there is none, because a row wider than the box is worse
-        // than a word cut in half.
-        let cut = (1..=room)
-            .rev()
-            .find(|k| matches!(rest[k - 1], ' ' | ','))
-            .unwrap_or(room);
-        out.push(piece(lead, &rest[..cut]));
-        rest = &rest[cut..];
-        while rest.first() == Some(&' ') {
-            rest = &rest[1..];
+/// The language in what follows a fence: one word, `rust` in `rust,ignore`.
+/// Words that only say how rustdoc treats a block name no language.
+pub fn fence_tag(info: &str) -> &str {
+    let tag = info.trim().split(|c: char| c == ',' || c == '{' || c.is_whitespace()).next().unwrap_or("");
+    match tag {
+        "ignore" | "no_run" | "should_panic" | "compile_fail" => "",
+        tag => tag,
+    }
+}
+
+/// Plain text as the markdown that reads the same: `__init__` in a complaint is
+/// a name, and a line ends where it ends. What is between backticks is code
+/// there as here.
+pub fn as_written(text: &str) -> String {
+    let lines: Vec<String> = text.lines().map(line_as_written).collect();
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in lines.iter().enumerate() {
+        out.push_str(line);
+        if let Some(next) = lines.get(n + 1) {
+            // A backslash before the end of a line ends it, inside a paragraph.
+            out.push_str(if line.is_empty() || next.is_empty() { "\n" } else { "\\\n" });
         }
     }
     out
 }
 
-/// One of those lines: the hanging indent, then the characters, with nothing
-/// left dangling at the end of it.
-fn piece(lead: usize, chars: &[char]) -> String {
-    let mut out = " ".repeat(lead);
-    out.extend(chars);
-    out.truncate(out.trim_end().len());
-    out
-}
-
-/// Whether this line is prose that runs on — the kind a paragraph is made of,
-/// and the only kind that is joined to the line before it.
-///
-/// Everything with a block marker at the front is a line because of what it is:
-/// a heading, a bullet or a numbered item, a quote, a table row, a definition
-/// in a `<tag>`. So is anything indented four spaces, which is markdown's other
-/// way of writing code. And a line ending in two spaces is markdown's own hard
-/// break, which is the author saying this one ends here.
-fn flows(line: &str) -> bool {
-    if line.starts_with("    ") || line.starts_with('\t') || line.ends_with("  ") {
-        return false;
-    }
-    let line = line.trim_start();
-    if line.is_empty() || is_rule(line) {
-        return false;
-    }
-    let bullet = |mark: char| {
-        line.starts_with(mark)
-            && line[mark.len_utf8()..].starts_with([' ', '\t'])
-    };
-    let numbered = {
-        let digits = line.chars().take_while(char::is_ascii_digit).count();
-        digits > 0
-            && line[digits..].starts_with(['.', ')'])
-            && line[digits + 1..].starts_with(' ')
-    };
-    !(line.starts_with('#')
-        || line.starts_with('>')
-        || line.starts_with('|')
-        || line.starts_with('<')
-        || bullet('-')
-        || bullet('*')
-        || bullet('+')
-        || numbered)
-}
-
-/// `---`, `***`, `___`: a horizontal rule, which is a separator and not text.
-fn is_rule(line: &str) -> bool {
-    let line = line.trim();
-    line.len() >= 3
-        && (line.chars().all(|c| c == '-')
-            || line.chars().all(|c| c == '*')
-            || line.chars().all(|c| c == '_'))
-}
-
-/// ```` ```rust ```` -> the marker to look for and the tag it carried.
-fn fence_start(line: &str) -> Option<(String, String)> {
-    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let rest = line.trim_start_matches(mark);
-    let marker = &line[..line.len() - rest.len()];
-    // Backticks further along are code between backticks, on this one line.
-    if marker.len() < 3 || (mark == '`' && rest.contains('`')) {
-        return None;
-    }
-    // A tag is one word: ```rust,ignore is still Rust.
-    let tag = rest
-        .trim()
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .next()
-        .unwrap_or_default();
-    Some((marker.to_string(), tag.to_string()))
-}
-
-/// Where an emphasis ran within *one* line, in columns of the text the markers
-/// were taken out of — what `Emphasis` is built from once the line is known.
-type Run = (usize, usize);
-/// The same for a link, carrying what it pointed at.
-type LinkRun = (usize, usize, String);
-
-/// Strip the inline markup that has no meaning without a renderer, keeping the
-/// block markers (`#`, `-`, `>`) that the markdown grammar colours — and say
-/// where the emphasis was, in columns of the text that is left, since the
-/// markers that said so are no longer in it.
-fn inline(line: &str) -> (String, Vec<Run>, Vec<LinkRun>) {
-    let chars: Vec<char> = line.chars().collect();
+fn line_as_written(line: &str) -> String {
+    let body = line.trim();
     let mut out = String::with_capacity(line.len());
-    let mut strong: Vec<(usize, usize)> = Vec::new();
-    let mut links: Vec<(usize, usize, String)> = Vec::new();
-    // Column the innermost open emphasis started at, if any.
-    let mut open: Option<usize> = None;
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            // `\*` is a literal asterisk, not emphasis.
-            '\\' if i + 1 < chars.len() && !chars[i + 1].is_alphanumeric() => {
-                out.push(chars[i + 1]);
-                i += 2;
+    if body.is_empty() {
+        return out;
+    }
+    // Indentation is part of how it reads, and markdown has its own idea of it.
+    let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+    out.push_str(&"&nbsp;".repeat(indent));
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let mut pieces = body.split('`').enumerate().peekable();
+    let mut at = 0;
+    while let Some((n, piece)) = pieces.next() {
+        // One that nothing closes opens nothing.
+        let code = n % 2 == 1 && pieces.peek().is_some();
+        if n > 0 {
+            out.push_str(if n % 2 == 1 && !code { "\\`" } else { "`" });
+            at += 1;
+        }
+        for c in piece.chars() {
+            let opens_a_block = (at == 0 && matches!(c, '-' | '+' | '=')) || (at == digits && digits > 0 && matches!(c, '.' | ')'));
+            if !code && (opens_a_block || matches!(c, '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '\\' | '&')) {
+                out.push('\\');
             }
-            // Code is what it says: the stars and brackets in it are its own.
-            '`' => {
-                let ticks = |at: usize| chars[at..].iter().take_while(|c| **c == '`').count();
-                let n = ticks(i);
-                i += n;
-                let mut at = i;
-                while at < chars.len() {
-                    match ticks(at) {
-                        0 => at += 1,
-                        closing if closing == n => {
-                            out.extend(&chars[i..at]);
-                            i = at + n;
-                            break;
-                        }
-                        other => at += other,
-                    }
-                }
-            }
-            '*' | '_' => {
-                // Emphasis only when it hugs a word; `a_b` and a bullet's `*`
-                // are neither.
-                let doubled = chars.get(i + 1) == Some(&chars[i]);
-                let hugs = chars
-                    .get(i + if doubled { 2 } else { 1 })
-                    .map(|c| !c.is_whitespace())
-                    .unwrap_or(false)
-                    || i > 0 && !chars[i - 1].is_whitespace();
-                if hugs && (doubled || chars[i] == '*') {
-                    // The marker leaves the text, so the run it opened is
-                    // measured in what is left of it.
-                    let here = out.chars().count();
-                    match open.take() {
-                        Some(start) if here > start => strong.push((start, here)),
-                        Some(_) => {}
-                        None => open = Some(here),
-                    }
-                    i += if doubled { 2 } else { 1 };
-                } else {
-                    out.push(chars[i]);
-                    i += 1;
-                }
-            }
-            // `[text](target)` keeps its text; the target is noise in a popup.
-            '[' => match link(&chars, i) {
-                Some((text, target, next)) => {
-                    // The words stay and the target leaves, so the words are
-                    // where the target now lives: measured in the text that is
-                    // left, exactly as emphasis is.
-                    let at = out.chars().count();
-                    out.push_str(&text);
-                    let end = out.chars().count();
-                    if let Some(target) = target.filter(|_| end > at) {
-                        links.push((at, end, target));
-                    }
-                    i = next;
-                }
-                None => {
-                    out.push('[');
-                    i += 1;
-                }
-            },
-            c => {
-                out.push(c);
-                i += 1;
-            }
+            out.push(c);
+            at += c.len_utf8();
         }
     }
-    (out, strong, links)
-}
-
-/// The text of a link starting at `open`, where it points, and where to carry
-/// on from.
-///
-/// The target leaves the text — a URL in the middle of a sentence is noise to
-/// read — but it is handed back rather than thrown away, because the words that
-/// replace it are what the reader is going to click.
-fn link(chars: &[char], open: usize) -> Option<(String, Option<String>, usize)> {
-    let close = (open + 1..chars.len()).find(|&i| chars[i] == ']')?;
-    let text: String = chars[open + 1..close].iter().collect();
-    let mut next = close + 1;
-    let mut target = None;
-    // An inline `(target)`; a reference `[label]` points at a definition this
-    // renderer never collected, so it has nothing to give back.
-    if let Some(&opener) = chars.get(next)
-        && (opener == '(' || opener == '[') {
-            let closer = if opener == '(' { ')' } else { ']' };
-            if let Some(end) = (next + 1..chars.len()).find(|&i| chars[i] == closer) {
-                if opener == '(' {
-                    // `[a](url "title")` — the title is not part of the URL.
-                    let inside: String = chars[next + 1..end].iter().collect();
-                    let url = inside.split_whitespace().next().unwrap_or("").to_string();
-                    if url.contains("://") || url.starts_with("www.") {
-                        target = Some(url);
-                    }
-                }
-                next = end + 1;
-            }
-        }
-    Some((text, target, next))
-}
-
-fn clip(line: &str) -> String {
-    let line = line.trim_end();
-    if line.chars().count() <= MAX_COLS {
-        return line.to_string();
-    }
-    let mut out: String = line.chars().take(MAX_COLS).collect();
-    out.push('…');
     out
 }
 
@@ -564,7 +721,7 @@ mod tests {
         assert!(!text.contains("```"));
         assert_eq!(segments[0].language, Language::Rust);
         assert_eq!((segments[0].start_line, segments[0].end_line), (0, 1));
-        assert_eq!(segments[1].language, Language::Markdown);
+        assert_eq!(segments[1].language, Language::PlainText);
         // Every line is covered exactly once, in order.
         let lines = text.lines().count();
         assert_eq!(segments.last().unwrap().end_line, lines);
@@ -594,33 +751,116 @@ mod tests {
         assert_eq!(segments[0].language, Language::Python);
     }
 
-    #[test]
-    fn inline_markup_is_stripped_and_block_markers_are_kept() {
-        let text = |line: &str| inline(line).0;
-        assert_eq!(text("a **bold** and `code` word"), "a bold and code word");
-        assert_eq!(text("see [the docs](http://x/y) now"), "see the docs now");
-        assert_eq!(text("# Heading"), "# Heading");
-        assert_eq!(text("- a list *item*"), "- a list item");
-        assert_eq!(text(r"a \* literal"), "a * literal");
-        // An underscore inside a word is part of the word.
-        assert_eq!(text("call some_function()"), "call some_function()");
+    fn shown(markdown: &str) -> String {
+        render(markdown, Language::Rust, None).text
     }
 
-    /// What is between backticks is what it says, marks and brackets included.
+    /// What is named outright, as its words and what they are.
+    fn named(rendered: &Rendered) -> Vec<(String, &'static str)> {
+        let lines: Vec<&str> = rendered.text.lines().collect();
+        let inline = rendered.segments.iter().flat_map(|segment| &segment.inline);
+        inline
+            .map(|run| {
+                let words = lines[run.line].chars().take(run.end as usize).skip(run.start as usize).collect();
+                (words, run.scopes)
+            })
+            .collect()
+    }
+
     #[test]
-    fn code_keeps_its_stars_and_brackets() {
-        let text = |line: &str| inline(line).0;
-        assert_eq!(text("a `*mut T` and a `*const T`"), "a *mut T and a *const T");
-        assert_eq!(text("`v[0]` is **bold**, `**kwargs` is not"), "v[0] is bold, **kwargs is not");
-        assert_eq!(text(r"`a\*b` and ``a`b``"), r"a\*b and a`b");
-        assert_eq!(text("a stray ` and *one*"), "a stray  and one");
+    fn markup_leaves_the_text() {
+        assert_eq!(shown("a **bold** and `code` word"), "a bold and code word");
+        assert_eq!(shown("see [the docs](http://x/y) now"), "see the docs now");
+        assert_eq!(shown("# Heading"), "Heading");
+        assert_eq!(shown("- a list *item*\n  - inside\n\n3. three\n4. four"), "• a list item\n  • inside\n\n3. three\n4. four");
+        assert_eq!(shown("> quoted\n> on"), "│ quoted on");
+        assert_eq!(shown(r"a \* literal, &lt;b&gt;&nbsp;c"), "a * literal, <b> c");
+        // An underscore inside a word is part of the word.
+        assert_eq!(shown("call some_function()"), "call some_function()");
+        assert_eq!(shown("one<br>two, a Vec<T> <b>three</b>"), "one\ntwo, a Vec<T> three");
+    }
+
+    /// A trait named over its method is a declaration of its own, and what a
+    /// server counts after one is not code.
+    #[test]
+    fn a_method_under_its_trait_is_read_on_its_own() {
+        let segments = render("```rust\npub trait Iterator\npub fn collect<B>(self) -> B\nwhere\n    B: X,\n```", Language::Rust, None).segments;
+        let runs: Vec<(usize, usize)> = segments.iter().map(|s| (s.start_line, s.end_line)).collect();
+        assert_eq!(runs, [(0, 1), (1, 4)]);
+        let rendered = render("```ts\nfunction f(): void (+1 overload)\n```", Language::TypeScript, None);
+        assert_eq!(named(&rendered), [("(+1 overload)".to_string(), signature::TAG)]);
+    }
+
+    /// What is between backticks is what it says, marks and brackets included,
+    /// and is code in the language of the file.
+    #[test]
+    fn code_in_prose_is_code() {
+        assert_eq!(shown("`v[0]` is **bold**, `**kwargs` is not"), "v[0] is bold, **kwargs is not");
+        assert_eq!(shown(r"`a\*b` and ``a`b``"), r"a\*b and a`b");
+        let rendered = render("## A `Vec<u8>` of [`Some`]", Language::Rust, None);
+        assert_eq!(rendered.text, "A Vec<u8> of Some");
+        assert_eq!(
+            named(&rendered).into_iter().filter(|(_, scopes)| scopes.contains("raw")).map(|(words, _)| words).collect::<Vec<_>>(),
+            ["Vec<u8>", "Some"]
+        );
+        assert!(rendered.segments[0].inline.iter().any(|run| run.code == Some(Language::Rust)));
+    }
+
+    /// The answer a stylesheet's server gives, picture and all.
+    #[test]
+    fn a_picture_in_the_answer_is_left_out() {
+        let text = shown("![Baseline icon](data:image/svg+xml;base64,AAAA) _Widely available_\n\nSyntax: \\[ &lt;a&gt; || &lt;b&gt; \\]");
+        assert_eq!(text, "Widely available\n\nSyntax: [ <a> || <b> ]");
+        assert_eq!(shown("above\n\n![x](data:image/png;base64,AAAA)\n\nbelow"), "above\n\nbelow");
+    }
+
+    /// `@param` after `@param` is a list, whatever blank lines came between.
+    #[test]
+    fn documentation_tags_are_a_list() {
+        let rendered = render("Joins.\n\n*@param* `a` — one  \n\n*@param* `b` — two\n\nMore.", Language::TypeScript, None);
+        assert_eq!(rendered.text, "Joins.\n\n@param a — one\n@param b — two\n\nMore.");
+        assert!(named(&rendered).contains(&("@param".to_string(), "keyword.other.documentation")));
+        assert!(rendered.emphasis.is_empty());
+    }
+
+    #[test]
+    fn a_table_has_its_columns_lined_up() {
+        let rendered = render("| a | `long` |\n|---|--:|\n| one | 2 |", Language::Rust, None);
+        assert_eq!(rendered.text, "a   │ long\n────┼─────\none │    2");
+        let rows = render(&format!("| a | b |\n|---|---|\n| {} | 2 |", "x".repeat(MAX_TABLE)), Language::Rust, None).text;
+        assert!(rows.starts_with("a │ b\nxx"), "{rows}");
+    }
+
+    /// A list's words stay clear of its bullet, and so does code in it.
+    #[test]
+    fn a_wrapped_item_hangs_past_its_bullet() {
+        let rendered = render("- one\n\n  ```rust\n  fn f() {\n      1\n  }\n  ```\n- two", Language::Rust, None);
+        assert_eq!(rendered.text, "• one\n\n  fn f() {\n      1\n  }\n• two");
+        assert_eq!(rendered.hangs.first(), Some(&(0, 2)));
+    }
+
+    /// A syntax this editor has no language for is still asked for by name.
+    #[test]
+    fn a_fence_names_its_syntax() {
+        let segments = |fence: &str| render(&format!("```{fence}\nx\n```"), Language::Rust, None).segments;
+        assert_eq!(segments("graphql")[0].name.as_deref(), Some("graphql"));
+        assert_eq!(segments("ts {1,2}")[0].language, Language::TypeScript);
+        assert_eq!(segments("ignore")[0].language, Language::Rust);
+        assert_eq!(segments("text")[0].language, Language::PlainText);
+    }
+
+    #[test]
+    fn plain_text_reads_as_it_was_written() {
+        for text in ["__init__ <T> [a] a&lt; #1", "one\n  two\n\n- three\n1. four", "---", "a `*b*` c"] {
+            assert_eq!(shown(&as_written(text)), text.replace('`', ""), "{:?}", as_written(text));
+        }
     }
 
     #[test]
     fn a_fence_is_closed_by_one_as_long() {
         let rendered = render("````md\n```rust\nfn f()\n```\n````\nText.", Language::PlainText, None);
         assert_eq!(rendered.text, "```rust\nfn f()\n```\n\nText.");
-        assert_eq!(render("```a``` is code\nand this too", Language::Rust, None).text, "a is code and this too");
+        assert_eq!(shown("```a``` is code\nand this too"), "a is code and this too");
     }
 
     /// Joining lines into a paragraph counts each of them once.
@@ -665,9 +905,9 @@ mod tests {
         let link = &rendered.links[0];
         assert_eq!((link.line, link.start, link.end), (0, 4, 12));
         assert_eq!(link.url, "https://x/y");
-        // A reference link points at a definition nothing here collected, and a
-        // relative target is not a URL: neither becomes a link that goes
-        // nowhere.
+        // A definition further down is where the words point.
+        assert_eq!(render("see [this]\n\n[this]: https://x/z", Language::PlainText, None).links[0].url, "https://x/z");
+        // One that is not there, and a relative target, go nowhere.
         assert!(render("[a][b] and [c](./d.md)", Language::PlainText, None)
             .links
             .is_empty());
@@ -710,19 +950,16 @@ mod tests {
     #[test]
     fn a_paragraph_is_joined_and_the_rest_is_left_alone() {
         let rendered = render(
-            "the quick brown fox\njumps over the **lazy** dog\n\n- one\nstill one item\n# a heading\nunder it",
+            "the quick brown fox\njumps over the **lazy** dog\n\n- one\nstill one item\n\n# a heading\nunder it",
             Language::PlainText,
             None,
         );
         let lines: Vec<&str> = rendered.text.lines().collect();
         assert_eq!(lines[0], "the quick brown fox jumps over the lazy dog");
         assert_eq!(lines[1], "");
-        // A bullet is a line because of what it is, and so is a heading; the
-        // line after a heading is prose again and starts a paragraph of its own.
-        assert_eq!(lines[2], "- one");
-        assert_eq!(lines[3], "still one item");
-        assert_eq!(lines[4], "# a heading");
-        assert_eq!(lines[5], "under it");
+        // What goes on under a bullet is still the item, and what comes after a
+        // heading is a paragraph of its own.
+        assert_eq!(lines[2..], ["• one still one item", "", "a heading", "", "under it"]);
         // The emphasis came in on the second line and is on the first, at the
         // word it was written round.
         let strong = &rendered.emphasis[0];
@@ -753,17 +990,6 @@ mod tests {
             "{:?}",
             rendered.text
         );
-        // Put back together it is the line the server sent.
-        let code: String = lines
-            .iter()
-            .take_while(|l| !l.is_empty())
-            .map(|l| l.trim())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(
-            code,
-            "pub fn insert(&mut self, at: usize, text: &str) -> Result<usize, Error>"
-        );
         // The prose is one line, however long it is.
         let prose = lines.last().unwrap();
         assert!(prose.chars().count() > 40, "{prose:?}");
@@ -780,7 +1006,7 @@ mod tests {
         // A line of the document is a paragraph now, so the bound that matters
         // is what the whole of it comes to — one line joined out of five
         // thousand would sail past a per-line cap without touching it.
-        assert!(text.lines().all(|l| l.chars().count() <= MAX_PARAGRAPH + MAX_COLS + 1));
-        assert!(text.chars().count() <= MAX_CHARS + MAX_PARAGRAPH + MAX_COLS + 2);
+        assert!(text.lines().all(|l| l.chars().count() <= 2 * MAX_PARAGRAPH));
+        assert!(text.chars().count() <= MAX_CHARS + 2 * MAX_PARAGRAPH);
     }
 }

@@ -810,6 +810,9 @@ pub struct Document {
     /// Runs drawn heavier than the rest — a hover's `**bold**`, once the
     /// markers are gone. Sorted by line, and empty for a file.
     pub emphasis: Vec<crate::syntax::Emphasis>,
+    /// How far in the rows a line wraps to start, by line: a list's words stay
+    /// clear of its bullets. Sorted, and empty for a file.
+    pub hangs: Vec<(usize, u32)>,
     /// Runs that mean a URL the text does not spell — a hover's
     /// `[the docs](https://…)`, once the target is gone. Sorted by line, and
     /// empty for a file, where a link is whatever the text plainly says.
@@ -935,6 +938,7 @@ impl Document {
             lsp_synced: 0,
             segments: Vec::new(),
             emphasis: Vec::new(),
+            hangs: Vec::new(),
             links: Vec::new(),
             rules: Vec::new(),
             bands: Vec::new(),
@@ -968,6 +972,44 @@ impl Document {
             read_only: true,
             label: Some(title),
             ..Document::new(None, text)
+        }
+    }
+
+    /// A composed document holding what markdown came to.
+    pub fn rendered(title: String, rendered: crate::syntax::markdown::Rendered, language: Language) -> Self {
+        Document {
+            emphasis: rendered.emphasis,
+            links: rendered.links,
+            rules: rendered.rules,
+            hangs: rendered.hangs,
+            ..Document::composed(title, Rope::from_str(&rendered.text), language, rendered.segments)
+        }
+    }
+
+    /// Draw one argument of the signature this holds heavier than the rest.
+    pub fn mark_argument(&mut self, label: &str, run: (usize, usize)) {
+        // The signature is the first block of code there is.
+        let Some(code) = self.segments.iter().find(|segment| segment.language == self.language) else {
+            return;
+        };
+        let lines: Vec<String> =
+            (code.start_line..code.end_line).map(|line| self.text.line(line).to_string()).collect();
+        let first = code.start_line;
+        let runs = crate::syntax::signature::followed(label, run, &lines);
+        self.emphasis.extend(runs.into_iter().map(|(line, start, end)| crate::syntax::Emphasis {
+            line: first + line,
+            start: start as u32,
+            end: end as u32,
+            slanted: false,
+        }));
+        self.emphasis.sort_by_key(|run| (run.line, run.start));
+    }
+
+    /// How far in the rows a line wraps to start.
+    pub fn hang(&self, line: usize) -> usize {
+        match self.hangs.binary_search_by_key(&line, |(at, _)| *at) {
+            Ok(found) => self.hangs[found].1 as usize,
+            Err(_) => 0,
         }
     }
 
@@ -1441,10 +1483,8 @@ impl Document {
     /// list of locations — where a URL is live without a modifier and so has to
     /// say so before the click: it is underlined wherever it is, not only under
     /// the pointer. Bounded by the line, and only ever asked about the lines on
-    /// screen; a composed document is capped at [`markdown::MAX_COLS`] columns
-    /// anyway.
-    ///
-    /// [`markdown::MAX_COLS`]: crate::syntax::markdown::MAX_COLS
+    /// screen; a line of a composed document is capped at
+    /// [`MAX_PARAGRAPH`](crate::syntax::markdown::MAX_PARAGRAPH) characters anyway.
     pub fn links_on(&self, line: usize) -> Vec<(usize, usize, String)> {
         let (start, end) = self.line_range(line);
         let chars: Vec<char> = self.text.slice(start..end).chars().collect();

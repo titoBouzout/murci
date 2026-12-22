@@ -31,7 +31,7 @@ use crate::state::action::Action;
 use crate::state::document::DocId;
 use crate::syntax::embed::{self, Carry, Embeds, Read, Reader, Role};
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
-use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, SyntaxRules, Span};
+use crate::syntax::{Colored, HighlightMap, Inline, Language, Prose, Segment, SyntaxRules, Span};
 use syntect::parsing::Scope;
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
@@ -2353,10 +2353,18 @@ fn highlight_segments(
         if segment.end_line <= first || segment.start_line >= last {
             continue;
         }
-        let Resolved { set, syntax } =
-            syntaxes.resolve(segment.name.as_deref(), segment.language, segment.path.as_deref(), "");
+        let Resolved { set, syntax } = segment.name.as_deref().and_then(|name| syntaxes.by_word(name)).unwrap_or_else(
+            || syntaxes.resolve(None, segment.language, segment.path.as_deref(), ""),
+        );
         let mut state = embed::parser(syntax);
         let mut stack = ScopeStack::new();
+        // How many lines the parser has read that are not in the document.
+        let ahead = usize::from(segment.prelude.is_some());
+        if let Some(prelude) = segment.prelude
+            && let Ok(out) = parse_whole(&mut state, prelude, set)
+        {
+            runs_of(None, &mut stack, prelude, out.ops.iter(), &mut Extras::default());
+        }
         let mut owned = String::new();
         // A cross-line `fail` reaches back here too — see `Buffered`. The
         // bookkeeping is smaller than the window pass's because a composed
@@ -2364,7 +2372,13 @@ fn highlight_segments(
         // corrected line is one slot of `lines` written again.
         let mut buffered: Vec<Buffered> = Vec::new();
         for line in segment.start_line..segment.end_line.min(last) {
-            let slice = line_str(text.line(line), &mut owned);
+            let slice = match &segment.shadow {
+                Some(shadow) if line == segment.start_line => {
+                    owned = format!("{shadow}\n");
+                    owned.as_str()
+                }
+                _ => line_str(text.line(line), &mut owned),
+            };
             let Ok(out) = parse_whole(&mut state, slice, set) else {
                 buffered.clear();
                 continue;
@@ -2372,7 +2386,7 @@ fn highlight_segments(
             // The parser counts from one, from the segment's first line.
             let mut earliest = None;
             for (at, ops) in out.replayed {
-                let Some(at) = (segment.start_line + at).checked_sub(1) else {
+                let Some(at) = (segment.start_line + at).checked_sub(1 + ahead) else {
                     continue;
                 };
                 if let Ok(held) = buffered.binary_search_by_key(&at, |b| b.line) {
@@ -2420,6 +2434,11 @@ fn highlight_segments(
                 None => buffered.clear(),
             }
         }
+        for inline in &segment.inline {
+            let Some(at) = slot(inline.line) else { continue };
+            let spans = inline_spans(syntaxes, &mut scopes, text, inline);
+            lines[at] = overlaid(&lines[at], inline, spans);
+        }
     }
     HighlightMap {
         first,
@@ -2427,6 +2446,47 @@ fn highlight_segments(
         stacks: scopes.into_table(),
         ..Default::default()
     }
+}
+
+/// What a run named outright is made of: its scopes from end to end, and inside
+/// them whatever its language makes of it.
+fn inline_spans(syntaxes: &Syntaxes, scopes: &mut Scopes, text: &Rope, inline: &Inline) -> Box<[Span]> {
+    let line = text.line(inline.line);
+    let len = line.len_chars();
+    let (start, end) = ((inline.start as usize).min(len), (inline.end as usize).min(len));
+    let words = line.slice(start..end.max(start)).to_string();
+    let outer: ScopeStack = inline.scopes.parse().unwrap_or_default();
+    let parsed = inline.code.and_then(|language| {
+        let Resolved { set, syntax } = syntaxes.resolve(None, language, None, "");
+        parse_whole(&mut embed::parser(syntax), &words, set).ok()
+    });
+    let ops = parsed.iter().flat_map(|out| out.ops.iter());
+    let mut own = Scopes::default();
+    let mut spans = runs_of(Some(&mut own), &mut outer.clone(), &words, ops, &mut Extras::default());
+    // A name on its own is no more than a name to the grammar, and most schemes
+    // draw one as they draw prose: it stays what the run is.
+    let names = [Scope::new("variable.other"), Scope::new("variable.parameter")].map(|name| name.ok());
+    let ids: Vec<u32> = own
+        .into_table()
+        .iter()
+        .map(|stack| {
+            let bare = stack.last().is_some_and(|last| names.iter().flatten().any(|name| name.is_prefix_of(*last)));
+            scopes.intern(if bare { outer.as_slice() } else { stack })
+        })
+        .collect();
+    for span in &mut spans {
+        span.start += inline.start;
+        span.end += inline.start;
+        span.scope = ids[span.scope as usize];
+    }
+    spans
+}
+
+/// A line's spans with a run of it said again.
+fn overlaid(line: &[Span], inline: &Inline, over: Box<[Span]>) -> Box<[Span]> {
+    let before = line.iter().filter(|s| s.start < inline.start).map(|s| Span { end: s.end.min(inline.start), ..*s });
+    let after = line.iter().filter(|s| s.end > inline.end).map(|s| Span { start: s.start.max(inline.end), ..*s });
+    before.chain(over).chain(after).collect()
 }
 
 /// What the queue does, which needs no syntax set at all: one entry per
@@ -3316,6 +3376,32 @@ mod tests {
                 runs(&map, 0)
             );
         }
+    }
+
+    /// What a server writes that no grammar reads as it is: a tag before a
+    /// declaration, a field with no struct, a method under a bare trait. And
+    /// what is between backticks, which is code inside prose.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn an_answers_code_is_read_as_what_it_is() {
+        let syntaxes = Syntaxes::load();
+        let colour = |markdown: &str| {
+            let rendered = crate::syntax::markdown::render(markdown, Language::Rust, None);
+            highlight_segments(&syntaxes, &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX))
+        };
+        let map = colour("```ts\n(method) Array<number>.map(f: F): T (+1 overload)\n```");
+        for wanted in ["comment", "support.class", "entity.name.function", "variable.parameter"] {
+            assert!(has(&map, 0, wanted), "no {wanted}: {:?}", runs(&map, 0));
+        }
+        assert!(has(&colour("```rust\nx: f32\n```"), 0, "storage.type"));
+        assert!(has(&colour("```rust\npub trait Iterator\npub fn next(&mut self)\n```"), 1, "entity.name.function"));
+        let map = colour("A `Vec<u8>` of `names`.");
+        assert!(has(&map, 0, "markup.raw.inline"), "{:?}", runs(&map, 0));
+        assert!(has(&map, 0, "support.type"), "{:?}", runs(&map, 0));
+        assert!(!has(&map, 0, "variable.other"), "{:?}", runs(&map, 0));
+        // A syntax no language here has a row for.
+        assert!(!map.stacks.is_empty());
+        assert!(has(&colour("```sql\nSELECT 1\n```"), 0, "keyword"));
     }
 
     /// A tab of results: each block coloured as the file it is from, named by
