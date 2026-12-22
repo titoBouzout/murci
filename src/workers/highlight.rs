@@ -1174,7 +1174,7 @@ fn window(
     if !req.segments.is_empty() {
         docs.remove(&doc);
         return Pass::Done(
-            highlight_segments(syntaxes, &text, &req.segments, req.window),
+            highlight_segments(syntaxes, &text, &req.segments, req.window, &req.embeds),
             None,
             None,
         );
@@ -2342,6 +2342,7 @@ fn highlight_segments(
     text: &Rope,
     segments: &[Segment],
     window: (usize, usize),
+    embeds: &Embeds,
 ) -> HighlightMap {
     let mut scopes = Scopes::default();
     let line_count = text.len_lines();
@@ -2351,6 +2352,25 @@ fn highlight_segments(
     let slot = |line: usize| (first..last).contains(&line).then(|| line - first);
     for segment in segments {
         if segment.end_line <= first || segment.start_line >= last {
+            continue;
+        }
+        if segment.comment {
+            let map = comment_map(syntaxes, text, segment, embeds);
+            for line in segment.start_line..segment.end_line.min(line_count) {
+                if let Some(at) = slot(line) {
+                    // Past the line that opens the comment, and each one's margin.
+                    let margin = COMMENT_MARGIN.len() as u32;
+                    let spans = map.line(line - segment.start_line + 1).iter().filter(|span| span.end > margin);
+                    lines[at] = spans
+                        .map(|span| Span {
+                            start: span.start.saturating_sub(margin),
+                            end: span.end - margin,
+                            scope: scopes.intern(&map.stacks[span.scope as usize]),
+                        })
+                        .collect();
+                }
+            }
+            lay_inline(syntaxes, &mut scopes, text, segment, (first, last), &mut lines);
             continue;
         }
         let Resolved { set, syntax } = segment.name.as_deref().and_then(|name| syntaxes.by_word(name)).unwrap_or_else(
@@ -2434,17 +2454,74 @@ fn highlight_segments(
                 None => buffered.clear(),
             }
         }
-        for inline in &segment.inline {
-            let Some(at) = slot(inline.line) else { continue };
-            let spans = inline_spans(syntaxes, &mut scopes, text, inline);
-            lines[at] = overlaid(&lines[at], inline, spans);
-        }
+        lay_inline(syntaxes, &mut scopes, text, segment, (first, last), &mut lines);
     }
     HighlightMap {
         first,
         lines,
         stacks: scopes.into_table(),
         ..Default::default()
+    }
+}
+
+/// What a line of a comment starts with, which its grammar looks for a tag after.
+const COMMENT_MARGIN: &str = " * ";
+
+/// The lines of a documentation comment, coloured by the pass that colours a
+/// file, in a file that is only that comment.
+fn comment_map(syntaxes: &Syntaxes, text: &Rope, segment: &Segment, embeds: &Embeds) -> HighlightMap {
+    let (from, to) = (segment.start_line, segment.end_line.min(text.len_lines()));
+    let mut file = String::from("/**\n");
+    for line in from..to {
+        file.push_str(COMMENT_MARGIN);
+        file.push_str(line_str(text.line(line), &mut String::new()).trim_end());
+        file.push('\n');
+    }
+    file.push_str(" */\n");
+    let lines = to - from + 1;
+    let mut asked = Box::new(HighlightRequest {
+        doc: DocId::default(),
+        version: 0,
+        language: segment.language,
+        path: None,
+        syntax_choice: None,
+        text: Rope::from(file),
+        dirty: Dirty::ALL,
+        window: (0, lines),
+        reach: usize::MAX,
+        prose_scopes: String::new(),
+        skip_scopes: String::new(),
+        prose_syntaxes: Vec::new(),
+        drawn: false,
+        color_scopes: String::new(),
+        segments: Vec::new(),
+        embeds: embeds.clone(),
+        tab_width: 4,
+    });
+    let mut walk = None;
+    let mut docs = HashMap::new();
+    loop {
+        (asked, walk) = match window(syntaxes, &mut docs, asked, walk, (0, lines), &mut || false) {
+            Pass::Done(map, ..) => return map,
+            Pass::More(req, more) => (req, Some(more)),
+            Pass::Preview { req, walk: more, .. } => (req, more),
+        };
+    }
+}
+
+/// The runs of a segment that are something of their own, over what was drawn.
+fn lay_inline(
+    syntaxes: &Syntaxes,
+    scopes: &mut Scopes,
+    text: &Rope,
+    segment: &Segment,
+    (first, last): (usize, usize),
+    lines: &mut [Box<[Span]>],
+) {
+    for inline in segment.inline.iter().filter(|inline| (first..last).contains(&inline.line)) {
+        let spans = inline_spans(syntaxes, scopes, text, inline);
+        let line = &mut lines[inline.line - first];
+        *line = overlaid(line, inline, spans);
     }
 }
 
@@ -2884,6 +2961,10 @@ mod tests {
 
     fn map_of(source: &str, language: Language, window: (usize, usize)) -> HighlightMap {
         Worker::new().ask(source, language, window, 0)
+    }
+
+    fn embeds() -> Embeds {
+        crate::user::settings::Settings::default().embeds()
     }
 
     /// What each run on a line *is*: its whole scope stack, in the vocabulary
@@ -3368,7 +3449,7 @@ mod tests {
             },
         ];
         let syntaxes = Syntaxes::load();
-        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, usize::MAX));
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, usize::MAX), &embeds());
         for wanted in ["keyword", "entity.name.function", "support.type"] {
             assert!(
                 has(&map, 0, wanted),
@@ -3387,7 +3468,7 @@ mod tests {
         let syntaxes = Syntaxes::load();
         let colour = |markdown: &str| {
             let rendered = crate::syntax::markdown::render(markdown, Language::Rust, None);
-            highlight_segments(&syntaxes, &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX))
+            highlight_segments(&syntaxes, &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX), &embeds())
         };
         let map = colour("```ts\n(method) Array<number>.map(f: F): T (+1 overload)\n```");
         for wanted in ["comment", "support.class", "entity.name.function", "variable.parameter"] {
@@ -3418,10 +3499,10 @@ mod tests {
             Segment { start_line: 3, end_line: 4, path: rust, ..Default::default() },
         ];
         let syntaxes = Syntaxes::load();
-        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (3, 4));
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (3, 4), &embeds());
         assert_eq!((map.first, map.lines.len()), (3, 1), "only the window is answered");
         assert!(has(&map, 3, "keyword"), "{:?}", runs(&map, 3));
-        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, 4));
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, 4), &embeds());
         assert!(has(&map, 1, "entity.name.function"), "{:?}", runs(&map, 1));
     }
 
@@ -3446,7 +3527,7 @@ mod tests {
             },
         ];
         let syntaxes = Syntaxes::load();
-        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, usize::MAX));
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments, (0, usize::MAX), &embeds());
         for line in [3, 4] {
             assert!(
                 has(&map, line, "meta.function.parameters"),
@@ -4084,28 +4165,38 @@ mod tests {
         }
     }
 
-    /// What an answer says about a documentation comment is drawn as the comment
-    /// is in the file: its tags, and its types as TypeScript.
+    /// The tags of an answer are the comment's in the file, character for
+    /// character and in the same scopes, though TypeScript took them apart.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn an_answers_documentation_is_drawn_as_the_comment_it_is_from() {
-        let last = |stack: String| stack.rsplit(' ').next().unwrap_or_default().to_string();
-        let source = "/**\n * @type {{\n * \t(list: Each<T>, on: string): JSX.Element\n * }}\n * @url https://a.b\n */\nlet x = 1\n";
-        let file = map_of(source, Language::JavaScript, (0, 7));
-        let said = "*@type*  \n{{\n * \t(list: Each<T>, on: string): JSX.Element\n * }}  \n\n*@url* — https://a.b";
+        let tags = [
+            "@template {{ id?: string | number; [key: string]: any }[]} T",
+            "@param {T} initialValue",
+            "@param {SignalOptions<T>} [options]",
+            "@returns {Signal<T>}",
+            "@type {{",
+            "    (list: Each<T>, on: string): JSX.Element",
+            "}}",
+            "@url https://a.b/externalSignal",
+        ];
+        let source = format!("/**\n{}\n */\nlet x = 1\n", tags.map(|tag| format!(" * {tag}")).join("\n"));
+        let said = "```typescript\nfunction externalSignal<T extends {\n    id?: string | number;\n    [key: string]: any;\n}[]>(initialValue: T, options?: SignalOptions<T>): Signal<T>\n```\nIt is `new`.\n\n*@template* `T` — {{ id?: string | number; [key: string]: any }[]}  \n\n*@param* `initialValue`  \n\n*@param* `options`  \n\n  \n\n*@type*  \n{{\n *     (list: Each<T>, on: string): JSX.Element\n * }}  \n\n*@url* — https://a.b/externalSignal";
         let rendered = crate::syntax::markdown::render(said, Language::JavaScript, Some(60));
-        assert_eq!(rendered.text, "@type\n{\n    (list: Each<T>, on: string): JSX.Element\n}\n\n@url — https://a.b");
-        let map = highlight_segments(&Syntaxes::load(), &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX));
-        assert_eq!(stack_at(&map, 5, 0), stack_at(&file, 4, 3));
-        for word in ["list", "Each", "<", "T", "on", "string", "JSX", "Element"] {
-            let shown = stack_at(&map, 2, column_of(&rendered.text, 2, word));
-            let there = stack_at(&file, 2, column_of(source, 2, word));
-            assert!(shown.contains("source.ts"), "{word}: {shown}");
-            assert_eq!(last(shown), last(there), "{word}");
+        let shown: Vec<&str> = rendered.text.lines().collect();
+        let first = shown.len() - tags.len();
+        assert_eq!(shown[first..], tags, "{}", rendered.text);
+        let file = map_of(&source, Language::JavaScript, (0, 12));
+        let map = highlight_segments(&Syntaxes::load(), &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX), &embeds());
+        for (n, tag) in tags.iter().enumerate() {
+            for column in (0..tag.chars().count() as u32).filter(|c| !tag.chars().nth(*c as usize).unwrap().is_whitespace()) {
+                assert_eq!(stack_at(&map, first + n, column), stack_at(&file, n + 1, column + 3), "{tag} at {column}");
+            }
         }
+        assert!(stack_at(&map, first, 13).contains("source.ts"), "the type is not read as one");
         // Signature help writes a call, with types in it.
         let rendered = crate::syntax::markdown::render("```typescript\nmap<T>(list: Each<T>): string\n```", Language::JavaScript, Some(60));
-        let map = highlight_segments(&Syntaxes::load(), &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX));
+        let map = highlight_segments(&Syntaxes::load(), &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX), &embeds());
         for (word, is) in [("map", "entity.name.function"), ("list", "variable.parameter"), ("Each", "support.class"), ("string", "support.type")] {
             let stack = stack_at(&map, 0, column_of(&rendered.text, 0, word));
             assert!(stack.contains(is), "{word}: {stack}");

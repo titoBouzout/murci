@@ -141,15 +141,15 @@ impl Reader<'_> {
         out
     }
 
-    fn group(&self, from: usize, to: usize) -> Group {
-        let open = self.code[from];
+    /// Where each thing between the brackets at `from` and `to` is, and the
+    /// separator after it.
+    fn items(&self, from: usize, to: usize) -> Vec<(usize, usize, Option<char>)> {
         let mut items = Vec::new();
         let mut item = |start: usize, end: usize, separator: Option<char>| {
             let lead = self.code[start..end].iter().take_while(|c| c.is_whitespace()).count();
             let len = trimmed(&self.code[start..end]).len();
             if len > 0 {
-                let spaced = self.code[end + 1..to.max(end + 1)].first().is_some_and(|c| c.is_whitespace());
-                items.push((self.nodes(start + lead, start + lead + len), separator, spaced));
+                items.push((start + lead, start + lead + len, separator));
             }
         };
         let (mut start, mut at) = (from + 1, from + 1);
@@ -159,13 +159,26 @@ impl Reader<'_> {
                 continue;
             }
             let c = self.code[at];
-            if c == ',' || (c == ';' && open == '{') {
+            if c == ',' || (c == ';' && self.code[from] == '{') {
                 item(start, at, Some(c));
                 start = at + 1;
             }
             at += 1;
         }
         item(start, to, None);
+        items
+    }
+
+    fn group(&self, from: usize, to: usize) -> Group {
+        let open = self.code[from];
+        let items: Vec<_> = self
+            .items(from, to)
+            .into_iter()
+            .map(|(start, end, separator)| {
+                let after = self.code[end..to].iter().skip_while(|c| Some(**c) != separator).nth(1);
+                (self.nodes(start, end), separator, after.is_some_and(|c| c.is_whitespace()))
+            })
+            .collect();
         // `A, B, C` reads at a glance; `a: A, b: B, c: C` does not.
         let says = |nodes: &[Node]| nodes.iter().any(|node| !matches!(node, Node::Word(_)));
         let many = self.signature
@@ -410,6 +423,48 @@ fn trimmed(code: &[char]) -> &[char] {
     let from = code.iter().take_while(|c| c.is_whitespace()).count();
     let to = code.len() - code[from..].iter().rev().take_while(|c| c.is_whitespace()).count();
     &code[from..to]
+}
+
+/// What a TypeScript signature says of its arguments and its answer.
+#[derive(Default, Debug, PartialEq)]
+pub struct Declared {
+    /// The name, whether it may be left out, and its type.
+    pub arguments: Vec<(String, bool, String)>,
+    pub returns: Option<String>,
+}
+
+/// Read the first call signature in what a server says a name is.
+pub fn declared(code: &str) -> Declared {
+    // The line under it says where the name was imported from.
+    let lines = code.lines().map(str::trim).take_while(|line| !line.starts_with("import ") && !line.starts_with("export "));
+    let line = lines.collect::<Vec<_>>().join(" ");
+    let code: Vec<char> = split_note(&line).0.trim_end().chars().collect();
+    let language = Language::TypeScript;
+    let reader = Reader { code: &code, partner: partners(&code, language), language, signature: false };
+    let mut at = tag_of(&code).map_or(0, |(_, after)| after);
+    let found = loop {
+        match (code.get(at), reader.partner.get(at).copied().flatten()) {
+            (None, _) => break None,
+            (Some('('), Some(close)) => break Some((at, close)),
+            (_, close) => at = close.unwrap_or(at) + 1,
+        }
+    };
+    let Some((open, close)) = found else { return Declared::default() };
+    let text = |from: usize, to: usize| trimmed(&code[from..to]).iter().collect::<String>();
+    let arguments = reader
+        .items(open, close)
+        .into_iter()
+        .filter_map(|(from, to, _)| {
+            let name = from + code[from..to].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '$')).count();
+            let optional = code[name] == '?';
+            let colon = name + usize::from(optional);
+            (name > from && colon < to && code[colon] == ':')
+                .then(|| (text(from, name).trim_start_matches("...").to_string(), optional, text(colon + 1, to)))
+        })
+        .collect();
+    let rest = text(close + 1, code.len());
+    let returns = rest.strip_prefix(':').or_else(|| rest.strip_prefix("=>")).map(|returns| returns.trim().to_string());
+    Declared { arguments, returns }
 }
 
 /// `…: void (+1 overload)` -> the declaration, and the note a server put after
@@ -726,5 +781,16 @@ mod tests {
         for whole in ["std::collections::hash", "fn f()", "let a: B", "struct Point {", "impl<T> Option<T>"] {
             assert_eq!(rust(whole), None, "{whole}");
         }
+    }
+
+    #[test]
+    fn a_signature_says_what_its_arguments_are() {
+        let said = declared("(alias) function f<T extends {\n    a: A;\n}[]>(one: T, two?: Map<K, V>, ...rest: X[]): Signal<T> (+1 overload)\nimport f");
+        let argument = |name: &str, optional, is: &str| (name.to_string(), optional, is.to_string());
+        assert_eq!(said.arguments, [argument("one", false, "T"), argument("two", true, "Map<K, V>"), argument("rest", false, "X[]")]);
+        assert_eq!(said.returns.as_deref(), Some("Signal<T>"));
+        assert_eq!(declared("const f: <T>(a: () => T) => B").returns.as_deref(), Some("B"));
+        assert_eq!(declared("const x: { a: A }"), Declared::default());
+        assert_eq!(declared("(property) a: ({ b }: P) => void").arguments, []);
     }
 }

@@ -61,6 +61,9 @@ pub struct Segment {
     pub shadow: Option<std::sync::Arc<str>>,
     /// A line read before the first, and never shown.
     pub prelude: Option<&'static str>,
+    /// The lines of a documentation comment in `language`, without the comment:
+    /// coloured as they are in a file.
+    pub comment: bool,
     /// Runs that are something of their own, over what the grammar said.
     /// Disjoint, and sorted by line.
     pub inline: Vec<Inline>,

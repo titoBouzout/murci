@@ -57,7 +57,7 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     // `[`Vec`]` with nothing to say where it points is a name in brackets.
     let names = |link: BrokenLink| link.reference.starts_with('`').then(|| (CowStr::from(""), CowStr::from("")));
-    let markdown = types_fenced(markdown);
+    let markdown = as_commented(markdown, default, code_width);
     let events: Vec<Event> = Parser::new_with_broken_link_callback(&markdown, options, Some(names)).collect();
     let mut page = Page { default, code_width, ..Page::default() };
     for (at, event) in events.iter().enumerate() {
@@ -71,44 +71,110 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
     page.finish()
 }
 
-/// The fence of a type on its own, which is no statement.
-const TYPE_FENCE: &str = "typescript bare-type";
+/// The fence of lines that are a documentation comment's.
+const COMMENT_FENCE: &str = "documentation-comment";
+/// What a run of code between backticks starts with when it is the head of such
+/// a line, which no server writes.
+const HEAD: char = '\u{e000}';
+/// How long the head of a tag may be before it is laid out as code is.
+const MAX_HEAD: usize = 80;
+/// How long a type the signature gives may be and still be said by the tag too.
+const MAX_SAID: usize = 60;
 
-/// The type of a JSDoc tag as the code it is.
+/// The tags of a JSDoc comment as they were written.
 ///
-/// TypeScript hands on what it has no place for as it was written, the comment's
-/// ` * ` before every line included, and Markdown makes a list of that. One the
-/// signature above already says is not said again.
-fn types_fenced(markdown: &str) -> Cow<'_, str> {
-    let mut out = String::new();
-    let mut copied = 0;
-    let mut at = 0;
-    while let Some(found) = markdown[at..].find("*@") {
-        let tag = at + found;
-        at = tag + 2;
-        let word = markdown[at..].bytes().take_while(u8::is_ascii_alphanumeric).count();
-        let Some(after) = markdown[at + word..].strip_prefix('*') else { continue };
-        let open = after.trim_start_matches(|c: char| c.is_whitespace() || c == '—');
-        let Some(inside) = open.strip_prefix('{').filter(|inside| !inside.starts_with('@')) else { continue };
-        let from = markdown.len() - inside.len();
-        let Ok(close) = super::embed::close_of(markdown, from, 1) else { continue };
-        if !(tag == 0 || markdown[..tag].ends_with('\n')) {
-            continue;
-        }
-        let code: Vec<String> = markdown[from..close].lines().enumerate().map(|(n, line)| uncommented(line, n == 0)).collect();
-        let code = code.join("\n");
-        let (kept, said) = match says(&markdown[..tag], &code) {
-            true => (tag, String::new()),
-            false => (at + word + 1, format!("\n\n```{TYPE_FENCE}\n{}\n```\n\n", code.trim())),
-        };
-        out.push_str(&markdown[copied..kept]);
-        out.push_str(&said);
-        copied = close + 1;
-        at = copied;
+/// TypeScript takes them apart: a `@param` loses its type, a `@template`'s goes
+/// after the name, a `@returns` that is only a type leaves an empty paragraph,
+/// and a type over lines keeps the comment's ` * ` before each, which Markdown
+/// makes a list of. In JavaScript the types lost are the signature's, which got
+/// them from the comment.
+fn as_commented(markdown: &str, default: Language, width: Option<usize>) -> Cow<'_, str> {
+    let script = matches!(default, Language::JavaScript | Language::TypeScript | Language::Tsx);
+    if !script || !markdown.contains("*@") {
+        return Cow::Borrowed(markdown);
     }
-    match copied {
-        0 => Cow::Borrowed(markdown),
-        _ => Cow::Owned(out + &markdown[copied..]),
+    let signature = markdown.split("```").nth(1).and_then(|block| block.split_once('\n')).map_or("", |(_, code)| code);
+    let declared = match default {
+        Language::JavaScript => signature::declared(signature),
+        _ => signature::Declared::default(),
+    };
+    let worth_saying = |is: &&String| is.as_str() != "any" && is.chars().count() <= MAX_SAID;
+    let returns = declared.returns.as_ref().filter(worth_saying);
+    let mut out = String::with_capacity(markdown.len() * 2);
+    let (mut in_code, mut at) = (false, 0);
+    while at < markdown.len() {
+        let end = markdown[at..].find('\n').map_or(markdown.len(), |n| at + n + 1);
+        let line = &markdown[at..end];
+        in_code ^= line.trim_start().starts_with("```");
+        let tag = line.strip_prefix("*@").filter(|_| !in_code).and_then(|rest| rest.split_once('*'));
+        let Some((word, _)) = tag.filter(|(word, _)| word.chars().all(char::is_alphanumeric)) else {
+            // The empty paragraph a bare `@returns {T}` leaves among the tags.
+            let bare = line == "  \n" && !in_code && out.ends_with("\n\n") && !markdown.contains("*@return");
+            match returns.filter(|_| bare) {
+                Some(is) => put_head(&mut out, &format!("@returns {{{is}}}"), width),
+                None => out.push_str(line),
+            }
+            at = end;
+            continue;
+        };
+        let mut rest = &markdown[at + word.len() + 3..];
+        let mut name = None;
+        if let Some((named, after)) = rest.strip_prefix(" `").and_then(|rest| rest.split_once('`'))
+            && matches!(word, "param" | "template" | "extends" | "augments")
+        {
+            (name, rest) = (Some(named.to_string()), after);
+        }
+        let typed = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '—');
+        let from = markdown.len() - typed.len() + 1;
+        let close = match typed.starts_with('{') && !typed.starts_with("{@") {
+            true => super::embed::close_of(markdown, from, 1).ok(),
+            false => None,
+        };
+        let mut is = None;
+        if let Some(close) = close {
+            let lines: Vec<String> = markdown[from..close].lines().enumerate().map(|(n, line)| uncommented(line, n == 0)).collect();
+            is = Some(lines.join("\n"));
+            rest = &markdown[close + 1..];
+        } else if word == "param"
+            && let Some((_, optional, says)) = declared.arguments.iter().find(|(argument, ..)| Some(argument) == name.as_ref())
+        {
+            is = Some(says.clone()).filter(|says| worth_saying(&says));
+            name = name.map(|name| if *optional && is.is_some() { format!("[{name}]") } else { name });
+        } else if matches!(word, "returns" | "return") {
+            is = returns.cloned();
+        }
+        // A long type is not worth reading twice.
+        if word != "type" || !is.as_ref().is_some_and(|is| is.contains('\n') && says(signature, is)) {
+            let is = is.map(|is| format!(" {{{is}}}")).unwrap_or_default();
+            let name = name.map(|name| format!(" {name}")).unwrap_or_default();
+            put_head(&mut out, &format!("@{word}{is}{name}"), width);
+        }
+        if let Some(said) = rest.strip_prefix(" — ") {
+            out.push(' ');
+            rest = said;
+        }
+        at = markdown.len() - rest.len();
+        // What follows on the line is this tag's, whatever it starts with.
+        let end = markdown[at..].find('\n').map_or(markdown.len(), |n| at + n + 1);
+        out.push_str(&markdown[at..end]);
+        at = end;
+    }
+    Cow::Owned(out)
+}
+
+/// Write the head of a tag as Markdown will hand it back, a paragraph's start.
+fn put_head(out: &mut String, head: &str, width: Option<usize>) {
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push_str("\n\n");
+    }
+    let long = head.chars().count() > MAX_HEAD;
+    let head = match width.filter(|_| long && !head.contains('\n')) {
+        Some(width) => signature::broken(head, width, Language::TypeScript, false).join("\n"),
+        None => head.to_string(),
+    };
+    match head.contains('\n') || head.contains("``") {
+        true => out.push_str(&format!("```{COMMENT_FENCE}\n{head}\n```\n\n")),
+        false => out.push_str(&format!("``{HEAD}{head} ``")),
     }
 }
 
@@ -123,19 +189,17 @@ fn uncommented(line: &str, first: bool) -> String {
     format!("{}{}", " ".repeat(indent), code.trim_end())
 }
 
-/// Whether the signature an answer opens with gives its name this very type,
-/// however either is laid out.
-fn says(before: &str, code: &str) -> bool {
+/// Whether a signature gives its name this very type, however either is laid out.
+fn says(signature: &str, code: &str) -> bool {
     let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace() && !matches!(c, ',' | ';')).collect::<String>();
-    let Some(signature) = before.split("```").nth(1).and_then(|block| block.split_once('\n')) else { return false };
-    let (signature, wanted) = (bare(signature.1), format!(":{}", bare(code)));
+    let (signature, wanted) = (bare(signature), format!(":{}", bare(code)));
     signature
         .find(&wanted)
         .map(|at| &signature[at + wanted.len()..])
         .is_some_and(|rest| rest.is_empty() || rest.starts_with("import") || rest.starts_with("export"))
 }
 
-/// What the editor makes of a tag in the comment it came from.
+/// What a tag is where the comment it came from is not one we can write again.
 pub const DOC_TAG: &str = "source.js comment.block.documentation.js entity.other.attribute-name.documentation.js";
 
 /// Something said about a run of characters.
@@ -222,6 +286,8 @@ struct Page {
     table: Option<Table>,
     /// The last block was a `@param` or its like.
     after_tag: bool,
+    /// The prose being written is a line of a documentation comment.
+    comment: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -252,7 +318,10 @@ impl Page {
                 None if self.code_tag => self.code_run(text),
                 None => self.text(text),
             },
-            Event::Code(code) => self.code_run(code),
+            Event::Code(code) => match code.strip_prefix(HEAD) {
+                Some(head) => self.write(head.trim_end(), None),
+                None => self.code_run(code),
+            },
             Event::Html(html) | Event::InlineHtml(html) => self.html(html),
             Event::SoftBreak => match self.line.as_ref().is_some_and(|(line, _)| line.len >= MAX_PARAGRAPH) {
                 true => self.end_line(),
@@ -273,11 +342,17 @@ impl Page {
         match tag {
             Tag::Paragraph => {
                 // Tags are a list: no blank line between one and the next.
-                let is_tag = matches!(next, [Event::Start(Tag::Emphasis), Event::Text(word), ..] if word.starts_with('@'))
+                let head = matches!(next, [Event::Code(code), ..] if code.starts_with(HEAD));
+                let is_tag = head
+                    || matches!(next, [Event::Start(Tag::Emphasis), Event::Text(word), ..] if word.starts_with('@'))
                     || matches!(next, [Event::Text(word), ..] if word.starts_with('@'));
                 let listed = is_tag && self.after_tag;
                 self.block(!listed);
                 self.after_tag = is_tag;
+                if head {
+                    self.end_prose();
+                    self.comment = true;
+                }
             }
             Tag::Heading { .. } => {
                 self.block(true);
@@ -290,12 +365,13 @@ impl Page {
             }
             Tag::CodeBlock(kind) => {
                 let tag = match kind {
-                    CodeBlockKind::Fenced(info) if &**info == TYPE_FENCE => TYPE_FENCE,
+                    CodeBlockKind::Fenced(info) if &**info == COMMENT_FENCE => COMMENT_FENCE,
                     CodeBlockKind::Fenced(info) => fence_tag(info),
                     CodeBlockKind::Indented => "",
                 };
-                // A tag's type goes right under it.
-                self.block(!(self.after_tag && tag == TYPE_FENCE));
+                let comment = tag == COMMENT_FENCE;
+                self.block(!(self.after_tag && comment));
+                self.after_tag = comment;
                 self.code = Some((tag.to_string(), String::new()));
             }
             Tag::List(first) => {
@@ -346,6 +422,10 @@ impl Page {
         match tag {
             TagEnd::Paragraph | TagEnd::HtmlBlock => {
                 self.end_line();
+                if self.comment {
+                    self.end_prose();
+                    self.comment = false;
+                }
                 self.code_tag = false;
             }
             TagEnd::Heading(_) => {
@@ -559,6 +639,8 @@ impl Page {
                 Mark::Scoped(scopes, code) => self.inline.push(Inline { line: at, start, end, scopes, code }),
             }
         }
+        // What a tag says goes on inside it.
+        let hang = if self.comment && text.starts_with('@') { hang + 4 } else { hang };
         if hang > 0 {
             self.hangs.push((at, hang as u32));
         }
@@ -571,7 +653,8 @@ impl Page {
         let (start_line, end_line) = (self.prose_from, self.lines.len());
         if end_line > start_line {
             let inline = std::mem::take(&mut self.inline);
-            self.segments.push(Segment { start_line, end_line, inline, ..Segment::default() });
+            let language = if self.comment { self.default } else { Language::PlainText };
+            self.segments.push(Segment { start_line, end_line, language, comment: self.comment, inline, ..Segment::default() });
         }
         self.prose_from = end_line;
     }
@@ -582,14 +665,20 @@ impl Page {
         if code.trim().is_empty() {
             return;
         }
-        let is_type = tag == TYPE_FENCE;
-        let signature = is_type || self.signed != Signed::After;
+        if tag == COMMENT_FENCE {
+            self.end_prose();
+            self.lines.extend(code.lines().map(str::to_string));
+            self.comment = true;
+            self.end_prose();
+            self.comment = false;
+            return;
+        }
+        let signature = self.signed != Signed::After;
         if self.signed == Signed::Before {
             self.signed = Signed::During;
         }
         let known = match tag.as_str() {
             "" => Some(self.default),
-            TYPE_FENCE => Some(Language::TypeScript),
             tag => Language::from_id(tag),
         };
         let language = known.unwrap_or(Language::PlainText);
@@ -623,10 +712,7 @@ impl Page {
                     inline.push(Inline { line: at, start: start as u32, end: end as u32, scopes: signature::TAG, code: None });
                 }
                 if at == start_line && indent == 0 {
-                    reading = match is_type {
-                        true => signature::Reading { prelude: Some("type _ =\n"), ..Default::default() },
-                        false => signature::reading(&piece, language, signature),
-                    };
+                    reading = signature::reading(&piece, language, signature);
                     inline.extend(reading.covered.iter().map(|&(start, end, scopes)| Inline {
                         line: at,
                         start: start as u32,
@@ -912,7 +998,11 @@ mod tests {
     #[test]
     fn documentation_tags_are_a_list() {
         let rendered = render("Joins.\n\n*@param* `a` — one  \n\n*@param* `b` — two\n\nMore.", Language::TypeScript, None);
-        assert_eq!(rendered.text, "Joins.\n\n@param a — one\n@param b — two\n\nMore.");
+        assert_eq!(rendered.text, "Joins.\n\n@param a one\n@param b two\n\nMore.");
+        let comments: Vec<_> = rendered.segments.iter().filter(|s| s.comment).map(|s| (s.start_line, s.end_line, s.language)).collect();
+        assert_eq!(comments, [(2, 3, Language::TypeScript), (3, 4, Language::TypeScript)]);
+        // One of another language's is drawn as a tag, and no more.
+        let rendered = render("_@param_ `a`", Language::PlainText, None);
         assert!(named(&rendered).contains(&("@param".to_string(), DOC_TAG)));
         assert!(rendered.emphasis.is_empty());
     }
@@ -1104,20 +1194,35 @@ mod tests {
         assert!(text.chars().count() <= MAX_CHARS + 2 * MAX_PARAGRAPH);
     }
 
-    /// A type a tag carries is code, whatever the comment left in it, and not
-    /// said again under a signature that says it.
+    /// The tags of a JSDoc comment are put back as they were written.
     #[test]
-    fn a_tags_type_is_code_and_is_said_once() {
+    fn a_tag_is_what_the_comment_says() {
         let tag = "*@type*  \n{{\n * \ta: A,\n * \tb: B,\n * }}  \n\n*@url* — x";
         let text = |markdown: &str| render(markdown, Language::JavaScript, Some(60)).text;
-        assert_eq!(text(tag), "@type\n{\n    a: A,\n    b: B,\n}\n\n@url — x");
+        assert_eq!(text(tag), "@type {{\n    a: A,\n    b: B,\n}}\n@url x");
+        // One over lines is not said again under a signature that says it.
         let signed = |ty: &str| text(&format!("```typescript\nconst x: {ty}\n```\n{tag}"));
-        assert_eq!(signed("{\n    a: A;\n    b: B;\n}"), "const x: {\n    a: A;\n    b: B;\n}\n\n@url — x");
+        assert_eq!(signed("{\n    a: A;\n    b: B;\n}"), "const x: {\n    a: A;\n    b: B;\n}\n\n@url x");
         assert!(signed("{\n    a: A;\n}").contains("@type"), "another type is said");
         assert!(signed("{\n    a: A;\n    b: B;\n}[]").contains("@type"));
-        // Not a type, or one that never ends.
-        for as_it_is in ["*@see* {@link Foo}", "*@type* {A", "*@param* `a` — a {b}", "plain *@x* {y}"] {
-            assert!(matches!(types_fenced(as_it_is), Cow::Borrowed(_)), "{as_it_is}");
+        // What a tag says, on its line or under it; and `any` is no type.
+        let of = |code: &str, tags: &str| text(&format!("```typescript\n{code}\n```\n{tags}"));
+        assert_eq!(
+            of("(alias) f(a: A, b?: B, c: any): R\nimport f", "*@param* `a` — one `x`  \n\n*@param* `b`  \nTwo.  \n\n*@param* `c`  \n\n*@returns* — three")
+                .split_once("import f\n\n").unwrap().1,
+            "@param {A} a one x\n@param {B} [b]\nTwo.\n@param c\n@returns {R} three"
+        );
+        // TypeScript's own comments have no types to put back.
+        let typescript = render("```typescript\nf(a: A): R\n```\n*@param* `a` — one", Language::TypeScript, None).text;
+        assert!(typescript.ends_with("@param a one"), "{typescript}");
+        // Not a type, one that never ends, and not a tag.
+        for (written, shown) in [
+            ("*@see* {@link Foo}", "@see {@link Foo}"),
+            ("*@type* {A", "@type {A"),
+            ("plain *@x* {y}", "plain @x {y}"),
+            ("```js\n*@x* y\n```", "*@x* y"),
+        ] {
+            assert_eq!(text(written), shown);
         }
     }
 
