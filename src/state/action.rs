@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use crate::state::document::{Correction, DocId, Diagnostic, Severity};
+use crate::state::document::{Channel, Correction, DocId, Diagnostic, Severity};
 use crate::state::filetree::{DirListing, SelectMode};
 use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
@@ -1133,7 +1133,7 @@ pub enum Action {
     /// was about — `None` from a server that does not say. Versioned like
     /// everything else derived: an opinion about text that has been typed over
     /// since must not replace one about the text that is there.
-    Diagnostics { path: PathBuf, version: Option<u64>, items: Vec<Diagnostic> },
+    Diagnostics { path: PathBuf, version: Option<u64>, said: Channel, items: Vec<Diagnostic> },
 
     // ---- spelling and grammar --------------------------------------------
     /// What the prose checker made of the window it was given. Versioned like
@@ -1258,6 +1258,8 @@ pub enum Action {
     /// what starts the replacement. `reopen` is false when it has been dying
     /// faster than it can start (see `MAX_CRASHES`): re-announcing then is a
     /// respawn loop, and the file is left for the next query to announce.
+    /// An announcement no server was there to take.
+    LspNotOpened(PathBuf),
     LspServerLost { language: Language, root: Option<PathBuf>, reopen: bool },
     /// A language server answered a query. The request id is what says which
     /// document and which version it was about — an answer whose document has

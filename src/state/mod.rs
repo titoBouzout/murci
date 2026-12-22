@@ -3346,7 +3346,7 @@ impl AppState {
                     self.complete_in_scope(doc, version, view, at, &scopes, typed, letters, w)
                 }
             },
-            Action::Diagnostics { path, version, items } => self.diagnostics(path, version, items),
+            Action::Diagnostics { path, version, said, items } => self.diagnostics(path, version, said, items),
             Action::Corrections { doc, version, items } => {
                 if let Some(document) = self.docs.get_mut(doc) {
                     document.corrections.accept(version, items);
@@ -3392,7 +3392,13 @@ impl AppState {
                 self.set_status(format!("not checking {term}"));
             }
             Action::LspStatusChanged { language, root, status } => {
-                self.lsp.insert((language, root), status);
+                // One that has just come up has been asked nothing, or was
+                // given up on while it did.
+                let ready = matches!(status, LspStatus::Running(_));
+                let was = self.lsp.insert((language, root), status);
+                if ready && matches!(was, Some(LspStatus::Starting(_))) {
+                    self.decoration_epoch += 1;
+                }
             }
             Action::LspTriggers { language, root, chars } => {
                 self.lsp_triggers.insert((language, root), chars);
@@ -3404,6 +3410,7 @@ impl AppState {
             }
             Action::AcceptCompletion { index } => self.accept_completion(index, w),
             Action::CloseCompletion => self.win_mut().completion = None,
+            Action::LspNotOpened(path) => self.lsp_not_opened(&path),
             Action::LspServerLost { language, root, reopen } => self.lsp_server_lost(language, root, reopen, w),
             Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),
             Action::LspRenameTo { view, at, name } => self.lsp_query(
@@ -4427,9 +4434,7 @@ impl AppState {
             })
             .collect();
         for id in moved {
-            if let Some(doc) = self.docs.get_mut(id) {
-                doc.withdraw(w);
-            }
+            self.withdraw(id, w);
             self.announce_if_shown(id, w);
         }
         self.sync_lsp_roots(w);
@@ -4948,11 +4953,11 @@ impl AppState {
             }
 
             let language = crate::syntax::Language::from_path(new);
-            let Some(doc) = self.docs.get_mut(*id) else { continue };
             // The server was told about a file at the old path, in the language
             // it had there; that file is gone as far as it is concerned, and
             // the project it belongs to is decided again on the way back in.
-            doc.withdraw(w);
+            self.withdraw(*id, w);
+            let Some(doc) = self.docs.get_mut(*id) else { continue };
             doc.path = Some(new.clone());
             // Moved, not deleted: the file is at the new name.
             doc.gone = false;
@@ -5024,6 +5029,8 @@ impl AppState {
     /// take the tabs away from under whoever was reading them.
     fn absorb(&mut self, stale: DocId, keep: DocId, w: &Workers) {
         self.links_absorbed(stale, keep, w);
+        // What was drawn over the text that is going is not about this one.
+        self.undecorate(&[stale]);
         let len = self.docs.get(keep).map(|d| d.len_chars()).unwrap_or(0);
         for view in self.views.values_mut().filter(|v| v.doc == stale) {
             view.doc = keep;

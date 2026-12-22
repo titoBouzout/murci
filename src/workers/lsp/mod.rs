@@ -547,6 +547,8 @@ pub enum LspReply {
     /// ran on its own side. Not `Empty`, which is "asked and answered with
     /// nothing" and reads as a failure.
     Done,
+    /// The server dropped it because something changed under it.
+    AskAgain,
     /// The server answered, and the answer was nothing.
     Empty,
     Failed(String),
@@ -907,6 +909,7 @@ pub fn spawn(actions: Sender<Action>) -> LspHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::document::Channel;
     use serde_json::json;
     use std::collections::HashMap;
     use std::path::Path;
@@ -1698,12 +1701,17 @@ while True:
         };
         handle.did_open(path.clone(), Language::Php, None, 3, Rope::from_str("x y\n"));
 
-        // Pushed and pulled are one list, the unreadable one lost, and being
+        // Pushed and pulled come apart, the unreadable one lost, and being
         // turned away the first time is asked again.
-        let said = wait(&mut |action| matches!(action, Action::Diagnostics { items, .. } if items.len() == 2));
-        let Action::Diagnostics { items, .. } = said else { unreachable!() };
-        assert_eq!((items[0].message.as_str(), items[0].unused), ("pushed", true));
-        assert_eq!((items[1].message.as_str(), items[1].unused), ("pulled None", false));
+        let mut heard = Vec::new();
+        wait(&mut |action| {
+            if let Action::Diagnostics { items, said, .. } = action {
+                heard.extend(items.iter().map(|item| (*said, item.message.clone(), item.unused)));
+            }
+            heard.iter().any(|(said, ..)| *said == Channel::Pulled) && heard.iter().any(|(said, ..)| *said == Channel::Pushed)
+        });
+        assert!(heard.contains(&(Channel::Pushed, "pushed".to_string(), true)), "{heard:?}");
+        assert!(heard.contains(&(Channel::Pulled, "pulled None".to_string(), false)), "{heard:?}");
 
         // The rest of a row is asked for by its place in the answer.
         handle.query(1, Ask::Complete, path.clone(), Language::Php, None, 0, 1, Detail::None, None);
@@ -2102,5 +2110,97 @@ while True:
             let uri = file_uri(Path::new(path));
             assert_eq!(uri_to_path(&uri), Some(PathBuf::from(path)), "{uri}");
         }
+    }
+
+    /// A stand-in run for `language`, and what waits for something from it.
+    #[allow(clippy::type_complexity)]
+    fn stand_in(language: Language, name: &str, body: &str) -> Option<(LspHandle, PathBuf, impl Fn(u64, &dyn Fn(&Action) -> bool) -> Option<Action>)> {
+        Command::new("python3").arg("-V").output().ok()?;
+        let dir = crate::testing::temp_root().join(name);
+        std::fs::create_dir_all(&dir).ok()?;
+        let script = dir.join("server.py");
+        std::fs::write(&script, body).ok()?;
+        // Nothing else in the tests goes near the languages this is used for.
+        unsafe {
+            std::env::set_var(format!("MURCI_LSP_{}", language.lsp_id().to_uppercase()), format!("python3 {}", script.display()));
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let wait = move |ms: u64, want: &dyn Fn(&Action) -> bool| {
+            let until = std::time::Instant::now() + Duration::from_millis(ms);
+            std::iter::from_fn(|| rx.recv_deadline(until).ok()).find(|action| want(action))
+        };
+        Some((spawn(tx), dir.join("x"), wait))
+    }
+
+    /// Several questions sharing one silence are one silence, and a wait cut
+    /// short by whoever asked is none: neither gets a server killed.
+    #[test]
+    fn a_slow_server_is_not_a_wedged_one() {
+        let mute = FAKE_SERVER.replace("elif method == 'textDocument/hover':", "elif method == 'never':");
+        let Some((handle, path, wait)) = stand_in(Language::Css, "murci-lsp-slow", &mute) else { return };
+        let ask = |request, kind, patience| {
+            handle.query(request, kind, path.clone(), Language::Css, None, 0, 0, Detail::None, patience);
+        };
+        handle.did_open(path.clone(), Language::Css, None, 1, Rope::from_str("a\n"));
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
+        for request in 0..4 {
+            ask(request, Ask::Format, Some(Duration::from_millis(50)));
+            wait(5_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)).expect("given up on");
+        }
+        handle.settings(300, Default::default());
+        for (request, kind) in [(10, Ask::Hover), (11, Ask::Occurrences), (12, Ask::Definition), (13, Ask::References)] {
+            ask(request, kind, None);
+        }
+        let killed = wait(1_000, &|a| matches!(a, Action::LspServerLost { .. }));
+        assert!(killed.is_none(), "killed over one pause");
+        // One silence after another is a server that has stopped.
+        for request in 20..20 + u64::from(MAX_SILENT) {
+            ask(request, Ask::Hover, None);
+            wait(5_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request));
+        }
+        assert!(wait(5_000, &|a| matches!(a, Action::LspServerLost { .. })).is_some(), "never given up on");
+        handle.shutdown();
+    }
+
+    /// An announcement made to a server that has been given up on is not taken,
+    /// and says so: taken for made, the edits after it would go to a later
+    /// process on top of what the disk holds.
+    #[test]
+    fn an_announcement_nobody_takes_is_said() {
+        let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-dying", "exit(1)\n") else { return };
+        let open = || handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
+        for _ in 0..=MAX_CRASHES {
+            open();
+            wait(10_000, &|a| matches!(a, Action::LspServerLost { .. })).expect("it died");
+        }
+        open();
+        assert!(wait(5_000, &|a| matches!(a, Action::LspNotOpened(at) if *at == path)).is_some());
+        handle.shutdown();
+    }
+
+    /// A server told to go is let answer before it hears `exit`, and is not
+    /// told a file it never had is closed.
+    #[test]
+    fn a_server_is_let_go_of_in_order() {
+        let told = crate::testing::temp_root().join("murci-lsp-leaving").join("told");
+        let body = FAKE_SERVER
+            .replace("    msg = read()\n", &format!("    msg = read()\n    open({:?}, 'a').write(msg.get('method', '?') + ' ')\n", told.display().to_string()))
+            .replace("elif method == 'shutdown':", "elif method == 'exit': exit()\n    elif method == 'shutdown':\n        import time; time.sleep(0.2)\n        open(TOLD, 'a').write('answered ')")
+            .replace("TOLD", &format!("{:?}", told.display().to_string()));
+        let Some((handle, path, wait)) = stand_in(Language::Json, "murci-lsp-leaving", &body) else { return };
+        crate::workers::delete::file(&told).ok();
+        handle.did_open(path.clone(), Language::Json, None, 1, Rope::from_str("{}\n"));
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
+        handle.did_close(path.with_file_name("never-opened"), Language::Json, None);
+        handle.server(ServerOp::Stop, Language::Json, None);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut heard = String::new();
+        while !heard.contains("exit") && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            heard = std::fs::read_to_string(&told).unwrap_or_default();
+        }
+        handle.shutdown();
+        assert!(heard.ends_with("shutdown answered exit "), "{heard}");
+        assert!(!heard.contains("didClose"), "{heard}");
     }
 }

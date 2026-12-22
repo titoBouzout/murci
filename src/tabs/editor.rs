@@ -3477,7 +3477,7 @@ fn decoration_watch(
 ) -> Vec<Action> {
     use crate::workers::lsp::Ask;
     /// What was asked about: the text, the server's say, and the blocks.
-    type About = (u64, u64, usize, usize);
+    type About = (u64, (u64, u64), usize, usize);
     let state = cx.state;
     let (Some(view), Some(doc)) = (state.views.get(&tab), state.doc_of(tab)) else { return Vec::new() };
     let (Some(first), Some(last)) = (layout.lines.first(), layout.lines.last()) else { return Vec::new() };
@@ -3486,7 +3486,7 @@ fn decoration_watch(
     }
     let (settings, syntax) = (state.settings(), state.syntax_of(view.doc));
     let block = rows_fit.max(1);
-    let about: About = (doc.version, state.decoration_epoch, first.line / block, last.line / block);
+    let about: About = (doc.version, (state.decoration_epoch, view.decorated.round), first.line / block, last.line / block);
     let lines = (about.2.saturating_sub(1) * block, (about.3 + 2) * block);
     let now = ui.input(|i| i.time);
     let wanted = [

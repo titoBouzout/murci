@@ -765,6 +765,7 @@ pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
                 item.get("tags").and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|t| t.as_u64() == Some(tag)))
             };
             Some(Diagnostic {
+                said: Default::default(),
                 line: span.line,
                 start_u16: span.character,
                 end_line: span.end_line,

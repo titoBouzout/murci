@@ -1058,12 +1058,12 @@ impl AppState {
     pub(super) fn set_language(&mut self, language: Language, w: &Workers) {
                 if let Some(id) = self.active_tab_id().and_then(|t| self.views.get(&t)).map(|v| v.doc)
                 {
+                    // A server is chosen by language, so the one that has
+                    // this file is told it is gone before the name changes.
+                    if self.docs.get(id).is_some_and(|doc| doc.language != language) {
+                        self.withdraw(id, w);
+                    }
                     if let Some(doc) = self.docs.get_mut(id) {
-                        // A server is chosen by language, so the one that has
-                        // this file is told it is gone before the name changes.
-                        if doc.language != language {
-                            doc.withdraw(w);
-                        }
                         doc.language = language;
                         doc.highlights.stale();
                         doc.dirty.everything_from(0);

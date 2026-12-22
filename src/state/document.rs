@@ -245,6 +245,29 @@ pub enum LineEnding {
     Cr,
 }
 
+/// A server's edits as runs of `text`, top to bottom, their lines ended as the
+/// text's are. `None` when two of them want the same run: all of them or none.
+pub fn placed(text: &Rope, ending: LineEnding, edits: &[(crate::workers::lsp::Span, String)]) -> Option<Vec<(usize, usize, String)>> {
+    // A column past the text of a line is its end, and a CR and its LF are one
+    // break: no edit of a server's is meant to part them.
+    let place = |line: usize, column: usize| {
+        let at = char_of_lsp(text, line, column);
+        let parts = at > 0 && text.get_char(at - 1) == Some('\r') && text.get_char(at) == Some('\n');
+        at - usize::from(parts)
+    };
+    let mut runs: Vec<(usize, usize, String)> = edits
+        .iter()
+        .map(|(span, new)| {
+            let start = place(span.line, span.character);
+            (start, place(span.end_line, span.end_character).max(start), ending.applied(new))
+        })
+        .collect();
+    runs.sort_by_key(|(start, end, _)| (*start, *end));
+    // The same replacement said twice is one; two insertions may be meant.
+    runs.dedup_by(|b, a| a == b && a.0 < a.1);
+    runs.windows(2).all(|pair| pair[1].0 >= pair[0].1).then_some(runs)
+}
+
 /// The character a server's line and UTF-16 column name. A column past the end
 /// of a line is the end of what is written on it, and a line past the last is
 /// the end of the file, which is how a server says "all of it".
@@ -449,6 +472,7 @@ pub struct Diagnostic {
     pub deprecated: bool,
     /// Other places this is about, and what each has to do with it.
     pub related: Vec<(crate::workers::lsp::Loc, String)>,
+    pub said: Channel,
 }
 
 /// What the server has said about a file, and the two numbers the status bar
@@ -467,6 +491,15 @@ pub struct Diagnostics {
     /// How many lines the longest of them runs on past its first: how far up
     /// one reaching a line may start.
     longest: usize,
+}
+
+/// How a server came to say something: a file's complaints arrive unasked, as
+/// answers, or both, and each way replaces only what it said before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Channel {
+    #[default]
+    Pushed,
+    Pulled,
 }
 
 impl From<Vec<Diagnostic>> for Diagnostics {
@@ -511,8 +544,13 @@ struct Shift {
 impl Shift {
     fn of(change: &Change) -> Shift {
         let start = (change.line, change.start_u16);
-        let feeds = change.text.matches('\n').count();
-        let last = change.text.rsplit('\n').next().unwrap_or_default();
+        // The breaks the rope has: a CR on its own is one.
+        let mut feeds = 0;
+        let mut last = change.text.as_str();
+        while let Some(at) = last.find(['\n', '\r']) {
+            feeds += 1;
+            last = &last[at + if last[at..].starts_with("\r\n") { 2 } else { 1 }..];
+        }
         let units: usize = last.chars().map(char::len_utf16).sum();
         let new_end = match feeds {
             0 => (start.0, start.1 + units),
@@ -699,6 +737,8 @@ pub struct Document {
     pub language: Language,
 
     pub highlights: Derived<HighlightMap>,
+    /// The version each [`Channel`] last spoke about.
+    diagnosed: [Option<u64>; 2],
     /// What the language server has complained about, **sorted by line** and
     /// then by column and severity — `workers::lsp::parse_diagnostics` sorts
     /// before sending, and everything here relies on it: the gutter marks are
@@ -917,6 +957,7 @@ impl Document {
             encoding: None,
             language,
             highlights: Derived::default(),
+            diagnosed: [None; 2],
             diagnostics: Derived::default(),
             corrections: Derived::default(),
             outline: None,
@@ -1269,6 +1310,12 @@ impl Document {
         if let Some(path) = self.path.clone() {
             w.lsp.did_close(path, self.language, root);
         }
+        self.forget_diagnostics();
+    }
+
+    /// What was said about this file goes with whoever said it.
+    pub fn forget_diagnostics(&mut self) {
+        self.diagnosed = [None; 2];
         self.diagnostics.accept(self.version, Vec::new().into());
     }
 
@@ -1563,14 +1610,27 @@ impl Document {
     /// What the server says about `version`, brought up to the text on screen:
     /// it answers a pause behind the typing, and a line added since would leave
     /// every mark under it a line too high.
-    pub fn accept_diagnostics(&mut self, version: u64, items: Vec<Diagnostic>) {
+    ///
+    /// Beside what it said the other way, which has moved with the text since
+    /// and is not said again.
+    pub fn accept_diagnostics(&mut self, version: u64, said: Channel, items: Vec<Diagnostic>) {
+        let last = &mut self.diagnosed[said as usize];
+        if last.is_some_and(|last| last > version) {
+            return;
+        }
+        *last = Some(version);
         let mut items = Diagnostics::from(items);
         let since = self.shifts.iter().filter(|(at, _)| *at > version);
         // All of them or none: one missing is a place nobody can work out.
         if version < self.version && since.clone().count() as u64 == self.version - version {
             since.for_each(|(_, shift)| items.shift(shift));
         }
-        self.diagnostics.accept(version, items);
+        let kept = self.diagnostics.get().into_iter().flat_map(|held| held.iter()).filter(|item| item.said != said);
+        let mut all: Vec<Diagnostic> =
+            items.items.into_iter().map(|item| Diagnostic { said, ..item }).chain(kept.cloned()).collect();
+        all.sort_by_key(|item| (item.line, item.start_u16, item.severity));
+        // Told apart by channel already, and never behind what is held.
+        self.diagnostics.accept(self.version, all.into());
     }
 
     fn rebuild(&mut self, edits: &[Edit], splices: &Splices) {
@@ -1825,6 +1885,29 @@ mod tests {
         assert!(passes > 100, "{passes}");
     }
 
+    /// A server's edits as runs: past the end of a line is its end, a CR and its
+    /// LF are never parted, and what goes in where something is replaced goes
+    /// before it.
+    #[test]
+    fn a_servers_edits_are_placed() {
+        let span = |line, character, end_line, end_character| crate::workers::lsp::Span { line, character, end_line, end_character };
+        let text = Rope::from_str("ab\r\ncd\r\n");
+        let edits = [(span(0, 1, 0, 3), "X".to_string()), (span(0, 1, 0, 1), "n\n".to_string())];
+        let runs = placed(&text, LineEnding::Crlf, &edits).unwrap();
+        assert_eq!(runs, [(1, 1, "n\r\n".to_string()), (1, 2, "X".to_string())]);
+        let twice = [(span(0, 0, 0, 2), "X".to_string()), (span(0, 1, 1, 0), String::new())];
+        assert!(placed(&text, LineEnding::Crlf, &twice).is_none());
+    }
+
+    /// A lone CR ends a line, in the text and for the marks under it.
+    #[test]
+    fn a_mark_moves_past_a_lone_cr() {
+        let change = |text: &str| Change { line: 0, start_u16: 0, end_line: 0, end_u16: 0, text: text.into() };
+        for (text, moved) in [("a\rb", (1, 1)), ("a\r\nbc", (1, 2)), ("a\r\r", (2, 0)), ("ab", (0, 2))] {
+            assert_eq!(Shift::of(&change(text)).new_end, moved, "{text:?}");
+        }
+    }
+
     /// The two ends two texts share, against comparing every character.
     #[test]
     fn a_reload_finds_the_ends_the_texts_share() {
@@ -1877,6 +1960,7 @@ mod tests {
     #[test]
     fn marks_follow_the_text_they_are_about() {
         let mark = |line, from, to| Diagnostic {
+            said: Default::default(),
             line,
             start_u16: from,
             end_line: line,
@@ -1892,7 +1976,7 @@ mod tests {
         d.lsp_open = true;
         let asked = d.version;
         let said = vec![mark(1, 4, 7), mark(2, 0, 3)];
-        d.accept_diagnostics(asked, said.clone());
+        d.accept_diagnostics(asked, Channel::Pushed, said.clone());
         let at = |d: &Document| -> Vec<_> {
             d.diagnostics.get().unwrap().iter().map(|m| (m.line, m.start_u16, m.end_line, m.end_u16)).collect()
         };
@@ -1901,8 +1985,19 @@ mod tests {
         d.apply_edit(&Edit { start: 9, removed: String::new(), inserted: "a𝄞".into() });
         let now = vec![(2, 7, 2, 10), (3, 0, 3, 3)];
         assert_eq!(at(&d), now);
-        d.accept_diagnostics(asked, said);
+        d.accept_diagnostics(asked, Channel::Pushed, said);
         assert_eq!(at(&d), now, "the same of an answer that comes late");
+        // What is said the other way is beside it, moves none of it, and is not
+        // what a push from before it is measured against.
+        d.accept_diagnostics(d.version, Channel::Pulled, vec![mark(0, 0, 1)]);
+        assert_eq!(at(&d), [vec![(0, 0, 0, 1)], now.clone()].concat());
+        d.accept_diagnostics(asked + 1, Channel::Pushed, Vec::new());
+        assert_eq!(at(&d), [(0, 0, 0, 1)]);
+        d.accept_diagnostics(asked, Channel::Pushed, vec![mark(1, 4, 7)]);
+        assert_eq!(at(&d), [(0, 0, 0, 1)], "older than the last push");
+        d.accept_diagnostics(d.version, Channel::Pulled, Vec::new());
+        d.accept_diagnostics(asked + 1, Channel::Pushed, vec![mark(2, 4, 7), mark(3, 0, 3)]);
+        assert_eq!(at(&d), now);
         // Typed on at the end of one, it does not grow; deleted, it is a point.
         d.apply_edit(&Edit { start: 18, removed: String::new(), inserted: "x".into() });
         assert_eq!(at(&d)[0], (2, 7, 2, 10));
@@ -1916,6 +2011,7 @@ mod tests {
     #[test]
     fn the_counts_are_built_with_the_list() {
         let at = |severity| Diagnostic {
+            said: Default::default(),
             line: 0,
             start_u16: 0,
             end_line: 0,

@@ -92,6 +92,7 @@
         doc.diagnostics.accept(
             0,
             vec![Diagnostic {
+                said: Default::default(),
                 line: 0,
                 start_u16: 4,
                 end_line: 0,
@@ -5268,6 +5269,7 @@
                 doc.version,
                 vec![
                     Diagnostic {
+                        said: Default::default(),
                         line: 0,
                         start_u16: 0,
                         end_u16: 3,
@@ -5280,6 +5282,7 @@
                         related: Vec::new(),
                     },
                     Diagnostic {
+                        said: Default::default(),
                         line: 0,
                         start_u16: 0,
                         end_u16: 3,
@@ -6273,6 +6276,7 @@
         let (workers, _rx) = Workers::new();
         let (mut state, tab, doc) = folded_state();
         let at = |line, severity| Diagnostic {
+            said: Default::default(),
             line,
             start_u16: 4,
             end_line: line,
@@ -6339,6 +6343,7 @@
         use crate::state::document::{Diagnostic, Severity};
         let (state, _tab, doc) = folded_state();
         let at = |line| Diagnostic {
+            said: Default::default(),
             line,
             start_u16: 0,
             end_line: line,
@@ -9069,6 +9074,7 @@ fn main() { pri
         state.docs[doc].lsp_root = Some("/nowhere".into());
         let version = state.docs[doc].version;
         let complaint = document::Diagnostic {
+            said: Default::default(),
             line: 0,
             start_u16: 0,
             end_line: 0,
@@ -11470,8 +11476,10 @@ fn main(el: DOMElement)
     fn a_complaint_about_older_text_does_not_replace_one_about_this_text() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
+        state.docs[doc].lsp_open = true;
         let path = state.docs[doc].path.clone().unwrap();
         let complaint = |message: &str| document::Diagnostic {
+            said: Default::default(),
             line: 0,
             start_u16: 0,
             end_line: 0,
@@ -11485,11 +11493,11 @@ fn main(el: DOMElement)
         };
 
         state.apply(
-            Action::Diagnostics { path: path.clone(), version: Some(5), items: vec![complaint("now")] },
+            Action::Diagnostics { path: path.clone(), version: Some(5), said: Default::default(), items: vec![complaint("now")] },
             &w,
         );
         state.apply(
-            Action::Diagnostics { path: path.clone(), version: Some(3), items: vec![complaint("then")] },
+            Action::Diagnostics { path: path.clone(), version: Some(3), said: Default::default(), items: vec![complaint("then")] },
             &w,
         );
         let items = state.docs[doc].diagnostics.get().expect("something was said");
@@ -11499,7 +11507,7 @@ fn main(el: DOMElement)
         // The newer one still lands, and a server that names no version at all
         // is taken at its word, as it always has been.
         state.apply(
-            Action::Diagnostics { path: path.clone(), version: Some(6), items: vec![complaint("later")] },
+            Action::Diagnostics { path: path.clone(), version: Some(6), said: Default::default(), items: vec![complaint("later")] },
             &w,
         );
         assert_eq!(state.docs[doc].diagnostics.get().unwrap()[0].message, "later");
@@ -11594,13 +11602,16 @@ fn main(el: DOMElement)
             Some(path.clone()),
             Rope::from_str("teh cat sat\n"),
         ));
+        state.docs[doc].lsp_open = true;
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
         state.apply(
             Action::Diagnostics {
+                said: Default::default(),
                 path,
                 version: None,
                 items: vec![document::Diagnostic {
+                    said: Default::default(),
                     line: 0,
                     start_u16: 0,
                     end_u16: 3,
@@ -16065,4 +16076,150 @@ fn main(el: DOMElement)
         assert_eq!(out, "a👍🏽b🇫🇷cd");
         let (out, _) = at_carets(text, &[(7, 7)], EditOp::Delete);
         assert_eq!(out, "a👍🏽b🇫🇷cd");
+    }
+
+    /// A completion that brings an import, accepted, and the question about the
+    /// import still out.
+    fn accepted_with_an_import() -> (AppState, Workers, TabId, DocId, u64) {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("use std;\n\nHas\n");
+        state.docs[doc].version += 1;
+        state.docs[doc].lsp_open = true;
+        state.docs[doc].lsp_synced = state.docs[doc].version;
+        let caret = Caret { anchor: 13, cursor: 13, goal_col: None, primary: true };
+        state.views.get_mut(&tab).unwrap().set_carets(vec![caret]);
+        let request = complete(&mut state, tab, 13);
+        let row = crate::workers::lsp::Completion { resolvable: true, ..completion("HashMap", "HashMap") };
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false } }, &w);
+        state.apply(Action::AcceptCompletion { index: None }, &w);
+        let request = state.asks.iter().find(|(_, ask)| ask.kind == Ask::Resolve).map(|(id, _)| *id).expect("asked");
+        (state, w, tab, doc, request)
+    }
+
+    /// Taken back before its import came, a completion imports nothing, and
+    /// can still be put back.
+    #[test]
+    fn an_undone_completion_imports_nothing() {
+        let import = |line| {
+            let span = crate::workers::lsp::Span { line, character: 0, end_line: line, end_character: 0 };
+            LspReply::Resolved(vec![(span, "use map;\n".into())])
+        };
+        let (mut state, w, tab, doc, request) = accepted_with_an_import();
+        state.apply(Action::Undo { tab }, &w);
+        state.apply(Action::LspReply { request, reply: import(1) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\n\nHas\n");
+        state.apply(Action::Redo { tab }, &w);
+        assert!(state.docs[doc].text.to_string().contains("HashMap"));
+
+        // Typed on since is not taken back.
+        let (mut state, w, tab, doc, request) = accepted_with_an_import();
+        state.apply(Action::Edit { tab, op: EditOp::Insert(":".into()) }, &w);
+        state.apply(Action::LspReply { request, reply: import(1) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\nuse map;\n\nHashMap:\n");
+    }
+
+    /// A save waiting on the formatter is written whatever becomes of the
+    /// question, the view it was asked from included.
+    #[test]
+    fn a_save_outlives_its_view_and_its_answer() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.apply(Action::CloneTab(0), &w);
+        let other = state.views.keys().copied().find(|id| *id != tab).unwrap();
+        let request = ask(&mut state, tab, Ask::Format);
+        state.asks.get_mut(&request).unwrap().save = true;
+        let saves = state.saving.len();
+        state.apply(Action::CloseView(tab), &w);
+        assert!(!state.views.contains_key(&tab) && state.docs.contains_key(doc));
+        state.apply(Action::Edit { tab: other, op: EditOp::Insert("b".into()) }, &w);
+        state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+        assert_eq!(state.saving.len(), saves + 1);
+    }
+
+    /// What a server drew goes when the file leaves it, and what it says
+    /// afterwards is not taken.
+    #[test]
+    fn a_file_that_leaves_its_server_keeps_nothing_of_it() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.docs[doc].language = Language::Rust;
+        state.docs[doc].lsp_open = true;
+        let request = ask(&mut state, tab, Ask::Hints);
+        let hint = crate::workers::lsp::Hint { line: 0, character: 7, label: ": u8".into() };
+        state.apply(Action::LspReply { request, reply: LspReply::Hints(vec![hint]) }, &w);
+        assert!(!state.views[&tab].hints.is_empty());
+        let epoch = state.decoration_epoch;
+        state.withdraw(doc, &w);
+        assert!(state.views[&tab].hints.is_empty() && state.decoration_epoch != epoch);
+        let late = document::Diagnostic {
+            said: Default::default(),
+            line: 0,
+            start_u16: 0,
+            end_line: 0,
+            end_u16: 2,
+            severity: Severity::Error,
+            message: "late".into(),
+            source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
+        };
+        state.apply(Action::Diagnostics { path: path.clone(), version: None, said: Default::default(), items: vec![late] }, &w);
+        assert!(state.docs[doc].diagnostics.get().is_none_or(|items| items.is_empty()));
+
+        // An announcement nobody took is made again by the next question.
+        state.docs[doc].lsp_open = true;
+        state.apply(Action::LspNotOpened(path), &w);
+        assert!(!state.docs[doc].lsp_open);
+    }
+
+    /// A question put off is put again, but not for as long as it is put off.
+    #[test]
+    fn a_server_that_puts_hints_off_is_asked_so_many_times() {
+        let (mut state, w, tab) = with_a_file();
+        let mut asked = 0;
+        for _ in 0..30 {
+            let round = state.views[&tab].decorated.round;
+            let request = ask(&mut state, tab, Ask::Hints);
+            state.apply(Action::LspReply { request, reply: LspReply::AskAgain }, &w);
+            asked += usize::from(state.views[&tab].decorated.round != round);
+        }
+        assert!((1..30).contains(&asked), "{asked}");
+        let request = ask(&mut state, tab, Ask::Hints);
+        state.apply(Action::LspReply { request, reply: LspReply::Hints(Vec::new()) }, &w);
+        let round = state.views[&tab].decorated.round;
+        let request = ask(&mut state, tab, Ask::Hints);
+        state.apply(Action::LspReply { request, reply: LspReply::AskAgain }, &w);
+        assert_ne!(state.views[&tab].decorated.round, round, "an answer starts the count over");
+    }
+
+    /// One file's edits being impossible leaves every file as it was.
+    #[test]
+    fn an_edit_across_files_is_made_whole_or_not_at_all() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        let second = path.with_file_name("the-second-of-two.rs");
+        let two = state.docs.insert(Document::new(Some(second.clone()), Rope::from_str("abcdef\n")));
+        state.open_doc_tab(two);
+        let was = state.docs[doc].text.to_string();
+        let span = |a, b| crate::workers::lsp::Span { line: 0, character: a, end_line: 0, end_character: b };
+        let fixes = |edits| {
+            vec![
+                Fix::Edit { path: path.clone(), version: None, edits: vec![(span(0, 2), "pub fn".into())] },
+                Fix::Edit { path: second.clone(), version: None, edits },
+            ]
+        };
+        let overlapping = vec![(span(0, 3), "x".into()), (span(2, 4), "y".into())];
+        assert!(!state.apply_fixes(fixes(overlapping), &Footing::Alone, &w));
+        assert_eq!(state.docs[doc].text.to_string(), was);
+        assert!(state.win().status.contains("overlap"), "{:?}", state.win().status);
+        state.docs[two].read_only = true;
+        assert!(!state.apply_fixes(fixes(vec![(span(0, 3), "x".into())]), &Footing::Alone, &w));
+        assert_eq!(state.docs[doc].text.to_string(), was);
+        state.docs[two].read_only = false;
+        assert!(state.apply_fixes(fixes(vec![(span(0, 3), "x".into())]), &Footing::Alone, &w));
+        assert_eq!(state.docs[two].text.to_string(), "xdef\n");
     }

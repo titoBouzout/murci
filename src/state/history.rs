@@ -483,6 +483,11 @@ impl History {
         self.trim();
     }
 
+    /// Whether the step that left the buffer at `state` is still done.
+    pub fn stands(&self, state: u64) -> bool {
+        self.undo.iter().any(|tx| tx.id == state)
+    }
+
     /// Add edits already applied to the step the buffer is in, when that is
     /// still `state`: something that belongs to an action but arrived after
     /// it. `false` leaves the caller to record a step of its own.

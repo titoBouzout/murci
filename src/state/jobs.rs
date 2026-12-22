@@ -509,11 +509,9 @@ impl AppState {
             .map(|(id, _)| id)
             .collect();
         for id in docs {
-            if let Some(doc) = self.docs.get_mut(id) {
-                // Closed where it was announced first: a server already running
-                // for it — another candidate — must not hear `didOpen` twice.
-                doc.withdraw(w);
-            }
+            // Closed where it was announced first: a server already running
+            // for it — another candidate — must not hear `didOpen` twice.
+            self.withdraw(id, w);
             self.announce_if_shown(id, w);
         }
     }

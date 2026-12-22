@@ -258,6 +258,7 @@ impl Listener {
         self.ears.heard.store(true, Ordering::Relaxed);
         match (message.method.as_deref(), &message.id) {
             (None, Some(id)) if id == &json!(INITIALIZE) => self.initialized(&message),
+            (None, Some(id)) if id == &json!(SHUTDOWN) => self.ears.writer.send(json!({ "jsonrpc": "2.0", "method": "exit" })),
             (None, Some(id)) => self.replied(id, &message),
             (Some(method), Some(id)) => self.requested(method, id, message.params),
             (Some(method), None) => self.notified(method, message.params),
@@ -288,12 +289,10 @@ impl Listener {
             };
             return self.tell(Said::Pulled { path: about, version, outcome });
         }
-        // Dropped because the server has moved on, and it is drawn rather than
-        // read: asked again by whatever is on screen once it has rested.
-        if matches!(kind, Ask::Hints | Ask::Tokens) && message.error.as_ref().is_some_and(worth_asking_again) {
-            self.act(Action::LspDecorationsStale);
-        }
         let reply = match &message.error {
+            // Dropped because the server has moved on, and it is drawn rather
+            // than read: the view asks again once it has rested.
+            Some(error) if matches!(kind, Ask::Hints | Ask::Tokens) && worth_asking_again(error) => LspReply::AskAgain,
             Some(error) => LspReply::Failed(error_text(error)),
             None => self.read_reply(request, kind, about, message.result),
         };
@@ -458,6 +457,8 @@ impl Listener {
 
 /// The protocol id of `initialize`, the one question that is not a query.
 pub(super) const INITIALIZE: i64 = 1;
+/// And of `shutdown`, the last.
+pub(super) const SHUTDOWN: i64 = 0;
 
 const METHOD_NOT_FOUND: i64 = -32601;
 

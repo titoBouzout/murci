@@ -2446,7 +2446,7 @@ impl Matcher {
 /// not open means: there is nothing in memory to splice. It is bounded by the
 /// files a rename actually touches, and each of them once.
 fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Sender<Action>) {
-    use crate::state::document::{char_of_lsp, LineEnding};
+    use crate::state::document::{placed, LineEnding};
     let failed = |why: String| {
         let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
     };
@@ -2455,19 +2455,13 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
         Err(e) => return failed(e.to_string()),
     };
     let ending = LineEnding::detect(&text);
-    let ranges: Vec<(usize, usize)> = edits
-        .iter()
-        .map(|(span, _)| {
-            (char_of_lsp(&text, span.line, span.character), char_of_lsp(&text, span.end_line, span.end_character))
-        })
-        .collect();
-    if ranges.iter().any(|(from, to)| from > to) || ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+    let Some(runs) = placed(&text, ending, edits) else {
         return failed("the server's edits overlap".into());
-    }
+    };
     // From the last, so none moves the ones still to come.
-    for ((from, to), (_, replacement)) in ranges.iter().zip(edits).rev() {
+    for (from, to, replacement) in runs.iter().rev() {
         text.remove(*from..*to);
-        text.insert(*from, &ending.applied(replacement));
+        text.insert(*from, replacement);
     }
     match crate::disk::replace(path, |to| text.write_to(to)) {
         Ok(()) => notify_parent(actions, path, Touch::Changed),

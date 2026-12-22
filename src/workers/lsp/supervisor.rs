@@ -13,7 +13,7 @@ use ropey::Rope;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use crate::state::action::Action;
-use crate::state::document::{Change, Diagnostic};
+use crate::state::document::{Change, Channel};
 use crate::syntax::Language;
 
 /// Requests we are waiting on, shared with the reader thread — the one thing
@@ -139,11 +139,13 @@ pub(super) struct Server {
     waiting: Vec<Waiting>,
     /// When a server that has not answered `initialize` is given up on.
     starting: Option<Instant>,
-    /// Questions in a row that were never answered. A server that has stopped
+    /// Waits in a row that ran out in silence, and when the last of them did:
+    /// however many questions share one, it is one. A server that has stopped
     /// answering is not a server that has crashed — nothing dies, nothing is
     /// reported, and the editor waits forever — so this is what turns one into
     /// the other.
     silent: u32,
+    silent_at: Option<Instant>,
     /// Whether it has said anything at all since a question last ran out.
     heard: Arc<AtomicBool>,
     /// Protocol request ids. `1` is `initialize`, so queries start past it.
@@ -162,7 +164,7 @@ pub(super) const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 pub(super) const CRASH_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub(super) const MAX_CRASHES: u32 = 3;
 
-/// Questions in a row a server may leave unanswered before it is treated as
+/// Waits in a row a server may let run out before it is treated as
 /// wedged and killed — which is a crash as far as everything else here is
 /// concerned, so the files come back on its replacement.
 pub(super) const MAX_SILENT: u32 = 3;
@@ -412,7 +414,13 @@ pub(super) fn run(
                         // conversation before this one: the server is about to
                         // be given the text itself.
                         pending.remove(&path);
-                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
+                        let Some(server) = ensure(&mut servers, &mut logs, &crashes, &registry, language, root, &on_show, &self_tx, &actions, &tuning) else {
+                            // Said, or it would be taken for announced: the
+                            // edits after it would go to whatever server comes
+                            // next, on top of what the disk holds.
+                            let _ = actions.send(Action::LspNotOpened(path));
+                            continue;
+                        };
                         // If we were holding it open to answer a question, give
                         // it back first: what follows is the same file with a
                         // rope behind it, and two `didOpen`s for one file is a
@@ -845,10 +853,8 @@ pub(super) fn run(
                         let Some(server) = servers.get_mut(&key).filter(|s| s.open.contains_key(&path)) else { continue };
                         // One that does not say is about what it was last told.
                         let version = version.or(server.open.get(&path).copied());
-                        let complaints = server.complaints.entry(path.clone()).or_default();
-                        complaints.published = raw;
-                        let items = together(items, &complaints.pulled);
-                        let _ = actions.send(Action::Diagnostics { path, version, items });
+                        server.complaints.entry(path.clone()).or_default().published = raw;
+                        let _ = actions.send(Action::Diagnostics { path, version, said: Channel::Pushed, items });
                     }
 
                     LspMessage::Internal(key, _, Said::Pulled { path, version, outcome }) => {
@@ -859,10 +865,8 @@ pub(super) fn run(
                             Pulled::Full { id, raw, items } => {
                                 state.last = id;
                                 state.refused = 0;
-                                let complaints = server.complaints.entry(path.clone()).or_default();
-                                complaints.pulled = raw;
-                                let items = together(items, &complaints.published);
-                                let _ = actions.send(Action::Diagnostics { path: path.clone(), version: Some(version), items });
+                                server.complaints.entry(path.clone()).or_default().pulled = raw;
+                                let _ = actions.send(Action::Diagnostics { path: path.clone(), version: Some(version), said: Channel::Pulled, items });
                             }
                             Pulled::Unchanged { id } => {
                                 state.last = id.or(state.last.take());
@@ -983,7 +987,7 @@ pub(super) fn run(
                     let (late, waiting) = std::mem::take(&mut server.waiting).into_iter().partition(|waiting| waiting.at <= now);
                     server.waiting = waiting;
                     let late: Vec<Waiting> = late;
-                    for Waiting { id, .. } in late {
+                    for Waiting { id, patience, extends, at } in late {
                         // Answered, and this is only the deadline outliving the
                         // reply: the reader takes it out of the map as it lands,
                         // which is the one place the two threads meet.
@@ -1001,8 +1005,12 @@ pub(super) fn run(
                         let held = server.queued_queries.len();
                         server.queued_queries.retain(|query| query.id != id);
                         let sent = server.queued_queries.len() == held;
-                        if sent && !talking {
+                        // A short wait somebody asked for says nothing about
+                        // the server, nor does one the last silence was part of.
+                        let asked = at.checked_sub(patience);
+                        if sent && !talking && extends && server.silent_at.is_none_or(|last| asked.is_some_and(|asked| asked >= last)) {
                             server.silent += 1;
+                            server.silent_at = Some(now);
                         }
                         // Nobody is waiting for it now, and it may be the work
                         // that is keeping the server from everything else.
@@ -1066,8 +1074,10 @@ pub(super) fn run(
 pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, path: &Path, timeout: Option<Duration>) {
     let Some(batch) = pending.remove(path) else { return };
     // Nothing for a file it was never given: a change that crossed the news of
-    // a crash is for the server that went.
-    if let Some(server) = servers.get_mut(&batch.key).filter(|server| server.open.contains_key(path)) {
+    // a crash is for the server that went. Nor for one read off the disk to
+    // answer a question, which is not the text the change was made to.
+    let given = |server: &&mut Server| server.open.contains_key(path) && !server.borrowed.iter().any(|held| held == path);
+    if let Some(server) = servers.get_mut(&batch.key).filter(given) {
         server.open.insert(path.to_path_buf(), batch.version);
         send_change(server, path, batch);
         pull(server, path, timeout);
@@ -1212,11 +1222,13 @@ fn announce(server: &mut Server, path: &Path, language_id: &str, version: u64, t
 
 /// A file closed on a server, and everything kept about it here.
 fn close(server: &mut Server, path: &Path) {
-    server.open.remove(path);
+    let known = server.open.remove(path).is_some();
     server.held.remove(path);
     server.complaints.remove(path);
     server.pulls.remove(path);
-    notify(server, "textDocument/didClose", json!({ "textDocument": { "uri": file_uri(path) } }));
+    if known {
+        notify(server, "textDocument/didClose", json!({ "textDocument": { "uri": file_uri(path) } }));
+    }
 }
 
 /// The answer for a section nobody has said anything about. A whole subject is
@@ -1228,15 +1240,6 @@ fn unsaid(section: &str) -> Value {
         true => Value::Null,
         false => json!({}),
     }
-}
-
-/// What a server has just said about a file, with what it said the other way.
-fn together(mut items: Vec<Diagnostic>, other: &[Value]) -> Vec<Diagnostic> {
-    if !other.is_empty() {
-        items.extend(diagnostics_of(other));
-        sort_diagnostics(&mut items);
-    }
-    items
 }
 
 /// Put a question to a server, or hold it for one still starting.
@@ -1309,6 +1312,10 @@ impl Server {
 
     fn extend_waits(&mut self) {
         let now = Instant::now();
+        // The answered ones go here, or a server that keeps talking keeps them.
+        if let Ok(pending) = self.pending.lock() {
+            self.waiting.retain(|waiting| pending.contains_key(&waiting.id));
+        }
         for waiting in self.waiting.iter_mut().filter(|waiting| waiting.extends) {
             waiting.at = now + waiting.patience;
         }
@@ -1323,10 +1330,10 @@ impl Server {
         format!("{} does not answer {}", self.command, kind.label())
     }
 
-    /// Ask it to go, the way the protocol does it.
+    /// Ask it to go, the way the protocol does it: `exit` follows its answer
+    /// (`Listener::hear`).
     fn dismiss(&self) {
-        self.writer.send(json!({ "jsonrpc": "2.0", "id": self.next_id, "method": "shutdown", "params": null }));
-        self.writer.send(json!({ "jsonrpc": "2.0", "method": "exit", "params": null }));
+        self.writer.send(json!({ "jsonrpc": "2.0", "id": SHUTDOWN, "method": "shutdown" }));
     }
 }
 
@@ -2020,6 +2027,7 @@ pub(super) fn ensure<'a>(
             waiting: Vec::new(),
             starting: tuning.timeout.map(|timeout| Instant::now() + timeout * STARTING_PATIENCE),
             silent: 0,
+            silent_at: None,
             heard,
             next_id: 100,
         },

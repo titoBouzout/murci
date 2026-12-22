@@ -89,8 +89,8 @@ impl AppState {
             // second one is answered and its own save happens then; this one
             // has to be written now, or a Ctrl+S has quietly done nothing.
             let dropped = self.asks.remove(&id);
-            if dropped.is_some_and(|ask| ask.save) {
-                self.write_now(view, w);
+            if let Some(dropped) = dropped {
+                self.save_anyway(&dropped, w);
             }
             w.lsp.cancel(id);
         }
@@ -130,17 +130,18 @@ impl AppState {
         );
         // A server that never answers must not leave a growing map behind.
         // Only the newest few can still be interesting — and the ones let go
-        // of here are let go of at the server too.
+        // of here are let go of at the server too. Never one somebody asked:
+        // there is one of a kind per view, and they are waiting for it.
         let stale: Vec<u64> = self
             .asks
-            .keys()
-            .copied()
-            .filter(|id| id + 32 <= request)
+            .iter()
+            .filter(|(id, ask)| ask.auto && **id + 32 <= request)
+            .map(|(id, _)| *id)
             .collect();
         for id in stale {
             let dropped = self.asks.remove(&id);
-            if let Some(dropped) = dropped.filter(|ask| ask.save) {
-                self.write_now(dropped.view, w);
+            if let Some(dropped) = dropped {
+                self.save_anyway(&dropped, w);
             }
             w.lsp.cancel(id);
         }
@@ -597,17 +598,16 @@ impl AppState {
         // A save waiting behind it still happens — the point of the save is
         // the text, and the formatting was the part that could be missed.
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
-            if ask.save {
-                self.write_now(ask.view, w);
+            self.save_anyway(&ask, w);
+            if !ask.auto && !ask.save {
+                self.set_status(format!("the text changed while the {} was coming: ask again", ask.kind.label()));
             }
             return;
         }
         if !self.views.contains_key(&ask.view) {
             // Closed while it was being laid out, with another view of it
             // still up: the save was asked for all the same.
-            if ask.save {
-                self.write_doc(ask.doc, None, w);
-            }
+            self.save_anyway(&ask, w);
             return;
         }
         // A step of a chase is not an answer to show: it says where to ask the
@@ -730,6 +730,11 @@ impl AppState {
                 }
             }
             LspReply::Hints(hints) => self.keep_hints(&ask, hints),
+            LspReply::AskAgain => {
+                if let Some(view) = self.views.get_mut(&ask.view) {
+                    view.decorated.turned_away();
+                }
+            }
             LspReply::Tokens(tokens) => self.keep_tokens(&ask, tokens),
             // Asked by an accepted completion, and answered above.
             LspReply::Resolved(_) => {}
@@ -945,6 +950,14 @@ impl AppState {
         }
     }
 
+    /// The save that was waiting on a question, if one was, now that nothing
+    /// will come of the question. The view it was asked from may be gone.
+    fn save_anyway(&mut self, ask: &PendingAsk, w: &Workers) {
+        if ask.save {
+            self.write_doc(ask.doc, self.views.contains_key(&ask.view).then_some(ask.view), w);
+        }
+    }
+
     /// The same for a document, whose asking view may have closed since.
     fn write_doc(&mut self, doc_id: DocId, tab: Option<TabId>, w: &Workers) {
         let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
@@ -1103,6 +1116,20 @@ impl AppState {
             self.set_status("error: the text changed while the answer was coming: nothing was changed");
             return false;
         }
+        // Worked out for every file before any is changed, for the same reason.
+        for fix in &fixes {
+            let Fix::Edit { path, edits, .. } = fix else { continue };
+            let Some(doc) = self.doc_by_path(path).and_then(|id| self.docs.get(id)) else { continue };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if doc.read_only {
+                self.set_status(format!("error: {name} is read-only: nothing was changed"));
+                return false;
+            }
+            if document::placed(&doc.text, doc.line_ending, edits).is_none() {
+                self.set_status(format!("error: the language server's edits to {name} overlap: nothing was changed"));
+                return false;
+            }
+        }
         let (mut buffers, mut files, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize);
         for fix in fixes {
             match fix {
@@ -1206,23 +1233,12 @@ impl AppState {
         if document.read_only {
             return false;
         }
-        let mut ranges: Vec<(usize, usize, String)> = edits
-            .iter()
-            .map(|(span, text)| {
-                let start = document.char_of_lsp(span.line, span.character);
-                let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
-                (start, end, document.line_ending.applied(text))
-            })
-            .collect();
-        ranges.sort_by_key(|(start, end, _)| (*start, *end));
-        // The same replacement said twice is one; two insertions may be meant.
-        ranges.dedup_by(|b, a| a == b && a.0 < a.1);
         // All of it or none: a rename that took in half the places is worse
         // than one that did not happen.
-        if ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+        let Some(ranges) = document::placed(&document.text, document.line_ending, edits) else {
             self.set_status("error: the language server's edits overlap: nothing was changed");
             return false;
-        }
+        };
         self.replace_in_step(doc_id, ranges, step, w)
     }
 
@@ -1897,6 +1913,10 @@ impl AppState {
             Footing::Accepted(state) => Some(state),
             _ => None,
         };
+        // Taken back before its import came: there is nothing to import for.
+        if step.is_some_and(|step| !doc.history.stands(step)) {
+            return;
+        }
         self.apply_spans(ask.doc, &spans, step, w);
     }
 
@@ -2035,9 +2055,11 @@ impl AppState {
                 }
     }
 
-    pub(super) fn diagnostics(&mut self, path: PathBuf, version: Option<u64>, items: Vec<document::Diagnostic>) {
+    pub(super) fn diagnostics(&mut self, path: PathBuf, version: Option<u64>, said: document::Channel, items: Vec<document::Diagnostic>) {
+                // Not once the file has left its server: one on its way then
+                // would never be taken back.
                 if let Some(id) = self.doc_by_path(&path)
-                    && let Some(doc) = self.docs.get_mut(id) {
+                    && let Some(doc) = self.docs.get_mut(id).filter(|doc| doc.lsp_open) {
                         // The version the server was talking about, when it
                         // said: `Derived` then drops the answer that lost a
                         // race — a publish for text three keystrokes ago
@@ -2047,7 +2069,7 @@ impl AppState {
                         // A server that says nothing gets the benefit of the
                         // doubt, as it always has: for those, the newest
                         // publish is the best answer there is.
-                        doc.accept_diagnostics(version.unwrap_or(doc.version), items);
+                        doc.accept_diagnostics(version.unwrap_or(doc.version), said, items);
                     }
     }
 
@@ -2197,6 +2219,7 @@ impl AppState {
             .collect();
         if let Some(view) = self.views.get_mut(&ask.view) {
             view.hints = kept;
+            view.decorated.answered();
         }
     }
 
@@ -2213,6 +2236,34 @@ impl AppState {
             .collect();
         if let Some(view) = self.views.get_mut(&ask.view) {
             view.meant = kept;
+            view.decorated.answered();
+        }
+    }
+
+    /// Take a document off the server it was announced to, with everything that
+    /// server said about it, in the text and over it.
+    pub(super) fn withdraw(&mut self, id: DocId, w: &Workers) {
+        if let Some(doc) = self.docs.get_mut(id) {
+            doc.withdraw(w);
+        }
+        self.undecorate(&[id]);
+    }
+
+    /// Drop what a server drew over these documents, and have whichever they
+    /// go to next asked.
+    pub(super) fn undecorate(&mut self, docs: &[DocId]) {
+        self.decoration_epoch += 1;
+        for view in self.views.values_mut().filter(|view| docs.contains(&view.doc)) {
+            view.hints.clear();
+            view.meant.clear();
+        }
+    }
+
+    /// Nobody took the announcement: the next question makes it again.
+    pub(super) fn lsp_not_opened(&mut self, path: &Path) {
+        if let Some(doc) = self.doc_by_path(path).and_then(|id| self.docs.get_mut(id)) {
+            doc.lsp_open = false;
+            doc.lsp_root = None;
         }
     }
 
@@ -2230,21 +2281,14 @@ impl AppState {
                     .filter(|(_, doc)| doc.lsp_open && doc.language == language && doc.lsp_root == root)
                     .map(|(id, _)| id)
                     .collect();
-                self.decoration_epoch += 1;
-                for view in self.views.values_mut().filter(|view| lost.contains(&view.doc)) {
-                    view.hints.clear();
-                    view.meant.clear();
-                }
+                self.undecorate(&lost);
                 for id in &lost {
                     if let Some(doc) = self.docs.get_mut(*id) {
                         doc.lsp_open = false;
                         doc.lsp_root = None;
-                        // The squiggles were that server's opinion of a file it
-                        // no longer has. Leaving them up is the one thing the
-                        // rules here do not allow: they would be marks against
-                        // text nobody has looked at since, and the replacement
-                        // will say what it thinks as soon as it has read it.
-                        doc.diagnostics.accept(doc.version, Vec::new().into());
+                        // Its squiggles were that server's opinion of a file
+                        // it no longer has.
+                        doc.forget_diagnostics();
                     }
                 }
                 if reopen {

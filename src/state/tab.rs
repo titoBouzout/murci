@@ -142,6 +142,32 @@ impl Matches {
     }
 }
 
+/// A view's standing with a server that puts off what it would draw: asked
+/// again, but not for ever.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Decorated {
+    /// Grows with each time it is worth asking again.
+    pub round: u64,
+    refused: u32,
+}
+
+impl Decorated {
+    /// Refusals in a row before the question waits for the text or the view to
+    /// change.
+    const PATIENCE: u32 = 10;
+
+    pub fn turned_away(&mut self) {
+        self.refused += 1;
+        if self.refused <= Self::PATIENCE {
+            self.round += 1;
+        }
+    }
+
+    pub fn answered(&mut self) {
+        self.refused = 0;
+    }
+}
+
 /// Per-tab editor view state. Authoritative: mutated only through `apply`.
 #[derive(Clone, Debug)]
 pub struct EditorView {
@@ -228,6 +254,8 @@ pub struct EditorView {
     pub hints: Vec<(usize, String)>,
     /// What the names on those lines are, the same way.
     pub meant: Vec<Meant>,
+    /// How often the server has put off saying either.
+    pub decorated: Decorated,
     /// Every match of the search on the row above this view, when there is
     /// one. Per view rather than per document, because the question is: two
     /// views of one file may be looking for two different things, and one of
@@ -259,6 +287,7 @@ impl EditorView {
             prefs: Default::default(),
             occurrences: None,
             hints: Vec::new(),
+            decorated: Decorated::default(),
             meant: Vec::new(),
             matches: Derived::default(),
             folds: super::fold::Folds::default(),
