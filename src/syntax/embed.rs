@@ -936,7 +936,7 @@ fn jsdoc_types(text: &str, depth: Option<usize>) -> (Vec<Type>, Option<usize>) {
 
 /// Where the brace closing one `depth` deep is, from `from`; or the depth the
 /// text ends at.
-fn close_of(text: &str, from: usize, mut depth: usize) -> Result<usize, usize> {
+pub(super) fn close_of(text: &str, from: usize, mut depth: usize) -> Result<usize, usize> {
     for (i, c) in text[from..].char_indices() {
         match c {
             '{' => depth += 1,

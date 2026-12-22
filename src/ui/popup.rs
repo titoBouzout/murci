@@ -47,14 +47,14 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // stops growing and the text wraps into it.
     //
     // The prose is measured at its true length on purpose. It used to be capped
-    // at `popup_code_width` — the number the formatter was told to break the
-    // *code* to — on the argument that a paragraph is one enormous line and
+    // at `popup_code_width` — the number *code* is broken
+    // to — on the argument that a paragraph is one enormous line and
     // sizing the box to it would leave the code rattling around inside. But a
     // paragraph is not a line: what that cap actually did was wrap every
     // sentence at sixty columns in a box that had room for far more, which is
     // mail written for a terminal read on a phone — text broken twice, once by
     // a width nobody is looking at and once by the one they are. The code keeps
-    // the line breaks its own formatter gave it, which is the only wrapping in
+    // the line breaks it was laid out with, which is the only wrapping in
     // here anybody chose; everything else wraps at the edge of the box.
     let wraps = state
         .view(popup.id)

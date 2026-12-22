@@ -70,14 +70,7 @@ pub struct Lsp {
     /// More characters that open the list at once, each where its selector
     /// matches: what a server does not call a trigger but a language wants.
     pub complete_triggers: Vec<CompleteTrigger>,
-    /// Whether the code in an answer is run through the formatter that
-    /// language already has (rustfmt, black, prettier, gofmt…), so a signature
-    /// written as one enormous line arrives broken into lines that fit.
-    /// Nothing is installed; a language with no formatter on this machine is
-    /// left alone.
-    pub format_code: bool,
-    /// Columns code in an answer is broken to — what the formatter is told to
-    /// fit into, and what the popup breaks the lines it did not reach to.
+    /// Columns code in an answer is broken to.
     pub popup_code_width: usize,
     /// How long a question may go unanswered before the editor says so, in
     /// milliseconds. `0` waits forever.
@@ -192,7 +185,6 @@ impl Default for Lsp {
             complete_after_chars: 2,
             complete_selector: String::new(),
             complete_triggers: Vec::new(),
-            format_code: true,
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
@@ -305,8 +297,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("complete_after_chars", "How many characters of a word are typed before that list opens on its own. The characters the server names as triggers — a dot, Rust's ::, a quote in a path — open it at once whatever this says."),
     ("complete_selector", "Where typing a word opens that list on its own, as a scope selector: \"source - comment - string\". Empty is everywhere. The server's trigger characters are not held to it."),
     ("complete_triggers", "More characters that open the list at once, each where its scope selector matches: [{\"selector\": \"text.html\", \"characters\": \"<\"}]. For what a language wants that its server does not ask for."),
-    ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
-    ("popup_code_width", "How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be."),
+    ("popup_code_width", "How many columns code in an answer is broken to. A signature with several arguments, members or type parameters is a line each though it would fit. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
     ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
     ("generated_line_length", "The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file."),
@@ -320,7 +311,7 @@ pub const DOCS: &[(&str, &str)] = &[
 pub const SECTIONS: &[(&str, &str)] = &[
     ("hover_delay_ms", "Asking as You Point"),
     ("complete_while_typing", "Completion"),
-    ("format_code", "How an Answer Is Laid Out"),
+    ("popup_code_width", "How an Answer Is Laid Out"),
     ("answer_timeout_ms", "Waiting"),
     ("signature_while_typing", "Signatures"),
     ("generated_line_length", "Files Not Sent"),

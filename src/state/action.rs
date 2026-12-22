@@ -660,17 +660,10 @@ pub enum Action {
     /// word — whose answer appears without taking the keyboard and goes away
     /// on its own.
     LspQuery { view: TabId, kind: Ask, at: Option<usize>, auto: bool },
-    /// A hover reply with its fenced code run through the formatter that
-    /// language already has — the same markdown when nothing was installed or
-    /// nothing changed. The popup for `request` is waiting on this: it is
-    /// built once, from this text, rather than built from what the server sent
-    /// and composed a second time underneath the reader.
-    Formatted { request: u64, markdown: String },
     /// What laying a whole document out came to, from the formatter the
-    /// project itself uses. Not [`Action::Formatted`], which is the same act
-    /// on a fragment a server sent: this one carries *edits*, computed on the
-    /// worker against the text it was given, and the save that may be waiting
-    /// behind it happens whichever way it went.
+    /// project itself uses: *edits*, computed on the worker against the text it
+    /// was given. The save that may be waiting behind it happens whichever way
+    /// it went.
     LaidOut { request: u64, laid: crate::workers::format::Laid },
     /// Lay this view's document out now, because somebody asked by name. The
     /// formatter the project uses if one matches the file, the language server

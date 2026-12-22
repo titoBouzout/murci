@@ -4084,6 +4084,34 @@ mod tests {
         }
     }
 
+    /// What an answer says about a documentation comment is drawn as the comment
+    /// is in the file: its tags, and its types as TypeScript.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn an_answers_documentation_is_drawn_as_the_comment_it_is_from() {
+        let last = |stack: String| stack.rsplit(' ').next().unwrap_or_default().to_string();
+        let source = "/**\n * @type {{\n * \t(list: Each<T>, on: string): JSX.Element\n * }}\n * @url https://a.b\n */\nlet x = 1\n";
+        let file = map_of(source, Language::JavaScript, (0, 7));
+        let said = "*@type*  \n{{\n * \t(list: Each<T>, on: string): JSX.Element\n * }}  \n\n*@url* — https://a.b";
+        let rendered = crate::syntax::markdown::render(said, Language::JavaScript, Some(60));
+        assert_eq!(rendered.text, "@type\n{\n    (list: Each<T>, on: string): JSX.Element\n}\n\n@url — https://a.b");
+        let map = highlight_segments(&Syntaxes::load(), &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX));
+        assert_eq!(stack_at(&map, 5, 0), stack_at(&file, 4, 3));
+        for word in ["list", "Each", "<", "T", "on", "string", "JSX", "Element"] {
+            let shown = stack_at(&map, 2, column_of(&rendered.text, 2, word));
+            let there = stack_at(&file, 2, column_of(source, 2, word));
+            assert!(shown.contains("source.ts"), "{word}: {shown}");
+            assert_eq!(last(shown), last(there), "{word}");
+        }
+        // Signature help writes a call, with types in it.
+        let rendered = crate::syntax::markdown::render("```typescript\nmap<T>(list: Each<T>): string\n```", Language::JavaScript, Some(60));
+        let map = highlight_segments(&Syntaxes::load(), &Rope::from_str(&rendered.text), &rendered.segments, (0, usize::MAX));
+        for (word, is) in [("map", "entity.name.function"), ("list", "variable.parameter"), ("Each", "support.class"), ("string", "support.type")] {
+            let stack = stack_at(&map, 0, column_of(&rendered.text, 0, word));
+            assert!(stack.contains(is), "{word}: {stack}");
+        }
+    }
+
     /// A JSDoc type over several lines is one type: every line of it is TypeScript.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]

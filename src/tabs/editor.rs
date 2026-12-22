@@ -2178,25 +2178,6 @@ impl Page<'_> {
         }
     }
 
-    // Links in a document that is read rather than edited — a hover reply, a
-    // list of locations — are live without a modifier, so they are underlined
-    // wherever they are rather than only under the pointer: a thing that
-    // behaves like a link has to look like one before it is clicked. Bounded by
-    // the lines on screen, each of them capped at a couple of hundred columns
-    // by the renderer that composed them.
-    if doc.read_only {
-        let mut done = usize::MAX;
-        for row in &layout.rows {
-            if row.line == done {
-                continue;
-            }
-            done = row.line;
-            for (start, end, _) in doc.links_on(layout.lines[row.line].line) {
-                underline(painter, m, layout, (start, end), theme.accent, Underline::Plain);
-            }
-        }
-    }
-
     // The other places the name under the caret is used, in `occurrence` —
     // a colour of the scheme's own, so it can be tuned or turned into the
     // background like any other. It was a dimmed grey first, on the reasoning
@@ -3298,8 +3279,8 @@ fn link_under(
 ) -> Option<(usize, usize, crate::state::document::LinkTarget)> {
     // The modifier is what keeps a click in a *file* from being stolen from the
     // caret. A document that cannot be typed into has no caret to steal from,
-    // so a link in one is simply a link: it is drawn underlined all the time,
-    // and clicking it plainly follows it.
+    // so a link in one is simply a link: underlined under the pointer as
+    // anywhere, and clicking it plainly follows it.
     if !doc.read_only && !ui.input(|i| i.modifiers.command) {
         return None;
     }

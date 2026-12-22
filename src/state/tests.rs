@@ -6672,7 +6672,6 @@
                 doc,
                 version: state.docs[doc].version,
                 auto: true,
-                formatted: true,
                 argument: None,
                 save: false,
                 chase: None,
@@ -8883,7 +8882,6 @@ fn main() { pri
                 doc,
                 version: state.docs[doc].version,
                 auto: true,
-                formatted: true,
                 argument: None,
                 save: false,
                 chase: None,
@@ -9537,7 +9535,6 @@ fn main() { pri
                 auto: false,
                 // The tests hand a reply straight in; the formatter round trip
                 // is a worker, and not what any of them are about.
-                formatted: true,
                 argument: None,
                 save: false,
                 chase: None,
@@ -9844,25 +9841,17 @@ fn main(el: DOMElement)
         assert!(ask.chase.is_none(), "somebody asked for it; it is not a step of anything");
     }
 
-    /// The whole road with fenced code in the answers, which is the road a
-    /// real one takes: a hover with a signature in it goes to the formatter
-    /// and comes back as a second action, and the chase has to survive both
-    /// round trips — the popup, the chase, and the popup after it.
+    /// The whole road a chase takes: the popup, the chase, and the popup after
+    /// it.
     #[test]
-    fn a_chase_survives_the_formatter() {
+    fn a_chase_ends_in_a_second_popup() {
         let (mut state, w, tab) = with_a_file();
         let request = ask(&mut state, tab, Ask::Hover);
-        // `ask` files it as already formatted, as the other tests want; this
-        // one is about the trip, so it goes back to not having had one.
-        state.asks.get_mut(&request).unwrap().formatted = false;
         let signature = "```rust\nfn write(v: T) -> SignalChanged\n```";
         state.apply(
             Action::LspReply { request, reply: LspReply::Hover(signature.into()) },
             &w,
         );
-        assert!(state.win().popups.is_empty(), "the formatter has it");
-        assert!(state.asks[&request].formatted, "and it is waiting for it");
-        state.apply(Action::Formatted { request, markdown: signature.into() }, &w);
 
         let first = state.win().popups.last().expect("an answer").id;
         let place = state.popup_asked(first).expect("which remembers its question");
@@ -9902,17 +9891,11 @@ fn main(el: DOMElement)
             .map(|(id, _)| id)
             .expect("a hover where the word is written");
 
-        // And that answer is fenced too, so it takes the same trip.
         let answer = "```rust\ntype SignalChanged = bool\n```";
         state.apply(
             Action::LspReply { request, reply: LspReply::Hover(answer.into()) },
             &w,
         );
-        assert!(
-            state.asks.contains_key(&request),
-            "the chase's own answer went to the formatter and is waited for"
-        );
-        state.apply(Action::Formatted { request, markdown: answer.into() }, &w);
         assert_eq!(state.win().popups.len(), 2, "the second answer is a second popup");
         let second = state.win().popups.last().expect("the second").id;
         assert_eq!(state.win().popups[1].origin, first);
@@ -11780,7 +11763,6 @@ fn main(el: DOMElement)
                 doc,
                 version: state.docs[doc].version,
                 auto: true,
-                formatted: true,
                 argument: None,
                 save: false,
                 chase: None,
@@ -11908,7 +11890,6 @@ fn main(el: DOMElement)
                 doc,
                 version: state.docs[doc].version,
                 auto: true,
-                formatted: true,
                 argument: None,
                 save: false,
                 chase: None,
@@ -11992,7 +11973,6 @@ fn main(el: DOMElement)
                     doc,
                     version: state.docs[doc].version,
                     auto: true,
-                    formatted: true,
                     argument: None,
                     save: false,
                     chase: None,

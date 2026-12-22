@@ -10,6 +10,8 @@
 //! Bounded on purpose: a document that is only ever read in a popup is capped,
 //! so an enthusiastic server cannot hand us a megabyte of prose to lay out.
 
+use std::borrow::Cow;
+
 use pulldown_cmark::{Alignment, BrokenLink, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthStr;
 
@@ -50,13 +52,13 @@ pub struct Rendered {
 ///
 /// `code_width` is how wide a line of *code* may be. Prose is left as long as
 /// it is — the box it lands in decides where it breaks — and code is read by
-/// its shape: what the language's own formatter did not reach is broken at its
-/// brackets. `None` leaves code exactly as it arrived.
+/// its shape: broken at its brackets. `None` leaves code exactly as it arrived.
 pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> Rendered {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     // `[`Vec`]` with nothing to say where it points is a name in brackets.
     let names = |link: BrokenLink| link.reference.starts_with('`').then(|| (CowStr::from(""), CowStr::from("")));
-    let events: Vec<Event> = Parser::new_with_broken_link_callback(markdown, options, Some(names)).collect();
+    let markdown = types_fenced(markdown);
+    let events: Vec<Event> = Parser::new_with_broken_link_callback(&markdown, options, Some(names)).collect();
     let mut page = Page { default, code_width, ..Page::default() };
     for (at, event) in events.iter().enumerate() {
         if page.lines.len() >= MAX_LINES || page.written >= MAX_CHARS {
@@ -68,6 +70,73 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
     }
     page.finish()
 }
+
+/// The fence of a type on its own, which is no statement.
+const TYPE_FENCE: &str = "typescript bare-type";
+
+/// The type of a JSDoc tag as the code it is.
+///
+/// TypeScript hands on what it has no place for as it was written, the comment's
+/// ` * ` before every line included, and Markdown makes a list of that. One the
+/// signature above already says is not said again.
+fn types_fenced(markdown: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(found) = markdown[at..].find("*@") {
+        let tag = at + found;
+        at = tag + 2;
+        let word = markdown[at..].bytes().take_while(u8::is_ascii_alphanumeric).count();
+        let Some(after) = markdown[at + word..].strip_prefix('*') else { continue };
+        let open = after.trim_start_matches(|c: char| c.is_whitespace() || c == '—');
+        let Some(inside) = open.strip_prefix('{').filter(|inside| !inside.starts_with('@')) else { continue };
+        let from = markdown.len() - inside.len();
+        let Ok(close) = super::embed::close_of(markdown, from, 1) else { continue };
+        if !(tag == 0 || markdown[..tag].ends_with('\n')) {
+            continue;
+        }
+        let code: Vec<String> = markdown[from..close].lines().enumerate().map(|(n, line)| uncommented(line, n == 0)).collect();
+        let code = code.join("\n");
+        let (kept, said) = match says(&markdown[..tag], &code) {
+            true => (tag, String::new()),
+            false => (at + word + 1, format!("\n\n```{TYPE_FENCE}\n{}\n```\n\n", code.trim())),
+        };
+        out.push_str(&markdown[copied..kept]);
+        out.push_str(&said);
+        copied = close + 1;
+        at = copied;
+    }
+    match copied {
+        0 => Cow::Borrowed(markdown),
+        _ => Cow::Owned(out + &markdown[copied..]),
+    }
+}
+
+/// A line of a type without the comment's marker, and indented with spaces.
+fn uncommented(line: &str, first: bool) -> String {
+    let bare = match line.trim_start().strip_prefix('*').filter(|_| !first) {
+        Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
+        None => line,
+    };
+    let code = bare.trim_start();
+    let indent: usize = bare[..bare.len() - code.len()].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
+    format!("{}{}", " ".repeat(indent), code.trim_end())
+}
+
+/// Whether the signature an answer opens with gives its name this very type,
+/// however either is laid out.
+fn says(before: &str, code: &str) -> bool {
+    let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace() && !matches!(c, ',' | ';')).collect::<String>();
+    let Some(signature) = before.split("```").nth(1).and_then(|block| block.split_once('\n')) else { return false };
+    let (signature, wanted) = (bare(signature.1), format!(":{}", bare(code)));
+    signature
+        .find(&wanted)
+        .map(|at| &signature[at + wanted.len()..])
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("import") || rest.starts_with("export"))
+}
+
+/// What the editor makes of a tag in the comment it came from.
+pub const DOC_TAG: &str = "source.js comment.block.documentation.js entity.other.attribute-name.documentation.js";
 
 /// Something said about a run of characters.
 #[derive(Clone, Debug)]
@@ -147,9 +216,20 @@ struct Page {
     hidden: usize,
     /// The code of a block, and the tag it carried.
     code: Option<(String, String)>,
+    /// How far into the answer it is: what code comes before any prose about it
+    /// is the signature, and what comes after is an example.
+    signed: Signed,
     table: Option<Table>,
     /// The last block was a `@param` or its like.
     after_tag: bool,
+}
+
+#[derive(Default, PartialEq)]
+enum Signed {
+    #[default]
+    Before,
+    During,
+    After,
 }
 
 #[derive(Clone, PartialEq)]
@@ -187,6 +267,9 @@ impl Page {
     }
 
     fn start(&mut self, tag: &Tag, next: &[Event]) {
+        if self.signed == Signed::During && matches!(tag, Tag::Paragraph | Tag::Heading { .. } | Tag::List(_)) {
+            self.signed = Signed::After;
+        }
         match tag {
             Tag::Paragraph => {
                 // Tags are a list: no blank line between one and the next.
@@ -206,11 +289,13 @@ impl Page {
                 self.around.push(Around::Quote);
             }
             Tag::CodeBlock(kind) => {
-                self.block(true);
                 let tag = match kind {
+                    CodeBlockKind::Fenced(info) if &**info == TYPE_FENCE => TYPE_FENCE,
                     CodeBlockKind::Fenced(info) => fence_tag(info),
                     CodeBlockKind::Indented => "",
                 };
+                // A tag's type goes right under it.
+                self.block(!(self.after_tag && tag == TYPE_FENCE));
                 self.code = Some((tag.to_string(), String::new()));
             }
             Tag::List(first) => {
@@ -360,7 +445,7 @@ impl Page {
                     line.mark(run, Mark::Slanted);
                     scope = scope.or(Some("markup.italic.markdown"));
                 }
-                Style::Tag => scope = Some("keyword.other.documentation"),
+                Style::Tag => scope = Some(DOC_TAG),
                 Style::Link(url) => {
                     // Only what can be opened: a relative one is relative to
                     // a page that is not here.
@@ -497,9 +582,15 @@ impl Page {
         if code.trim().is_empty() {
             return;
         }
-        let known = match tag.is_empty() {
-            true => Some(self.default),
-            false => Language::from_id(&tag),
+        let is_type = tag == TYPE_FENCE;
+        let signature = is_type || self.signed != Signed::After;
+        if self.signed == Signed::Before {
+            self.signed = Signed::During;
+        }
+        let known = match tag.as_str() {
+            "" => Some(self.default),
+            TYPE_FENCE => Some(Language::TypeScript),
+            tag => Language::from_id(tag),
         };
         let language = known.unwrap_or(Language::PlainText);
         self.end_prose();
@@ -512,7 +603,7 @@ impl Page {
         for raw in code.lines() {
             let raw: String = raw.chars().take(MAX_PARAGRAPH).collect();
             let pieces = match self.code_width {
-                Some(width) => signature::broken(&raw, width, language),
+                Some(width) => signature::broken(&raw, width, language, signature),
                 None => vec![raw.trim_end().to_string()],
             };
             for piece in pieces {
@@ -532,7 +623,10 @@ impl Page {
                     inline.push(Inline { line: at, start: start as u32, end: end as u32, scopes: signature::TAG, code: None });
                 }
                 if at == start_line && indent == 0 {
-                    reading = signature::reading(&piece, language);
+                    reading = match is_type {
+                        true => signature::Reading { prelude: Some("type _ =\n"), ..Default::default() },
+                        false => signature::reading(&piece, language, signature),
+                    };
                     inline.extend(reading.covered.iter().map(|&(start, end, scopes)| Inline {
                         line: at,
                         start: start as u32,
@@ -819,7 +913,7 @@ mod tests {
     fn documentation_tags_are_a_list() {
         let rendered = render("Joins.\n\n*@param* `a` — one  \n\n*@param* `b` — two\n\nMore.", Language::TypeScript, None);
         assert_eq!(rendered.text, "Joins.\n\n@param a — one\n@param b — two\n\nMore.");
-        assert!(named(&rendered).contains(&("@param".to_string(), "keyword.other.documentation")));
+        assert!(named(&rendered).contains(&("@param".to_string(), DOC_TAG)));
         assert!(rendered.emphasis.is_empty());
     }
 
@@ -1008,5 +1102,32 @@ mod tests {
         // thousand would sail past a per-line cap without touching it.
         assert!(text.lines().all(|l| l.chars().count() <= 2 * MAX_PARAGRAPH));
         assert!(text.chars().count() <= MAX_CHARS + 2 * MAX_PARAGRAPH);
+    }
+
+    /// A type a tag carries is code, whatever the comment left in it, and not
+    /// said again under a signature that says it.
+    #[test]
+    fn a_tags_type_is_code_and_is_said_once() {
+        let tag = "*@type*  \n{{\n * \ta: A,\n * \tb: B,\n * }}  \n\n*@url* — x";
+        let text = |markdown: &str| render(markdown, Language::JavaScript, Some(60)).text;
+        assert_eq!(text(tag), "@type\n{\n    a: A,\n    b: B,\n}\n\n@url — x");
+        let signed = |ty: &str| text(&format!("```typescript\nconst x: {ty}\n```\n{tag}"));
+        assert_eq!(signed("{\n    a: A;\n    b: B;\n}"), "const x: {\n    a: A;\n    b: B;\n}\n\n@url — x");
+        assert!(signed("{\n    a: A;\n}").contains("@type"), "another type is said");
+        assert!(signed("{\n    a: A;\n    b: B;\n}[]").contains("@type"));
+        // Not a type, or one that never ends.
+        for as_it_is in ["*@see* {@link Foo}", "*@type* {A", "*@param* `a` — a {b}", "plain *@x* {y}"] {
+            assert!(matches!(types_fenced(as_it_is), Cow::Borrowed(_)), "{as_it_is}");
+        }
+    }
+
+    /// Many arguments go a line each in a signature, and an example is left as
+    /// somebody wrote it.
+    #[test]
+    fn an_example_is_not_a_signature() {
+        let code = "f(a: 1, b: 2, c: 3)";
+        let markdown = format!("1 of 2\n\n```ts\n{code}\n```\n\nSay:\n\n```ts\n{code}\n```");
+        let shown = render(&markdown, Language::TypeScript, Some(60)).text;
+        assert_eq!(shown, format!("1 of 2\n\nf(\n    a: 1,\n    b: 2,\n    c: 3\n)\n\nSay:\n\n{code}"));
     }
 }

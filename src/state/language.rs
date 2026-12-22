@@ -121,7 +121,6 @@ impl AppState {
                 doc: doc_id,
                 version,
                 auto,
-                formatted: false,
                 argument: None,
                 save,
                 chase,
@@ -574,7 +573,6 @@ impl AppState {
                 doc,
                 version,
                 auto,
-                formatted: false,
                 argument: None,
                 save: false,
                 chase,
@@ -638,7 +636,7 @@ impl AppState {
             return;
         }
         match reply {
-            LspReply::Hover(markdown) => self.answer(request, ask, markdown, w),
+            LspReply::Hover(markdown) => self.show_answer(ask, markdown, w),
             LspReply::Locations(locations) => match locations.as_slice() {
                 // One place is not a list to choose from; go there.
                 [loc] => self.apply(
@@ -712,7 +710,7 @@ impl AppState {
             LspReply::Signature(signature) => {
                 ask.argument = signature.active.map(|run| (signature.label.clone(), run));
                 let markdown = self.signature_markdown(&ask, signature);
-                self.answer(request, ask, markdown, w)
+                self.show_answer(ask, markdown, w)
             }
             // A rename's answer, a formatter's, or a fix's: all three are a
             // list of changes to make, and there is one place that makes them.
@@ -842,7 +840,6 @@ impl AppState {
                 doc: doc_id,
                 version,
                 auto: false,
-                formatted: false,
                 argument: None,
                 save: false,
                 chase: None,
@@ -1030,8 +1027,7 @@ impl AppState {
     /// What the popup for the call the caret is inside says, as markdown.
     ///
     /// Markdown because a hover is markdown, and this is the same kind of
-    /// thing said about the same place: it goes through the same formatter and
-    /// is composed into the same kind of popup. The signature goes in a fenced
+    /// thing said about the same place, composed into the same kind of popup. The signature goes in a fenced
     /// block so it is coloured by its own grammar, and whatever is said about
     /// the active argument below it; the argument itself is marked where it is,
     /// once the signature has been laid out (`open_signature`).
@@ -1041,7 +1037,9 @@ impl AppState {
         if signature.count > 1 {
             markdown.push_str(&format!("{} of {}\n\n", signature.index + 1, signature.count));
         }
-        markdown.push_str(&format!("```{}\n{}\n```\n", language.lsp_id(), signature.label));
+        // JavaScript's are written in types, which its own grammar does not read.
+        let written_in = if language == Language::JavaScript { Language::TypeScript } else { language };
+        markdown.push_str(&format!("```{}\n{}\n```\n", written_in.lsp_id(), signature.label));
         if !signature.doc.trim().is_empty() {
             markdown.push_str(&format!("\n{}\n", signature.doc.trim()));
         }
@@ -1878,7 +1876,6 @@ impl AppState {
                 doc,
                 version,
                 auto: true,
-                formatted: false,
                 argument: None,
                 save: false,
                 chase: None,
@@ -1943,8 +1940,6 @@ impl AppState {
         if diagnostics_markdown(document, anchor).0.is_empty() {
             return false;
         }
-        // `formatted`, because there is no fenced code in a complaint and
-        // nothing for the formatter to be asked about.
         let ask = PendingAsk {
             kind: Ask::Hover,
             view,
@@ -1952,7 +1947,6 @@ impl AppState {
             doc,
             version,
             auto,
-            formatted: true,
             argument: None,
             save: false,
             chase: None,

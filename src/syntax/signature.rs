@@ -3,41 +3,323 @@
 //! is broken to a width, and what a grammar has to be told to read it as what
 //! it is.
 
+use pretty::RcDoc;
+
 use super::Language;
 
 /// The narrowest code is broken to, whatever was asked.
 const MIN_WIDTH: usize = 16;
 /// How far what is inside a broken bracket is moved in.
-const STEP: usize = 4;
+const STEP: isize = 4;
+/// How many things in a list are many.
+const MANY: usize = 3;
+/// How long brackets around one thing are before opening them gains anything.
+const SMALL: usize = 12;
+/// How many names one of a choice may be before they stop being a line each.
+const NAMES: usize = 12;
 
 /// Break one line of code to `width` columns.
 ///
-/// At its brackets, the way a formatter would: the widest group is opened, what
-/// it holds goes a line each, and whatever is still too wide is opened in turn.
-/// Where there is no bracket to open, after the last space or comma that fits.
-pub fn broken(line: &str, width: usize, language: Language) -> Vec<String> {
+/// At its brackets, the way a formatter would, by a reader that asks for no
+/// more than brackets and separators: a server elides (`... 20 more ...`) and
+/// leaves bodies off, and no formatter parses that. In a `signature` a list of
+/// several things that each say something goes a line each even where it fits.
+pub fn broken(line: &str, width: usize, language: Language, signature: bool) -> Vec<String> {
     let width = width.max(MIN_WIDTH);
-    if line.chars().count() <= width {
-        return vec![line.trim_end().to_string()];
+    let line = line.trim_end();
+    let as_it_is = || vec![line.to_string()];
+    let fits = line.chars().count() <= width;
+    if fits && !signature {
+        return as_it_is();
     }
-    let chars: Vec<char> = line.trim_end().chars().collect();
+    let chars: Vec<char> = line.chars().collect();
     let indent = chars.iter().take_while(|c| c.is_whitespace()).count();
-    let leader = comment_leader(language);
-    let rest: String = chars[indent..].iter().collect();
-    // A comment is prose: the box breaks it, and it stays a comment.
-    if leader.is_some_and(|leader| rest.starts_with(leader)) {
-        return vec![line.trim_end().to_string()];
-    }
+    let mut code = &chars[indent..];
     let mut out = Vec::new();
-    // One at the end of a line of code goes above it.
-    if let Some(leader) = leader
-        && let Some(at) = comment_at(&chars[indent..], leader, language)
-    {
-        out.push(put(indent, &chars[indent + at..]));
-        open(trimmed(&chars[indent..indent + at]), indent, width, language, &mut out);
-        return out;
+    if let Some(leader) = comment_leader(language) {
+        // A comment is prose: the box breaks it, and it stays a comment.
+        if code.starts_with(&leader.chars().collect::<Vec<_>>()) {
+            return as_it_is();
+        }
+        // One at the end of a line of code goes above it.
+        if let Some(at) = comment_at(code, leader, language).filter(|_| !fits) {
+            out.push(format!("{}{}", " ".repeat(indent), code[at..].iter().collect::<String>()));
+            code = &code[..at];
+        }
     }
-    open(&chars[indent..], indent, width, language, &mut out);
+    let reader = Reader { code, partner: partners(code, language), language, signature };
+    let nodes = reader.nodes(0, code.len());
+    if fits && !nodes.iter().any(Node::opened) {
+        return as_it_is();
+    }
+    let page = RcDoc::text(" ".repeat(indent)).append(reader.sequence(&nodes).nest(indent as isize));
+    out.extend(page.pretty(width).to_string().lines().map(|line| line.trim_end().to_string()));
+    out
+}
+
+type Doc = RcDoc<'static, ()>;
+
+/// A piece of a line of code.
+enum Node {
+    /// Characters with no space among them, or a string, whole.
+    Word(String),
+    Space(String),
+    Group(Group),
+}
+
+struct Group {
+    /// Where in the code it opens.
+    from: usize,
+    open: char,
+    close: char,
+    /// Each with the separator after it and whether a space follows that.
+    items: Vec<(Vec<Node>, Option<char>, bool)>,
+    /// Written `{ a }` rather than `{a}`.
+    padded: bool,
+    /// A line each, whether or not it fits.
+    opened: bool,
+    len: usize,
+}
+
+impl Node {
+    fn opened(&self) -> bool {
+        matches!(self, Node::Group(group) if group.opened)
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Node::Word(text) | Node::Space(text) => text.chars().count(),
+            Node::Group(group) => group.len,
+        }
+    }
+
+    fn is(&self, word: &str) -> bool {
+        matches!(self, Node::Word(text) if text == word)
+    }
+}
+
+struct Reader<'c> {
+    code: &'c [char],
+    partner: Vec<Option<usize>>,
+    language: Language,
+    signature: bool,
+}
+
+impl Reader<'_> {
+    fn nodes(&self, from: usize, to: usize) -> Vec<Node> {
+        let mut out = Vec::new();
+        let mut word = String::new();
+        let mut at = from;
+        let flush = |word: &mut String, out: &mut Vec<Node>| {
+            if !word.is_empty() {
+                out.push(Node::Word(std::mem::take(word)));
+            }
+        };
+        while at < to {
+            if let Some(close) = self.partner[at].filter(|close| *close < to) {
+                let inside = &self.code[at + 1..close];
+                // `()`, and the tag a server opens with, hold nothing to open.
+                if trimmed(inside).is_empty() || (at == 0 && is_tag(&self.code[..=close])) {
+                    word.extend(&self.code[at..=close]);
+                } else {
+                    flush(&mut word, &mut out);
+                    out.push(Node::Group(self.group(at, close)));
+                }
+                at = close + 1;
+            } else if self.code[at].is_whitespace() {
+                flush(&mut word, &mut out);
+                let end = (at..to).find(|k| !self.code[*k].is_whitespace()).unwrap_or(to);
+                out.push(Node::Space(self.code[at..end].iter().collect()));
+                at = end;
+            } else {
+                let end = past_string(self.code, at, self.language).map_or(at + 1, |end| end.min(to));
+                word.extend(&self.code[at..end]);
+                at = end;
+            }
+        }
+        flush(&mut word, &mut out);
+        out
+    }
+
+    fn group(&self, from: usize, to: usize) -> Group {
+        let open = self.code[from];
+        let mut items = Vec::new();
+        let mut item = |start: usize, end: usize, separator: Option<char>| {
+            let lead = self.code[start..end].iter().take_while(|c| c.is_whitespace()).count();
+            let len = trimmed(&self.code[start..end]).len();
+            if len > 0 {
+                let spaced = self.code[end + 1..to.max(end + 1)].first().is_some_and(|c| c.is_whitespace());
+                items.push((self.nodes(start + lead, start + lead + len), separator, spaced));
+            }
+        };
+        let (mut start, mut at) = (from + 1, from + 1);
+        while at < to {
+            if let Some(end) = self.partner[at].map(|close| close + 1).or_else(|| past_string(self.code, at, self.language)) {
+                at = end;
+                continue;
+            }
+            let c = self.code[at];
+            if c == ',' || (c == ';' && open == '{') {
+                item(start, at, Some(c));
+                start = at + 1;
+            }
+            at += 1;
+        }
+        item(start, to, None);
+        // `A, B, C` reads at a glance; `a: A, b: B, c: C` does not.
+        let says = |nodes: &[Node]| nodes.iter().any(|node| !matches!(node, Node::Word(_)));
+        let many = self.signature
+            && open != '['
+            && items.len() >= MANY
+            && items.iter().filter(|(nodes, ..)| says(nodes)).count() >= MANY - 1;
+        Group {
+            from,
+            open,
+            close: self.code[to],
+            padded: self.code[from + 1].is_whitespace(),
+            opened: many || items.iter().any(|(nodes, ..)| nodes.iter().any(Node::opened)),
+            len: to + 1 - from,
+            items,
+        }
+    }
+
+    /// Code laid out as one group: broken, it opens where the most is held, and
+    /// everything else in it only if that was not enough.
+    fn sequence(&self, nodes: &[Node]) -> Doc {
+        let brackets = |nodes: &[Node]| nodes.iter().filter(|n| matches!(n, Node::Group(_))).map(Node::len).max();
+        if let Some((from, doc)) = self.chain(nodes)
+            && brackets(&nodes[..from]).is_none_or(|widest| nodes[from..].iter().map(Node::len).sum::<usize>() > widest)
+        {
+            return self.plain(&nodes[..from], None).append(doc).group();
+        }
+        let Some(widest) = brackets(nodes) else { return words(nodes) };
+        // The first of two as wide: the arguments, before what they return.
+        let main = nodes.iter().position(|n| matches!(n, Node::Group(_)) && n.len() == widest);
+        self.plain(nodes, main).group()
+    }
+
+    /// Nodes one after another, the group at `main` opening with whatever holds
+    /// them and the others on their own.
+    fn plain(&self, nodes: &[Node], main: Option<usize>) -> Doc {
+        RcDoc::concat(nodes.iter().enumerate().map(|(at, node)| match node {
+            Node::Word(text) | Node::Space(text) => RcDoc::text(text.clone()),
+            Node::Group(group) if main == Some(at) => self.bracketed(group),
+            Node::Group(group) => self.bracketed(group).group(),
+        }))
+    }
+
+    fn bracketed(&self, group: &Group) -> Doc {
+        if group.items.len() == 1 && group.len <= SMALL && !group.opened {
+            return RcDoc::text(self.code[group.from..group.from + group.len].iter().collect::<String>());
+        }
+        let (open, close) = (RcDoc::text(group.open.to_string()), RcDoc::text(group.close.to_string()));
+        // One thing in brackets of its own needs no second set of lines: `({`.
+        if let [(nodes, None, _)] = group.items.as_slice()
+            && let [Node::Group(inner)] = nodes.as_slice()
+        {
+            return open.append(self.bracketed(inner)).append(close);
+        }
+        let edge = || match (group.opened, group.padded) {
+            (true, _) => RcDoc::hardline(),
+            (false, true) => RcDoc::line(),
+            (false, false) => RcDoc::line_(),
+        };
+        let mut inside = edge();
+        for (at, (nodes, separator, spaced)) in group.items.iter().enumerate() {
+            inside = inside.append(self.sequence(nodes)).append(separator.map_or(RcDoc::nil(), |c| RcDoc::text(c.to_string())));
+            if at + 1 < group.items.len() {
+                inside = inside.append(match (group.opened, spaced) {
+                    (true, _) => RcDoc::hardline(),
+                    (false, true) => RcDoc::line(),
+                    (false, false) => RcDoc::line_(),
+                });
+            }
+        }
+        open.append(inside.nest(STEP)).append(edge()).append(close)
+    }
+
+    /// A TypeScript type that is a choice, `A | B` or `T extends U ? A : B`,
+    /// from the node it starts at.
+    fn chain(&self, nodes: &[Node]) -> Option<(usize, Doc)> {
+        if !matches!(self.language, Language::TypeScript | Language::Tsx) {
+            return None;
+        }
+        let is_op = |at: usize, op: &str| at > 0 && nodes[at].is(op) && matches!(nodes[at - 1], Node::Space(_));
+        // What a type comes after: its name, or what takes one.
+        let starts = |before: usize| {
+            nodes[..before]
+                .iter()
+                .rposition(|n| matches!(n, Node::Word(w) if w.ends_with(':') || matches!(w.as_str(), "=" | "=>" | "extends")))
+                .map_or(0, |at| (at + 2).min(before))
+        };
+        if let Some(then) = (1..nodes.len()).find(|&at| is_op(at, "?")) {
+            let mut depth = 0usize;
+            let other = (then + 1..nodes.len()).find(|&at| {
+                depth += usize::from(is_op(at, "?"));
+                let ends = is_op(at, ":") && depth == 0;
+                depth -= usize::from(is_op(at, ":") && depth > 0);
+                ends
+            });
+            let test = nodes[..then].iter().rposition(|n| n.is("extends")).unwrap_or(0);
+            let from = starts(test);
+            let branch = |op: &str, nodes: &[Node]| {
+                RcDoc::line().append(RcDoc::text(format!("{op} "))).append(self.sequence(spaceless(nodes)))
+            };
+            let mut doc = self.plain(spaceless(&nodes[from..then]), None);
+            doc = doc.append(branch("?", &nodes[then + 1..other.unwrap_or(nodes.len())]).nest(STEP));
+            if let Some(other) = other {
+                doc = doc.append(branch(":", &nodes[other + 1..]).nest(STEP));
+            }
+            return Some((from, doc));
+        }
+        let op = ["|", "&"].into_iter().find(|op| (1..nodes.len()).any(|at| is_op(at, op)))?;
+        let first = (1..nodes.len()).find(|&at| is_op(at, op))?;
+        let from = starts(first);
+        let mut parts: Vec<&[Node]> = Vec::new();
+        let mut start = from;
+        for at in (first..nodes.len()).filter(|&at| is_op(at, op)).chain([nodes.len()]) {
+            parts.push(spaceless(&nodes[start..at]));
+            start = (at + 1).min(nodes.len());
+        }
+        // Names by the dozen are a paragraph, not a list.
+        let names = parts.len() > NAMES && parts.iter().all(|part| matches!(part, [Node::Word(_)]));
+        let mut doc = match from {
+            0 => RcDoc::nil(),
+            _ => RcDoc::line_(),
+        };
+        doc = doc.append(RcDoc::text(format!("{op} ")).flat_alt(RcDoc::nil()));
+        for (at, part) in parts.into_iter().enumerate() {
+            if at > 0 {
+                let gap = if names { RcDoc::softline() } else { RcDoc::line() };
+                doc = doc.append(gap).append(RcDoc::text(format!("{op} ")));
+            }
+            doc = doc.append(self.sequence(part));
+        }
+        Some((from, if from == 0 { doc } else { doc.nest(STEP) }))
+    }
+}
+
+fn spaceless(nodes: &[Node]) -> &[Node] {
+    let from = nodes.iter().take_while(|n| matches!(n, Node::Space(_))).count();
+    let to = nodes.len() - nodes[from..].iter().rev().take_while(|n| matches!(n, Node::Space(_))).count();
+    &nodes[from..to]
+}
+
+/// Code with no brackets to open, broken after the last space that fits.
+fn words(nodes: &[Node]) -> Doc {
+    let mut out = RcDoc::nil();
+    let mut nodes = nodes.iter().peekable();
+    while let Some(node) = nodes.next() {
+        let (Node::Word(text) | Node::Space(text)) = node else { continue };
+        out = out.append(match (node, nodes.next_if(|next| matches!(next, Node::Word(_)))) {
+            // Moved in with the word after the break, which is what is indented.
+            (Node::Space(_), Some(Node::Word(word))) => {
+                RcDoc::line().flat_alt(RcDoc::text(text.clone())).group().append(RcDoc::text(word.clone())).nest(STEP)
+            }
+            (_, Some(Node::Word(word))) => RcDoc::text(format!("{text}{word}")),
+            _ => RcDoc::text(text.clone()),
+        });
+    }
     out
 }
 
@@ -83,11 +365,11 @@ fn past_string(code: &[char], at: usize, language: Language) -> Option<usize> {
     None
 }
 
-/// The pairs of brackets no other pair is around, by where each opens and closes.
-/// One with no partner is not a bracket: `a < b`, or the half a break left.
-fn groups(code: &[char], language: Language) -> Vec<(usize, usize)> {
+/// Where the bracket opening at each place closes. One with no partner is not a
+/// bracket: `a < b`, or the half a break left.
+fn partners(code: &[char], language: Language) -> Vec<Option<usize>> {
     let mut opened: Vec<usize> = Vec::new();
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut partner = vec![None; code.len()];
     let mut at = 0;
     while at < code.len() {
         if let Some(end) = past_string(code, at, language) {
@@ -97,14 +379,14 @@ fn groups(code: &[char], language: Language) -> Vec<(usize, usize)> {
         let before = at.checked_sub(1).map(|i| code[i]);
         match code[at] {
             '(' | '[' | '{' => opened.push(at),
-            // One that hugs a name holds types; any other compares.
-            '<' if before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '$'))
-                && code.get(at + 1).is_some_and(|c| !c.is_whitespace() && *c != '=') =>
-            {
+            // One that hugs what follows holds types; any other compares.
+            '<' if before != Some('<') && code.get(at + 1).is_some_and(|c| !c.is_whitespace() && !matches!(c, '=' | '<')) => {
                 opened.push(at)
             }
             '>' if !matches!(before, Some('-' | '=')) && opened.last().is_some_and(|&o| code[o] == '<') => {
-                pairs.extend(opened.pop().map(|open| (open, at)));
+                if let Some(open) = opened.pop() {
+                    partner[open] = Some(at);
+                }
             }
             close @ (')' | ']' | '}') => {
                 let open = match close {
@@ -113,7 +395,7 @@ fn groups(code: &[char], language: Language) -> Vec<(usize, usize)> {
                     _ => '{',
                 };
                 if let Some(from) = opened.iter().rposition(|&o| code[o] == open) {
-                    pairs.push((opened[from], at));
+                    partner[opened[from]] = Some(at);
                     opened.truncate(from);
                 }
             }
@@ -121,89 +403,13 @@ fn groups(code: &[char], language: Language) -> Vec<(usize, usize)> {
         }
         at += 1;
     }
-    pairs.sort_unstable();
-    let mut end = 0;
-    pairs.retain(|&(from, to)| {
-        let outer = from >= end;
-        if outer {
-            end = to;
-        }
-        outer
-    });
-    pairs
+    partner
 }
 
 fn trimmed(code: &[char]) -> &[char] {
     let from = code.iter().take_while(|c| c.is_whitespace()).count();
     let to = code.len() - code[from..].iter().rev().take_while(|c| c.is_whitespace()).count();
     &code[from..to]
-}
-
-/// Put `code` down at `indent`, opening its widest bracket when it does not fit.
-fn open(code: &[char], indent: usize, width: usize, language: Language, out: &mut Vec<String>) {
-    let code = trimmed(code);
-    if code.is_empty() {
-        return;
-    }
-    if indent + code.len() <= width {
-        out.push(put(indent, code));
-        return;
-    }
-    let widest = groups(code, language)
-        .into_iter()
-        .filter(|&(from, to)| !trimmed(&code[from + 1..to]).is_empty() && !(from == 0 && is_tag(&code[..=to])))
-        // The first of two as wide: the arguments, before what they return.
-        .max_by_key(|&(from, to)| (to - from, std::cmp::Reverse(from)));
-    let Some((from, to)) = widest.filter(|(from, to)| to - from > STEP) else {
-        flow(code, indent, width, out);
-        return;
-    };
-    open(&code[..=from], indent, width, language, out);
-    let inside = &code[from + 1..to];
-    let nested = groups(inside, language);
-    let mut start = 0;
-    let mut at = 0;
-    while at < inside.len() {
-        if let Some(&(_, end)) = nested.iter().find(|(from, _)| *from == at) {
-            at = end + 1;
-            continue;
-        }
-        if let Some(end) = past_string(inside, at, language) {
-            at = end;
-            continue;
-        }
-        if inside[at] == ',' || (inside[at] == ';' && code[from] == '{') {
-            open(&inside[start..=at], indent + STEP, width, language, out);
-            start = at + 1;
-        }
-        at += 1;
-    }
-    open(&inside[start..], indent + STEP, width, language, out);
-    open(&code[to..], indent, width, language, out);
-}
-
-/// Code put down a line after another, broken after the last space or comma
-/// that fits. A word wider than the line is cut.
-fn flow(code: &[char], indent: usize, width: usize, out: &mut Vec<String>) {
-    let mut rest = code;
-    let mut lead = indent;
-    while !rest.is_empty() {
-        let room = width.saturating_sub(lead).max(8);
-        let cut = match rest.len() <= room {
-            true => rest.len(),
-            false => (1..=room).rev().find(|k| matches!(rest[k - 1], ' ' | ',')).unwrap_or(room),
-        };
-        out.push(put(lead, &rest[..cut]));
-        rest = trimmed(&rest[cut..]);
-        lead = indent + STEP;
-    }
-}
-
-fn put(indent: usize, code: &[char]) -> String {
-    let mut out = " ".repeat(indent);
-    out.extend(code);
-    out.truncate(out.trim_end().len());
-    out
 }
 
 /// `…: void (+1 overload)` -> the declaration, and the note a server put after
@@ -256,8 +462,12 @@ pub struct Reading {
 }
 
 /// How to read a block whose first line is `first`.
-pub fn reading(first: &str, language: Language) -> Reading {
+pub fn reading(first: &str, language: Language, signature: bool) -> Reading {
     match language {
+        // How signature help writes one: a call with types in it.
+        Language::TypeScript | Language::Tsx if signature && is_bare_call(first) => {
+            Reading { prelude: Some("function\n"), ..Reading::default() }
+        }
         Language::TypeScript | Language::Tsx | Language::JavaScript => script(first),
         Language::Python => python(first),
         Language::Rust => Reading { prelude: rust(first), ..Reading::default() },
@@ -277,6 +487,11 @@ fn tag_of(chars: &[char]) -> Option<(String, usize)> {
 /// What a server's own words among the code are.
 pub const TAG: &str = "comment";
 const QUALIFIER: &str = "support.class";
+
+fn is_bare_call(first: &str) -> bool {
+    let name = first.find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$')).unwrap_or(first.len());
+    name > 0 && first[name..].starts_with(['(', '<'])
+}
 
 fn covered_with(word: &str, chars: &[char], until: usize) -> String {
     let mut out = format!("{word:until$}");
@@ -358,7 +573,7 @@ fn rust(first: &str) -> Option<&'static str> {
 
 /// Where the characters `from..to` of `label` are in `lines`, which are the
 /// label laid out again: the same characters but for the space between them and
-/// the punctuation a formatter adds. A run for each line they reach.
+/// the bar put before the first of a choice. A run for each line they reach.
 pub fn followed(label: &str, (from, to): (usize, usize), lines: &[String]) -> Vec<(usize, usize, usize)> {
     let laid = lines.iter().enumerate().flat_map(|(line, text)| text.chars().enumerate().map(move |(at, c)| (line, at, c)));
     let mut laid = laid.filter(|(_, _, c)| !c.is_whitespace()).peekable();
@@ -369,7 +584,7 @@ pub fn followed(label: &str, (from, to): (usize, usize), lines: &[String]) -> Ve
         }
         while laid.next_if(|&(_, _, c)| c != wanted && matches!(c, ',' | ';' | '|')).is_some() {}
         let Some((line, at, _)) = laid.next_if(|&(_, _, c)| c == wanted) else {
-            // One the formatter dropped, or not the same text at all.
+            // Not the same text at all, unless it is only a separator.
             if matches!(wanted, ',' | ';') {
                 continue;
             }
@@ -390,39 +605,82 @@ pub fn followed(label: &str, (from, to): (usize, usize), lines: &[String]) -> Ve
 mod tests {
     use super::*;
 
+    /// Laid out as a signature, as one text.
+    fn laid(line: &str, width: usize, language: Language) -> String {
+        broken(line, width, language, true).join("\n")
+    }
+
+    const TS: Language = Language::TypeScript;
+
     #[test]
     fn a_signature_is_opened_at_its_brackets() {
         let line = "pub fn add<T>(left: T, names: &HashMap<String, Vec<Option<String>>>) -> Result<u64, Error>";
         assert_eq!(
-            broken(line, 48, Language::Rust),
-            [
-                "pub fn add<T>(",
-                "    left: T,",
-                "    names: &HashMap<String, Vec<Option<String>>>",
-                ") -> Result<u64, Error>",
-            ]
+            laid(line, 48, Language::Rust),
+            "pub fn add<T>(\n    left: T,\n    names: &HashMap<String, Vec<Option<String>>>\n) -> Result<u64, Error>"
         );
         // What is still too wide is opened in turn, and nothing is lost.
-        let narrow = broken(line, 30, Language::Rust);
+        let narrow = broken(line, 30, Language::Rust, true);
         assert!(narrow.iter().all(|l| l.chars().count() <= 30), "{narrow:#?}");
         let bare = |text: &str| text.split_whitespace().collect::<String>();
         assert_eq!(bare(&narrow.concat()), bare(line));
     }
 
+    /// Many arguments are a line each though they fit, in a signature only.
+    #[test]
+    fn many_that_say_something_are_a_line_each() {
+        let many = "f<A, B, C>(a: A, b: B, c: C): void";
+        assert_eq!(laid(many, 90, TS), "f<A, B, C>(\n    a: A,\n    b: B,\n    c: C\n): void");
+        assert_eq!(broken(many, 90, TS, false), [many]);
+        for few in ["f(a: A, b: B): void", "(alias) f(a, b, c)", "x: Map<K, V, S>", "x: [a: A, b: B, c: C]", "f(): void"] {
+            assert_eq!(laid(few, 90, TS), few);
+        }
+        // Whatever holds them opens too, but for brackets around nothing else.
+        assert_eq!(
+            laid("on(cb: (a: A, b: B, c: C) => void): X", 90, TS),
+            "on(\n    cb: (\n        a: A,\n        b: B,\n        c: C\n    ) => void\n): X"
+        );
+        assert_eq!(
+            laid("f(): Promise<{ a: A; b: B; c: C }>", 90, TS),
+            "f(): Promise<{\n    a: A;\n    b: B;\n    c: C\n}>"
+        );
+        assert_eq!(
+            laid("    <A extends X, B extends Y, C>(f: A): B;", 90, TS),
+            "    <\n        A extends X,\n        B extends Y,\n        C\n    >(f: A): B;"
+        );
+    }
+
+    #[test]
+    fn a_choice_is_a_line_each() {
+        assert_eq!(laid("const a: first | second", 90, TS), "const a: first | second");
+        assert_eq!(
+            laid("const a: first | Record<string, number>", 32, TS),
+            "const a: \n    | first\n    | Record<string, number>".replace(": \n", ":\n")
+        );
+        assert_eq!(
+            laid("type T<U> = U extends string ? Aaaaaaaa : U extends X ? B : C", 30, TS),
+            "type T<U> = U extends string\n    ? Aaaaaaaa\n    : U extends X ? B : C"
+        );
+        // What was left out is not a reason to give up on the rest.
+        assert_eq!(laid("f(a: A): A extends B ? ...", 16, TS), "f(a: A): A extends B\n    ? ...");
+        let names: Vec<String> = (0..20).map(|n| format!("\"n{n}\"")).collect();
+        assert!(broken(&format!("type T = {}", names.join(" | ")), 40, TS, true).len() < 8);
+    }
+
     #[test]
     fn an_object_type_is_a_member_a_line() {
         assert_eq!(
-            broken("(property) A.b: { first: string; second: Array<number> }", 40, Language::TypeScript),
-            ["(property) A.b: {", "    first: string;", "    second: Array<number>", "}"]
+            laid("(property) A.b: { first: string; second: Array<number> }", 40, TS),
+            "(property) A.b: {\n    first: string;\n    second: Array<number>\n}"
         );
     }
 
     #[test]
     fn what_has_no_brackets_is_broken_at_its_spaces() {
-        assert_eq!(broken("type T = aaaaaaaa | bbbbbbbb | cccccc", 24, Language::TypeScript), ["type T = aaaaaaaa |", "    bbbbbbbb | cccccc"]);
+        assert_eq!(laid("static const unsigned long value = 1", 24, Language::C), "static const unsigned\n    long value = 1");
         // A comparison and a string hold nothing to open.
-        assert!(groups(&"a < b && c > d".chars().collect::<Vec<_>>(), Language::Rust).is_empty());
-        assert!(groups(&r#"x = "(a, b)""#.chars().collect::<Vec<_>>(), Language::Rust).is_empty());
+        let none = |code: &str| partners(&code.chars().collect::<Vec<_>>(), Language::Rust).iter().all(Option::is_none);
+        assert!(none("a < b && c > d") && none(r#"x = "(a, b)""#) && none("1 << 2 >> 3"));
     }
 
     #[test]
@@ -438,25 +696,27 @@ mod tests {
 
     #[test]
     fn a_comment_stays_a_comment() {
-        assert_eq!(broken("    // one two three four", 18, Language::Rust), ["    // one two three four"]);
-        assert_eq!(broken("let a = 1; // needs a word", 20, Language::Rust), ["// needs a word", "let a = 1;"]);
-        assert_eq!(broken("a = 1  # needs a word", 18, Language::Python), ["# needs a word", "a = 1"]);
+        assert_eq!(broken("    // one two three four", 18, Language::Rust, true), ["    // one two three four"]);
+        assert_eq!(broken("let a = 1; // needs a word", 20, Language::Rust, true), ["// needs a word", "let a = 1;"]);
+        assert_eq!(broken("a = 1  # needs a word", 18, Language::Python, true), ["# needs a word", "a = 1"]);
     }
 
     #[test]
     fn a_tag_is_read_as_the_keyword_it_stands_for() {
-        let read = |line: &str| reading(line, Language::TypeScript);
+        let read = |line: &str| reading(line, TS, true);
         let method = read("(method) Array<number>.map(f: F): T");
         assert_eq!(method.shadow.as_deref(), Some("function               map(f: F): T"));
         assert_eq!(method.covered, [(0, 8, TAG), (9, 22, QUALIFIER)]);
         assert_eq!(read("(property) O.cb?: () => void").shadow.as_deref(), Some("let          cb : () => void"));
         assert_eq!(read("(alias) function f(): void").shadow.as_deref(), Some("        function f(): void"));
         assert_eq!(read("const a: B"), Reading::default());
+        assert_eq!(read("map<T>(a: A): B").prelude, Some("function\n"));
+        assert_eq!(reading("map(a, b)", TS, false), Reading::default());
         // Column for column, whatever the line.
         for line in ["(parameter) a: B", "constructor Foo(a: A): Foo", "(getter) Foo.bar: X", "(local var) x: Y"] {
             assert_eq!(read(line).shadow.map(|s| s.chars().count()), Some(line.chars().count()), "{line}");
         }
-        assert_eq!(reading("(class) A", Language::Python).shadow.as_deref(), Some("class   A"));
+        assert_eq!(reading("(class) A", Language::Python, true).shadow.as_deref(), Some("class   A"));
     }
 
     #[test]

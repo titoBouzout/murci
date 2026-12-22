@@ -1524,51 +1524,6 @@ impl Document {
         Some((start, end, trimmed.to_string()))
     }
 
-    /// Every link on one line, as absolute character ranges.
-    ///
-    /// For the documents that are read rather than edited — a hover reply, a
-    /// list of locations — where a URL is live without a modifier and so has to
-    /// say so before the click: it is underlined wherever it is, not only under
-    /// the pointer. Bounded by the line, and only ever asked about the lines on
-    /// screen; a line of a composed document is capped at
-    /// [`MAX_PARAGRAPH`](crate::syntax::markdown::MAX_PARAGRAPH) characters anyway.
-    pub fn links_on(&self, line: usize) -> Vec<(usize, usize, String)> {
-        let (start, end) = self.line_range(line);
-        let chars: Vec<char> = self.text.slice(start..end).chars().collect();
-        let mut out: Vec<(usize, usize, String)> = self
-            .recorded_links_on(line)
-            .iter()
-            .map(|l| {
-                (
-                    start + l.start as usize,
-                    (start + l.end as usize).min(end),
-                    l.url.clone(),
-                )
-            })
-            .filter(|(s, e, _)| e > s)
-            .collect();
-        let mut at = 0;
-        while at < chars.len() {
-            // Only the two shapes `link_at` recognises are worth asking about,
-            // so a line of prose costs a scan and no more.
-            let anchored = chars[at..].starts_with(&[':', '/', '/'])
-                || chars[at..].starts_with(&['w', 'w', 'w', '.']);
-            if anchored
-                && let Some(link) = self.url_at(start + at) {
-                    at = link.1 - start;
-                    // A recorded run whose words happen to *be* the URL is the
-                    // same link found twice, not two of them.
-                    if !out.iter().any(|(s, e, _)| link.0 < *e && *s < link.1) {
-                        out.push(link);
-                    }
-                    continue;
-                }
-            at += 1;
-        }
-        out.sort_by_key(|(s, _, _)| *s);
-        out
-    }
-
     /// The runs on one line that carry a URL of their own, as a contiguous
     /// slice: they are sorted by line, so a row's are found by binary search
     /// rather than by a walk of the whole document's.

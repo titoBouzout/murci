@@ -271,11 +271,6 @@ struct PendingAsk {
     /// Asked by the pointer resting, not by the user: the answer appears
     /// without taking the keyboard, and leaves when the pointer does.
     auto: bool,
-    /// The formatter has already had this answer. Set when the reply is handed
-    /// to the format worker and the ask is put back to wait for it, so the
-    /// answer that comes back is built into a popup instead of being sent
-    /// round again.
-    formatted: bool,
     /// The signature this was answered with and the argument the caret is in,
     /// as characters of it: found again once the signature is laid out.
     argument: Option<(String, (usize, usize))>,
@@ -2964,16 +2959,6 @@ impl AppState {
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
             Action::LspQuery { view, kind, at, auto } => self.on_lsp_query(view, kind, at, auto, w),
-            // The formatter has had its say; the popup that was waiting for it
-            // can be built now, out of one document instead of two.
-            Action::Formatted { request, markdown } => {
-                let Some(ask) = self.asks.remove(&request) else {
-                    return;
-                };
-                self.show_answer(ask, markdown, w);
-            }
-            // And the other formatter's say: a whole document, laid out by the
-            // tool the project itself uses.
             Action::LaidOut { request, laid } => self.laid_out(request, laid, w),
             Action::LayOut { view } => self.lay_out(view, w),
             Action::ClosePopup => self.close_popup(w),
@@ -4543,43 +4528,6 @@ impl AppState {
 
     // ---- language-server queries and the popups that carry their answers ---
 
-    /// What a server said, on its way to a popup: the formatter first, then
-    /// the popup.
-    ///
-    /// The formatter runs when there is fenced code for it to reach and one
-    /// installed to reach it. A popup that opened on the unformatted text and
-    /// reflowed a moment later is read twice, and composing the document twice
-    /// to do it is work nobody sees the first half of — so the ask goes back in
-    /// the book and is answered when the formatter's reply lands.
-    ///
-    /// Both kinds of answer come through here. A hover and a signature are the
-    /// same thing said about the same place, one of them a paragraph longer,
-    /// and a signature left out of this was a signature nobody wrapped: the
-    /// one place in the editor where a server's 200-character line arrived
-    /// broken at spaces.
-    fn answer(&mut self, request: u64, ask: PendingAsk, markdown: String, w: &Workers) {
-        let fenced = self.lsp_settings.format_code && markdown.contains("```");
-        if fenced && !ask.formatted {
-            let language = self
-                .docs
-                .get(ask.doc)
-                .map(|d| d.language)
-                .unwrap_or_default();
-            crate::workers::format::compose(
-                &w.actions,
-                request,
-                markdown,
-                language,
-                self.lsp_settings.popup_code_width,
-            );
-            let mut ask = ask;
-            ask.formatted = true;
-            self.asks.insert(request, ask);
-            return;
-        }
-        self.show_answer(ask, markdown, w);
-    }
-
     /// The popup itself, of whichever kind was asked for.
     fn show_answer(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         match ask.kind {
@@ -4590,11 +4538,7 @@ impl AppState {
 
     /// Build the popup a hover answer becomes.
     ///
-    /// Reached twice over: once from the language server's reply, and once more
-    /// from the formatter when there was fenced code worth handing it. The
-    /// guards run here rather than at either caller, because the document can
-    /// have moved on while the formatter was running just as easily as while
-    /// the server was thinking.
+    /// The document can have moved on while the server was thinking.
     fn open_hover(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
             return;
@@ -4624,10 +4568,8 @@ impl AppState {
             .get(ask.doc)
             .map(|d| d.language)
             .unwrap_or_default();
-        // Code is wrapped as it is composed, at the same width the formatter
-        // was told to aim for: a hover in a language nobody has a formatter
-        // installed for still gets a signature narrow enough to read, and the
-        // prose beside it is left alone to take the width of the box.
+        // Code is laid out as it is composed; the prose beside it is left alone
+        // to take the width of the box.
         let rendered = crate::syntax::markdown::render(
             &markdown,
             language,
@@ -4659,8 +4601,7 @@ impl AppState {
         let mut view = self.new_view(doc);
         // A hover always wraps, whatever `settings.json` says about documents.
         // The two halves of one of these reply want opposite things: the code
-        // has already been broken into lines by the language's own formatter
-        // and must keep them, while the prose around it arrives as one line
+        // has already been broken into lines and must keep them, while the prose around it arrives as one line
         // per paragraph — a sentence a server happened to write at 200
         // characters is not a line, it is a paragraph, and a popup as wide as
         // one is a popup nobody can read. So the box is measured around the
