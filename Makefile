@@ -222,11 +222,13 @@ syntect-drift: ## what code differs between vendor/syntect and the upstream clon
 # The ones skipped by name have a target of their own: the two reading
 # upstream's 8 MB corpus (`make conformance`), the benchmarks (`make bench`,
 # `make bench-frame`), and the one taking the user's clipboard (`make clipboard`).
+# `SYNTAX_ALSO_SKIP` is for a machine without what a test asks of it: CI has no
+# LanguageTool server and no systemd session.
 syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
 	  --skip what_a_line_costs --skip what_a_frame_costs --skip what_a_search_costs --skip how_long_does \
-	  --skip through_the_real_clipboard
+	  --skip through_the_real_clipboard $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change
 # the syntax tests have an opinion on; a change anywhere else is not.

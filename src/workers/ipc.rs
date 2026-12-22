@@ -582,7 +582,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = crate::testing::temp_root().join(format!("murci-ipc-test-{name}"));
+        // Short: a Mac's socket path holds about a hundred bytes, and its temp folder takes most.
+        let dir = crate::testing::temp_root().join(format!("ipc-{name}"));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(dir.join("open")).unwrap();
         dir

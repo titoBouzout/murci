@@ -18,7 +18,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y mold
       - run: make check
-      - run: make syntax-tests
+      - run: make syntax-tests SYNTAX_ALSO_SKIP="--skip a_live_server_finds --skip an_adopted_process_is"
 
   # Nobody works on these every day, so this is what says they still build.
   elsewhere:
