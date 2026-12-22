@@ -32,3 +32,100 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
+
+  # What passed above, built for people: every push to master, and `v…` tags.
+  build:
+    needs: [linux, elsewhere]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    strategy:
+      matrix:
+        include:
+          # The oldest there is: a build runs on its system's libc and newer.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The C runtime inside: not every Windows has it installed.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mold
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      # A Mac with an Apple chip starts nothing without a signature, if only its own.
+      - if: runner.os == 'macOS'
+        run: codesign --force --sign - "target/${{ matrix.target }}/release/murci"
+      - name: Pack
+        run: |
+          mkdir murci
+          cp target/${{ matrix.target }}/release/murci* murci/ 2>/dev/null || true
+          rm -f murci/*.d murci/*.pdb
+          ls murci/murci*
+          cp README.md COPYING LICENSE.md THIRD-PARTY.md assets/desktop/murci.svg murci/
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a murci-${{ matrix.name }}.zip murci
+          else
+            tar -czf murci-${{ matrix.name }}.tar.gz murci
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: murci-${{ matrix.name }}
+          path: murci-${{ matrix.name }}.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # A tag is a release for good. Master is `nightly`, one release whose files
+  # are replaced, so that its links stay the same.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - run: cd files && sha256sum murci-* | tee SHA256SUMS
+      - if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" files/* --verify-tag --generate-notes --title "Murci $GITHUB_REF_NAME"
+      - if: github.ref_type == 'branch'
+        run: |
+          # A push since has a build of its own on the way.
+          if [ "$(gh api "repos/$GH_REPO/commits/master" --jq .sha)" != "$GITHUB_SHA" ]; then
+            echo "master has moved on"
+            exit 0
+          fi
+          cat > notes.md <<END
+          The latest state of the code, from $GITHUB_SHA. The tests pass on the
+          three systems; nobody has tried this build by hand.
+
+          Unpack it anywhere: the folder is the whole editor, and unpacking a newer
+          one over it keeps your settings. Windows and macOS will say they do not know who made it.
+          END
+          if gh release view nightly > /dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+            gh release edit nightly --notes-file notes.md
+            gh release upload nightly files/* --clobber
+          else
+            gh release create nightly files/* --target "$GITHUB_SHA" --prerelease --title Nightly --notes-file notes.md
+          fi

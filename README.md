@@ -8,6 +8,16 @@ Short for *murciélago* — a bat, which is what the icon is.
 
 ## Installing
 
+**Ready-made**, for Linux, macOS and Windows: the
+[nightly build](https://github.com/titoBouzout/murci/releases/tag/nightly),
+made of every push that passes the tests, and the versions beside it under
+[Releases](https://github.com/titoBouzout/murci/releases). Unpack it anywhere:
+the folder is the whole editor. The builds are not signed, so Windows and macOS
+ask before they open one; on a Mac, `xattr -dr com.apple.quarantine murci` in
+the folder it was unpacked in answers for good.
+
+**From the source:**
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/titoBouzout/murci/master/install.sh | sh
 ```
@@ -26,7 +36,8 @@ xcode-select --install                                # macOS
 curl --proto '=https' -sSf https://sh.rustup.rs | sh  # Rust, anywhere
 ```
 
-Linux and macOS only: Windows has no `sh` or `make` to run it with.
+Linux and macOS only: Windows has no `sh` or `make` to run it with, and has the
+ready-made build above.
 
 ## Building
 
