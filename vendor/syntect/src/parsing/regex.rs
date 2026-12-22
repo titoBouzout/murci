@@ -1922,7 +1922,7 @@ impl Regex {
     }
 
     /// Whether either of the engine's programs has been compiled.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "yaml-load"))]
     pub(crate) fn is_compiled(&self) -> bool {
         self.inner.regex.get().is_some() || self.inner.regex_not_empty.get().is_some()
     }

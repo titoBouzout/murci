@@ -4178,6 +4178,20 @@ mod tests {
         }
     }
 
+    /// A command written as a list is JSON, by the name JSON's own definition
+    /// has for one (`syntax::untangle`).
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_dockerfiles_list_is_coloured_as_json() {
+        let mut worker = Worker::new();
+        let source = "FROM a\nCMD [\"b\", \"c\"]\nRUN ls\n";
+        let mut req = worker.request(source, Language::PlainText, (0, 3));
+        req.syntax_choice = Some("Dockerfile (with bash)".into());
+        let Pass::Done(map, ..) = highlight(&worker.syntaxes, &mut worker.docs, req, None, &mut || false) else { panic!("cut") };
+        assert!(has(&map, 1, "meta.sequence.json") && has(&map, 1, "string.quoted.double.json"), "{:?}", runs(&map, 1));
+        assert!(!has(&map, 2, "meta.sequence.json"), "{:?}", runs(&map, 2));
+    }
+
     /// A file's line ending is not part of what its definition reads.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]

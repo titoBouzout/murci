@@ -8,6 +8,8 @@ Dependencies of ours, and what each one carries.
   `wl_data_device` it never had, which is the whole of drag-and-drop on
   Wayland — into the window, and out of it. Two new modules and a handful of
   small edits, described below.
+- **`ferroni`** — the published 2.9.2 with our open PR to it applied, byte for
+  byte. Described below.
 - **`plist`** — a small *patch*: a CDATA section is read as text.
   Described below.
 - **`syntect`** — upstream's master with the open PRs worth having merged,
@@ -20,14 +22,15 @@ All of them are wired up with
 ```toml
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
+ferroni = { path = "vendor/ferroni" }
 plist = { path = "vendor/plist" }
 syntect = { path = "vendor/syntect" }
 winit = { path = "vendor/winit" }
 ```
 
 which is patching rather than renaming on purpose: `eframe` reaches
-`egui-winit`, four crates reach `winit` and `syntect` reaches `plist`
-without knowing, and a rename would leave each of them building the published
+`egui-winit`, four crates reach `winit` and `syntect` reaches `plist` and
+`ferroni` without knowing, and a rename would leave each of them building the published
 copy beside ours.
 
 
@@ -510,3 +513,33 @@ When rust-plist releases #226, drop the folder and the `[patch]` line, and
 version `Cargo.lock` resolves and re-apply the marked sites. The published
 crate leaves out some of upstream's test data, so its own `cargo test --lib`
 fails on missing files; `cdata_content` is the test that matters.
+
+---
+
+# vendor/ferroni
+
+The regex engine syntect searches with, as published (2.9.2), with
+sebastian-software/ferroni#526 applied: `src/` is that PR's, byte for byte, so
+there are no `MURCI PATCH` marks in it. `tests/`, `examples/` and their entries
+in `Cargo.toml` are left out. Upstream is BSD-2-Clause —
+<https://github.com/sebastian-software/ferroni>.
+
+It is patched here and not in `vendor/syntect`: that is a copy of `next`, which
+is a PR to syntect, and a change to another package has no place in it.
+
+## Why
+
+A compiled pattern kept the spare room its program had grown by, and its own
+copy of tables most patterns share. Every pattern of the syntaxes in
+`testdata/Packages` compiled: 89.8 MiB before and 66.3 after, JavaScript's own
+3.5 and 1.5, in the same time.
+
+A shared table's memory goes when the list of them is next swept rather than
+with its last user, so a little stays after a language is given back: under a
+megabyte after all of them.
+
+## Moving it forward
+
+When a release has #526, drop the folder and the `[patch]` line, and
+`the_vendored_ferroni_is_still_patched` with them. Until then, take the version
+`Cargo.lock` resolves and apply the PR to it.

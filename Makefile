@@ -232,7 +232,7 @@ syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 
 # Whatever the syntax tests are about. A change under any of these is a change
 # the syntax tests have an opinion on; a change anywhere else is not.
-SYNTAX_SOURCES = build.rs src/syntax src/workers/highlight.rs src/user/color_scheme.rs src/user/color_scheme vendor/syntect vendor/plist
+SYNTAX_SOURCES = build.rs src/syntax src/workers/highlight.rs src/user/color_scheme.rs src/user/color_scheme vendor/syntect vendor/plist vendor/ferroni
 
 # Run them if — and only if — the working tree has touched them. One `git
 # status` against the paths above, which costs nothing and fires exactly while

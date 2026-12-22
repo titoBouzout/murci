@@ -191,6 +191,8 @@ zbus = "5.19.0"
 # editor was never told a drop had been attempted. The vendored copy binds the
 # device and turns a drop into the `HoveredFile`/`DroppedFile` events every
 # other backend already sends. `vendor/PATCH.md` says what it changes.
+# And `ferroni`, the regex engine, whose compiled patterns kept about twice the
+# memory they need. Here and not in syntect's fork, which is upstream's to take.
 # And `plist`, which read a `<![CDATA[…]]>` section as nothing, so a
 # `.tmPreferences` or `.tmTheme` written with one answered with empty strings.
 [target.'cfg(unix)'.dependencies]
@@ -200,6 +202,7 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
+ferroni = { path = "vendor/ferroni" }
 plist = { path = "vendor/plist" }
 syntect = { path = "vendor/syntect" }
 winit = { path = "vendor/winit" }

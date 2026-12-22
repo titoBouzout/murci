@@ -2001,6 +2001,17 @@ mod tests {
         );
     }
 
+    /// Without our PR to it every compiled pattern keeps twice the memory, and
+    /// nothing else says so.
+    #[test]
+    fn the_vendored_ferroni_is_still_patched() {
+        let compiler = include_str!("../../vendor/ferroni/src/regcomp.rs");
+        assert!(
+            compiler.contains("reg.ops.shrink_to_fit();") && compiler.contains("shared_tables::class_ranges("),
+            "vendor/ferroni has been re-vendored without our patch — see vendor/PATCH.md"
+        );
+    }
+
     /// A `.tmPreferences` of the user's written with a `<![CDATA[…]]>` section
     /// in it answers, rather than answering with nothing.
     ///

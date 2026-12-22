@@ -8,6 +8,9 @@
 //! with a line that showed it, and the rewrite leaves the set of lines the
 //! pattern matches unchanged; `make conformance` is what says it did.
 //!
+//! And one third-party definition that asks another for a context by the name
+//! it used to have.
+//!
 //! Kept to the editor on purpose: upstream ships the definitions as they are.
 //! Compiled into `build.rs` (`#[path]`) and into the tests, which check that
 //! each row still finds its text in the committed `.syntaxes/`, so a row upstream
@@ -15,7 +18,7 @@
 
 use std::borrow::Cow;
 
-/// One rewrite: in `file`, under the staged Packages folder, `was` becomes `now`.
+/// One rewrite: in `file`, under Sublime's Packages or the third-party ones, `was` becomes `now`.
 pub struct Untangle {
     pub file: &'static str,
     pub was: &'static str,
@@ -72,6 +75,12 @@ pub const UNTANGLE: &[Untangle] = &[
     | \[ (?:             # nested square brackets (one level deep)
         \\[\[\]`|]       #  maybe escaped character (be lazy)",
     },
+    // Sublime's JSON renamed `array`: a `CMD ["a", "b"]` was read as nothing.
+    Untangle {
+        file: "Docker/Syntaxes/Dockerfile-bash.sublime-syntax",
+        was: "set: scope:source.json#array\n",
+        now: "set: scope:source.json#arrays\n",
+    },
 ];
 
 /// `text`, the definition at `file`, with its rows applied, and how many of
@@ -96,15 +105,19 @@ mod tests {
     /// result still a definition that loads.
     #[test]
     fn every_untangle_row_still_finds_its_text() {
-        let packages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes/Packages");
+        let committed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes");
+        let read = |file: &str| {
+            let at = ["Packages", "extra"].map(|folder| committed.join(folder).join(file));
+            std::fs::read_to_string(at.iter().find(|path| path.exists()).expect(file)).expect(file)
+        };
         for row in UNTANGLE {
-            let text = std::fs::read_to_string(packages.join(row.file)).expect(row.file);
+            let text = read(row.file);
             assert_eq!(text.matches(row.was).count(), 1, "{}: {}", row.file, row.was);
         }
         let mut files: Vec<_> = UNTANGLE.iter().map(|row| row.file).collect();
         files.dedup();
         for file in files {
-            let text = std::fs::read_to_string(packages.join(file)).expect(file);
+            let text = read(file);
             let (text, applied) = untangle(file, &text);
             assert_eq!(applied, UNTANGLE.iter().filter(|row| row.file == file).count());
             syntect::parsing::SyntaxDefinition::load_from_str(&text, Some(file))

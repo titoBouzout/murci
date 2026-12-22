@@ -119,19 +119,6 @@ fn main() {
     let _ = std::fs::remove_dir_all(&staged);
     let sublime = stage(&packages, &staged.join("Packages"), &mut report, &|_, _| false);
     let (loaded, skipped) = (sublime.loaded, sublime.skipped);
-    // Upstream rewrote a pattern a row was written for: the row is dead, and
-    // whether its replacement is still slow is a question for the probe again.
-    let untangle_rows = untangle::UNTANGLE.len();
-    if loaded > 0 && sublime.untangled != untangle_rows {
-        println!(
-            "cargo:warning=syntaxes: {} of {untangle_rows} untangle rows no longer match upstream",
-            untangle_rows - sublime.untangled
-        );
-    }
-    report.push(format!(
-        "untangled: {} of {untangle_rows} patterns rewritten for backtracking",
-        sublime.untangled
-    ));
     let mut ours = sublime.ours;
 
     let mut builder = SyntaxSetBuilder::new();
@@ -168,6 +155,19 @@ fn main() {
         &|name, scope| ours.contains(name) || ours.contains(scope),
     );
     let (extra, extra_skipped) = (third_party.loaded, third_party.skipped);
+    // Upstream rewrote a pattern a row was written for: the row is dead, and
+    // whether its replacement is still slow is a question for the probe again.
+    let untangle_rows = untangle::UNTANGLE.len();
+    let untangled = sublime.untangled + third_party.untangled;
+    if loaded > 0 && extra > 0 && untangled != untangle_rows {
+        println!(
+            "cargo:warning=syntaxes: {} of {untangle_rows} untangle rows no longer match upstream",
+            untangle_rows - untangled
+        );
+    }
+    report.push(format!(
+        "untangled: {untangled} of {untangle_rows} patterns rewritten"
+    ));
     if (extra > 0 || third_party.metadata > 0)
         && let Err(e) = builder.add_from_folder(&extra_staged)
     {
@@ -227,15 +227,9 @@ fn main() {
     // nothing — but it is the shape of a set quietly getting worse, so it is
     // counted where a person will see it.
     //
-    // **And named, not just counted.** There is one today and it is not going
-    // to be fixed: `Dockerfile (with bash)`, a third-party definition, asks
-    // `source.json` for a `sub_context` — `array` — that Sublime's JSON does
-    // not have, so a Dockerfile's `CMD ["a", "b"]` is not coloured as a JSON
-    // array. Resolving it by prefix was considered and rejected: several
-    // 3-atom candidates tie, and guessing wrong embeds one language inside
-    // another with nothing to say it happened. So the build says which
-    // reference it is, every time it builds a set that has one, and the note
-    // that used to carry that sentence is gone.
+    // **And named, not just counted**, and never resolved by a name that is
+    // like it: guessing wrong embeds one language inside another with nothing
+    // to say it happened. One that was renamed gets a row in `untangle.rs`.
     let unlinked = set.find_unlinked_contexts();
     for one in &unlinked {
         report.push(format!("unlinked: {one}"));
@@ -281,9 +275,7 @@ fn main() {
         println!("cargo:warning=syntaxes: {summary}");
     }
     if unlinked > 0 {
-        // Which ones, so that a *new* one is visible against the one that is
-        // always there rather than hidden inside a count that went from 1 to
-        // 2. The report has the whole reference; this is the name of it.
+        // The report has the whole reference; this is the name of it.
         println!("cargo:warning=syntaxes: unresolved: {}", named.join(", "));
     }
     report.push(summary);

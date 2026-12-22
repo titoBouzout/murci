@@ -264,7 +264,8 @@ holder.
    clipboard** outside `make clipboard`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
    files on the clipboard), `vendor/winit` (Wayland `wl_data_device` both
-   ways, `xdg-session-management-v1`) and `vendor/plist` (CDATA read as text)
+   ways, `xdg-session-management-v1`) `vendor/plist` (CDATA read as text) and
+   `vendor/ferroni` (our open PR to it, byte for byte)
    are upstream plus changes marked
    `MURCI PATCH`; `vendor/syntect` is upstream master plus merged PRs plus ours
    (`vendor/syntect/FORK.md`). Losing any of them is silent. When upgrading:
@@ -273,7 +274,8 @@ holder.
      egui-winit`) or the patch does nothing;
    - `the_vendored_backend_is_still_patched`,
      `the_vendored_windowing_is_still_patched` and
-     `the_vendored_plist_is_still_patched` guard the markers — never delete
+     `the_vendored_plist_is_still_patched` and
+     `the_vendored_ferroni_is_still_patched` guard the markers — never delete
      one to pass;
    - run `make clipboard`, and state the versions moved from and to.
 5. **Changing `vendor/syntect`**: commit it on `next` in the clone first and
@@ -316,7 +318,7 @@ assets/         templates, laid out exactly like the user folder
   desktop/      Linux desktop entry and icon
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
-vendor/         egui-winit, winit, plist, syntect (see workflow 4); PATCH.md
+vendor/         egui-winit, ferroni, winit, plist, syntect (see workflow 4); PATCH.md
 ```
 
 ## The user folder
@@ -439,8 +441,7 @@ definition or loses colour, colour what there is and warn. Then:
 1. Narrow: `make corpus LANG=Java` prints every failure;
    `MURCI_CONFORMANCE=<file>` keeps all of one file's.
 2. Read `target/*/build/murci/*/out/sublimehq.report`: skipped definitions and
-   unresolved references. One (`Dockerfile (with bash) -> source.json/array`)
-   is the expected baseline; a second is the problem.
+   unresolved references. There are none; one is a problem, and the build warns.
 3. Dump scope stacks per operation in a temporary `#[cfg(test)]` module, with
    each level's `meta_scope`/`meta_content_scope`/`clear_scopes`.
 4. Check which definition answered (`Syntaxes::tier_of`/`index_of`).

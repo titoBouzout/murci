@@ -5599,8 +5599,6 @@ contexts:
         let _ops = state.parse_line("hello\n", &ss).unwrap();
     }
 
-    #[cfg(feature = "yaml-load")]
-    #[cfg(feature = "yaml-load")]
     /// A path that two definitions answer for resolves to the last of them,
     /// which is what every other lookup here does.
     ///
