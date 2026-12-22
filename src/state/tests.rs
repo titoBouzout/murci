@@ -8997,6 +8997,19 @@ fn main() { pri
         assert_eq!(doc.char_of_lsp(2, 0), 7);
     }
 
+    /// A complaint is plain text in a popup that reads markdown.
+    #[test]
+    fn a_complaint_reads_as_it_was_written() {
+        for said in ["__init__ takes *args, not <T> | [a](b)", "`a_b_c` is not `*mut T`_x_", "a stray ` and _this_"] {
+            let shown = crate::syntax::markdown::render(&as_written(said), Language::PlainText, None);
+            let plain = match said.matches('`').count() % 2 {
+                0 => said.replace('`', ""),
+                _ => said.to_string(),
+            };
+            assert_eq!(shown.text.trim(), plain);
+        }
+    }
+
     /// Edits that follow a move name the file by where it is going.
     #[test]
     fn an_edit_after_a_move_reaches_the_buffer_that_moves() {

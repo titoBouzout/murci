@@ -4405,28 +4405,25 @@ impl AppState {
     ///
     /// Bounded by the documents that are open, not by the project.
     fn resync_lsp_roots(&mut self, w: &Workers) {
-        let moved: Vec<(DocId, PathBuf, Language, Option<PathBuf>)> = self
+        let moved: Vec<DocId> = self
             .docs
             .iter()
             .filter(|(_, doc)| doc.lsp_open)
             .filter_map(|(id, doc)| {
-                let path = doc.path.clone()?;
                 // Containment, not `root_for`: a file that is inside no
                 // project stays with the server it was announced to. Asking
                 // `root_for` here moved every such file into whichever
                 // window's project was focused at the time — so opening a
                 // folder in a second window quietly took the first window's
                 // files with it, and closing that window took their server.
-                let root = self.folder_containing(&path)?;
+                let root = self.folder_containing(doc.path.as_deref()?)?;
                 (Some(&root) != doc.lsp_root.as_ref())
-                    .then_some((id, path, doc.language, doc.lsp_root.clone()))
+                    .then_some(id)
             })
             .collect();
-        for (id, path, language, was) in moved {
-            w.lsp.did_close(path, language, was);
+        for id in moved {
             if let Some(doc) = self.docs.get_mut(id) {
-                doc.lsp_open = false;
-                doc.lsp_root = None;
+                doc.withdraw(w);
             }
             self.announce_if_shown(id, w);
         }
@@ -7852,6 +7849,27 @@ fn line_indent(doc: &Document, line: usize) -> String {
         .collect()
 }
 
+/// A line of plain text, as the markdown that reads the same: `__init__` in a
+/// complaint is a name. What is between backticks is code there as here.
+fn as_written(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut pieces = line.split('`').enumerate().peekable();
+    while let Some((n, piece)) = pieces.next() {
+        // One that nothing closes opens nothing.
+        let code = n % 2 == 1 && pieces.peek().is_some();
+        if n > 0 {
+            out.push_str(if n % 2 == 1 && !code { "\\`" } else { "`" });
+        }
+        for c in piece.chars() {
+            if !code && matches!(c, '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Run one operation at every caret, splicing as it goes.
 ///
 /// Each caret's edits are built against the rope as it stands *after* the
@@ -7907,13 +7925,13 @@ fn diagnostics_markdown(doc: &Document, at: usize) -> (String, Vec<Severity>) {
             if n > 0 {
                 out.push('\n');
             }
-            out.push_str(line);
+            out.push_str(&as_written(line));
         }
         for (place, said) in &item.related {
             let name = place.path.file_name().unwrap_or_default().to_string_lossy().replace(['[', ']'], "");
             let (line, col) = (place.line + 1, place.character + 1);
             let url = crate::state::paths::file_url(&place.path);
-            let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            let said = as_written(&said.split_whitespace().collect::<Vec<_>>().join(" "));
             out.push_str(&format!("\n[{name}:{line}]({url}#L{line},{col}): {said}"));
         }
         // The blank line keeps the next complaint from running into this one,

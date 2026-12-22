@@ -68,27 +68,25 @@ struct TextEdit {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RowList<'a> {
-    #[serde(borrow, default)]
-    items: Vec<&'a RawValue>,
+struct RowList<T> {
+    #[serde(default = "Vec::new")]
+    items: Vec<T>,
     is_incomplete: Option<bool>,
 }
 
-/// The rows of a completion answer, each as the text the server wrote: a
-/// `CompletionList` or a bare array.
-fn completion_rows(result: &str) -> (Vec<&RawValue>, bool) {
-    if let Ok(rows) = serde_json::from_str::<Vec<&RawValue>>(result) {
-        return (rows, false);
+/// The rows of a completion answer, a `CompletionList` or a bare array, and
+/// whether there are more. Nothing where one of them does not read as a `T`.
+fn completion_rows<'a, T: Deserialize<'a>>(result: &'a str) -> Option<(Vec<T>, bool)> {
+    if result.trim_start().starts_with('[') {
+        return serde_json::from_str(result).ok().map(|rows| (rows, false));
     }
-    match serde_json::from_str::<RowList>(result) {
-        Ok(list) => (list.items, list.is_incomplete.unwrap_or(false)),
-        Err(_) => (Vec::new(), false),
-    }
+    let list: RowList<T> = serde_json::from_str(result).ok()?;
+    Some((list.items, list.is_incomplete.unwrap_or(false)))
 }
 
 /// One row of a completion answer, as the server wrote it.
 pub(super) fn completion_row(result: &str, index: usize) -> Option<&RawValue> {
-    completion_rows(result).0.get(index).copied()
+    completion_rows::<&RawValue>(result)?.0.get(index).copied()
 }
 
 /// A completion answer, into the rows a list is made of.
@@ -98,13 +96,20 @@ pub(super) fn completion_row(result: &str, index: usize) -> Option<&RawValue> {
 /// to two answers here: the string that goes in, and where the run it replaces
 /// begins. A row that cannot be read loses itself and no other.
 pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool) {
-    let (rows, incomplete) = completion_rows(result);
+    // Read once, and a second time row by row only when one of them is odd.
+    let (rows, incomplete) = completion_rows::<Row>(result)
+        .map(|(rows, incomplete)| (rows.into_iter().map(Some).collect(), incomplete))
+        .or_else(|| {
+            let (rows, incomplete) = completion_rows::<&RawValue>(result)?;
+            Some((rows.iter().map(|raw| serde_json::from_str(raw.get()).ok()).collect(), incomplete))
+        })
+        .unwrap_or_else(|| (Vec::<Option<Row>>::new(), false));
     let some = |text: Option<String>| text.filter(|text| !text.is_empty());
     let items = rows
-        .iter()
+        .into_iter()
         .enumerate()
-        .filter_map(|(index, raw)| {
-            let row: Row = serde_json::from_str(raw.get()).ok()?;
+        .filter_map(|(index, row)| {
+            let row = row?;
             let label = Some(row.label).filter(|label| !label.is_empty())?;
             // An edit is taken at its word, one that only takes text away too.
             let (new_text, range) = match row.text_edit {
