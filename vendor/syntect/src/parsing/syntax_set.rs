@@ -320,6 +320,12 @@ fn lineage(syntax: usize, parents: &HashMap<usize, Vec<usize>>) -> Vec<usize> {
     order
 }
 
+/// Whether `add_initial_contexts` made it.
+#[cfg(feature = "yaml-load")]
+fn is_made(context: &str) -> bool {
+    matches!(context, "__start" | "__main" | "__named_main")
+}
+
 /// The context an inline one was written in, from the name `ContextNamer` and
 /// `merge_lineage` give it.
 #[cfg(feature = "yaml-load")]
@@ -363,8 +369,7 @@ fn merge_lineage(
     let mut declarers: HashMap<&str, Vec<usize>> = HashMap::new();
     for &index in lineage {
         for name in contexts_of(index).keys() {
-            let is_made = matches!(name.as_str(), "__start" | "__main" | "__named_main");
-            if is_made || written_in(name).is_some() {
+            if is_made(name) || written_in(name).is_some() {
                 continue;
             }
             let so_far = declarers.entry(name).or_default();
@@ -566,6 +571,149 @@ struct Tail {
     /// The references to other syntaxes linking replaced, as they were
     /// written, so a merge can link them again.
     written: Vec<(Site, ContextReference)>,
+    kept: Kept,
+}
+
+/// What a syntax added later that extends this one asks, and merging took away.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    /// What it extends, by index in the set.
+    parents: Vec<usize>,
+    /// The variables it declares itself, if it extends anything.
+    variables: Vec<String>,
+    /// And the contexts.
+    contexts: Vec<Own>,
+    /// The rules whose pattern does not compile, each with its context and
+    /// where in it, for a child that defines what the pattern names.
+    left_out: Vec<(String, usize, Pattern)>,
+}
+
+impl Kept {
+    /// With each pattern as it was written, which is all a dump holds of one.
+    fn into_written(mut self) -> Kept {
+        self.each_left_out(|regex| {
+            if let Some(raw) = regex.as_written().map(str::to_owned) {
+                *regex = Regex::new(raw);
+            }
+        });
+        self
+    }
+
+    fn each_left_out(&mut self, mut f: impl FnMut(&mut Regex)) {
+        for (_, _, pattern) in &mut self.left_out {
+            if let Pattern::Match(rule) = pattern {
+                f(&mut rule.regex);
+                if let MatchOperation::Embed { escape, .. } = &mut rule.operation {
+                    f(&mut escape.escape_regex);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "yaml-load")]
+impl Kept {
+    /// What `syntax`, extending `parents`, `declared` before it was merged.
+    fn of(scope: Scope, parents: Vec<usize>, declared: &Declared) -> Kept {
+        let mut variables: Vec<String> = declared.variables.keys().cloned().collect();
+        variables.sort_unstable();
+        let mut contexts: Vec<Own> = declared
+            .contexts
+            .iter()
+            .filter(|(name, _)| !is_made(name) && written_in(name).is_none())
+            .map(|(name, context)| {
+                let own_scope = context.meta_content_scope.first() == Some(&scope);
+                let of_file = usize::from(name == "main" && own_scope);
+                Own {
+                    name: name.clone(),
+                    merge_mode: context.merge_mode,
+                    patterns: context.patterns.len(),
+                    meta_scope: context.meta_scope.clone(),
+                    meta_content_scope: context.meta_content_scope[of_file..].to_vec(),
+                    meta_include_prototype: context.meta_include_prototype,
+                    clear_scopes: context.clear_scopes,
+                }
+            })
+            .collect();
+        contexts.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Kept {
+            parents,
+            variables,
+            contexts,
+            left_out: Vec::new(),
+        }
+    }
+
+    /// Puts the rules left out back where they were.
+    fn put_back(&mut self, syntax: &mut SyntaxDefinition) {
+        self.each_left_out(|regex| {
+            let raw = regex.regex_str().to_owned();
+            *regex = Regex::with_written(raw.clone(), Some(raw.into()));
+        });
+        for (name, at, pattern) in std::mem::take(&mut self.left_out) {
+            if let Some(context) = syntax.contexts.get_mut(&name) {
+                let at = at.min(context.patterns.len());
+                context.patterns.insert(at, pattern);
+            }
+        }
+    }
+
+    /// What it declared itself, out of what it was merged into.
+    fn declared(&self, merged: &SyntaxDefinition) -> Declared {
+        let mut contexts = HashMap::new();
+        for own in &self.contexts {
+            let Some(whole) = merged.contexts.get(&own.name) else {
+                continue;
+            };
+            let all = whole.patterns.len();
+            let patterns = match own.merge_mode {
+                ContextMergeMode::Replace => &whole.patterns[..],
+                ContextMergeMode::Prepend => &whole.patterns[..own.patterns.min(all)],
+                ContextMergeMode::Append => &whole.patterns[all - own.patterns.min(all)..],
+            };
+            let mut context = Context::new(own.meta_include_prototype);
+            context.meta_scope = own.meta_scope.clone();
+            context.meta_content_scope = own.meta_content_scope.clone();
+            context.clear_scopes = own.clear_scopes;
+            context.merge_mode = own.merge_mode;
+            context.uses_backrefs = whole.uses_backrefs;
+            context.patterns = patterns.to_vec();
+            contexts.insert(own.name.clone(), context);
+        }
+        let inline = merged.contexts.iter().filter(|(name, _)| {
+            // One of a parent's says whose it is: see `merge_lineage`.
+            let is_own = name
+                .rsplit('_')
+                .next()
+                .is_some_and(|end| !end.contains('@'));
+            is_own && written_in(name).is_some_and(|context| contexts.contains_key(context))
+        });
+        let inline: Vec<_> = inline
+            .map(|(name, context)| (name.clone(), context.clone()))
+            .collect();
+        contexts.extend(inline);
+        let variables = self.variables.iter().filter_map(|name| {
+            let value = merged.variables.get(name)?;
+            Some((name.clone(), value.clone()))
+        });
+        Declared {
+            contexts,
+            variables: variables.collect(),
+        }
+    }
+}
+
+/// A context as a syntax declares it: of the merged one, so many of its rules
+/// at the end `merge_mode` says, and the meta keys it gives itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Own {
+    name: String,
+    merge_mode: ContextMergeMode,
+    patterns: usize,
+    meta_scope: Vec<Scope>,
+    meta_content_scope: Vec<Scope>,
+    meta_include_prototype: Option<bool>,
+    clear_scopes: Option<ClearAmount>,
 }
 
 /// The packed bytes, taken apart without unpacking any context.
@@ -688,6 +836,7 @@ struct Unpacked {
     names: Vec<String>,
     contexts: Vec<Context>,
     written: Vec<(Site, ContextReference)>,
+    kept: Kept,
 }
 
 /// Every regex the contexts hold, and the pattern each was written as where it
@@ -1192,7 +1341,7 @@ impl SyntaxSet {
                 if let Pattern::Match(pattern) = pattern {
                     pattern
                         .regex
-                        .compile_for(!matches!(pattern.operation, MatchOperation::None));
+                        .compile_for(!super::parser::leaves_the_stack(&pattern.operation));
                 }
             }
         }
@@ -1368,6 +1517,7 @@ impl LazyContexts {
         contexts: Vec<Context>,
         variables: HashMap<String, String>,
         written: Vec<(Site, ContextReference)>,
+        kept: Kept,
     ) -> Vec<u8> {
         let named = context_ids.get("__named_main").copied();
         let mains = Mains {
@@ -1411,7 +1561,11 @@ impl LazyContexts {
             mains,
             lengths,
         });
-        let tail = crate::dumps::plain_binary(&Tail { names, written });
+        let tail = crate::dumps::plain_binary(&Tail {
+            names,
+            written,
+            kept: kept.into_written(),
+        });
         let head_len = u32::try_from(head.len()).expect("a header packs to under 4 GiB");
         let mut plain = packed;
         plain.reserve_exact(tail.len() + head.len() + 4);
@@ -1532,7 +1686,11 @@ impl Unpacked {
     /// knowing how it was written, and the references linking replaced.
     fn of(plain: &[u8]) -> Result<Unpacked, ParsingError> {
         let layout = Layout::of(plain)?;
-        let Tail { names, written } = layout.tail()?;
+        let Tail {
+            names,
+            written,
+            kept,
+        } = layout.tail()?;
         let mut contexts = Vec::with_capacity(layout.head.lengths.len());
         let mut expanded = crate::parsing::rewrite::Expanded::new(&layout.head.variables);
         for index in 0..layout.head.lengths.len() {
@@ -1545,6 +1703,7 @@ impl Unpacked {
             names,
             contexts,
             written,
+            kept,
         })
     }
 }
@@ -1554,8 +1713,9 @@ impl SyntaxReference {
     /// contexts unpacked and every reference linking replaced put back as it
     /// was written, so building it links it afresh — one to another syntax
     /// from the record linking kept, one within it by the name of the context
-    /// it reaches. Gives back the uncompressed bytes too.
-    fn definition(&self, index: usize) -> Result<(SyntaxDefinition, Vec<u8>), ParsingError> {
+    /// it reaches. Gives back what merging it took away, and the uncompressed
+    /// bytes, too.
+    fn definition(&self, index: usize) -> Result<(SyntaxDefinition, Kept, Vec<u8>), ParsingError> {
         let plain = crate::dumps::decompress(&self.serialized_lazy_contexts)
             .map_err(|err| ParsingError::CorruptLazyContexts(err.to_string()))?;
         let mut lazy = Unpacked::of(&plain)?;
@@ -1567,7 +1727,12 @@ impl SyntaxReference {
                     if let (true, Some(name)) =
                         (id.syntax_index() == index, names.get(id.context_index()))
                     {
-                        *reference = ContextReference::Named(name.clone());
+                        // `main` in a rule is linked to a `main` of its own.
+                        let name = match name.as_str() {
+                            "__named_main" => "main",
+                            name => name,
+                        };
+                        *reference = ContextReference::Named(name.to_owned());
                     }
                 }
             });
@@ -1586,7 +1751,15 @@ impl SyntaxReference {
             variables: lazy.variables,
             ..self.placeholder()
         };
-        Ok((definition, plain))
+        Ok((definition, lazy.kept, plain))
+    }
+
+    /// Which syntaxes this one extends, by index in its set.
+    #[cfg(feature = "yaml-load")]
+    fn parents(&self) -> Result<Vec<usize>, ParsingError> {
+        let plain = crate::dumps::decompress(&self.serialized_lazy_contexts)
+            .map_err(|err| ParsingError::CorruptLazyContexts(err.to_string()))?;
+        Ok(Layout::of(&plain)?.tail()?.kept.parents)
     }
 
     /// The definition standing in for this syntax in a build that leaves it
@@ -1661,7 +1834,7 @@ impl SyntaxSetBuilder {
                 .map(|(index, syntax)| {
                     syntax
                         .definition(index)
-                        .map_or_else(|_| syntax.placeholder(), |(definition, _)| definition)
+                        .map_or_else(|_| syntax.placeholder(), |(definition, ..)| definition)
                 })
                 .chain(self.syntaxes.iter().cloned())
                 .collect()
@@ -1683,7 +1856,7 @@ impl SyntaxSetBuilder {
     /// removed too. Those are linked to each other by position, so removing
     /// one unpacks them all and the build links what is left afresh, as a
     /// builder of definitions would: slower than a merge, which links only
-    /// what it changes.
+    /// what it changes. What is left counts as declaring all that it inherited.
     pub fn remove(&mut self, name: &str) {
         let named = |syntax_name: &str| syntax_name == name;
         if self.built.iter().any(|syntax| named(&syntax.name)) {
@@ -1878,6 +2051,7 @@ impl SyntaxSetBuilder {
             .collect();
         let open = Self::to_open(&built, &syntax_definitions, &path_syntaxes);
         let mut before: Vec<Option<Before>> = Vec::with_capacity(syntax_definitions.len());
+        let mut kept: HashMap<usize, Kept> = HashMap::new();
         for ((index, syntax), open) in built.into_iter().enumerate().zip(open) {
             let unpacked = match open.then(|| syntax.definition(index)) {
                 Some(Ok(unpacked)) => Some(unpacked),
@@ -1891,8 +2065,9 @@ impl SyntaxSetBuilder {
                 None => None,
             };
             before.push(Some(match unpacked {
-                Some((definition, plain)) => {
+                Some((definition, merged_from, plain)) => {
                     syntax_definitions[index] = definition;
+                    kept.insert(index, merged_from);
                     Before::Unpacked {
                         plain,
                         compressed: syntax.serialized_lazy_contexts,
@@ -1904,8 +2079,9 @@ impl SyntaxSetBuilder {
         before.resize_with(syntax_definitions.len(), || None);
 
         // Extends resolution phase: merge parent contexts/variables into children
+        let already = before.iter().take_while(|before| before.is_some()).count();
         let (syntax_definitions, extends_warnings) =
-            Self::resolve_extends(syntax_definitions, &path_syntaxes);
+            Self::resolve_extends(syntax_definitions, &path_syntaxes, already, &mut kept);
         warnings.extend(extends_warnings);
 
         // What each syntax packs ahead of its contexts.
@@ -2060,8 +2236,8 @@ impl SyntaxSetBuilder {
             .zip(all_contexts)
             .zip(all_linked)
             .zip(before);
-        for (syntax, ((((variables, context_ids), contexts), linked), before)) in
-            syntaxes.iter_mut().zip(packing)
+        for (index, (syntax, ((((variables, context_ids), contexts), linked), before))) in
+            syntaxes.iter_mut().zip(packing).enumerate()
         {
             let compressed = match before {
                 Some(Before::Packed(kept)) => {
@@ -2072,7 +2248,13 @@ impl SyntaxSetBuilder {
                 None => None,
             };
             syntax.links = linked.links;
-            let plain = LazyContexts::pack(context_ids, contexts, variables, linked.written);
+            let plain = LazyContexts::pack(
+                context_ids,
+                contexts,
+                variables,
+                linked.written,
+                kept.remove(&index).unwrap_or_default(),
+            );
             // A syntax this build did not change keeps the bytes it had, rather
             // than being compressed again: that was most of a merge.
             syntax.serialized_lazy_contexts = match compressed {
@@ -2152,13 +2334,22 @@ impl SyntaxSetBuilder {
                 .enumerate()
                 .map(|(index, definition)| (definition.name.clone(), index))
                 .collect();
-            for path in added.iter().flat_map(|definition| &definition.extends) {
-                reads.extend(Self::find_parent_index(
-                    path,
-                    path_syntaxes,
-                    definitions,
-                    &name_to_index,
-                ));
+            let mut lineage: Vec<usize> = added
+                .iter()
+                .flat_map(|definition| &definition.extends)
+                .filter_map(|path| {
+                    Self::find_parent_index(path, path_syntaxes, definitions, &name_to_index)
+                })
+                .collect();
+            // And what those extend: merging asks what each declared itself.
+            let mut seen = HashSet::new();
+            while let Some(index) = lineage.pop() {
+                let Some(syntax) = built.get(index).filter(|_| seen.insert(index)) else {
+                    continue;
+                };
+                reads.push(index);
+                // One that does not unpack is said when it is opened.
+                lineage.extend(syntax.parents().unwrap_or_default());
             }
         }
         each_reference(
@@ -2190,16 +2381,22 @@ impl SyntaxSetBuilder {
     fn resolve_extends(
         syntax_definitions: Vec<SyntaxDefinition>,
         _path_syntaxes: &[(String, usize)],
+        _already: usize,
+        _kept: &mut HashMap<usize, Kept>,
     ) -> (Vec<SyntaxDefinition>, Vec<String>) {
         (syntax_definitions, Vec::new())
     }
 
     /// Resolve `extends` relationships between syntax definitions: each child
     /// gets the contexts and variables of what it extends, by `merge_lineage`.
+    /// The first `already` of them are out of a set, merged in an earlier build,
+    /// and `kept` says what those of them that are open declared themselves.
     #[cfg(feature = "yaml-load")]
     fn resolve_extends(
         mut syntax_definitions: Vec<SyntaxDefinition>,
         path_syntaxes: &[(String, usize)],
+        already: usize,
+        kept: &mut HashMap<usize, Kept>,
     ) -> (Vec<SyntaxDefinition>, Vec<String>) {
         let mut warnings = Vec::new();
         // The patterns re-resolution has compiled, for all the children at once:
@@ -2228,6 +2425,19 @@ impl SyntaxSetBuilder {
         // into it, and the parents it named: see `lineage`.
         let mut own: HashMap<usize, Declared> = HashMap::new();
         let mut parents: HashMap<usize, Vec<usize>> = HashMap::new();
+        // Those with rules put back, to be left out again at the end.
+        let mut again: Vec<usize> = Vec::new();
+        for (&index, of) in kept.iter_mut() {
+            let syntax = &mut syntax_definitions[index];
+            if !of.left_out.is_empty() {
+                of.put_back(syntax);
+                again.push(index);
+            }
+            if !of.parents.is_empty() {
+                own.insert(index, of.declared(syntax));
+                parents.insert(index, of.parents.clone());
+            }
+        }
 
         // Fixed-point loop: resolve extends iteratively (to handle chains and multiple parents)
         let mut made_progress = true;
@@ -2283,13 +2493,15 @@ impl SyntaxSetBuilder {
                 }
 
                 extended.extend(parent_indices.iter().copied());
-                own.insert(
+                let declared = Declared {
+                    contexts: std::mem::take(&mut child.contexts),
+                    variables: std::mem::take(&mut child.variables),
+                };
+                kept.insert(
                     child_idx,
-                    Declared {
-                        contexts: std::mem::take(&mut child.contexts),
-                        variables: std::mem::take(&mut child.variables),
-                    },
+                    Kept::of(child.scope, parent_indices.clone(), &declared),
                 );
+                own.insert(child_idx, declared);
                 parents.insert(child_idx, parent_indices);
                 let merged =
                     merge_lineage(&lineage(child_idx, &parents), &own, &syntax_definitions);
@@ -2316,10 +2528,10 @@ impl SyntaxSetBuilder {
                     );
                 }
 
-                wrong.push((
-                    child_idx,
-                    crate::parsing::yaml_load::re_resolve_all_regexes(child, &mut validated),
-                ));
+                let resolved =
+                    crate::parsing::yaml_load::re_resolve_all_regexes(child, &mut validated);
+                kept.entry(child_idx).or_default().left_out = resolved.left_out;
+                wrong.push((child_idx, resolved.warnings));
 
                 unresolved.remove(&child_idx);
                 made_progress = true;
@@ -2330,11 +2542,17 @@ impl SyntaxSetBuilder {
         // child of `extends`; one that extends nothing is checked here, after
         // every child has taken what it needs from it.
         for (idx, syntax) in syntax_definitions.iter_mut().enumerate() {
-            if syntax.hidden && syntax.extends.is_empty() {
-                wrong.push((
-                    idx,
-                    crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated),
-                ));
+            let is_new = idx >= already && syntax.hidden && syntax.extends.is_empty();
+            if is_new || again.contains(&idx) {
+                let resolved =
+                    crate::parsing::yaml_load::re_resolve_all_regexes(syntax, &mut validated);
+                if !resolved.left_out.is_empty() {
+                    kept.entry(idx).or_default().left_out = resolved.left_out;
+                }
+                // Those of the set were said when it was built.
+                if is_new {
+                    wrong.push((idx, resolved.warnings));
+                }
             }
         }
         // A hidden syntax that another one extends is a base, never meant to

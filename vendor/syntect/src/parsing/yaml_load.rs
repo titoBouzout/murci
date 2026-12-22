@@ -925,12 +925,13 @@ fn validate_once(regex: &str, validated: &mut HashSet<String>) -> Result<(), Par
 /// Re-resolve all regexes in a SyntaxDefinition that have a stored raw_regex_str,
 /// and its `first_line_match`. This is used after merging variables during
 /// extends resolution. A rule with one that cannot be made is left out: kept,
-/// it panicked the first search that reached it (#564). Gives back what to warn of.
+/// it panicked the first search that reached it (#564).
 pub(crate) fn re_resolve_all_regexes(
     syntax: &mut SyntaxDefinition,
     validated: &mut HashSet<String>,
-) -> BTreeSet<String> {
+) -> Resolved {
     let mut warnings = BTreeSet::new();
+    let mut left = Vec::new();
     // Kept as written at load, for want of the parent's variables. Without
     // them TypeScript's `^\#! .* {{shebang_language}}` was `^\#! .*`, and
     // claimed every shebang line there is.
@@ -950,8 +951,10 @@ pub(crate) fn re_resolve_all_regexes(
         }
         Ok(())
     };
-    for context in syntax.contexts.values_mut() {
+    for (name, context) in &mut syntax.contexts {
+        let mut at = 0;
         context.patterns.retain_mut(|pattern| {
+            at += 1;
             let Pattern::Match(rule) = pattern else {
                 return true;
             };
@@ -961,13 +964,25 @@ pub(crate) fn re_resolve_all_regexes(
             });
             if let Err(err) = &made {
                 warnings.insert(left_out("a rule", err));
+                left.push((name.clone(), at - 1, pattern.clone()));
             }
             made.is_ok()
         });
     }
     let (_, unknown) = variables.into_parts();
     warnings.extend(unknown.iter().map(|name| undefined_variable(name)));
-    warnings
+    left.sort_by(|(a, at, _), (b, before, _)| (a, at).cmp(&(b, before)));
+    Resolved {
+        warnings,
+        left_out: left,
+    }
+}
+
+/// What [`re_resolve_all_regexes`] found wrong.
+pub(crate) struct Resolved {
+    pub(crate) warnings: BTreeSet<String>,
+    /// The rules left out, each with its context and where in it.
+    pub(crate) left_out: Vec<(String, usize, Pattern)>,
 }
 
 struct ContextNamer {

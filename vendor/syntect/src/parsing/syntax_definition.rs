@@ -94,16 +94,15 @@ fn one() -> usize {
 }
 
 /// How a child context should merge with its parent during extends resolution.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(feature = "yaml-load"), allow(dead_code))]
 pub(crate) enum ContextMergeMode {
     /// Replace the parent context entirely (default behavior).
     #[default]
     Replace,
     /// Prepend child patterns before parent patterns.
-    #[cfg(feature = "yaml-load")]
     Prepend,
     /// Append child patterns after parent patterns.
-    #[cfg(feature = "yaml-load")]
     Append,
 }
 

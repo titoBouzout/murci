@@ -338,6 +338,12 @@ pub struct ParseState {
     /// strict precedence over normal patterns — it is checked first and can
     /// truncate the search region.
     escape_stack: Vec<EscapeEntry>,
+    /// The reading of a line being made, each time one is read a number of its
+    /// own: what a branch point goes back to is in `ops` only in the same one.
+    reading: u64,
+    readings: u64,
+    /// How often this line has had earlier ones read again: see `REPLAY_LIMIT`.
+    replays: usize,
     /// How many `parse_line_inner_from` calls are running, a
     /// replay being one inside another. Names the call a `Prefix::Pending`
     /// belongs to. See `Prefix`.
@@ -357,6 +363,8 @@ pub struct ParseState {
 /// loop carries from one to the next.
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct LineWalk {
+    /// See `ParseState::reading`.
+    reading: u64,
     match_start: usize,
     search_cache: SearchCache,
     escape_cache: EscapeCache,
@@ -409,6 +417,8 @@ struct BranchPoint {
     pat_scope: Vec<Scope>,
     /// Line number when the branch was created.
     line_number: usize,
+    /// The reading of a line it was created in: see `ParseState::reading`.
+    reading: u64,
     /// Length of ops vec at snapshot time — truncation point on fail.
     ops_snapshot_len: usize,
     /// Stack depth at creation — if stack shrinks below this, branch is invalid.
@@ -966,6 +976,12 @@ fn trigger_ops(
 /// rest of the line. A pop that removes a frame is free. `pop: 0` removes nothing.
 const NON_CONSUMING_ACTION_LIMIT: usize = 33;
 
+/// How many times lines already handed out are read again for one line. A
+/// definition whose replays open the branch points the next ones fail read
+/// them for ever, in twice the memory each few rounds. Real files take a
+/// handful.
+const REPLAY_LIMIT: usize = 256;
+
 /// Counts one zero-width action at `position`; false once the limit is passed.
 fn take_non_consuming_action(actions: &mut (usize, usize), position: usize) -> bool {
     let (at, taken) = *actions;
@@ -1265,6 +1281,9 @@ impl ParseState {
             ignore_bad_patterns: false,
             escape_stack: Vec::new(),
             call_depth: 0,
+            reading: 0,
+            readings: 0,
+            replays: 0,
             paused: None,
             scratch: Scratch::default(),
         }
@@ -1521,6 +1540,7 @@ impl ParseState {
             alive
         });
         self.line_number += 1;
+        self.replays = 0;
         // A line that ended in an error leaves its own behind.
         self.packed = LineOps::default();
 
@@ -1624,6 +1644,10 @@ impl ParseState {
             line_number: _,
             // Reset at the start of every line.
             zero_width_escape_fires: _,
+            replays: _,
+            // Told apart by branch points only.
+            reading: _,
+            readings: _,
             // Storage, not state. See `Scratch`.
             scratch: _,
         } = self;
@@ -1745,7 +1769,9 @@ impl ParseState {
         let outer_skipped = std::mem::take(&mut self.skipped_branches);
         self.skipped_branches.extend(skip);
 
+        self.readings += 1;
         let walk = LineWalk {
+            reading: self.readings,
             match_start: start_at,
             search_cache: self.scratch.take(line),
             escape_cache: Vec::new(),
@@ -1771,6 +1797,7 @@ impl ParseState {
         budget: &mut TokenBudget<'_>,
     ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
         self.call_depth += 1;
+        let outer_reading = std::mem::replace(&mut self.reading, walk.reading);
         let parsed = loop {
             match self.parse_next_token(
                 line,
@@ -1799,6 +1826,7 @@ impl ParseState {
                     self.packed.pack(&mut walk.res);
                 }
                 self.call_depth -= 1;
+                self.reading = outer_reading;
                 self.paused = Some(Box::new(walk));
                 return Ok(Vec::new());
             }
@@ -1807,6 +1835,7 @@ impl ParseState {
         // were promised is taken now. See `Prefix`.
         self.take_prefixes(&walk.res, None);
         self.call_depth -= 1;
+        self.reading = outer_reading;
         self.warnings.append(&mut walk.search_cache.skipped);
         self.scratch.give_back(std::mem::replace(
             &mut walk.search_cache,
@@ -2654,6 +2683,7 @@ impl ParseState {
                     // on, which is not `line_number` inside a replay. See
                     // `replay_line`.
                     line_number: self.cur_line_number(),
+                    reading: self.reading,
                     ops_snapshot_len: self.ops_base() + ops.len(),
                     stack_depth: self.stack.len(),
                     non_consuming_push_at_snapshot: *non_consuming_push_at,
@@ -2790,6 +2820,22 @@ impl ParseState {
             return Ok(false);
         }
 
+        // Whether what it goes back to was read before: a line before this one,
+        // or this one, in a replay, the last time it was. Its ops are not in
+        // `ops` then, and the line has to be read again from there.
+        let is_cross_line = bp.reading != self.reading;
+        if is_cross_line {
+            if self.replays == REPLAY_LIMIT {
+                self.branch_points.clear();
+                self.warnings.push(format!(
+                    "branch point '{name}' given up on: lines were read again {REPLAY_LIMIT} times for one"
+                ));
+                return Ok(false);
+            }
+            self.replays += 1;
+        }
+        let bp = &self.branch_points[bp_index];
+
         // Check if there are more alternatives
         if bp.next_alternative >= bp.alternatives.len() {
             // All alternatives exhausted: restore parser state to the
@@ -2816,7 +2862,6 @@ impl ParseState {
             // forever, contaminating every subsequent line's scope
             // stack with `meta.type.js, meta.group.js` — 274 cascading
             // assertion failures in `syntax_test_typescript.ts`.
-            let is_cross_line = bp.line_number < cur_line;
             let stack_snapshot = bp.stack_snapshot.clone();
             let proto_starts_snapshot = bp.proto_starts_snapshot.clone();
             let escape_stack_snapshot = bp.escape_stack_snapshot.clone();
@@ -2826,6 +2871,19 @@ impl ParseState {
             let match_start_pos = bp.match_start;
             let pending_lines_snapshot_len = bp.pending_lines_snapshot_len;
             let prefix_ops = bp.prefix_ops.clone();
+            // What the branch matched keeps the scopes the rule itself gives it,
+            // and the same branch may match again right after it.
+            let mut trigger = Vec::new();
+            let consumed = bp.trigger_match_start < match_start_pos;
+            if consumed {
+                let scope = &bp.pat_scope;
+                let push = |scope: &Scope| (bp.trigger_match_start, ScopeStackOp::Push(*scope));
+                trigger.extend(scope.iter().map(push));
+                trigger.extend(bp.capture_ops.iter().cloned());
+                if !scope.is_empty() {
+                    trigger.push((match_start_pos, ScopeStackOp::Pop(scope.len())));
+                }
+            }
             self.branch_points.remove(bp_index);
 
             self.stack = stack_snapshot;
@@ -2859,11 +2917,13 @@ impl ParseState {
                 // already does.
                 let first = &self.pending_lines[pending_lines_snapshot_len];
                 let resume_at = match_start_pos.min(first.len());
+                let mut prefix = prefix_ops.ops();
+                prefix.extend(trigger);
                 let request = ReplayRequest {
                     from: pending_lines_snapshot_len,
-                    prefix: prefix_ops.ops(),
+                    prefix,
                     resume_at,
-                    skip: Some((resume_at, name.to_string())),
+                    skip: (!consumed).then(|| (resume_at, name.to_string())),
                 };
                 // inside a replay this does not replay. It
                 // leaves the request for the driver and ends the line, so that
@@ -2893,26 +2953,14 @@ impl ParseState {
             // took. Advancing one character past the lookahead
             // instead, as syntect used to, which steps the cursor into the middle of the token the
             // parent was about to match. See `skipped_branches`.
-            //
-            // Unless the position is not a position in *this* string: a
-            // cross-line replay parses an earlier line while `line_number`
-            // still names the current one, so a branch point that really is
-            // from another line reads as same-line here and its `match_start`
-            // can be past the end of the line being replayed. There is nothing
-            // on this line to rewind to then, so the line ends — which is what
-            // the end-of-line arm did before.
-            if match_start_pos <= line.len() {
+            ops.extend(trigger);
+            if !consumed {
                 self.skipped_branches
                     .push((match_start_pos, name.to_string()));
-                *start = match_start_pos;
-            } else {
-                *start = line.len();
             }
+            *start = match_start_pos;
             return Ok(true);
         }
-
-        // Determine if this is a cross-line fail (branch was created on a previous line).
-        let is_cross_line = bp.line_number < cur_line;
 
         // Extract everything we need from bp before mutating self.
         let next_alt_index = bp.next_alternative;
@@ -3163,8 +3211,9 @@ impl ParseState {
     /// yet when they were parsed, so they are still right; the ones from there
     /// on are re-done by the round that follows.
     ///
-    /// It terminates because every round is a branch point advancing to its
-    /// next alternative or being removed, and neither can go backwards.
+    /// Every round is a branch point advancing to its next alternative or being
+    /// removed, but it may open others, of the same name even: `REPLAY_LIMIT`
+    /// is what ends that.
     fn run_replays(
         &mut self,
         mut req: ReplayRequest,
@@ -3290,10 +3339,9 @@ impl ParseState {
     /// The count is a *lookahead* — "the match will not receive the
     /// `meta_scope` of the contexts that are popped" — so the frames come off
     /// in the initial phase, where a `set` leaves the same work until after.
-    /// Each cleared frame's Restore goes out before the totals are counted,
-    /// since `clear_scopes` "is applied before `meta_scope` and
-    /// `meta_content_scope`", and what is counted here is what each frame
-    /// pushed on the way in.
+    /// What a frame cleared is put back once its own atoms are off and before
+    /// those of the frame under it, which they are among: `clear_scopes` "is
+    /// applied before `meta_scope` and `meta_content_scope`".
     ///
     /// Two callers, and the second is why this is a function: `push_meta_ops`
     /// emits it when the branch first fires, and `handle_fail` re-emits it when
@@ -3312,14 +3360,17 @@ impl ParseState {
         let mut atoms = 0usize;
         for level in self.stack.iter().rev().take(self.poppable(pop_count)) {
             let ctx = syntax_set.get_context(&level.context)?;
-            if ctx.clear_scopes.is_some() {
-                ops.push((index, ScopeStackOp::Restore));
-            }
             atoms += ctx
                 .meta_content_scope
                 .len()
                 .saturating_sub(level.mcs_skipped)
                 + ctx.meta_scope.len();
+            if ctx.clear_scopes.is_some() {
+                if atoms > 0 {
+                    ops.push((index, ScopeStackOp::Pop(std::mem::take(&mut atoms))));
+                }
+                ops.push((index, ScopeStackOp::Restore));
+            }
         }
         if atoms > 0 {
             ops.push((index, ScopeStackOp::Pop(atoms)));
@@ -3387,6 +3438,27 @@ impl ParseState {
             .get_context(&file_level.context)?
             .meta_content_scope;
         Ok(&scopes[scopes.len().saturating_sub(atoms)..])
+    }
+
+    /// The meta scopes the context on top shows, bottom first. Those of a
+    /// file's `main` are the file level's, after the scope of the file.
+    fn metas_on_top(&self, syntax_set: &SyntaxSet) -> Result<Vec<Scope>, ParsingError> {
+        let Some(top) = self.stack.last() else {
+            return Ok(Vec::new());
+        };
+        let file_main = syntax_set.syntaxes()[top.context.syntax_index()].file_main_context()?;
+        if self.stack.len() == 1 || self.stack.len() == 2 && file_main == Some(top.context) {
+            let file_level = syntax_set.get_context(&self.stack[0].context)?;
+            return Ok(file_level
+                .meta_content_scope
+                .iter()
+                .skip(1)
+                .copied()
+                .collect());
+        }
+        let context = syntax_set.get_context(&top.context)?;
+        let content = context.meta_content_scope.iter().skip(top.mcs_skipped);
+        Ok(context.meta_scope.iter().chain(content).copied().collect())
     }
 
     /// The meta scopes a version 2 `push` or `set` gives its trigger token
@@ -3517,19 +3589,13 @@ impl ParseState {
             self.lookahead_unwind_ops(push_pop_count, index, syntax_set, ops)?;
         }
         if is_set {
-            // A `pop: N + set:` puts the leaving context's cleared atoms back
-            // before its `meta_scope` comes off: they are counted among the atoms
-            // the frames under it pushed, which are unwound next. Batch File's
-            // `cmd-set-quoted-value-inner-end` (`clear_scopes: 1`, `pop: 2,
-            // set: ignored-tail-outer`) is the file. A plain `set` restores them
-            // after, under the targets' meta scopes (Lisp's `defun`).
-            let restore = cur_context.clear_scopes.is_some();
-            let restore_first = restore && set_pop_count > 1;
-            if restore_first {
-                ops.push((index, ScopeStackOp::Restore));
-            }
+            // The leaving context's cleared atoms go back once its `meta_scope` is
+            // off and before the frames under it are unwound, whose atoms they are.
             if !cur_context.meta_scope.is_empty() {
                 ops.push((index, ScopeStackOp::Pop(cur_context.meta_scope.len())));
+            }
+            if cur_context.clear_scopes.is_some() {
+                ops.push((index, ScopeStackOp::Restore));
             }
             ops.extend(
                 file_level
@@ -3538,9 +3604,6 @@ impl ParseState {
             );
             if set_pop_count > 1 {
                 self.unwind_frames_below_top(set_pop_count, index, syntax_set, ops)?;
-            }
-            if restore && !restore_first {
-                ops.push((index, ScopeStackOp::Restore));
             }
         }
         let mut prev_embed_scope_replaces = false;
@@ -3606,6 +3669,9 @@ impl ParseState {
                 // the cause of the "scope stack grows unboundedly"
                 // cascade in Makefile and Zsh (Category A).
                 let pop_count = self.poppable(n);
+                if pop_count == 0 {
+                    return Ok(());
+                }
                 if initial {
                     // v2: if the context immediately below the top has
                     // embed_scope_replaces, cur_context's meta_content_scope
@@ -3799,21 +3865,15 @@ impl ParseState {
                                 cur_context.meta_content_scope.len().saturating_sub(skipped)
                                     + cur_context.meta_scope.len();
                         }
-                        // A `pop: N + set:` puts the leaving context's cleared
-                        // atoms back before the Pop; see `enter_targets`.
-                        let restore = is_set && cur_context.clear_scopes.is_some();
-                        let restore_first = restore && set_pop_count > 1;
-                        if restore_first {
-                            ops.push((index, ScopeStackOp::Restore));
-                        }
                         if num_to_pop > 0 {
                             ops.push((index, ScopeStackOp::Pop(num_to_pop)));
                         }
+                        // As in `enter_targets`.
+                        if is_set && cur_context.clear_scopes.is_some() {
+                            ops.push((index, ScopeStackOp::Restore));
+                        }
                         if is_set && set_pop_count > 1 {
                             self.unwind_frames_below_top(set_pop_count, index, syntax_set, ops)?;
-                        }
-                        if restore && !restore_first {
-                            ops.push((index, ScopeStackOp::Restore));
                         }
                         for r in context_refs {
                             let ctx = r.resolve(syntax_set)?;
@@ -4303,30 +4363,15 @@ impl ParseState {
         // So they come off before the escape's captures and go back on after
         // it — the shape a `set:`'s meta scopes already have around their
         // trigger — off the frame the `embed:` fired from, which is the one
-        // the escape has just popped back to. `mcs_skipped` is what says how
-        // much of its `meta_content_scope` was ever pushed: a v2
-        // host embedding through an `embed_scope` never pushed all of it.
-        let v1_host_metas = if v1 {
-            match self.stack.last() {
-                Some(level) => {
-                    let ctx = syntax_set.get_context(&level.context)?;
-                    // The file level's first atom is the file's own scope.
-                    let kept = level.mcs_skipped.max(usize::from(self.stack.len() == 1));
-                    let mcs = ctx.meta_content_scope.len().saturating_sub(kept);
-                    let ms = ctx.meta_scope.len();
-                    if mcs > 0 {
-                        ops.push((match_start, ScopeStackOp::Pop(mcs)));
-                    }
-                    if ms > 0 {
-                        ops.push((match_start, ScopeStackOp::Pop(ms)));
-                    }
-                    Some((level.context, kept))
-                }
-                None => None,
-            }
+        // the escape has just popped back to.
+        let host_metas = if v1 {
+            self.metas_on_top(syntax_set)?
         } else {
-            None
+            Vec::new()
         };
+        if !host_metas.is_empty() {
+            ops.push((match_start, ScopeStackOp::Pop(host_metas.len())));
+        }
 
         // Apply escape_captures scopes
         // Escape captures never took version 1's capture-order cursor, which
@@ -4342,15 +4387,11 @@ impl ParseState {
 
         // — and back on, after the escape's own
         // text, in the order they were pushed the first time.
-        if let Some((context_id, mcs_skipped)) = v1_host_metas {
-            let ctx = syntax_set.get_context(&context_id)?;
-            for scope in ctx.meta_scope.iter() {
-                ops.push((match_end, ScopeStackOp::Push(*scope)));
-            }
-            for scope in ctx.meta_content_scope.iter().skip(mcs_skipped) {
-                ops.push((match_end, ScopeStackOp::Push(*scope)));
-            }
-        }
+        ops.extend(
+            host_metas
+                .into_iter()
+                .map(|scope| (match_end, ScopeStackOp::Push(scope))),
+        );
 
         // Remove this escape entry and any inner (later) escape entries
         self.escape_stack.truncate(escape_idx);
@@ -4369,7 +4410,7 @@ impl ParseState {
 /// Whether an operation changes nothing: none, or one that enters only contexts
 /// the set does not have. See [`ParseState::runnable`].
 #[inline]
-fn leaves_the_stack(op: &MatchOperation) -> bool {
+pub(super) fn leaves_the_stack(op: &MatchOperation) -> bool {
     let nowhere = |references: &[ContextReference]| {
         !references
             .iter()

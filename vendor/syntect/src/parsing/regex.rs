@@ -1387,6 +1387,8 @@ fn spelled(pattern: &str) -> Option<String> {
             '\\' => {
                 match chars.next() {
                     Some(bracket @ ('<' | '>')) => out.push(bracket),
+                    // A range from it, which `regex-syntax` reads as an operator.
+                    Some('-') if class > 0 && chars.peek() == Some(&'-') => return None,
                     escaped => {
                         out.push(c);
                         out.extend(escaped);
@@ -1404,6 +1406,10 @@ fn spelled(pattern: &str) -> Option<String> {
                 }
                 if chars.peek() == Some(&']') {
                     out.extend(chars.next());
+                    // A range from it, where `regex-syntax` reads two members.
+                    if chars.peek() == Some(&'-') {
+                        return None;
+                    }
                 }
                 continue;
             }
@@ -1654,7 +1660,11 @@ impl Regex {
             let skip = begin.min(text.len());
             match prefilter.first(&text.as_bytes()[skip..]) {
                 // Past the range, Oniguruma would read the start as a backward search.
-                Some(at) if skip + at <= end => {
+                // Nor is one starting where a range before the text's end does.
+                Some(at)
+                    if skip + at < end
+                        || skip + at == end && (end == text.len() || begin == end) =>
+                {
                     from = skip + at;
                     // The first place the literal is, is where the match is.
                     let exact = prefilter.exact.as_ref().and_then(|exact| {
@@ -2865,6 +2875,26 @@ mod tests {
     }
 
     /// Go's dedent rule is `\s*\)`, which Sublime Text asks of a line's start.
+    #[test]
+    fn a_range_from_a_leading_bracket_or_an_escaped_dash_is_the_engines() {
+        for (pattern, text) in [("[]-k]", "ae"), ("[^]-k]", "ka"), (r"[0-9\--[^a]]", "-K")] {
+            let regex = Regex::new(pattern.into());
+            let unfiltered = regex_impl::Regex::new(pattern).unwrap();
+            assert_eq!(
+                regex.search(text, 0, text.len(), None, true),
+                unfiltered.search(text, 0, text.len(), None) == Ok(true),
+                "{pattern} on {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_match_starts_where_a_range_before_the_texts_end_does() {
+        let regex = Regex::new("0".into());
+        assert!(!regex.search("k0", 0, 1, None, true));
+        assert!(regex.search("k0", 0, 2, None, true));
+    }
+
     #[test]
     fn a_match_is_of_the_start_of_the_text_on_every_engine() {
         let regex = Regex::new(r"\s*\)".into());
