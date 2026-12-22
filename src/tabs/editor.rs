@@ -49,18 +49,9 @@ impl Chrome {
     }
 }
 
+/// What it shows is its view's to say (`EditorView::doc`).
 pub struct EditorTab {
-    pub doc: DocId,
     pub chrome: Chrome,
-}
-
-impl EditorTab {
-    pub fn new(doc: DocId) -> EditorTab {
-        EditorTab {
-            doc,
-            chrome: Chrome::FULL,
-        }
-    }
 }
 
 /// Rows per mouse-wheel notch.
@@ -100,7 +91,7 @@ impl TabContent for EditorTab {
     }
 
     fn title(&self, cx: &Ctx<'_>) -> String {
-        let Some(doc) = cx.state.docs.get(self.doc) else {
+        let Some(doc) = cx.tab.and_then(|tab| cx.state.doc_of(tab)) else {
             return "?".into();
         };
         // A file's name is the tab's name, unless another tab in this window
@@ -114,8 +105,7 @@ impl TabContent for EditorTab {
 
     fn tooltip(&self, cx: &Ctx<'_>) -> Option<String> {
         cx.state
-            .docs
-            .get(self.doc)?
+            .doc_of(cx.tab?)?
             .path
             .as_ref()
             .map(|p| p.display().to_string())
@@ -123,12 +113,10 @@ impl TabContent for EditorTab {
 
     fn is_dirty(&self, cx: &Ctx<'_>) -> bool {
         // A tab of results is dirty while a file changed through it is.
-        cx.state
-            .docs
-            .get(self.doc)
-            .map(|d| d.is_dirty())
-            .unwrap_or(false)
-            || cx.state.results_dirty(self.doc)
+        let Some(doc) = cx.tab.and_then(|tab| cx.state.view(tab)).map(|view| view.doc) else {
+            return false;
+        };
+        cx.state.docs.get(doc).is_some_and(|d| d.is_dirty()) || cx.state.results_dirty(doc)
     }
 
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
@@ -136,7 +124,7 @@ impl TabContent for EditorTab {
         let Some(view) = cx.state.view(tab) else {
             return Vec::new();
         };
-        let Some(doc) = cx.state.docs.get(self.doc) else {
+        let Some(doc) = cx.state.docs.get(view.doc) else {
             return Vec::new();
         };
         draw(cx, ui, tab, view, doc, self.chrome)
@@ -5731,9 +5719,7 @@ fn map_keys<'a>(
         .map(|row| {
             let mut hasher = rustc_hash::FxHasher::default();
             (shared, row.text, row.range).hash(&mut hasher);
-            // The line a row reads is the fold's answer, so it is hashed too.
             let line = folds.to_doc(row.line);
-            line.hash(&mut hasher);
             // Only the spans under the characters it draws: a wrapped minified
             // line is thousands of rows, each of which hashed all of them.
             let spans = spans(line);

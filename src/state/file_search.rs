@@ -188,6 +188,37 @@ impl AppState {
         editor.follow_cursor = false;
     }
 
+    /// The offsets into `doc` held outside its views, moved with its text: the
+    /// place each find row goes back to, and the colour a wheel is over.
+    /// `edited` is the view somebody typed in: that takes its search up, since
+    /// Escape must not leave what was just typed.
+    pub(super) fn origins_follow(&mut self, edited: Option<TabId>, doc: DocId, map: impl Fn(usize) -> usize) {
+        for pick in self.windows.iter_mut().filter_map(|win| win.picker.as_mut()) {
+            if let PickTarget::Text { doc: over, start, end, .. } = &mut pick.target
+                && *over == doc
+            {
+                // Text arriving right before the colour pushes it along.
+                *start = map(*start).max(map(*start + 1).saturating_sub(1));
+                *end = map(*end).max(*start);
+            }
+        }
+        for (view, shelf) in self.shelves.iter_mut() {
+            let shelf::Kind::Buffer(buffer) = &mut shelf.kind else { continue };
+            if self.views.get(view).is_none_or(|v| v.doc != doc) {
+                continue;
+            }
+            if Some(*view) == edited {
+                buffer.origin = None;
+                buffer.seeking = false;
+            } else if let Some(origin) = &mut buffer.origin {
+                for caret in &mut origin.carets {
+                    caret.cursor = map(caret.cursor);
+                    caret.anchor = map(caret.anchor);
+                }
+            }
+        }
+    }
+
     /// The search has been taken up on purpose — Enter, Next, a replacement —
     /// so there is no longer a place to be put back to, and the query is worth
     /// remembering.
@@ -379,12 +410,25 @@ impl AppState {
         // Per caret, each from its own end of its own selection: forwards is
         // "past what is selected", backwards is "before it", which is what
         // makes pressing one and then the other come back to where it started.
+        //
+        // From the worker's list when it is all there; otherwise several
+        // carets share one walk, and one costs the distance to its match.
+        let known = self.find_matches(view).filter(|found| asked && !found.truncated);
+        let every: Option<std::borrow::Cow<[(usize, usize)]>> = match known {
+            Some(found) => Some(found.at.as_slice().into()),
+            None if editor.carets().len() > 1 => {
+                Some(pattern.find_in(&doc.text, 0, doc.len_chars(), usize::MAX).into())
+            }
+            None => None,
+        };
         let mut carets: Vec<Caret> = Vec::with_capacity(editor.carets().len());
         for caret in editor.carets() {
             let (start, end) = caret.range();
-            let found = match forward {
-                true => pattern.next(&doc.text, end.min(doc.len_chars())),
-                false => pattern.previous(&doc.text, start.min(doc.len_chars())),
+            let from = if forward { end } else { start }.min(doc.len_chars());
+            let found = match (&every, forward) {
+                (Some(every), _) => needle::step_among(every, from, forward),
+                (None, true) => pattern.next(&doc.text, from),
+                (None, false) => pattern.previous(&doc.text, from),
             };
             let Some((at, to)) = found else {
                 self.set_status("no match");
@@ -434,6 +478,10 @@ impl AppState {
         // selection is on one when it is exactly a match — the same characters
         // in the same place — so a selection that merely overlaps one is not
         // replaced, it is stepped past.
+        if doc.read_only {
+            self.set_status("read-only");
+            return;
+        }
         let mut on: Vec<Caret> = Vec::new();
         let mut fills: Vec<String> = Vec::new();
         for caret in editor.carets() {
@@ -484,7 +532,16 @@ impl AppState {
         let Some(doc) = self.docs.get(editor.doc) else {
             return;
         };
-        let found = pattern.replacements(&doc.text, &replacement, preserve, usize::MAX);
+        if doc.read_only {
+            self.set_status("read-only");
+            return;
+        }
+        let (doc_id, version) = (editor.doc, doc.version);
+        let mut found = pattern.replacements(&doc.text, &replacement, preserve, usize::MAX);
+        // In a tab of results, only the lines of files are anybody's to change.
+        if let Some(linked) = doc.linked.as_deref() {
+            found.retain(|(at, _)| linked.holds(*at));
+        }
         if found.is_empty() {
             self.set_status("nothing found");
             return;
@@ -506,6 +563,10 @@ impl AppState {
         }
         self.edit(view, EditOp::Fill(fills), w);
         self.accept_find(view);
+        // Refused, and the edit has said why.
+        if self.docs.get(doc_id).is_some_and(|doc| doc.version == version) {
+            return;
+        }
         self.set_status(match count {
             1 => "replaced 1 match".to_string(),
             count => format!("replaced {count} matches"),
@@ -745,5 +806,87 @@ impl AppState {
                         self.run_find_files(view, w);
                     }
                 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn over(text: &str, carets: Vec<Caret>) -> (AppState, Workers, TabId) {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some(crate::testing::temp_path("row.rs")), Rope::from_str(text)));
+        state.open_doc_tab(doc);
+        let view = state.active_tab_id().unwrap();
+        state.views.get_mut(&view).unwrap().set_carets(carets);
+        state.apply(Action::FindInFile { view }, &w);
+        (state, w, view)
+    }
+
+    /// Where Escape goes back to moves with the text, as every caret does.
+    #[test]
+    fn the_place_a_search_goes_back_to_follows_the_text() {
+        let (mut state, w, view) = over("one\ntwo\nthree\n", vec![Caret::at(14)]);
+        let doc = state.views[&view].doc;
+        let cut = Edit { start: 0, removed: "one\n".into(), inserted: String::new() };
+        state.docs[doc].apply_edit(&cut);
+        state.follow_edits(None, doc, &[cut]);
+        state.apply(Action::DismissShelf { view }, &w);
+        assert_eq!(state.views[&view].primary().range(), (10, 10));
+
+        // And over the file being read again.
+        let (mut state, w, view) = over("one\ntwo\nthree\n", vec![Caret::at(14)]);
+        let path = state.docs[state.views[&view].doc].path.clone().unwrap();
+        state.apply(Action::FileReloaded { path, text: Rope::from_str("three\n"), disk: None }, &w);
+        state.apply(Action::DismissShelf { view }, &w);
+        assert_eq!(state.views[&view].primary().range(), (6, 6));
+    }
+
+    /// Typing in the text takes the search up: Escape leaves the reader there.
+    #[test]
+    fn typing_in_the_text_takes_the_search_up() {
+        let (mut state, w, view) = over("one two\n", vec![Caret::at(0)]);
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(7)]);
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert("!".into()) }, &w);
+        state.apply(Action::DismissShelf { view }, &w);
+        assert_eq!(state.views[&view].primary().range(), (8, 8));
+    }
+
+    /// A step is the same step however many carets take it at once.
+    #[test]
+    fn many_carets_step_as_each_would_alone() {
+        let text = "ab x ab x ab x ab\n";
+        for forward in [true, false] {
+            let starts = [0, 4, 9, 12];
+            let alone: Vec<(usize, usize)> = starts
+                .iter()
+                .map(|&at| {
+                    let (mut state, w, view) = over(text, vec![Caret::at(at)]);
+                    state.apply(Action::SetShelfQuery { view, text: "ab".into() }, &w);
+                    state.apply(Action::FindStep { view, forward }, &w);
+                    state.views[&view].primary().range()
+                })
+                .collect();
+            let (mut state, w, view) = over(text, starts.iter().map(|&at| Caret::at(at)).collect());
+            state.apply(Action::SetShelfQuery { view, text: "ab".into() }, &w);
+            state.apply(Action::FindStep { view, forward }, &w);
+            let mut expected = alone;
+            expected.sort_unstable();
+            expected.dedup();
+            let together: Vec<_> = state.views[&view].carets().iter().map(Caret::range).collect();
+            assert_eq!(together, expected);
+        }
+    }
+
+    /// Nothing is said to be replaced where nothing may be.
+    #[test]
+    fn replacing_in_a_read_only_view_says_so() {
+        let (mut state, w, view) = over("one one\n", vec![Caret::at(0)]);
+        let doc = state.views[&view].doc;
+        state.docs[doc].read_only = true;
+        state.apply(Action::SetShelfQuery { view, text: "one".into() }, &w);
+        state.apply(Action::ReplaceAll { view }, &w);
+        assert_eq!(state.win().status, "read-only");
     }
 }

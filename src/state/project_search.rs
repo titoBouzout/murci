@@ -189,7 +189,8 @@ impl AppState {
         };
         let query = shelf.query().to_string();
         let grab = shelf.field.as_ref().is_some_and(|f| f.grab);
-        let rebuilt = self.files_shelf(&files, query, grab, running);
+        let history = shelf.history.clone();
+        let rebuilt = shelf::Shelf { history, ..self.files_shelf(&files, query, grab, running) };
         self.shelves.insert(view, rebuilt);
     }
 
@@ -234,7 +235,6 @@ impl AppState {
         self.find_generation += 1;
         let generation = self.find_generation;
         let files = shelf::Files {
-            roots: roots.clone(),
             generation,
             found: 0,
             ..files
@@ -264,7 +264,7 @@ impl AppState {
             files.case,
             self.find_settings.ignore.clone(),
             generation,
-            files.asked.clone(),
+            std::sync::Arc::downgrade(&files.asked),
         );
     }
 
@@ -517,8 +517,20 @@ impl AppState {
         let query = shelf.query().to_string();
         let replacement = shelf.replacement().to_string();
         let grab = shelf.field.as_ref().is_some_and(|f| f.grab);
-        let rebuilt = self.find_shelf(&find, query, replacement, grab, running);
+        let history = shelf.history.clone();
+        let rebuilt = shelf::Shelf { history, ..self.find_shelf(&find, query, replacement, grab, running) };
         self.shelves.insert(view, rebuilt);
+    }
+
+    /// Ask again what the search answering into `doc` is asking, whichever view
+    /// of it the row is over. `false` when no search is.
+    pub(super) fn refresh_search(&mut self, doc: DocId, w: &Workers) -> bool {
+        let asking = self.shelves.iter().find(|(view, shelf)| {
+            (shelf.find().is_some() || shelf.files().is_some()) && self.views.get(view).is_some_and(|v| v.doc == doc)
+        });
+        let Some((&view, _)) = asking else { return false };
+        self.run_shelf(view, w);
+        true
     }
 
     /// The tab of results under a view, when it is one.
@@ -569,11 +581,11 @@ impl AppState {
         // was waiting to be told whether to go on, and it ends.
         let (resume, resumed) = crossbeam_channel::unbounded();
         let find = shelf::Find {
-            roots: roots.clone(),
             generation,
             found: 0,
             files: 0,
             resume: Some(resume),
+            then_replace: false,
             ..find
         };
         // Asking supersedes: the walk still out there is told to stop rather
@@ -641,7 +653,7 @@ impl AppState {
             ignore: self.find_settings.ignore.clone(),
             open,
             generation,
-            asked: find.asked.clone(),
+            asked: std::sync::Arc::downgrade(&find.asked),
             resume: resumed,
         });
     }
@@ -715,5 +727,104 @@ impl AppState {
         if then_replace {
             self.ask_replace_all(view);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn searching(roots: &[&Path], query: &str) -> (AppState, Workers, crossbeam_channel::Receiver<Action>, TabId) {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        for root in roots {
+            state.win_mut().tree.add_root(root.to_path_buf(), true);
+        }
+        state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::SetShelfQuery { view, text: query.into() }, &w);
+        (state, w, rx, view)
+    }
+
+    /// Apply what arrives until no walk is out for the view.
+    fn settle(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>, view: TabId) {
+        while state.shelves[&view].busy {
+            let action = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the walk never answered");
+            state.apply(action, w);
+        }
+    }
+
+    /// F5 on a tab of results asks its question again, of the disk as it is.
+    #[test]
+    fn reloading_a_search_asks_it_again() {
+        let root = crate::testing::temp_path("refresh");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("x.txt"), "nothing\n").unwrap();
+        let (mut state, w, rx, view) = searching(&[&root], "a");
+        state.apply(Action::RunShelf { view }, &w);
+        settle(&mut state, &w, &rx, view);
+        assert_eq!(state.win().status, "nothing found");
+
+        std::fs::write(root.join("x.txt"), "anana\n").unwrap();
+        let tab = state.win().active_tab.unwrap();
+        state.apply(Action::ReloadTab(tab), &w);
+        settle(&mut state, &w, &rx, view);
+        let text = state.docs[state.views[&view].doc].text.to_string();
+        assert!(text.contains("anana") && text.contains("3 matches in 1 file"), "{text}");
+
+        // A list of files by name is a question too.
+        state.apply(Action::FindFilesNamed { scopes: Vec::new() }, &w);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::SetShelfQuery { view, text: "later".into() }, &w);
+        state.apply(Action::RunShelf { view }, &w);
+        settle(&mut state, &w, &rx, view);
+        std::fs::write(root.join("later.txt"), "").unwrap();
+        let tab = state.win().active_tab.unwrap();
+        state.apply(Action::ReloadTab(tab), &w);
+        settle(&mut state, &w, &rx, view);
+        assert!(state.docs[state.views[&view].doc].text.to_string().ends_with("later.txt"));
+        crate::workers::delete::dir_all(&root).unwrap();
+    }
+
+    /// "The folders on show" is asked again each time, not kept from the first.
+    #[test]
+    fn a_folder_added_later_is_searched_too() {
+        let (mut state, w, _rx, view) = searching(&[Path::new("/p")], "needle");
+        state.apply(Action::RunShelf { view }, &w);
+        state.win_mut().tree.add_root(PathBuf::from("/q"), true);
+        state.apply(Action::RunShelf { view }, &w);
+        let linked = state.docs[state.views[&view].doc].linked.as_ref().unwrap();
+        assert!(linked.asked.roots.contains(&PathBuf::from("/q")), "{:?}", linked.asked.roots);
+    }
+
+    /// A Replace All whose search never ran, or was stopped, is over: the next
+    /// ordinary search does not end in its question.
+    #[test]
+    fn a_replace_all_that_could_not_search_is_not_left_pending() {
+        let (mut state, w, _rx, view) = searching(&[Path::new("/p")], "(");
+        state.apply(Action::ToggleRegex { view }, &w);
+        state.apply(Action::ReplaceAll { view }, &w);
+        assert!(state.win().status.starts_with("not a regex"), "{}", state.win().status);
+        assert!(!state.shelves[&view].find().unwrap().then_replace);
+
+        state.apply(Action::SetShelfQuery { view, text: "x".into() }, &w);
+        state.apply(Action::ReplaceAll { view }, &w);
+        assert!(state.shelves[&view].find().unwrap().then_replace);
+        state.apply(Action::StopShelf { view }, &w);
+        assert!(!state.shelves[&view].find().unwrap().then_replace);
+    }
+
+    /// A batch landing leaves the walk back through earlier searches where it is.
+    #[test]
+    fn a_batch_does_not_lose_the_place_in_the_history() {
+        let (mut state, w, _rx, view) = searching(&[Path::new("/p")], "x");
+        state.apply(Action::RunShelf { view }, &w);
+        state.searches = vec!["x".into(), "older".into(), "oldest".into()];
+        state.apply(Action::ShelfHistory { view, older: true }, &w);
+        state.apply(Action::ShelfHistory { view, older: true }, &w);
+        let generation = state.shelves[&view].find().unwrap().generation;
+        state.apply(Action::SearchResults { generation, files: Vec::new(), skipped: 0, done: false }, &w);
+        state.apply(Action::ShelfHistory { view, older: true }, &w);
+        assert_eq!(state.shelves[&view].query(), "oldest");
     }
 }

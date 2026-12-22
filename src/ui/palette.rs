@@ -97,8 +97,12 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     // place to type and takes the keyboard the frame it opens,
                     // so a ring saying so is a line drawn round the whole
                     // widget to tell the user what they just pressed.
-                    let edit = ui
-                        .scope(|ui| {
+                    //
+                    // While it is up it has the keyboard, from before the field
+                    // reads its first frame: what follows the chord is its.
+                    let field = Id::unique(("palette-field", state.win().id.0));
+                    ui.memory_mut(|mem| mem.request_focus(field));
+                    ui.scope(|ui| {
                             let visuals = ui.visuals_mut();
                             visuals.selection.stroke = Stroke::NONE;
                             visuals.widgets.inactive.bg_stroke = Stroke::NONE;
@@ -108,19 +112,13 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                                 state,
                                 ui,
                                 egui::TextEdit::singleline(&mut query)
+                                    .id(field)
                                     .desired_width(f32::INFINITY)
                                     .margin(metrics.palette_padding)
                                     .font(egui::FontId::proportional(state.ui_font_size()))
                                     .hint_text(palette.kind.hint()),
-                            )
-                        })
-                        .inner;
-                    // While it is up it has the keyboard — there is nothing
-                    // else in it to type into, and a palette you have to click
-                    // before you can type is a palette that wasted the chord.
-                    if !edit.has_focus() {
-                        edit.request_focus();
-                    }
+                            );
+                        });
                     if query != palette.query() {
                         actions.push(Action::SetPaletteQuery(query));
                     }

@@ -257,6 +257,18 @@ pub struct Window {
 }
 
 impl Window {
+    /// Take a tab out of the strip. The one in front stays there, and when it
+    /// is the one leaving, its neighbour comes forward.
+    pub fn take_tab(&mut self, index: usize) -> Tab {
+        let tab = self.tabs.remove(index);
+        let last = self.tabs.len().checked_sub(1);
+        self.active_tab = match self.active_tab {
+            Some(at) if at > index => Some(at - 1),
+            at => at.and_then(|at| Some(at.min(last?))),
+        };
+        tab
+    }
+
     /// A window is a shell and nothing more: how it is drawn and how it
     /// behaves are the program's, not its own — one answer for the editor,
     /// read through `AppState::settings`. What is *in* it starts empty.

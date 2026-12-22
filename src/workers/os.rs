@@ -922,16 +922,23 @@ fn plan_paste(clipboard: Option<(bool, Vec<PathBuf>)>, dir: &Path) -> Vec<Action
             )));
             continue;
         }
+        // By another of these as much as by what is there already.
+        let taken = |path: &Path, ready: &[(PathBuf, PathBuf)], conflicts: &[Landing]| {
+            std::fs::symlink_metadata(path).is_ok()
+                || ready.iter().any(|(_, to)| to == path)
+                || conflicts.iter().any(|landing| landing.free == path)
+        };
         if to == from {
             // Pasting where it already is. Moving it there is nothing at all;
             // copying it there is the duplicate the user asked for.
             if !cut {
-                ready.push((from.clone(), free_name(&from)));
+                let free = free_name(&from, |path| taken(path, &ready, &conflicts));
+                ready.push((from, free));
             }
             continue;
         }
-        if to.exists() {
-            let free = free_name(&to);
+        if taken(&to, &ready, &conflicts) {
+            let free = free_name(&to, |path| taken(path, &ready, &conflicts));
             conflicts.push(Landing { from, to, free });
         } else {
             ready.push((from, to));
@@ -952,7 +959,7 @@ fn plan_paste(clipboard: Option<(bool, Vec<PathBuf>)>, dir: &Path) -> Vec<Action
 /// The first name beside `path` that nothing is using: `notes.txt` ->
 /// `notes copy.txt` -> `notes copy copy.txt`, so a paste that keeps both keeps
 /// the extension and never lands on a third file.
-fn free_name(path: &Path) -> PathBuf {
+fn free_name(path: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut name = path
         .file_name()
@@ -961,7 +968,7 @@ fn free_name(path: &Path) -> PathBuf {
     for _ in 0..1000 {
         name = crate::state::suggest_copy_name(&name);
         let candidate = dir.join(&name);
-        if !candidate.exists() {
+        if !taken(&candidate) {
             return candidate;
         }
     }
@@ -1170,6 +1177,12 @@ mod tests {
         assert!(actions.iter().any(|a| matches!(a, Action::PastePaths { items, conflicts, .. }
             if items.is_empty() && conflicts.len() == 1)));
         crate::workers::delete::file(&dir.join("a.rs")).unwrap();
+
+        // Nor do two of one name land on each other.
+        let twins = vec![folder.join("a.rs"), other.join("a.rs")];
+        let actions = plan_paste(Some((true, twins)), &dir);
+        assert!(actions.iter().any(|a| matches!(a, Action::PastePaths { items, conflicts, .. }
+            if items.len() == 1 && conflicts.len() == 1 && conflicts[0].free == dir.join("a copy.rs"))));
 
         // And a folder cannot be pasted inside itself, however it got there.
         let inside = folder.join("deeper");

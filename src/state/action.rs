@@ -1239,6 +1239,8 @@ pub enum Action {
     /// What a server is doing, filed against every language it answers for
     /// in the project it was started for.
     LspStatusChanged { language: Language, root: Root, status: LspStatus },
+    /// A server nobody was using has been let go of: nothing runs there now.
+    LspRetired(crate::workers::lsp::Key),
     /// The characters a server wants to be asked about completions at, from
     /// what it said it can do. Per language and project, like the status, and
     /// read only to decide whether a keystroke is worth a round trip — a `.`

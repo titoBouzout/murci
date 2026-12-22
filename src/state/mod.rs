@@ -2349,6 +2349,10 @@ impl AppState {
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
             self.pending_goto = None;
         }
+        let nowhere = |at: &Option<PathBuf>| at.as_deref() == Some(path) && self.doc_by_path(path).is_none();
+        if self.goto_after.as_ref().is_some_and(|(at, _)| nowhere(at)) {
+            self.goto_after = None;
+        }
         // A file that will never land is one fewer read a restoring window is
         // waiting on, and it may have been the last.
         self.settle_pending_active();
@@ -3455,6 +3459,9 @@ impl AppState {
                     self.decoration_epoch += 1;
                 }
             }
+            Action::LspRetired((server, root)) => {
+                self.lsp.retain(|(language, of), _| *of != root || crate::workers::lsp::server_of(*language).as_ref() != Some(&server));
+            }
             Action::ProjectFound { path, language, root } => self.project_found(path, language, root, w),
             Action::LspTriggers { language, root, chars } => {
                 self.lsp_triggers.insert((language, root), chars);
@@ -3578,6 +3585,9 @@ impl AppState {
             .map(|t| t.id)
             .and_then(|t| self.views.get(&t))
             .map(|view| view.doc);
+        if doc.is_some_and(|doc| self.refresh_search(doc, w)) {
+            return;
+        }
         // Git output is re-run, not re-read: there is no file under it, and
         // what it says is a question whose answer has probably moved on — a
         // `status` looked at after a commit should show the commit. Only
@@ -4860,6 +4870,10 @@ impl AppState {
             self.set_status("read-only");
             return;
         }
+        if doc.linked.is_some() {
+            self.set_status("each of these files ends its own lines: change them in its tab");
+            return;
+        }
         let text = &doc.text;
         let want = ending.as_str();
         let mut edits: Vec<Edit> = Vec::new();
@@ -5415,6 +5429,7 @@ impl AppState {
                     self.shelves.get_mut(&view).map(|s| &mut s.kind)
                 {
                     find.generation = generation;
+                    find.then_replace = false;
                 }
                 self.rebuild_find_shelf(view, false);
                 self.set_status(format!("stopped at {found} matches"));
@@ -5449,7 +5464,7 @@ impl AppState {
             id,
             origin,
             anchor,
-            content: Box::new(EditorTab { doc, chrome }),
+            content: Box::new(EditorTab { chrome }),
             kind,
             transient,
             asked,
@@ -6146,8 +6161,8 @@ enum Held {
 fn left_out(files: usize) -> String {
     match files {
         0 => String::new(),
-        1 => " (1 file is too large to search)".to_string(),
-        n => format!(" ({n} files are too large to search)"),
+        1 => " (1 file is too large or could not be read)".to_string(),
+        n => format!(" ({n} files are too large or could not be read)"),
     }
 }
 
@@ -6445,7 +6460,7 @@ fn word_right(text: &Rope, mut pos: usize, separators: &str) -> usize {
         next = chars.next();
     }
     while let Some(c) = next {
-        if !c.is_whitespace() || c == '\n' {
+        if !c.is_whitespace() || matches!(c, '\n' | '\r') {
             break;
         }
         pos += 1;
@@ -7471,6 +7486,8 @@ fn split_terminator(text: &str) -> (&str, &str) {
         (core, "\r\n")
     } else if let Some(core) = text.strip_suffix('\n') {
         (core, "\n")
+    } else if let Some(core) = text.strip_suffix('\r') {
+        (core, "\r")
     } else {
         (text, "")
     }
@@ -8243,6 +8260,18 @@ fn apply_at_carets(
         _ => Vec::new(),
     };
 
+    // The whole file's, so it is made once and every caret keeps its place.
+    if let (EditOp::ConvertIndent { .. }, Some(first)) = (op, targets.first()) {
+        let (edits, _) = build_edits(doc, first, op, prefs)?;
+        doc.apply_edits(&edits);
+        let moved = document::Moved::by(&edits);
+        let after = targets
+            .iter()
+            .map(|c| Caret { anchor: moved.map(c.anchor), cursor: moved.map(c.cursor), goal_col: None, ..*c })
+            .collect();
+        return Some((edits, after));
+    }
+
     let mut edits: Vec<Edit> = Vec::new();
     let mut after: Vec<Caret> = Vec::new();
     let mut delta: isize = 0;
@@ -8794,7 +8823,8 @@ fn build_edits(
         EditOp::Newline => {
             let line = text.char_to_line(sel_start);
             let (line_start, line_end) = doc.line_range(line);
-            let indent = line_indent(doc, line);
+            // Only what is left of the caret: the rest goes down with the line.
+            let indent: String = line_indent(doc, line).chars().take(sel_start - line_start).collect();
             let step = match indent_tabs {
                 true => "\t".to_string(),
                 false => " ".repeat(tab_width),
@@ -9249,10 +9279,8 @@ fn build_edits(
             // What the file uses, so a sorted block does not arrive with the
             // terminators of a different platform in the middle of it.
             let nl = doc.line_ending.as_str();
-            let mut lines: Vec<&str> = core
-                .split('\n')
-                .map(|line| line.strip_suffix('\r').unwrap_or(line))
-                .collect();
+            let core = core.replace("\r\n", "\n").replace('\r', "\n");
+            let mut lines: Vec<&str> = core.split('\n').collect();
             lines.sort_unstable();
             // Sorted, so the repeats are neighbours and one pass finds them.
             lines.dedup();

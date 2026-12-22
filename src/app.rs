@@ -113,6 +113,7 @@ impl App {
         ui::icon::install(&cc.egui_ctx, None, &[]);
         // What egui asks when no font has a character: answered by a worker,
         // never by the frame (`workers::glyphs`).
+        cc.egui_ctx.add_plugin(ui::in_order::InOrder::default());
         cc.egui_ctx.set_font_providers(vec![workers.glyphs.provider()]);
         // Zoom and quit are commands in the keymap; egui's own chords for them
         // would run behind it (an unbound Ctrl+Q still quitting) and skip `settings.zoom`.
@@ -1355,18 +1356,7 @@ const OURS: &str = "application/x-winit-drag";
 fn uri_list(paths: &[std::path::PathBuf]) -> Vec<u8> {
     let mut out = String::new();
     for path in paths {
-        let Some(path) = path.to_str() else { continue };
-        out.push_str("file://");
-        // Everything that is not unreserved is escaped, which is what the
-        // other side will be undoing. `/` stays a `/` — it is the path.
-        for byte in path.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                    out.push(byte as char)
-                }
-                _ => out.push_str(&format!("%{byte:02X}")),
-            }
-        }
+        out.push_str(&crate::state::paths::file_url(path));
         out.push_str("\r\n");
     }
     out.into_bytes()

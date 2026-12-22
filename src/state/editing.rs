@@ -800,7 +800,7 @@ impl AppState {
         // The buffer moved out from under the picker — undone, reloaded,
         // edited in another view. Nothing is written over text nobody has
         // looked at.
-        if end > doc.len_chars() {
+        if start >= end || end > doc.len_chars() {
             self.close_picker();
             return;
         }
@@ -919,6 +919,7 @@ impl AppState {
                 view.move_decorations(&moved, &text);
             }
         }
+        self.origins_follow(edited, doc, |pos| moved.map(pos).min(len));
         for win in self.windows.iter_mut() {
             win.jumps.remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
         }

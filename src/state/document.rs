@@ -343,11 +343,10 @@ impl LineEnding {
     pub fn detect(text: &Rope) -> LineEnding {
         // One line, capped: a minified file is one line, and its first
         // terminator may be a megabyte in.
-        let mut chars = text.chars().take(4096);
-        while let Some(c) = chars.next() {
+        for (at, c) in text.chars().take(4096).enumerate() {
             match c {
                 '\r' => {
-                    return match chars.next() {
+                    return match text.get_char(at + 1) {
                         Some('\n') => LineEnding::Crlf,
                         _ => LineEnding::Cr,
                     }
@@ -1781,6 +1780,15 @@ pub fn content_len(line: ropey::RopeSlice) -> usize {
 mod tests {
 
     /// Many edits at once leave the document as they do one after another.
+    #[test]
+    fn a_break_at_the_end_of_what_is_read_is_whole() {
+        for before in 4090..4100 {
+            let text = Rope::from_str(&format!("{}\r\nb", "a".repeat(before)));
+            let read = LineEnding::detect(&text);
+            assert!(read == LineEnding::Crlf || before >= 4096, "{before}: {read:?}");
+        }
+    }
+
     #[test]
     fn a_run_of_edits_in_one_pass_is_the_run() {
         let mut roll = crate::testing::dice(17);

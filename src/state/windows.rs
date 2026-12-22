@@ -49,7 +49,7 @@ impl AppState {
             at,
             Tab {
                 id,
-                content: Box::new(EditorTab::new(doc)),
+                content: Box::new(EditorTab { chrome: Chrome::FULL }),
             },
         );
         self.win_mut().active_tab = Some(at);
@@ -71,14 +71,7 @@ impl AppState {
         let id = self.win().tabs[index].id;
         self.apply(Action::ClosePopupsOf { view: id }, w);
 
-        let tab = self.win_mut().tabs.remove(index);
-        let active = self.win().active_tab;
-        let left = self.win().tabs.len();
-        self.win_mut().active_tab = match active {
-            Some(at) if at > index => Some(at - 1),
-            Some(at) if at == index => (left > 0).then(|| at.min(left - 1)),
-            other => other,
-        };
+        let tab = self.win_mut().take_tab(index);
 
         let to = self.open_window();
         self.window = to;
@@ -178,18 +171,11 @@ impl AppState {
         // What the tab opened hangs off a view in *this* window's chain, and
         // the view is leaving. Take it down rather than strand it.
         self.apply(Action::ClosePopupsOf { view }, w);
-        let tab = self.win_mut().tabs.remove(index);
-        let active = self.win().active_tab;
-        let left = self.win().tabs.len();
-        self.win_mut().active_tab = match active {
-            Some(at) if at > index => Some(at - 1),
-            Some(at) if at == index => (left > 0).then(|| at.min(left - 1)),
-            other => other,
-        };
+        let tab = self.win_mut().take_tab(index);
         // A window left with nothing is one more window to close by hand —
         // unless it is the only one, where closing it would be quitting, which
         // is not what dragging a tab somewhere else meant.
-        let empty = left == 0 && self.windows.len() > 1;
+        let empty = self.win().tabs.is_empty() && self.windows.len() > 1;
 
         self.window = to;
         self.win_mut().tabs.push(tab);
@@ -380,7 +366,7 @@ impl AppState {
                 ) else {
                     return;
                 };
-                self.theme.metrics = next;
+                self.theme.metrics = next.clamped();
                 // The parts egui draws for itself are dressed from this, and
                 // only when the number says it moved.
                 self.theme_rev += 1;
@@ -711,30 +697,19 @@ impl AppState {
                     .chain(win.popups.iter().map(|popup| popup.id))
             })
             .collect();
-        let rescue: Vec<TabId> = self
-            .win_by(id)
+        let lost: HashSet<DocId> =
+            self.left_alone(&leaving).into_iter().filter(|doc| self.docs.get(*doc).is_some_and(|d| d.is_dirty())).collect();
+        let tabs = self.win_by(id).into_iter().flat_map(|win| win.tabs.iter());
+        let shown: Vec<(TabId, DocId)> = tabs.filter_map(|tab| Some((tab.id, self.views.get(&tab.id)?.doc))).collect();
+        let in_tabs: HashSet<DocId> = shown.iter().map(|(_, doc)| *doc).collect();
+        let rescue: Vec<TabId> = shown
             .into_iter()
-            .flat_map(|win| win.tabs.iter().map(|tab| tab.id))
-            .filter(|tab| {
-                let Some(doc) = self.views.get(tab).map(|view| view.doc) else {
-                    return false;
-                };
-                // A tab of results carries the files changed through it.
-                let at_risk = match self.docs.get(doc) {
-                    Some(d) if d.linked.is_some() => !self.results_unsaved(doc).is_empty(),
-                    Some(d) => d.is_dirty(),
-                    None => false,
-                };
-                if !at_risk {
-                    return false;
-                }
-                // Every other view of it is in this window too — a clone, a
-                // popup — so the work goes with them or goes nowhere.
-                !self
-                    .views
-                    .iter()
-                    .any(|(other, view)| view.doc == doc && !leaving.contains(other))
+            .filter(|(_, doc)| match self.docs.get(*doc).and_then(|d| d.linked.as_deref()) {
+                // A tab of results carries the files no tab here shows.
+                Some(linked) => linked.views.keys().any(|doc| lost.contains(doc) && !in_tabs.contains(doc)),
+                None => lost.contains(doc),
             })
+            .map(|(tab, _)| tab)
             .collect();
         for tab in rescue {
             self.move_view_to_window(tab, to, w);
@@ -911,13 +886,10 @@ impl AppState {
     }
 
     pub(super) fn close_all_tabs(&mut self, w: &Workers) {
-                let at_risk: Vec<String> = self
-                    .win()
-                    .tabs
-                    .iter()
-                    .filter(|tab| self.would_lose_work(tab.id))
-                    .filter_map(|tab| self.doc_of(tab.id).map(|doc| doc.title()))
-                    .collect();
+                let views: Vec<TabId> = self.win().tabs.iter().map(|tab| tab.id).collect();
+                let mut at_risk: Vec<String> =
+                    self.work_lost(&views).into_iter().filter_map(|doc| self.docs.get(doc)).map(|doc| doc.title()).collect();
+                at_risk.sort();
                 if at_risk.is_empty() {
                     self.apply(Action::CloseAllTabsNow { save: false }, w);
                     return;

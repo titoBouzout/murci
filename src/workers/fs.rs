@@ -20,6 +20,7 @@ use crate::state::progress::Reporter;
 use crate::state::filetree::{DirListing, FsEntry};
 use crate::state::found::{self, FileHits};
 use crate::state::shelf::Match;
+use crate::workers::anything::SAY_EVERY;
 use crate::workers::delete;
 use crate::workers::disks::Disks;
 use crate::workers::lsp::Touch;
@@ -165,7 +166,7 @@ pub enum FsRequest {
         generation: u64,
         /// The question the shelf is waiting for. The walk stops the moment
         /// this is not the generation it was sent with.
-        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        asked: Asked,
     },
     /// Where the names under the carets actually are. A handful of `metadata`
     /// calls, which is why it rides the tree thread rather than queueing behind
@@ -344,7 +345,7 @@ impl FsHandle {
         case: bool,
         ignore: Vec<String>,
         generation: u64,
-        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        asked: Asked,
     ) {
         let _ = self.io.send(FsRequest::FindFiles {
             roots,
@@ -2111,6 +2112,14 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// walk asks, and keeps going if told to.
 const PAUSE_EVERY: usize = 100_000;
 
+/// The generation a search is asking under, as long as its row is there to ask:
+/// a walk behind a tab that has closed ends as a superseded one does.
+pub type Asked = std::sync::Weak<std::sync::atomic::AtomicU64>;
+
+fn still_asked(asked: &Asked, generation: u64) -> bool {
+    asked.upgrade().is_some_and(|asked| asked.load(std::sync::atomic::Ordering::Relaxed) == generation)
+}
+
 /// A find in files, as the walk is sent it.
 pub struct Search {
     pub roots: Vec<PathBuf>,
@@ -2126,7 +2135,7 @@ pub struct Search {
     /// lines written back land where they were found.
     pub open: HashMap<PathBuf, Rope>,
     pub generation: u64,
-    pub asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub asked: Asked,
     /// Whether to go on, asked every `PAUSE_EVERY` matches. Closed is no.
     pub resume: Receiver<bool>,
 }
@@ -2168,7 +2177,7 @@ fn search(search: Search, actions: Sender<Action>) {
     let mut batched = 0usize;
     // Asked between files: the question this is answering has been superseded
     // or called off.
-    let current = || asked.load(std::sync::atomic::Ordering::Relaxed) == generation;
+    let current = || still_asked(&asked, generation);
 
     // The walk names files, a few threads read them, and this one puts the
     // answers back in the order of the walk. The channels are short, so a
@@ -2208,7 +2217,16 @@ fn search(search: Search, actions: Sender<Action>) {
 
         let mut early: std::collections::HashMap<usize, Looked> = Default::default();
         let mut turn = 0;
+        let mut said = Instant::now();
         while current() {
+            // By count when hits are many, and by time when they are few.
+            if batched >= 200 || !batch.is_empty() && said.elapsed() >= SAY_EVERY {
+                batched = 0;
+                said = Instant::now();
+                if !send(std::mem::take(&mut batch), 0, false) {
+                    return;
+                }
+            }
             let looked = match early.remove(&turn) {
                 Some(looked) => looked,
                 None => match answers.recv() {
@@ -2224,7 +2242,7 @@ fn search(search: Search, actions: Sender<Action>) {
             let hits = match looked {
                 Looked::Found(hits) => hits,
                 Looked::Nothing => continue,
-                Looked::TooLarge => {
+                Looked::LeftOut => {
                     skipped += 1;
                     continue;
                 }
@@ -2232,12 +2250,6 @@ fn search(search: Search, actions: Sender<Action>) {
             total += hits.matches;
             batched += hits.lines.len();
             batch.push(hits);
-            if batched >= 200 {
-                batched = 0;
-                if !send(std::mem::take(&mut batch), 0, false) {
-                    return;
-                }
-            }
             if total >= pause_at {
                 batched = 0;
                 if !send(std::mem::take(&mut batch), 0, false)
@@ -2276,7 +2288,8 @@ pub(super) fn files_under(root: &Path, ignore: &[String]) -> impl Iterator<Item 
 enum Looked {
     Found(FileHits),
     Nothing,
-    TooLarge,
+    /// Too large, or the disk would not give it.
+    LeftOut,
 }
 
 /// Look for a pattern in one file, or in the buffer it is open in.
@@ -2289,9 +2302,14 @@ fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Patter
         return found(rope);
     }
     if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_FILE_BYTES) {
-        return Looked::TooLarge;
+        return Looked::LeftOut;
     }
-    let Ok(bytes) = std::fs::read(path) else { return Looked::Nothing };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        // Deleted since the walk named it: there is nothing to have looked in.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Looked::Nothing,
+        Err(_) => return Looked::LeftOut,
+    };
     // A NUL in the first block is a binary, whose "lines" nobody reads.
     let head = &bytes[..bytes.len().min(BINARY_SNIFF)];
     if memchr::memchr(0, head).is_some() && !crate::state::encoding::is_marked_utf16(head) {
@@ -2368,7 +2386,7 @@ fn find_files(
     case: bool,
     ignore: &[String],
     generation: u64,
-    asked: &std::sync::atomic::AtomicU64,
+    asked: &Asked,
     actions: Sender<Action>,
 ) {
     let matcher = match Matcher::new(query, mode, case) {
@@ -2386,6 +2404,7 @@ fn find_files(
         }
     };
     let mut batch: Vec<String> = Vec::new();
+    let mut said = Instant::now();
 
     for root in roots {
         for path in files_under(root, ignore) {
@@ -2393,24 +2412,20 @@ fn find_files(
             // leaving a directory half read: the question has been asked again,
             // or called off. Nothing is sent — the shelf has moved on and would
             // drop it.
-            if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
+            if !still_asked(asked, generation) {
                 return;
+            }
+            if batch.len() >= 200 || !batch.is_empty() && said.elapsed() >= SAY_EVERY {
+                said = Instant::now();
+                let paths = std::mem::take(&mut batch);
+                if actions.send(Action::FilesNamed { generation, paths, done: false }).is_err() {
+                    return;
+                }
             }
             if !matcher.matches(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy()) {
                 continue;
             }
             batch.push(path.to_string_lossy().into_owned());
-            if batch.len() >= 200
-                && actions
-                    .send(Action::FilesNamed {
-                        generation,
-                        paths: std::mem::take(&mut batch),
-                        done: false,
-                    })
-                    .is_err()
-            {
-                return;
-            }
         }
     }
 
@@ -2682,12 +2697,13 @@ mod tests {
             std::fs::write(root.join(name), "x").unwrap();
         }
         let (tx, rx) = crossbeam_channel::unbounded();
+        let asked = Arc::new(AtomicU64::new(7));
 
         // Asking the question that is current: the answer comes back, in full
         // paths, and matched against what is *under* the root — the folder
         // being searched is not part of what is searched for.
         let roots = [root.clone()];
-        find_files(&roots, "rs", Match::Plain, false, &[], 7, &AtomicU64::new(7), tx.clone());
+        find_files(&roots, "rs", Match::Plain, false, &[], 7, &Arc::downgrade(&asked), tx.clone());
         let mut found: Vec<String> = Vec::new();
         while let Ok(Action::FilesNamed { paths, done, .. }) = rx.try_recv() {
             found.extend(paths);
@@ -2701,7 +2717,8 @@ mod tests {
 
         // And one that has been superseded: not a word, not even the "done"
         // that would tell the shelf a walk had finished.
-        find_files(&roots, "rs", Match::Plain, false, &[], 7, &AtomicU64::new(8), tx.clone());
+        asked.store(9, std::sync::atomic::Ordering::Relaxed);
+        find_files(&roots, "rs", Match::Plain, false, &[], 7, &Arc::downgrade(&asked), tx.clone());
         assert!(rx.try_recv().is_err(), "a superseded walk answered anyway");
 
         // And a name the user said to walk past is walked past — the folder
@@ -2713,7 +2730,7 @@ mod tests {
             false,
             &["deep".to_string()],
             9,
-            &AtomicU64::new(9),
+            &Arc::downgrade(&asked),
             tx,
         );
         let mut left: Vec<String> = Vec::new();
@@ -3345,7 +3362,7 @@ mod tests {
         assert!(add.is_empty());
     }
 
-    fn asking(roots: Vec<PathBuf>, query: &str, open: HashMap<PathBuf, Rope>) -> (Search, Sender<bool>) {
+    fn asking(roots: Vec<PathBuf>, query: &str, open: HashMap<PathBuf, Rope>) -> (Search, Sender<bool>, Arc<std::sync::atomic::AtomicU64>) {
         let (resume_tx, resume) = crossbeam_channel::unbounded();
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
         let search = Search {
@@ -3359,10 +3376,10 @@ mod tests {
             ignore: vec!["skipped".into()],
             open,
             generation: 1,
-            asked,
+            asked: Arc::downgrade(&asked),
             resume,
         };
-        (search, resume_tx)
+        (search, resume_tx, asked)
     }
 
     fn answers(rx: &Receiver<Action>) -> Vec<FileHits> {
@@ -3391,7 +3408,7 @@ mod tests {
         std::fs::write(root.join("closed.rs"), "one\nlet needle = 1;\nneedles\nthree\n").unwrap();
         std::fs::write(root.join("skipped/x.rs"), "needle\n").unwrap();
         let open = HashMap::from([(root.join("open.rs"), Rope::from_str("a needle\n"))]);
-        let (request, _resume) = asking(vec![root.clone()], "Needle", open);
+        let (request, _resume, _asked) = asking(vec![root.clone()], "Needle", open);
         let (tx, rx) = crossbeam_channel::unbounded();
         search(request, tx);
         let mut files = answers(&rx);
@@ -3415,7 +3432,7 @@ mod tests {
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.rs"), "let x = 1;\nlet yy=22;\nnothing\n").unwrap();
-        let (mut request, _resume) = asking(vec![root.clone()], r"(\w+)\s*=\s*\d+", HashMap::new());
+        let (mut request, _resume, _asked) = asking(vec![root.clone()], r"(\w+)\s*=\s*\d+", HashMap::new());
         request.regex = true;
         request.whole_word = false;
         request.context = 0;
@@ -3437,7 +3454,7 @@ mod tests {
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("many.txt"), "a ".repeat(PAUSE_EVERY + 1)).unwrap();
-        let (request, resume) = asking(vec![root.clone()], "a", HashMap::new());
+        let (request, resume, asked) = asking(vec![root.clone()], "a", HashMap::new());
         let (tx, rx) = crossbeam_channel::unbounded();
         let walk = std::thread::spawn(move || search(request, tx));
         let first = rx.recv_timeout(Duration::from_secs(10)).expect("no reply");
@@ -3447,6 +3464,13 @@ mod tests {
         resume.send(true).unwrap();
         assert!(answers(&rx).is_empty());
         walk.join().unwrap();
+
+        // Its tab closed, nobody is asking: nothing is walked, or said.
+        let (request, _resume, closed) = asking(vec![root.clone()], "a", HashMap::new());
+        drop((asked, closed));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        search(request, tx);
+        assert!(rx.try_recv().is_err(), "a search nobody has was answered");
         let _ = delete::dir_all(&root);
     }
 
@@ -3546,6 +3570,7 @@ mod resolve_tests {
     fn what_a_search_costs() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let ignore = vec!["target".to_string(), ".git".to_string()];
+        let asked = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let (workers, rx) = crate::workers::Workers::new();
         let say = |what: &str, took: Duration, found: usize| {
             println!("{what:<34} {:>9.1} ms, {found} found", took.as_secs_f64() * 1e3);
@@ -3565,7 +3590,7 @@ mod resolve_tests {
                     ignore: ignore.clone(),
                     open: Default::default(),
                     generation: 1,
-                    asked: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
+                    asked: Arc::downgrade(&asked),
                     resume,
                 });
                 let mut found = 0;

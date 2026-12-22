@@ -152,7 +152,7 @@ impl AppState {
         let mut surfaced = 0;
         for (doc, view) in linked.views {
             if keep && self.unsaved_alone(doc, view) {
-                self.win_mut().tabs.push(Tab { id: view, content: Box::new(EditorTab::new(doc)) });
+                self.win_mut().tabs.push(Tab { id: view, content: Box::new(EditorTab { chrome: Chrome::FULL }) });
                 surfaced += 1;
             } else {
                 self.release_view(view, w);
@@ -509,6 +509,7 @@ impl AppState {
         let pattern = linked.pattern.clone();
         let left = linked.closed().len();
         let mut splices: Vec<(DocId, Vec<crate::workers::format::Splice>)> = Vec::new();
+        let mut slot_of: HashMap<DocId, usize> = HashMap::new();
         // Two blocks an edit made overlap must not replace one line twice.
         let mut seen: HashSet<(DocId, usize)> = HashSet::new();
         for (doc, start, end) in linked.blocks() {
@@ -522,10 +523,11 @@ impl AppState {
                     list.push(crate::workers::format::Splice { start: from, end: to, text: new });
                 }
             }
-            match splices.iter_mut().find(|(d, _)| *d == doc) {
-                Some((_, all)) => all.extend(list),
-                None => splices.push((doc, list)),
-            }
+            let slot = *slot_of.entry(doc).or_insert_with(|| {
+                splices.push((doc, Vec::new()));
+                splices.len() - 1
+            });
+            splices[slot].1.extend(list);
         }
         let before = self.views.get(&view).map(|v| v.carets().to_vec()).unwrap_or_default();
         let before: Vec<(DocId, Caret)> = self
@@ -677,11 +679,13 @@ impl AppState {
             .and_then(|doc| self.docs[doc].linked.as_ref())
             .is_some_and(|linked| Some(&linked.asked) == self.find_asked(view).as_ref());
         if busy || !answered {
-            if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
-                find.then_replace = true;
-            }
-            if !busy || !answered {
+            if !answered {
                 self.run_find_in_files(view, w);
+            }
+            // Refused: a pattern that does not compile, which has been said.
+            let Some(shelf) = self.shelves.get_mut(&view).filter(|shelf| shelf.busy) else { return };
+            if let shelf::Kind::Find(find) = &mut shelf.kind {
+                find.then_replace = true;
             }
             self.set_status("searching first: Replace All asks when the results are in");
             return;

@@ -140,39 +140,44 @@ impl AppState {
     /// tab or another window's view onto the same rope keeps them, so closing
     /// one of those asks nothing.
     pub(super) fn would_lose_work(&self, view: TabId) -> bool {
-        let Some(this) = self.views.get(&view) else {
-            return false;
+        !self.work_lost(&[view]).is_empty()
+    }
+
+    /// The documents whose unsaved work goes when all of `leaving` do.
+    pub(super) fn work_lost(&self, leaving: &[TabId]) -> Vec<DocId> {
+        self.left_alone(leaving)
+            .into_iter()
+            .filter(|doc| {
+                self.docs.get(*doc).is_some_and(|doc| {
+                    // A commit message is abandoned by closing its tab, as the
+                    // instructions in it say. And nothing in it is nothing to lose.
+                    doc.linked.is_none()
+                        && doc.commit.is_none()
+                        && doc.is_dirty()
+                        && !doc.read_only
+                        && doc.text.len_chars() > 0
+                })
+            })
+            .collect()
+    }
+
+    /// The documents nothing shows once `leaving` are gone. A tab of results
+    /// that goes takes the views holding its files with it.
+    pub(super) fn left_alone(&self, leaving: &[TabId]) -> HashSet<DocId> {
+        let mut gone: HashSet<TabId> = leaving.iter().copied().collect();
+        let alone = |gone: &HashSet<TabId>| -> HashSet<DocId> {
+            let kept: HashSet<DocId> =
+                self.views.iter().filter(|(id, _)| !gone.contains(id)).map(|(_, view)| view.doc).collect();
+            gone.iter().filter_map(|id| self.views.get(id)).map(|view| view.doc).filter(|doc| !kept.contains(doc)).collect()
         };
-        let Some(doc) = self.docs.get(this.doc) else {
-            return false;
-        };
-        // A tab of results loses what it holds open: the files changed
-        // through it that nothing else shows.
-        if doc.linked.is_some() {
-            return !self.links_unsaved(view).is_empty();
+        let first = alone(&gone);
+        let held = first.iter().filter_map(|doc| self.docs.get(*doc)?.linked.as_deref()).flat_map(|linked| linked.views.values());
+        let before = gone.len();
+        gone.extend(held.copied());
+        match gone.len() == before {
+            true => first,
+            false => alone(&gone),
         }
-        // A commit message is abandoned by closing its tab — that is what the
-        // instructions in it say, and asking to save it would be offering to
-        // put it somewhere there is nowhere to put.
-        if doc.commit.is_some() {
-            return false;
-        }
-        if !doc.is_dirty() || doc.read_only {
-            return false;
-        }
-        // Nothing in it is nothing to lose. A buffer with no text is the state
-        // a new tab is born in, and being asked whether to write an empty file
-        // to disk on the way out is a question with no good answer — saving it
-        // produces a file nobody wants and cancelling leaves a tab that cannot
-        // be closed. It can still be saved, by asking for it: Save writes
-        // whatever the buffer says, empty included.
-        if doc.text.len_chars() == 0 {
-            return false;
-        }
-        !self
-            .views
-            .iter()
-            .any(|(id, other)| *id != view && other.doc == this.doc)
     }
 
     /// Close what was showing a file that has just been deleted.
@@ -473,7 +478,7 @@ impl AppState {
         {
             self.close_popups_from(popup, w);
         }
-        let tab = self.win_mut().tabs.remove(index);
+        let tab = self.win_mut().take_tab(index);
         // The shelf belongs to the view, so it goes when the view does. A job
         // still running behind it keeps running and finds nothing to report
         // into, which is the same thing closing any output tab means.
@@ -567,11 +572,6 @@ impl AppState {
             }
         }
 
-        self.win_mut().active_tab = if self.win().tabs.is_empty() {
-            None
-        } else {
-            Some(index.min(self.win().tabs.len() - 1))
-        };
         // The last tab in a folder closing is one watch nobody wants any more.
         self.sync_doc_watches(w);
     }
@@ -784,14 +784,15 @@ impl AppState {
         use crate::workers::format::Laid;
         let Some(job) = self.formats.remove(&request) else { return };
         let save = job.save;
+        // Closed meanwhile, with another view of it still up: the document was
+        // what was asked about.
+        let still = self.views.contains_key(&job.view).then_some(job.view);
+        let Some(view) = still.or_else(|| self.a_view_of(job.doc)) else { return };
         let write = |state: &mut AppState, w: &Workers| {
             if save {
-                state.write_now(job.view, w);
+                state.write_now(view, w);
             }
         };
-        if !self.views.contains_key(&job.view) {
-            return;
-        }
         // Lazy, never stale: edits computed against text that has since been
         // typed over would land on the wrong characters. The save still
         // happens — the point of a save is the text, and the laying out was
@@ -819,7 +820,7 @@ impl AppState {
                 {
                     self.set_status(format!("{name} is not installed"));
                 }
-                if !self.lay_out_by_server(job.view, save, w) {
+                if !self.lay_out_by_server(view, save, w) {
                     write(self, w);
                 }
             }
@@ -1489,6 +1490,7 @@ impl AppState {
                 // the text that is now here, and any that no longer cover
                 // anything are dropped.
                 let reloaded = self.docs.get(id).map(|d| (d.text.clone(), d.version));
+                self.origins_follow(None, id, |pos| moved.map(pos).min(len));
                 for view in self.views.values_mut().filter(|v| v.doc == id) {
                     if let Some((text, version)) = reloaded.as_ref() {
                         view.folds.moved(&moved, text, *version);

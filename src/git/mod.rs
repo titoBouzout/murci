@@ -901,7 +901,8 @@ const PATCH_SCAN: usize = 5_000;
 /// business of looking for a name in the text is the right answer.
 pub fn patch_place(line_at: impl Fn(usize) -> Option<String>, at: usize) -> Option<Place> {
     // The line itself may be a header, which names a file and no line in it.
-    if let Some(rel) = header_path(&line_at(at)?) {
+    let header = |at: usize| header_at(&line_at, at);
+    if let Some(rel) = header(at) {
         return Some(Place { rel, line: None });
     }
     let mut offset = 0usize;
@@ -916,7 +917,7 @@ pub fn patch_place(line_at: impl Fn(usize) -> Option<String>, at: usize) -> Opti
             // --git` that stands in for it) says which file all of this was
             // about.
             Some(_) => {
-                if let Some(rel) = header_path(&text) {
+                if let Some(rel) = header(line) {
                     return Some(Place {
                         rel,
                         line: start.map(|first| first + offset),
@@ -954,6 +955,18 @@ pub fn patch_place(line_at: impl Fn(usize) -> Option<String>, at: usize) -> Opti
 
 /// The file a `+++ b/path`, `--- a/path` or `diff --git a/x b/y` line names,
 /// with the prefix git puts on it taken off.
+fn header_at(line_at: &impl Fn(usize) -> Option<String>, at: usize) -> Option<String> {
+    let line = line_at(at)?;
+    let begins = |at: Option<usize>, with: &str| at.and_then(line_at).is_some_and(|line| line.starts_with(with));
+    // A removed `-- comment` reads like one, and does not come in the pair.
+    let paired = match (line.starts_with("--- "), line.starts_with("+++ ")) {
+        (true, _) => begins(at.checked_add(1), "+++ "),
+        (_, true) => begins(at.checked_sub(1), "--- "),
+        _ => true,
+    };
+    paired.then(|| header_path(&line)).flatten()
+}
+
 fn header_path(line: &str) -> Option<String> {
     if let Some(rest) = line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")) {
         let rest = rest.trim();
@@ -1138,7 +1151,7 @@ pub fn parse_branches(out: &str) -> Vec<String> {
         }
     }
     for name in remote {
-        let short = name.rsplit('/').next().unwrap_or("");
+        let short = name.splitn(3, '/').nth(2).unwrap_or("");
         if !local.iter().any(|l| l == short) {
             local.push(name);
         }
@@ -1399,6 +1412,14 @@ mod tests {
         assert!(at(0).is_none());
         assert!(at(1).is_none());
 
+        // A removed comment of Lua or SQL is not the header it looks like.
+        let lua = ["--- a/x.lua", "+++ b/x.lua", "@@ -1,2 +1,1 @@", "--- greet", " b()", "@@ -9 +8 @@", " c()"];
+        let at = |index| patch_place(|i| lua.get(i).map(|line| (*line).to_string()), index).expect("in the patch");
+        for index in 0..lua.len() {
+            assert_eq!(at(index).rel, "x.lua", "{index}");
+        }
+        assert_eq!(at(6).line, Some(8));
+
         // The other side of a file that was added has no file to open.
         assert!(patch_place(|_| Some("--- /dev/null".to_string()), 0).is_none());
         // And output that is not a patch at all says nothing.
@@ -1486,10 +1507,12 @@ mod tests {
   remotes/origin/HEAD -> origin/master
   remotes/origin/master  9fceb02 A server that works
   remotes/origin/only-there 1234567 Elsewhere
+  remotes/origin/fix/tabs   84dbdac The sidebar
+  remotes/origin/fix/master 84dbdac Not the local one
 ";
         assert_eq!(
             parse_branches(out),
-            vec!["master", "fix/tabs", "remotes/origin/only-there"]
+            vec!["master", "fix/tabs", "remotes/origin/only-there", "remotes/origin/fix/master"]
         );
         assert!(parse_branches("").is_empty());
     }

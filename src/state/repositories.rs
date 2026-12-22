@@ -380,9 +380,10 @@ impl AppState {
         };
         let at = document.len_chars();
         let from = document.text.char_to_line(at);
+        let lines = document.len_lines();
         document.text.insert(at, chunk);
         document.version += 1;
-        document.dirty.edited(from, 0, chunk.matches('\n').count());
+        document.dirty.edited(from, 0, document.len_lines() - lines);
         self.request_highlight(doc, w);
     }
 

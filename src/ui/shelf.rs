@@ -201,6 +201,19 @@ fn field(
     }) else {
         return actions;
     };
+    // Before the field reads the frame, and only the frame the row goes up: what
+    // follows the chord is its. All selected, so typing replaces the last question.
+    if field.grab {
+        let id = field_id(view, which);
+        ui.memory_mut(|mem| mem.request_focus(id));
+        let mut field_state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(field.text.chars().count()),
+        );
+        field_state.cursor.set_char_range(Some(all));
+        field_state.store(ui.ctx(), id);
+    }
     let size = state.ui_font_size();
     // The widget edits a scratch copy and the shelf keeps the answer, exactly
     // as every other field in the editor does: state is changed by an action
@@ -240,8 +253,7 @@ fn field(
     // chrome against the page, and a rectangle drawn inside that is a second
     // edge a few pixels from the first — the palette's field is bare for the
     // same reason. What has the keyboard is said by the caret, which is in it.
-    let edit = ui
-        .scope(|ui| {
+    ui.scope(|ui| {
             let visuals = ui.visuals_mut();
             visuals.selection.stroke = egui::Stroke::NONE;
             visuals.extreme_bg_color = page.background;
@@ -260,31 +272,14 @@ fn field(
                     .layouter(&mut painter)
                     .hint_text(egui::RichText::new(&field.hint).size(size).color(page.gutter_foreground)),
             )
-        })
-        .inner;
+        });
     if text != field.text {
         actions.push(match which {
             Which::Query => Action::SetShelfQuery { view, text },
             Which::Replacement => Action::SetShelfReplacement { view, text },
         });
     }
-    // The keyboard, on the frame the row goes up and not after: a shelf that
-    // grabbed it whenever it was drawn would take back every click that landed
-    // in the document under it.
     if field.grab {
-        if !edit.has_focus() {
-            edit.request_focus();
-        }
-        // All of it selected, so typing replaces the last question rather than
-        // appending to it.
-        if let Some(mut field_state) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
-            let all = egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(field.text.chars().count()),
-            );
-            field_state.cursor.set_char_range(Some(all));
-            field_state.store(ui.ctx(), edit.id);
-        }
         actions.push(Action::ShelfFieldFocused { view });
     }
     actions

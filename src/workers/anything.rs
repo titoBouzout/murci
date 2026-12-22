@@ -14,7 +14,7 @@ use crate::state::action::Action;
 /// Rows handed over. Past this nobody is reading, they are typing more.
 const ROWS: usize = 1000;
 /// How often the best so far is said while the walk is still going.
-const SAY_EVERY: Duration = Duration::from_millis(80);
+pub(super) const SAY_EVERY: Duration = Duration::from_millis(80);
 
 /// A name to look for, and the number its answers go out under.
 pub type Ask = (u64, String);

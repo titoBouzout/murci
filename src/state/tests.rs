@@ -1159,6 +1159,38 @@
         assert_eq!(at_carets_auto("f\n", &[(1, 1)], EditOp::Insert("(".into()), None, off).0, "f(\n");
     }
 
+    /// The indentation repeated is what is left of the caret; the rest is
+    /// already on its way down with the line.
+    #[test]
+    fn a_newline_inside_the_indentation_does_not_double_it() {
+        assert_eq!(at_carets("        a\n", &[(0, 0)], EditOp::Newline).0, "\n        a\n");
+        assert_eq!(at_carets("        a\n", &[(4, 4)], EditOp::Newline).0, "    \n        a\n");
+        assert_eq!(at_carets("    a\n", &[(5, 5)], EditOp::Newline).0, "    a\n    \n");
+    }
+
+    #[test]
+    fn lines_that_end_in_a_carriage_return_move_and_sort_as_lines() {
+        assert_eq!(at_carets("a\rb", &[(0, 0)], EditOp::MoveLines { down: true }).0, "b\ra");
+        assert_eq!(at_carets("a\rb", &[(2, 2)], EditOp::MoveLines { down: false }).0, "b\ra");
+        assert_eq!(at_carets("b\ra\r", &[(0, 0)], EditOp::SortLines).0, "a\rb\r");
+        assert_eq!(at_carets("a\rb", &[(2, 2)], EditOp::Transpose(Transpose::Lines)).0, "b\ra");
+        assert_eq!(at_carets("a\rb", &[(0, 0)], EditOp::DuplicateLines).0, "a\ra\rb");
+    }
+
+    #[test]
+    fn converting_indentation_keeps_every_caret_on_its_character() {
+        let (text, carets) = at_carets("\ta\n\tb\n\tc\n", &[(1, 1), (4, 4)], EditOp::ConvertIndent { tabs: false });
+        assert_eq!(text, "    a\n    b\n    c\n");
+        assert_eq!(carets, vec![(4, 4), (10, 10)]);
+    }
+
+    #[test]
+    fn a_word_right_stops_before_a_line_ending_of_two_characters() {
+        let text = Rope::from_str("foo\r\nbar\r\n");
+        assert_eq!(word_right(&text, 0, ""), 3);
+        assert_eq!(word_right(&Rope::from_str("foo\nbar"), 0, ""), 3);
+    }
+
     #[test]
     fn a_closer_already_there_is_stepped_over() {
         assert_eq!(typed("f()\n", 2, ")"), ("f()\n".into(), vec![(3, 3)]));
@@ -7335,6 +7367,70 @@
         (state, workers, tab)
     }
 
+    fn typed_into(state: &mut AppState, w: &Workers, tab: TabId) {
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, w);
+    }
+
+    /// Closing one tab leaves the one being read where it is.
+    #[test]
+    fn closing_a_tab_behind_leaves_the_one_in_front() {
+        let (mut state, w, _) = with_a_file();
+        state.open_blank();
+        state.open_blank();
+        let front = state.active_tab_id();
+        state.apply(Action::CloseTab(0), &w);
+        assert_eq!(state.active_tab_id(), front);
+        // The one in front closing brings its neighbour forward.
+        state.apply(Action::CloseTab(1), &w);
+        assert!(state.active_tab_id().is_some());
+    }
+
+    /// Two tabs of one file each keep the work of the other, until both go.
+    #[test]
+    fn closing_every_tab_asks_about_a_file_open_twice() {
+        let (mut state, w, tab) = with_a_file();
+        typed_into(&mut state, &w, tab);
+        state.apply(Action::CloneTab(0), &w);
+        state.apply(Action::CloseAllTabs, &w);
+        let asked = state.win().dialog.as_ref().expect("closed without a word");
+        assert_eq!(asked.paths.len(), 1, "one file, named once: {:?}", asked.paths);
+        assert_eq!(state.win().tabs.len(), 2);
+    }
+
+    /// A file saved over one that is open: the tabs of the other show it.
+    #[test]
+    fn a_tab_of_a_file_replaced_by_another_shows_what_replaced_it() {
+        let (mut state, w, first) = with_a_file();
+        let there = crate::testing::temp_path("replaced.rs");
+        let doc = state.docs.insert(Document::new(Some(there.clone()), Rope::from_str("other\n")));
+        state.open_doc_tab(doc);
+        let from = state.doc_of(first).and_then(|d| d.path.clone()).unwrap();
+        state.apply(Action::PathMoved { from, to: there }, &w);
+        for tab in &state.win().tabs {
+            let cx = crate::ui::Ctx { state: &state, tab: Some(tab.id), is_active_tab: false };
+            assert!(tab.content.title(&cx).ends_with("replaced.rs"), "{}", tab.content.title(&cx));
+        }
+    }
+
+    /// The offsets a wheel writes over follow the text above them.
+    #[test]
+    fn a_colour_being_picked_is_written_where_it_has_moved_to() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("a\n#ff0000\n");
+        state.win_mut().picker = Some(crate::state::popup::ColorPick {
+            view: tab,
+            rgba: [255, 0, 0, 255],
+            pointer: None,
+            target: PickTarget::Text { doc, start: 2, end: 9, notation: crate::syntax::color::Notation::Hex { digits: 6, upper: false } },
+        });
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(0)]);
+        typed_into(&mut state, &w, tab);
+        state.apply(Action::ColorPicked { rgba: [0, 255, 0, 255] }, &w);
+        assert_eq!(state.docs[doc].text.to_string().lines().next(), Some("xa"));
+        assert_eq!(state.docs[doc].text.to_string().lines().count(), 2);
+    }
+
     /// Opening a file from the tree, by whatever route, takes the keyboard to
     /// it: left in the tree, the next Ctrl+V pastes files into the project.
     #[test]
@@ -10602,9 +10698,10 @@ fn main(el: DOMElement)
         state.apply(Action::RunShelf { view }, &w);
         let find = state.shelves[&view].find().unwrap();
         let generation = find.generation;
-        assert_eq!(find.roots, [PathBuf::from("/p")], "the folders on show, resolved at the ask");
+        assert!(find.roots.is_empty(), "the folders on show, resolved again at each ask");
         assert!(state.shelves[&view].busy);
         let doc = state.views[&view].doc;
+        assert_eq!(state.docs[doc].linked.as_ref().unwrap().asked.roots, [PathBuf::from("/p")]);
         assert_eq!(state.docs[doc].label.as_deref(), Some("Find: needle"));
         assert_eq!(state.docs[doc].text.to_string(), "Searching for \"needle\" in p\n");
 
@@ -11179,7 +11276,7 @@ fn main(el: DOMElement)
         state.apply(Action::RunShelf { view }, &w);
         let files = state.shelves[&view].files().unwrap();
         assert_eq!(files.generation, 1);
-        assert_eq!(files.roots, [PathBuf::from("/p")], "the folders on show, resolved at the ask");
+        assert!(files.roots.is_empty(), "the folders on show, resolved again at each ask");
         assert!(state.shelves[&view].busy, "a walk is out there");
         assert_eq!(
             state.docs[state.views[&view].doc].label.as_deref(),
@@ -16526,6 +16623,85 @@ fn main(el: DOMElement)
         state.apply(Action::Edit { tab: other, op: EditOp::Insert("b".into()) }, &w);
         state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
         assert_eq!(state.saving.len(), saves + 1);
+    }
+
+    /// The same with a formatter of the project's, which answers by itself.
+    #[test]
+    fn a_save_outlives_its_view_while_a_formatter_runs() {
+        let (mut state, w, tab) = with_a_file();
+        let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
+        state.apply(Action::CloneTab(0), &w);
+        let front = state.active_tab_id().unwrap();
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format { on_save: true, ..Default::default() });
+        state.apply(Action::Save { format: true }, &w);
+        let request = *state.formats.keys().next().expect("a job with a save behind it");
+        state.apply(Action::CloseView(front), &w);
+        assert!(!state.is_saving(&path));
+        state.apply(Action::LaidOut { request, laid: crate::workers::format::Laid::Unchanged }, &w);
+        assert!(state.is_saving(&path));
+    }
+
+    /// Saved under another name while the server was at it, the buffer is
+    /// still what is laid out, and never the file it used to be.
+    #[test]
+    fn a_format_answer_follows_the_buffer_to_its_new_name() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let was = state.docs[doc].path.clone().unwrap();
+        let request = ask(&mut state, tab, Ask::Format);
+        let now = crate::testing::temp_path("laid-out-elsewhere.rs");
+        state.docs[doc].path = Some(now);
+        let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 0 };
+        let edits = vec![(span, "// ".to_string())];
+        state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![Fix::Edit { path: was, version: None, edits }]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "// fn main() {}\n");
+    }
+
+    /// An import that goes in where the name is being typed goes before it,
+    /// and the caret stays with the name.
+    #[test]
+    fn a_completion_typed_where_its_import_goes_keeps_the_caret() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("Pa\n");
+        state.docs[doc].version += 1;
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(2)]);
+        let request = complete(&mut state, tab, 2);
+        let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 0 };
+        let row = crate::workers::lsp::Completion { extra: vec![(span, "import x\n".into())], ..completion("Path", "Path") };
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false } }, &w);
+        state.apply(Action::AcceptCompletion { index: None }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "import x\nPath\n");
+        assert_eq!(state.views[&tab].cursor(), 13);
+    }
+
+    /// References asked for in one window are listed there, whichever is in
+    /// front when they come.
+    #[test]
+    fn a_list_opens_in_the_window_that_asked() {
+        let (mut state, w, tab) = with_a_file();
+        let here = state.window;
+        let request = ask(&mut state, tab, Ask::References);
+        state.apply(Action::NewWindow, &w);
+        assert_ne!(state.window, here);
+        state.apply(Action::LspReply { request, reply: LspReply::Locations(Vec::new()) }, &w);
+        assert!(state.win_by(here).unwrap().palette.is_some());
+        assert_eq!(state.window, here);
+    }
+
+    /// A server let go of is not one to ask: asking would start it again.
+    #[test]
+    fn a_retired_server_is_not_running() {
+        let (mut state, w, _) = with_a_file();
+        let (gone, kept) = (Some(PathBuf::from("/gone")), Some(PathBuf::from("/kept")));
+        for root in [&gone, &kept] {
+            let status = LspStatus::Running("rust-analyzer".into());
+            state.apply(Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status }, &w);
+        }
+        let server = crate::workers::lsp::server_of(Language::Rust).unwrap();
+        state.apply(Action::LspRetired((server, gone.clone())), &w);
+        assert_eq!(state.lsp_status(Language::Rust, &gone), LspStatus::NotConfigured);
+        assert!(matches!(state.lsp_status(Language::Rust, &kept), LspStatus::Running(_)));
     }
 
     /// What a server drew goes when the file leaves it, and what it says

@@ -7,6 +7,7 @@ pub mod dialog;
 #[cfg(target_os = "linux")]
 pub mod ghost_image;
 pub mod icon;
+pub mod in_order;
 pub mod menu;
 pub mod palette;
 pub mod popup;

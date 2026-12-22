@@ -1187,6 +1187,7 @@ pub(super) fn run(
                         retire(server, &actions, "the language server was stopped", true);
                     }
                     logs.remove(&key);
+                    let _ = actions.send(Action::LspRetired(key));
                 }
                 let mut wedged: Vec<Key> = Vec::new();
                 for (key, server) in servers.iter_mut() {

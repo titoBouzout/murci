@@ -2251,6 +2251,7 @@ while True:
         declare(false);
         assert!(wait(1_000, &ended).is_none(), "gone with its last file");
         assert!(wait(10_000, &ended).is_some(), "kept for a project nobody is in");
+        assert!(wait(1_000, &|a| matches!(a, Action::LspRetired((_, of)) if *of == Some(root.clone()))).is_some());
         // And back when a file of it is.
         declare(true);
         handle.did_open(path, Language::Json, Some(root), 1, Rope::from_str("{}\n"));

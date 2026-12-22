@@ -708,6 +708,12 @@ impl AppState {
             }
             return;
         }
+        // A list opens where it was asked for, whichever window is in front.
+        if matches!(reply, LspReply::Locations(_) | LspReply::Symbols(_) | LspReply::Actions(_))
+            && let Some(window) = self.window_of_view(ask.view)
+        {
+            self.window = window;
+        }
         match reply {
             LspReply::Hover(markdown) => self.look_for_comment(ask, markdown, w),
             LspReply::Locations(locations) => match locations.as_slice() {
@@ -775,9 +781,6 @@ impl AppState {
             LspReply::Actions(offers) => {
                 self.offered = Some((request, ask.footing.clone()));
                 let palette = palette::Palette::actions(ask.view, request, &offers);
-                if let Some(window) = self.window_of_view(ask.view) {
-                    self.window = window;
-                }
                 self.win_mut().palette = Some(palette);
             }
             LspReply::Signature(signature) => {
@@ -787,7 +790,19 @@ impl AppState {
             }
             // A rename's answer, a formatter's, or a fix's: all three are a
             // list of changes to make, and there is one place that makes them.
-            LspReply::Edits(fixes) => {
+            LspReply::Edits(mut fixes) => {
+                // Saved under another name since: the buffer was asked about,
+                // and the old file is not it any more.
+                let now = self.docs.get(ask.doc).and_then(|doc| doc.path.clone());
+                if let (Some(asked), Some(now)) = (&ask.asked, now) {
+                    for fix in &mut fixes {
+                        if let Fix::Edit { path, .. } = fix
+                            && *path == asked.path
+                        {
+                            *path = now.clone();
+                        }
+                    }
+                }
                 self.apply_fixes(fixes, &ask.footing, w);
                 if ask.save {
                     self.write_now(ask.view, w);
@@ -1929,14 +1944,14 @@ impl AppState {
         // what these are written in. One that would land inside what a caret
         // is replacing is dropped — two edits over the same run is a mangled
         // buffer, and this side is the one the user is looking at.
-        let mut ranges: Vec<(usize, usize, String)> = extra
+        let mut ranges: Vec<(usize, usize, String, Option<usize>)> = extra
             .iter()
             .map(|(span, text)| {
                 let start = document.char_of_lsp(span.line, span.character);
                 let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
-                (start, end, document.line_ending.applied(text))
+                (start, end, document.line_ending.applied(text), None)
             })
-            .filter(|(start, end, _)| !targets.iter().any(|(a, b)| start < b && a < end))
+            .filter(|(start, end, ..)| !targets.iter().any(|(a, b)| start < b && a < end))
             .collect();
         // Under the line each caret is on.
         let unit = match self.indent_tabs(document) {
@@ -1951,11 +1966,22 @@ impl AppState {
                 completion::settle(&text, select, &margin, &unit, document.line_ending.as_str())
             })
             .collect();
-        ranges.extend(targets.iter().zip(&typed).map(|((a, b), (text, _))| (*a, *b, text.clone())));
-        ranges.sort_by_key(|(start, _, _)| *start);
+        let own = targets.iter().zip(&typed).enumerate();
+        ranges.extend(own.map(|(caret, ((a, b), (text, _)))| (*a, *b, text.clone(), Some(caret))));
+        ranges.sort_by_key(|(start, ..)| *start);
+        // Where each name lands: past all that goes in before it, an import
+        // at the very same place included.
+        let mut lands = vec![0; targets.len()];
+        let mut shift = 0isize;
+        for (start, end, text, caret) in &ranges {
+            if let Some(caret) = caret {
+                lands[*caret] = start.saturating_add_signed(shift);
+            }
+            shift += text.chars().count() as isize - (end - start) as isize;
+        }
         let mut edits: Vec<Edit> = ranges
             .iter()
-            .map(|(start, end, text)| Edit {
+            .map(|(start, end, text, _)| Edit {
                 start: *start,
                 removed: document.text.slice(*start..*end).to_string(),
                 inserted: text.clone(),
@@ -1980,14 +2006,11 @@ impl AppState {
         };
         document.apply_edits(&edits);
         // Where each caret ends up: after what it just typed, or around the
-        // placeholder inside it. `map_position` is what moves the carets that
-        // an import above them pushed down.
-        let moved = document::Moved::by(&edits);
+        // placeholder inside it.
         let after: Vec<Caret> = before
             .iter()
-            .zip(targets.iter().zip(&typed))
-            .map(|(caret, ((start, _), (text, select)))| {
-                let start = moved.map(*start);
+            .zip(lands.iter().zip(&typed))
+            .map(|(caret, (&start, (text, select)))| {
                 let end = start + text.chars().count();
                 let (anchor, cursor) = select.map_or((end, end), |(from, to)| (start + from, start + to));
                 Caret { anchor, cursor, goal_col: None, primary: caret.primary }
