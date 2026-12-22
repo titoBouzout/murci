@@ -606,9 +606,9 @@ mod tests {
         assert!(matches!(claim(&dir, &second, &file), Claim::Elsewhere));
 
         // …and the first window was told to show it.
-        let action = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert!(matches!(action, Action::OpenPath(p) if p == file));
-        assert!(matches!(rx.try_recv(), Ok(Action::RaiseWindow)));
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(matches!(next(), Action::OpenPath(p) if p == file));
+        assert!(matches!(next(), Action::RaiseWindow));
     }
 
     /// A second launch is not a second editor: the process already running

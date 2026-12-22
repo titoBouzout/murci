@@ -6,7 +6,11 @@ A native code editor for Linux, macOS and Windows, written in Rust.
   a folder.
 - **Language servers**: completion, hovers, problems, renames, go to definition.
   Murci offers to install most of them, beside itself.
+- **Popups inside popups**: point at a word in a language server's answer and it
+  is asked about too, as deep as you want to go.
 - **Several carets everywhere**, and several windows onto the same files.
+- **A sidebar that opens at once, with millions of folders under it**: a folder is
+  read when you open it, and only the rows on screen are drawn.
 - **Go To Anything, find in files, a command palette**, and a Git menu.
 - **Everything is a command**: any of them can have a key, a mouse button or a
   menu entry.
