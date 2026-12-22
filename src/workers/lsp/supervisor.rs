@@ -156,7 +156,7 @@ pub(super) const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 
 /// How long a crash is remembered when counting how badly a server is doing.
 /// One crash an hour is a server that hit something odd and should come back;
-/// three inside ten minutes is a server that cannot survive what we hand it.
+/// one that goes on past [`MAX_CRASHES`] cannot survive what we hand it.
 /// Minutes, not seconds: a type-checker running out of memory takes that long
 /// to fill it, and a shorter window restarted it into the same wall forever.
 pub(super) const CRASH_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -253,7 +253,13 @@ impl Tuning {
     /// a person writing the file knows it as, and not the absolute path it may
     /// have resolved to on this machine.
     fn of(&self, command: &str) -> Option<&crate::user::lsp::Server> {
-        self.servers.get(command)
+        // Named by its path in `MURCI_LSP_*`, it is still that server.
+        self.servers.get(command).or_else(|| self.servers.get(Path::new(command).file_stem()?.to_str()?))
+    }
+
+    /// The settings to push at it, when any were written.
+    fn settings_of(&self, command: &str) -> Option<&Value> {
+        self.of(command).map(|said| &said.settings).filter(|settings| !settings.is_null())
     }
 }
 
@@ -463,42 +469,35 @@ pub(super) fn run(
                             let held = server.queued_queries.len();
                             server.queued_queries.retain(|query| query.id != id);
                             if server.queued_queries.len() == held {
-                                server.writer.send(json!({
-                                    "jsonrpc": "2.0",
-                                    "method": "$/cancelRequest",
-                                    "params": { "id": id },
-                                }));
+                                server.cancel(id);
                             }
                             break;
                         }
                     }
 
                     LspMessage::Settings { answer_timeout_ms, servers: configured } => {
-                        tuning = Tuning {
+                        let before = std::mem::replace(&mut tuning, Tuning {
                             timeout: (answer_timeout_ms > 0)
                                 .then(|| Duration::from_millis(answer_timeout_ms)),
                             servers: configured,
-                        };
+                        });
                         // The servers already running hear the half of it that
                         // can reach them: what they were *started* with is
                         // what they were started with, but what they were told
                         // about their settings is a notification they take at
                         // any time. Told rather than made to ask — a server
                         // that pulls instead will pull, and gets the same
-                        // answer from the same place.
+                        // answer from the same place. Only what changed: some
+                        // servers load their project again to be told.
                         for server in servers.values_mut() {
-                            let settings = tuning
-                                .of(&server.command)
-                                .map(|s| s.settings.clone())
-                                .unwrap_or(Value::Null);
-                            if settings.is_null() {
+                            let settings = tuning.settings_of(&server.command);
+                            if settings == before.settings_of(&server.command) {
                                 continue;
                             }
-                            notify(
-                                server,
-                                "workspace/didChangeConfiguration",
-                                json!({ "settings": settings }),
-                            );
+                            // Taken back out of the file is said as nothing at
+                            // all, which is not the same as not being said.
+                            let settings = settings.cloned().unwrap_or_else(|| json!({}));
+                            notify(server, "workspace/didChangeConfiguration", json!({ "settings": settings }));
                         }
                     }
 
@@ -608,9 +607,10 @@ pub(super) fn run(
                         // own, which is a request to us and is answered where
                         // the rest of them are.
                         let Some(command) = item.get("command") else {
-                            if item.get("edit").is_none() {
-                                reply(LspReply::Failed("that offer does nothing".into()));
-                            }
+                            reply(match item.get("edit") {
+                                Some(_) => LspReply::Done,
+                                None => LspReply::Failed("that offer does nothing".into()),
+                            });
                             continue;
                         };
                         // A `Command` may itself be the whole item — some
@@ -636,8 +636,13 @@ pub(super) fn run(
                                 text: wanted.then_some(Text(&text)),
                             });
                             // What is on disk is what another file's
-                            // diagnostics may be read from.
-                            pull_all(server, tuning.timeout);
+                            // diagnostics may be read from, where the server
+                            // says they are.
+                            if server.caps.pointer("/diagnosticProvider/interFileDependencies") == Some(&Value::Bool(true)) {
+                                pull_all(server, tuning.timeout);
+                            } else {
+                                pull(server, &path, tuning.timeout);
+                            }
                         }
                     }
 
@@ -719,11 +724,7 @@ pub(super) fn run(
                             // ones that pull get the same answer from the same
                             // place — so saying it is never wrong, and not
                             // saying it leaves the pushers on their defaults.
-                            let settings = tuning
-                                .of(&server.command)
-                                .map(|s| s.settings.clone())
-                                .unwrap_or(Value::Null);
-                            if !settings.is_null() {
+                            if let Some(settings) = tuning.settings_of(&server.command) {
                                 server.writer.send(json!({
                                     "jsonrpc": "2.0",
                                     "method": "workspace/didChangeConfiguration",
@@ -842,6 +843,8 @@ pub(super) fn run(
                     // behind nothing ever asks about again.
                     LspMessage::Internal(key, _, Said::Published { path, version, raw, items }) => {
                         let Some(server) = servers.get_mut(&key).filter(|s| s.open.contains_key(&path)) else { continue };
+                        // One that does not say is about what it was last told.
+                        let version = version.or(server.open.get(&path).copied());
                         let complaints = server.complaints.entry(path.clone()).or_default();
                         complaints.published = raw;
                         let items = together(items, &complaints.pulled);
@@ -867,8 +870,11 @@ pub(super) fn run(
                             }
                             Pulled::Refused { again } => {
                                 state.refused += 1;
-                                if again && state.refused <= MAX_REFUSED {
-                                    state.again = Some(Instant::now() + PULL_AGAIN);
+                                match again && state.refused <= MAX_REFUSED {
+                                    true => state.again = Some(Instant::now() + PULL_AGAIN),
+                                    // Left be until the next change, which
+                                    // starts the count over.
+                                    false => state.refused = 0,
                                 }
                             }
                         }
@@ -954,15 +960,9 @@ pub(super) fn run(
             }
             recv(flush) -> _ => {
                 due = None;
-                if !pending.is_empty() {
-                    let batch: Vec<_> = pending.drain().collect();
-                    for (path, batch) in batch {
-                        let Some(server) = servers.get_mut(&batch.key) else { continue };
-                        if !server.open.contains_key(&path) { continue }
-                        server.open.insert(path.clone(), batch.version);
-                        send_change(server, &path, batch);
-                        pull(server, &path, tuning.timeout);
-                    }
+                let paths: Vec<PathBuf> = pending.keys().cloned().collect();
+                for path in paths {
+                    flush_one(&mut servers, &mut pending, &path, tuning.timeout);
                 }
             }
             // Questions that have gone unanswered long enough to say so. A
@@ -989,8 +989,12 @@ pub(super) fn run(
                         // which is the one place the two threads meet.
                         let Some(owed) = server.pending.lock().ok().and_then(|mut m| m.remove(&id)) else { continue };
                         if owed.kind == Ask::Pull {
+                            server.cancel(id);
                             if let Some(state) = server.pulls.get_mut(&owed.about) {
                                 state.inflight = false;
+                                if std::mem::take(&mut state.dirty) {
+                                    state.again = Some(now);
+                                }
                             }
                             continue;
                         }
@@ -1003,7 +1007,7 @@ pub(super) fn run(
                         // Nobody is waiting for it now, and it may be the work
                         // that is keeping the server from everything else.
                         if sent {
-                            server.writer.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": id } }));
+                            server.cancel(id);
                         }
                         let why = match sent {
                             true => format!("{} did not answer the {}", server.command, owed.kind.label()),
@@ -1060,12 +1064,14 @@ pub(super) fn run(
 }
 
 pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, path: &Path, timeout: Option<Duration>) {
-    if let Some(batch) = pending.remove(path)
-        && let Some(server) = servers.get_mut(&batch.key) {
-            server.open.insert(path.to_path_buf(), batch.version);
-            send_change(server, path, batch);
-            pull(server, path, timeout);
-        }
+    let Some(batch) = pending.remove(path) else { return };
+    // Nothing for a file it was never given: a change that crossed the news of
+    // a crash is for the server that went.
+    if let Some(server) = servers.get_mut(&batch.key).filter(|server| server.open.contains_key(path)) {
+        server.open.insert(path.to_path_buf(), batch.version);
+        send_change(server, path, batch);
+        pull(server, path, timeout);
+    }
 }
 
 /// Every change one server has not been told of: a question may be about any
@@ -1306,6 +1312,11 @@ impl Server {
         for waiting in self.waiting.iter_mut().filter(|waiting| waiting.extends) {
             waiting.at = now + waiting.patience;
         }
+    }
+
+    /// Tell it nobody is waiting for this one any more.
+    fn cancel(&self, id: i64) {
+        self.writer.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": id } }));
     }
 
     fn refusal(&self, kind: Ask) -> String {

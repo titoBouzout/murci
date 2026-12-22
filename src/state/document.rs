@@ -245,7 +245,34 @@ pub enum LineEnding {
     Cr,
 }
 
+/// The character a server's line and UTF-16 column name. A column past the end
+/// of a line is the end of what is written on it, and a line past the last is
+/// the end of the file, which is how a server says "all of it".
+pub fn char_of_lsp(text: &Rope, line: usize, u16_col: usize) -> usize {
+    if line >= text.len_lines() {
+        return text.len_chars();
+    }
+    let start = text.line_to_char(line);
+    let end = start + text.line(line).len_chars();
+    let target = text.char_to_utf16_cu(start) + u16_col;
+    // Between the two halves of a `\r\n` is a place, and one our own changes
+    // name; past them is not.
+    match target < text.char_to_utf16_cu(end) {
+        true => text.utf16_cu_to_char(target),
+        false => start + content_len(text.line(line)),
+    }
+}
+
 impl LineEnding {
+    /// Text from somewhere else, with its lines ended this way.
+    pub fn applied(self, text: &str) -> String {
+        let plain = text.replace("\r\n", "\n");
+        match self {
+            LineEnding::Lf => plain,
+            _ => plain.replace('\n', self.as_str()),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             LineEnding::Lf => "LF",
@@ -1060,12 +1087,7 @@ impl Document {
 
     /// Convert an LSP (line, UTF-16 column) back to a character index, clamped.
     pub fn char_of_lsp(&self, line: usize, u16_col: usize) -> usize {
-        let line = line.min(self.text.len_lines().saturating_sub(1));
-        let line_start = self.text.line_to_char(line);
-        let line_end = line_start + self.text.line(line).len_chars();
-        let target = self.text.char_to_utf16_cu(line_start) + u16_col;
-        let clamped = target.min(self.text.len_utf16_cu());
-        self.text.utf16_cu_to_char(clamped).clamp(line_start, line_end)
+        char_of_lsp(&self.text, line, u16_col)
     }
 
     /// What the server has to say about the character at `at`, worst first.

@@ -2435,74 +2435,43 @@ impl Matcher {
     }
 }
 
-/// Rewrite every match under `root`. Only files that actually change are
-/// written, and each one is reported so an open tab showing it reloads.
 /// Apply edits to a file on disk, in the coordinates a language server writes
 /// them in.
 ///
-/// The edits arrive sorted by where they start (`parse_edits`), so one pass
-/// copies what is between them — and two that overlap are a server
-/// contradicting itself, which is refused rather than half applied.
+/// The edits arrive sorted by where they start (`parse_edits`), and two that
+/// overlap are a server contradicting itself, which is refused rather than
+/// half applied.
 ///
 /// The whole file is read and written, which is what editing a file that is
 /// not open means: there is nothing in memory to splice. It is bounded by the
 /// files a rename actually touches, and each of them once.
 fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Sender<Action>) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        let _ = actions.send(Action::Error(format!("{}: cannot be read", path.display())));
-        return;
+    use crate::state::document::{char_of_lsp, LineEnding};
+    let failed = |why: String| {
+        let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
     };
-    // Where each line starts, in bytes. One pass, and it is what turns a line
-    // and a UTF-16 column into a place in the string.
-    let mut starts = vec![0usize];
-    starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
-    let offset = |line: usize, character: usize| -> Option<usize> {
-        let start = *starts.get(line)?;
-        let rest = &text[start..];
-        let mut units = 0usize;
-        for (at, c) in rest.char_indices() {
-            if units >= character {
-                return Some(start + at);
-            }
-            // A newline ends the line: a column past the end of one is the end
-            // of it, which is what servers write for "to the end of the line".
-            if c == '\n' {
-                return Some(start + at);
-            }
-            units += c.len_utf16();
-        }
-        Some(text.len())
+    let mut text = match std::fs::read_to_string(path) {
+        Ok(text) => Rope::from_str(&text),
+        Err(e) => return failed(e.to_string()),
     };
-    let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    for (span, replacement) in edits {
-        let (Some(from), Some(to)) = (
-            offset(span.line, span.character),
-            offset(span.end_line, span.end_character),
-        ) else {
-            let _ = actions.send(Action::Error(format!(
-                "{}: the server named a line that is not there",
-                path.display()
-            )));
-            return;
-        };
-        if from > to || from < done {
-            let _ = actions.send(Action::Error(format!(
-                "{}: the server's edits overlap",
-                path.display()
-            )));
-            return;
-        }
-        out.push_str(&text[done..from]);
-        out.push_str(replacement);
-        done = to;
+    let ending = LineEnding::detect(&text);
+    let ranges: Vec<(usize, usize)> = edits
+        .iter()
+        .map(|(span, _)| {
+            (char_of_lsp(&text, span.line, span.character), char_of_lsp(&text, span.end_line, span.end_character))
+        })
+        .collect();
+    if ranges.iter().any(|(from, to)| from > to) || ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+        return failed("the server's edits overlap".into());
     }
-    out.push_str(&text[done..]);
-    match crate::disk::replace(path, |to| to.write_all(out.as_bytes())) {
+    // From the last, so none moves the ones still to come.
+    for ((from, to), (_, replacement)) in ranges.iter().zip(edits).rev() {
+        text.remove(*from..*to);
+        text.insert(*from, &ending.applied(replacement));
+    }
+    match crate::disk::replace(path, |to| text.write_to(to)) {
         Ok(()) => notify_parent(actions, path, Touch::Changed),
-        Err(e) => {
-            let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
-        }
+        Err(e) => failed(e.to_string()),
     }
 }
 
@@ -2813,7 +2782,9 @@ mod tests {
         for _ in 0..20 {
             fs.reload_file(path.clone(), false, None, None, None);
         }
-        std::thread::spawn(move || route_io(io_rx, Lanes::new("fs-io", actions, run_io), Disks::now));
+        // The queue of one disk, with no router handing them over one by one
+        // while it reads.
+        std::thread::spawn(move || run_io(io_rx, actions, Load::default()));
 
         let mut answers: Vec<String> = Vec::new();
         while let Some(action) = about_a_file(&rx, Duration::from_millis(400)) {
@@ -2827,6 +2798,30 @@ mod tests {
         assert_eq!(answers.last().map(String::as_str), Some("the last word\n"));
 
         let _ = delete::dir_all(&root);
+    }
+
+    /// A server's edits to a file nobody has open: past the end of a line is
+    /// its end, past the last line is the end of the file, and what goes in
+    /// ends its lines as the file does.
+    #[test]
+    fn a_servers_edits_reach_the_ends_of_a_file_on_disk() {
+        use crate::workers::lsp::Span;
+        let path = crate::testing::temp_root().join(format!("te-splice-{}.txt", std::process::id()));
+        std::fs::write(&path, "one\r\ntwo\r\nlast").unwrap();
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let span = |line, character, end_line, end_character| Span { line, character, end_line, end_character };
+        let edits = [
+            (span(0, 3, 0, 3), "\nand".to_string()),
+            (span(1, 0, 1, 99), "2".to_string()),
+            (span(2, 0, 3, 0), "end\n".to_string()),
+        ];
+        splice(&path, &edits, &actions);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\nand\r\n2\r\nend\r\n");
+        assert!(!rx.try_iter().any(|action| matches!(action, Action::Error(_))));
+        let twice = [(span(0, 0, 0, 2), String::new()), (span(0, 1, 0, 3), String::new())];
+        splice(&path, &twice, &actions);
+        assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
+        let _ = delete::file(&path);
     }
 
     /// A read that came from a notification and finds nothing says nothing; one

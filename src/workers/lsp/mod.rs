@@ -1294,6 +1294,34 @@ mod tests {
         assert!(parse_completions(r#"[{ "detail": "x" }]"#).0.is_empty());
     }
 
+    /// The name of a complaint goes with who makes it.
+    #[test]
+    fn a_complaint_is_named_as_it_can_be_looked_up() {
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        let source = |mut item: Value| {
+            item["range"] = range.clone();
+            parse::diagnostics_of(&[item]).remove(0).source
+        };
+        assert_eq!(source(json!({ "source": "rustc", "code": "E0308" })).as_deref(), Some("rustc E0308"));
+        assert_eq!(source(json!({ "source": "typescript", "code": 2322 })).as_deref(), Some("typescript 2322"));
+        assert_eq!(source(json!({ "code": null })), None);
+    }
+
+    /// An argument named by its text is found among the arguments, not in the
+    /// name of what is called or in one before it.
+    #[test]
+    fn an_argument_is_not_found_in_the_name_of_the_call() {
+        let signature = |active: u64| {
+            parse_signature(&json!({
+                "activeParameter": active,
+                "signatures": [{ "label": "map(ab, a)", "parameters": [{ "label": "ab" }, { "label": "a" }] }],
+            }))
+            .and_then(|s| s.active)
+        };
+        assert_eq!(signature(0), Some((4, 6)));
+        assert_eq!(signature(1), Some((8, 9)));
+    }
+
     /// Three shapes of `Hover.contents`, one markdown string out. Servers in
     /// the wild send all three, and the popup parses one thing.
     #[test]

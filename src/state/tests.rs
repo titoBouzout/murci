@@ -8986,6 +8986,34 @@ fn main() { pri
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "main\n");
     }
 
+    /// A server's "to the end": of a line, whatever column it says, and of the
+    /// file, whose last line may have no end of its own.
+    #[test]
+    fn a_place_past_the_end_is_the_end() {
+        let doc = Document::new(None, Rope::from_str("one\r\n𝄞b"));
+        assert_eq!(doc.char_of_lsp(0, 99), 3);
+        assert_eq!(doc.char_of_lsp(1, 2), 6);
+        assert_eq!(doc.char_of_lsp(1, 99), 7);
+        assert_eq!(doc.char_of_lsp(2, 0), 7);
+    }
+
+    /// Edits that follow a move name the file by where it is going.
+    #[test]
+    fn an_edit_after_a_move_reaches_the_buffer_that_moves() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        let folder = path.parent().unwrap().to_path_buf();
+        let to = folder.with_file_name("elsewhere");
+        let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 0 };
+        let there = to.join(path.file_name().unwrap());
+        let edit = Fix::Edit { path: there, version: None, edits: vec![(span, "// new\n".into())] };
+        let fixes = state.before_moves(vec![Fix::Moved { from: folder, to }, edit]);
+        assert!(matches!(&fixes[1], Fix::Edit { path: at, .. } if *at == path));
+        assert!(state.apply_fixes(fixes[1..].to_vec(), &Footing::Alone, &w));
+        assert!(state.docs[doc].text.to_string().starts_with("// new\n"));
+    }
+
     /// What a server would draw stays on the names it is about while they are
     /// typed around, and the next answer replaces it.
     #[test]

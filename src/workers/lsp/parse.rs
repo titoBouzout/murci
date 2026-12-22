@@ -106,9 +106,10 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool) {
         .filter_map(|(index, raw)| {
             let row: Row = serde_json::from_str(raw.get()).ok()?;
             let label = Some(row.label).filter(|label| !label.is_empty())?;
+            // An edit is taken at its word, one that only takes text away too.
             let (new_text, range) = match row.text_edit {
                 Some(edit) => (Some(edit.new_text), edit.insert.or(edit.range)),
-                None => (None, None),
+                None => (some(row.insert_text), None),
             };
             let (suffix, description) = match row.label_details {
                 Some(details) => (some(details.detail), some(details.description)),
@@ -117,7 +118,7 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool) {
             Some(Completion {
                 filter: some(row.filter_text).unwrap_or_else(|| label.clone()),
                 sort: some(row.sort_text).unwrap_or_else(|| label.clone()),
-                insert: some(new_text).or(some(row.insert_text)).unwrap_or_else(|| label.clone()),
+                insert: new_text.unwrap_or_else(|| label.clone()),
                 suffix: suffix.unwrap_or_default(),
                 detail: some(row.detail).or(description).unwrap_or_default(),
                 kind: row.kind.unwrap_or(0),
@@ -365,7 +366,6 @@ pub(super) fn parse_symbols(result: &Value) -> Vec<Symbol> {
     out
 }
 
-/// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.
 /// What `documentHighlight` answers: an array of `{ range, kind }`, where the
 /// kind says read, write or plain text. The kind is dropped — the underline is
 /// one colour, because "this name, here too" is the whole message, and three
@@ -378,22 +378,9 @@ pub(super) fn parse_ranges(result: &Value) -> Vec<Span> {
     let Some(items) = result.as_array() else {
         return Vec::new();
     };
-    let number = |value: Option<&Value>| value.and_then(Value::as_u64).unwrap_or(0) as usize;
-    let mut out: Vec<Span> = items
-        .iter()
-        .filter_map(|item| {
-            // A `range` of its own, or the highlight *is* the range: servers
-            // have answered both, and the second costs one `or_else`.
-            let range = item.get("range").unwrap_or(item);
-            let (start, end) = (range.get("start")?, range.get("end")?);
-            Some(Span {
-                line: number(start.get("line")),
-                character: number(start.get("character")),
-                end_line: number(end.get("line")),
-                end_character: number(end.get("character")),
-            })
-        })
-        .collect();
+    // A `range` of its own, or the highlight *is* the range: servers have
+    // answered both.
+    let mut out: Vec<Span> = items.iter().filter_map(|item| parse_span(item.get("range").unwrap_or(item))).collect();
     out.sort_by_key(|span| (span.line, span.character));
     out
 }
@@ -410,7 +397,7 @@ pub(super) fn parse_span(range: &Value) -> Option<Span> {
     })
 }
 
-/// A list of `TextEdit`s for one file, newest-first order preserved.
+/// A list of `TextEdit`s for one file.
 ///
 /// Sorted by where they start, which is not how servers send them — several
 /// answer a rename bottom-up because that is the order the edits apply in on a
@@ -442,7 +429,8 @@ pub(super) fn parse_edits(value: &Value) -> Vec<(Span, String)> {
 /// makes renaming a Rust module work.
 pub(super) fn parse_workspace_edit(edit: &Value) -> Vec<Fix> {
     let mut out = Vec::new();
-    if let Some(changes) = edit.get("documentChanges").and_then(|c| c.as_array()) {
+    let ordered = edit.get("documentChanges").and_then(Value::as_array);
+    if let Some(changes) = ordered.filter(|changes| !changes.is_empty()) {
         for change in changes {
             match change.get("kind").and_then(|k| k.as_str()) {
                 Some("rename") => {
@@ -611,7 +599,12 @@ pub(super) fn parse_signature(result: &Value) -> Option<Signature> {
             }
             // Or the text itself, to be found in the label.
             Value::String(text) => {
-                let at = label.find(text.as_str())?;
+                // Past the parameters before it: the `a` of `map(a)` is not
+                // the one in the name.
+                let before = parameters.iter().take(active?).filter_map(|p| p.get("label")?.as_str());
+                let open = label.find('(').map_or(0, |at| at + 1);
+                let from = before.fold(open, |from, name| label[from..].find(name).map_or(from, |at| from + at + name.len()));
+                let at = label[from..].find(text.as_str()).map(|at| from + at).or_else(|| label.find(text.as_str()))?;
                 let from = label[..at].chars().count();
                 Some((from, from + text.chars().count()))
             }
@@ -700,6 +693,7 @@ pub(super) fn parse_named(result: &Value) -> Vec<super::Declared> {
     out
 }
 
+/// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.
 pub(super) fn parse_locations(result: &Value) -> Vec<Loc> {
     fn one(value: &Value, out: &mut Vec<Loc>) {
         // A LocationLink spells its target differently; prefer the selection
@@ -782,7 +776,7 @@ pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
                 // A plain string, or markup where a server went ahead of the
                 // protocol.
                 message: item.get("message").map(markup_text).unwrap_or_default(),
-                source: item.get("source").and_then(Value::as_str).map(str::to_string),
+                source: said_by(item),
                 unused: tagged(1),
                 deprecated: tagged(2),
                 related: item
@@ -801,6 +795,19 @@ pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
         .collect();
     sort_diagnostics(&mut out);
     out
+}
+
+/// Who complains, and the name it has for this: `rustc E0308`, which is what
+/// somebody looks up, or writes down to have it left alone.
+fn said_by(item: &Value) -> Option<String> {
+    let code = match item.get("code") {
+        Some(Value::String(code)) => code.clone(),
+        Some(Value::Number(code)) => code.to_string(),
+        _ => String::new(),
+    };
+    let source = item.get("source").and_then(Value::as_str).unwrap_or_default();
+    let said = format!("{} {}", source.trim(), code.trim());
+    Some(said.trim().to_string()).filter(|said| !said.is_empty())
 }
 
 /// Sorted here, on the worker, because everything that reads them wants them

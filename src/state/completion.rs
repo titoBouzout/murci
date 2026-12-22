@@ -267,8 +267,14 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
                 // Nested stops inside a default are flattened by the same
                 // rules, which is what the recursion is for.
                 let mut depth = 0usize;
-                for c in chars.by_ref() {
+                while let Some(c) = chars.next() {
                     match c {
+                        // What is escaped neither opens nor closes.
+                        '\\' => {
+                            body.push(c);
+                            body.extend(chars.next());
+                            continue;
+                        }
                         '{' => depth += 1,
                         '}' if depth == 0 => break,
                         '}' => depth -= 1,
@@ -312,9 +318,62 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
     (out, select)
 }
 
+/// A completion's text as it goes in at one place: the lines after its first
+/// under the line it starts on, indented with what the file is, and ended the
+/// way its lines are. `select` moves with it.
+pub fn settle(
+    text: &str,
+    select: Option<(usize, usize)>,
+    margin: &str,
+    unit: &str,
+    ending: &str,
+) -> (String, Option<(usize, usize)>) {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0;
+    // Where each character of `text` came to be, its end included.
+    let mut places = Vec::with_capacity(text.len() + 1);
+    let mut leading = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        places.push(count);
+        let mut put = |piece: &str| {
+            out.push_str(piece);
+            count += piece.chars().count();
+        };
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' => {
+                put(ending);
+                put(margin);
+                leading = true;
+            }
+            '\t' if leading => put(unit),
+            _ => {
+                leading &= c == ' ';
+                put(c.encode_utf8(&mut [0; 4]));
+            }
+        }
+    }
+    places.push(count);
+    let place = |at: usize| places[at.min(places.len() - 1)];
+    (out, select.map(|(from, to)| (place(from), place(to))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block goes in under the line it is typed on, and what was to be
+    /// selected in it still is.
+    #[test]
+    fn a_block_is_indented_like_the_file() {
+        let (text, select) = flatten("if ${1:x} {\n\t$0\n}");
+        assert_eq!(settle(&text, select, "  ", "    ", "\n"), ("if x {\n      \n  }".into(), Some((3, 4))));
+        let (text, select) = flatten("{\n\t$0\n}");
+        let (text, select) = settle(&text, select, "\t", "\t", "\r\n");
+        assert_eq!((text.as_str(), select), ("{\r\n\t\t\r\n\t}", Some((5, 5))));
+        assert_eq!(flatten(r"${1:a\}b}c"), ("a}bc".to_string(), Some((0, 3))));
+    }
 
     /// What somebody typing towards a name expects to find first.
     #[test]

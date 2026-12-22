@@ -288,6 +288,11 @@ impl Listener {
             };
             return self.tell(Said::Pulled { path: about, version, outcome });
         }
+        // Dropped because the server has moved on, and it is drawn rather than
+        // read: asked again by whatever is on screen once it has rested.
+        if matches!(kind, Ask::Hints | Ask::Tokens) && message.error.as_ref().is_some_and(worth_asking_again) {
+            self.act(Action::LspDecorationsStale);
+        }
         let reply = match &message.error {
             Some(error) => LspReply::Failed(error_text(error)),
             None => self.read_reply(request, kind, about, message.result),

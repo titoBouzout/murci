@@ -1098,6 +1098,7 @@ impl AppState {
     /// they were worked out against: half a rename is worse than none, and one
     /// in the wrong places is worse than either. Whether they were made.
     pub(super) fn apply_fixes(&mut self, fixes: Vec<Fix>, footing: &Footing, w: &Workers) -> bool {
+        let fixes = self.before_moves(fixes);
         let stale = fixes.iter().any(|fix| {
             let Fix::Edit { path, version, .. } = fix else { return false };
             let Some(id) = self.doc_by_path(path) else { return false };
@@ -1157,6 +1158,29 @@ impl AppState {
         !said.is_empty()
     }
 
+    /// An edit after a move names the file by where it will be. A buffer is
+    /// still where it was: the move is the disk's to make, and comes back later.
+    pub(super) fn before_moves(&self, mut fixes: Vec<Fix>) -> Vec<Fix> {
+        let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for fix in &mut fixes {
+            match fix {
+                Fix::Moved { from, to } => moves.push((from.clone(), to.clone())),
+                Fix::Edit { path, .. } => {
+                    let was = moves.iter().rev().fold(path.clone(), |path, (from, to)| match path.strip_prefix(to) {
+                        Ok(rest) if rest.as_os_str().is_empty() => from.clone(),
+                        Ok(rest) => from.join(rest),
+                        Err(_) => path,
+                    });
+                    if self.doc_by_path(&was).is_some() {
+                        *path = was;
+                    }
+                }
+                Fix::Create(_) | Fix::Delete(_) => {}
+            }
+        }
+        fixes
+    }
+
     /// Splice a server's edits into one open document, as one undo step.
     ///
     /// Nobody's carets: this is not something the user typed, and the text may
@@ -1197,7 +1221,7 @@ impl AppState {
             .map(|(span, text)| {
                 let start = document.char_of_lsp(span.line, span.character);
                 let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
-                (start, end, text.clone())
+                (start, end, document.line_ending.applied(text))
             })
             .collect();
         ranges.sort_by_key(|(start, end, _)| (*start, *end));
@@ -1357,14 +1381,6 @@ impl AppState {
         (word.1 > word.0).then_some(word)
     }
 
-    /// What to underline in `view` *now*: the answer the server gave, if it is
-    /// still about the word the caret is in and the text that is there.
-    ///
-    /// Checked at the read rather than thrown away at the write, so there is no
-    /// frame in which the caret has moved on and the underlines have not: the
-    /// same frame that moves the caret out of the word stops drawing them, and
-    /// the answer is still there if it moves back before anything is asked
-    /// again.
     /// Every match of the row's search in this view, when the answer on hand
     /// is about the text on screen and the question in the box.
     ///
@@ -1385,6 +1401,14 @@ impl AppState {
         asking.then_some(found)
     }
 
+    /// What to underline in `view` *now*: the answer the server gave, if it is
+    /// still about the word the caret is in and the text that is there.
+    ///
+    /// Checked at the read rather than thrown away at the write, so there is no
+    /// frame in which the caret has moved on and the underlines have not: the
+    /// same frame that moves the caret out of the word stops drawing them, and
+    /// the answer is still there if it moves back before anything is asked
+    /// again.
     pub fn caret_occurrences(&self, view: TabId) -> Option<&Occurrences> {
         let editor = self.views.get(&view)?;
         let doc = self.docs.get(editor.doc)?;
@@ -1492,10 +1516,10 @@ impl AppState {
         // A list with nothing in it is not a list. It is also not a message:
         // the user is typing, and the answer to "nothing matches what you have
         // typed" is the text they are typing.
-        self.win_mut().completion = match session.shown.is_empty() {
-            true => None,
-            false => Some(session),
-        };
+        let list = Some(session).filter(|session| !session.shown.is_empty());
+        if let Some(window) = self.window_of_view(ask.view).and_then(|id| self.win_by_mut(id)) {
+            window.completion = list;
+        }
     }
 
     /// Whether a question about what could be typed was carried along by the
@@ -1531,8 +1555,8 @@ impl AppState {
 
     /// Take down whatever list this view has up.
     pub(super) fn close_completions_of(&mut self, view: TabId) {
-        if self.win().completion.as_ref().is_some_and(|c| c.view == view) {
-            self.win_mut().completion = None;
+        for window in &mut self.windows {
+            window.completion.take_if(|list| list.view == view);
         }
     }
 
@@ -1755,11 +1779,24 @@ impl AppState {
             .map(|(span, text)| {
                 let start = document.char_of_lsp(span.line, span.character);
                 let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
-                (start, end, text.clone())
+                (start, end, document.line_ending.applied(text))
             })
             .filter(|(start, end, _)| !targets.iter().any(|(a, b)| start < b && a < end))
             .collect();
-        ranges.extend(targets.iter().map(|(a, b)| (*a, *b, text.clone())));
+        // Under the line each caret is on.
+        let unit = match self.indent_tabs(document) {
+            true => "\t".to_string(),
+            false => " ".repeat(self.tab_width(document)),
+        };
+        let typed: Vec<(String, Option<(usize, usize)>)> = targets
+            .iter()
+            .map(|(start, _)| {
+                let line = document.text.line(document.line_of(*start));
+                let margin: String = line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+                completion::settle(&text, select, &margin, &unit, document.line_ending.as_str())
+            })
+            .collect();
+        ranges.extend(targets.iter().zip(&typed).map(|((a, b), (text, _))| (*a, *b, text.clone())));
         ranges.sort_by_key(|(start, _, _)| *start);
         let mut edits: Vec<Edit> = ranges
             .iter()
@@ -1790,17 +1827,14 @@ impl AppState {
         // Where each caret ends up: after what it just typed, or around the
         // placeholder inside it. `map_position` is what moves the carets that
         // an import above them pushed down.
-        let inserted = text.chars().count();
         let moved = document::Moved::by(&edits);
         let after: Vec<Caret> = before
             .iter()
-            .zip(&targets)
-            .map(|(caret, (start, _))| {
+            .zip(targets.iter().zip(&typed))
+            .map(|(caret, ((start, _), (text, select)))| {
                 let start = moved.map(*start);
-                let (anchor, cursor) = match select {
-                    Some((from, to)) if to <= inserted => (start + from, start + to),
-                    _ => (start + inserted, start + inserted),
-                };
+                let end = start + text.chars().count();
+                let (anchor, cursor) = select.map_or((end, end), |(from, to)| (start + from, start + to));
                 Caret { anchor, cursor, goal_col: None, primary: caret.primary }
             })
             .collect();
@@ -2205,6 +2239,10 @@ impl AppState {
                     .map(|(id, _)| id)
                     .collect();
                 self.decoration_epoch += 1;
+                for view in self.views.values_mut().filter(|view| lost.contains(&view.doc)) {
+                    view.hints.clear();
+                    view.meant.clear();
+                }
                 for id in &lost {
                     if let Some(doc) = self.docs.get_mut(*id) {
                         doc.lsp_open = false;
