@@ -328,6 +328,14 @@ impl Checkpoint {
     }
 }
 
+/// A checkpoint from before an edit, not yet known to hold.
+struct Candidate {
+    at: Checkpoint,
+    /// Whether it holds as soon as the one before it does: nothing between the
+    /// two was edited since they were laid.
+    follows: bool,
+}
+
 /// One line of the last window coloured: the state before it and what it came
 /// to, so the next pass takes what an edit did not reach instead of reading it.
 struct Row {
@@ -366,7 +374,7 @@ struct DocCache {
     /// Checkpoints from before an edit, moved to where their lines are now and
     /// not yet known to hold: all of them past the last of `checkpoints`. See
     /// [`Dirty`] and [`DocCache::converge`].
-    candidates: Vec<Checkpoint>,
+    candidates: Vec<Candidate>,
     /// Which definitions in the set this document is read through: its own,
     /// and every language embedded in it that a pass has had to unpack.
     ///
@@ -475,19 +483,27 @@ impl DocCache {
         if kept < self.checkpoints.len() {
             self.generation += 1;
         }
-        let mut candidates: Vec<Checkpoint> = self
-            .checkpoints
-            .drain(kept..)
+        // The walk never went on from the last checkpoint to the first candidate.
+        if let Some(first) = self.candidates.first_mut() {
+            first.follows = false;
+        }
+        let laid = self.checkpoints.drain(kept..).map(|at| Candidate { at, follows: true });
+        let mut candidates: Vec<Candidate> = laid
             .chain(self.candidates.drain(..))
-            .filter_map(|mut at| {
+            .filter_map(|mut candidate| {
+                let at = &mut candidate.at;
                 if at.line > dirty.from {
                     at.line = dirty.moved(at.line)?;
                     at.shift += dirty.delta;
                 }
-                Some(at)
+                Some(candidate)
             })
             .collect();
-        candidates.dedup_by_key(|at| at.line);
+        candidates.dedup_by_key(|candidate| candidate.at.line);
+        let past = candidates.partition_point(|candidate| candidate.at.line <= dirty.from);
+        if let Some(first) = candidates.get_mut(past) {
+            first.follows = false;
+        }
         self.candidates = candidates;
         // The state before the first edited line still holds; that line does not.
         self.shown.retain_mut(|row| {
@@ -550,19 +566,20 @@ impl DocCache {
     }
 
     /// Whether the walk, about to read `line` from `state` and `stack`, has come
-    /// back to where it was before the edit: if so, every candidate is true
-    /// again and joins the checkpoints. Candidates the walk has gone past are
-    /// dropped, since it has found out they no longer hold.
+    /// back to where it was before the edit: if so, every candidate down to the
+    /// next edit is true again and joins the checkpoints. Candidates the walk
+    /// has gone past are dropped, since it has found out they no longer hold.
     fn converge(&mut self, line: usize, state: &ParseState, stack: &ScopeStack, inner: &Carry) -> bool {
-        let passed = self.candidates.partition_point(|at| at.line < line);
+        let passed = self.candidates.partition_point(|candidate| candidate.at.line < line);
         self.candidates.drain(..passed);
         let agrees = self
             .candidates
             .first()
-            .is_some_and(|at| at.line == line && at.agrees(state, stack, inner));
+            .is_some_and(|Candidate { at, .. }| at.line == line && at.agrees(state, stack, inner));
         let joins = agrees && self.checkpoints.last().is_some_and(|last| last.line < line);
         if joins {
-            self.checkpoints.append(&mut self.candidates);
+            let more = self.candidates[1..].iter().take_while(|candidate| candidate.follows).count();
+            self.checkpoints.extend(self.candidates.drain(..=more).map(|candidate| candidate.at));
         }
         joins
     }
@@ -991,11 +1008,9 @@ struct Walk {
     generation: u64,
 }
 
-/// The syntax a document is read through. Enough of its first line to carry a
-/// shebang or a modeline, and never a whole line of minified anything.
+/// The syntax a document is read through.
 fn resolve<'s>(syntaxes: &'s Syntaxes, req: &HighlightRequest) -> Resolved<'s> {
-    let first_line: String = req.text.line(0).chars().take(256).collect();
-    syntaxes.resolve(req.syntax_choice.as_deref(), req.language, req.path.as_deref(), &first_line)
+    syntaxes.resolve(req.syntax_choice.as_deref(), req.language, req.path.as_deref(), &first_line(&req.text))
 }
 
 /// One pass of the colourer: the window `req` asks for, or as much of the way
@@ -1490,9 +1505,8 @@ fn scope_at(
     let line = text.char_to_line(at);
     let column = at - text.line_to_char(line);
 
-    let first_line: String = text.line(0).chars().take(256).collect();
     let Resolved { set, syntax } =
-        syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line);
+        syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line(&text));
     let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
     // The same bookkeeping the colourer does, for the same reason: this walk
     // unpacks definitions too, and a caret in a `<script>` block is how the
@@ -1510,6 +1524,9 @@ fn scope_at(
     let mut inner = resume.inner.clone();
     let shift = resume.shift;
     let mut owned = String::new();
+    // The lines a `fail` can still take back, in the host and in what it embeds.
+    let mut buffered: Vec<Buffered> = Vec::new();
+    let mut inner_held: Vec<InnerHeld> = Vec::new();
 
     for n in from..line {
         if cache.due(n, &state, &inner) {
@@ -1517,8 +1534,16 @@ fn scope_at(
         }
         let slice = line_str(text.line(n), &mut owned);
         if let Ok(out) = parse_whole(&mut state, slice, set) {
-            follow(reader.as_ref(), &mut inner, &stack, slice, out.ops.iter());
+            if let Some(at) = correct_stack(&out.replayed, &mut buffered, &mut stack, shift) {
+                cache.keep_through(at);
+            }
+            follow(reader.as_ref(), &mut inner, &mut inner_held, &stack, n, slice, out.ops.iter());
+            let before = state.is_speculative().then(|| stack.clone());
             if out.ops.iter().all(|(_, op)| stack.apply(&op).is_ok()) {
+                match before {
+                    Some(stack) => buffered.push(Buffered { line: n, text: slice.to_string(), stack, ops: out.ops }),
+                    None => buffered.clear(),
+                }
                 continue;
             }
         }
@@ -1534,10 +1559,25 @@ fn scope_at(
     let slice = line_str(text.line(line), &mut owned);
     let byte: usize = slice.chars().take(column).map(|c| c.len_utf8()).sum();
     let mut doc_stack = None;
-    if let Ok(out) = parse_whole(&mut state, slice, set) {
+    // A line of minified code is seconds of reading, and the caret needs it only
+    // as far as itself. What such a line embeds is left out, as in a cut line.
+    let long = slice.len() > REACH_MARGIN;
+    let parsed = match long {
+        true => state.parse_line_packed(slice, set, &mut |settled| settled > byte),
+        false => parse_whole(&mut state, slice, set).map(Some),
+    };
+    if let Ok(None) = parsed {
+        for (_, op) in state.paused_line().into_iter().flat_map(|(_, ops)| ops).take_while(|(at, _)| *at <= byte) {
+            if stack.apply(&op).is_err() {
+                break;
+            }
+        }
+    }
+    if let Ok(Some(out)) = parsed {
+        correct_stack(&out.replayed, &mut buffered, &mut stack, shift);
         // What the embedded language said about the caret's character, when
         // it is in a region: in code, the answer is the stack it is coloured with.
-        let reads = follow(reader.as_ref(), &mut inner, &stack, slice, out.ops.iter());
+        let reads = follow(reader.as_ref(), &mut inner, &mut inner_held, &stack, line, slice, out.ops.iter());
         if let Some((read, mut before)) = reads.into_iter().find(|(read, _)| (read.column..read.column + read.chars).contains(&column))
             && let Some((fed_byte, _)) = read.fed.char_indices().nth(column - read.column)
         {
@@ -1673,9 +1713,7 @@ fn correct(
     // Everything at or after that line is about to be built again, so what was
     // built for it goes first. Each of the three is in line order already.
     let at = buffered[from].line;
-    if at >= first {
-        lines.truncate(at - first);
-    }
+    lines.truncate(at.saturating_sub(first));
     prose.retain(|p| p.line < at);
     colors.retain(|c| c.line < at);
     *stack = buffered[from].stack.clone();
@@ -1706,6 +1744,31 @@ fn correct(
         }
     }
     Some(at)
+}
+
+/// [`correct`], for a walk that keeps only the stack.
+fn correct_stack(
+    replayed: &[(usize, Vec<(usize, ScopeStackOp)>)],
+    buffered: &mut [Buffered],
+    stack: &mut ScopeStack,
+    shift: isize,
+) -> Option<usize> {
+    if replayed.is_empty() {
+        return None;
+    }
+    correct(
+        replayed,
+        buffered,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Scopes::default(),
+        stack,
+        &mut Proser::new("", ""),
+        &mut Colorer::new(""),
+        usize::MAX,
+        shift,
+    )
 }
 
 /// A line parsed to its end, in pieces so that a long one's ops are packed on
@@ -1754,10 +1817,13 @@ struct Buffered {
 
 /// A line's reads, each with the stack its parser had before it, taken into
 /// `inner` as the colourer takes them: for a walk that only follows the state.
+/// `held` are the lines the embedded parser may still take back.
 fn follow(
     reader: Option<&Reader<'_>>,
     inner: &mut Carry,
+    held: &mut Vec<InnerHeld>,
     stack: &ScopeStack,
+    line: usize,
     slice: &str,
     ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone,
 ) -> Vec<(Read, ScopeStack)> {
@@ -1765,6 +1831,9 @@ fn follow(
     let embedded = reader.line(inner, stack, slice, ops);
     let mut opened = embedded.opened;
     let mut out = Vec::with_capacity(embedded.reads.len());
+    if !embedded.reads.iter().any(|read| read.role == Role::Carried) {
+        held.clear();
+    }
     for read in embedded.reads {
         let before = match read.role {
             Role::Closed => ScopeStack::new(),
@@ -1773,7 +1842,14 @@ fn follow(
                     inner.open = opened.take();
                 }
                 let Some(reading) = inner.open.as_mut() else { continue };
+                if !read.output.replayed.is_empty() {
+                    correct_inner(&read.output.replayed, held, &mut reading.stack, &mut Scopes::default(), &mut [], usize::MAX);
+                }
                 let before = reading.stack.clone();
+                match reading.is_speculative() {
+                    true => held.push(InnerHeld { line, stack: before.clone(), read: read.clone(), host_settled: false }),
+                    false => held.clear(),
+                }
                 if !read.output.ops.iter().all(|(_, op)| reading.stack.apply(op).is_ok()) {
                     inner.open = None;
                     continue;
@@ -2092,15 +2168,31 @@ fn say_once(warnings: &[String]) {
 /// copied out, and this is where it is copied *to*: one buffer the caller
 /// keeps for the whole walk, emptied and refilled, rather than a fresh
 /// `String` for every line that happens to fall on a boundary.
+///
+/// It ends in `\n` whatever the file ends its lines with, as Sublime Text's do:
+/// definitions match on it, and a `\r` in front of it hides a line continuation.
 fn line_str<'a>(line: ropey::RopeSlice<'a>, buffer: &'a mut String) -> &'a str {
     match line.as_str() {
-        Some(whole) => whole,
-        None => {
+        Some(whole) if !whole.ends_with('\r') && !whole.ends_with("\r\n") => whole,
+        _ => {
             buffer.clear();
             buffer.extend(line.chunks());
+            let text = buffer.strip_suffix('\n').unwrap_or(buffer);
+            if let Some(text) = text.strip_suffix('\r') {
+                buffer.truncate(text.len());
+                buffer.push('\n');
+            }
             buffer
         }
     }
+}
+
+/// Enough of a document's first line to carry a shebang or a modeline, and
+/// never a whole line of minified anything.
+fn first_line(text: &Rope) -> String {
+    let first = text.line(0);
+    let end = first.len_chars().min(256);
+    line_str(first.slice(..end), &mut String::new()).to_string()
 }
 
 /// A document assembled out of several languages: each run is parsed from a
@@ -3970,6 +4062,164 @@ mod tests {
         let mut worker = Worker::new();
         let scopes = worker.scope(source, Language::JavaScript, source.find("query").unwrap());
         assert!(scopes.iter().any(|s| s.starts_with("source.graphql")), "{scopes:?}");
+    }
+
+    /// A branch settled on a later line corrects the lines above it. Asking for
+    /// a scope walks through one as colouring does, and lays the same checkpoints.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_scope_past_a_correction_is_the_one_coloured() {
+        let source = "const f = (\n  a,\n  b\n) => a + b;\nlet x = 1;\n".repeat(80);
+        let whole = map_of(&source, Language::TypeScript, (0, 400));
+        let mut worker = Worker::new();
+        for line in [3, 4, 9, 209, 399] {
+            let at = Rope::from_str(&source).line_to_char(line);
+            let scopes = worker.scope(&source, Language::TypeScript, at);
+            assert_eq!(scopes.join(" "), stack_at(&whole, line, 0), "line {line}");
+        }
+        let after = worker.ask(&source, Language::TypeScript, (300, 340), usize::MAX);
+        for line in 300..340 {
+            assert_eq!(per_char(&after, line), per_char(&whole, line), "line {line}");
+        }
+    }
+
+    /// The window can start between the line a branch opens on and the one that
+    /// settles it: each line is still drawn once, where it is.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_window_that_starts_inside_a_branch_keeps_its_lines_in_place() {
+        let source = format!("{}const f = (\n{}) => a;\nlet x = 1;\n{}", "let y = 'z';\n".repeat(80), "  a,\n".repeat(20), "f(2);\n".repeat(100));
+        let whole = map_of(&source, Language::TypeScript, (0, 180));
+        for line in [150, 155, 160, 165] {
+            let map = map_of(&source, Language::TypeScript, (line, line + 5));
+            for at in map.first..line + 5 {
+                assert_eq!(per_char(&map, at), per_char(&whole, at), "line {at} of the window at {line}");
+            }
+        }
+    }
+
+    /// Two edits, the second below the first, and nothing read below either in
+    /// between: coming back to the old state after the first says nothing of
+    /// what is past the second.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_state_past_a_second_edit_is_read_again() {
+        let mut text: Vec<&str> = vec!["let a = 1;\n"; 1000];
+        let mut worker = Worker::new();
+        worker.ask(&text.concat(), Language::Rust, (0, 1000), 0);
+        // Away from the lines below, which would be taken as they are.
+        worker.ask(&text.concat(), Language::Rust, (0, 5), usize::MAX);
+        for (line, now) in [(10, "let b = 2;\n"), (500, "/* open\n")] {
+            text[line] = now;
+            let mut dirty = Dirty::CLEAN;
+            dirty.edited(line, 1, 1);
+            arrived(&mut worker.docs, &mut [], worker.doc, 1, &Rope::from_str(&text.concat()), &dirty);
+        }
+        let map = after_edit(&mut worker, &text.concat(), Dirty::CLEAN, (900, 910));
+        assert!(all_are(&map, 905, "comment"), "{:?}", runs(&map, 905));
+    }
+
+    /// Whatever was edited and wherever the window went since, what comes out is
+    /// what a worker that never saw the text before makes of it.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn edits_and_windows_in_any_order_colour_as_a_first_read_does() {
+        let samples: [(Language, &[&str]); 5] = [
+            (Language::TypeScript, &["const f = (\n", "  a,\n", ") => a;\n", "`t\n", "`;\n", "/** @type {{\n", " * a: string}} */\n", " * ```\n", "\n", "gql`\n", "{ b }\n", "// language=sql\n", "x = (a, b);\n", "}\n", "f(async <T>(\n"]),
+            (Language::Rust, &["/// ```\n", "/// let a = 1;\n", "/// text\n", "/// ===\n", "fn f() {\n", "}\n", "/*\n", "*/\n", "r#\"\n", "\"#;\n", "\n", "let a = b;\n"]),
+            (Language::Markdown, &["text\n", "===\n", "```js\n", "```\n", "let a = (\n", ") => b\n", "- a\n", "  b\n", "\n", "| a |\n", "|---|\n", "<div>\n"]),
+            (Language::Python, &["def f(\n", "a,\n", "):\n", "\"\"\"\n", ">>> x = 1\n", "```\n", "\n", "x = [\n", "]\n", "'a\\\n", "b'\n"]),
+            (Language::CSharp, &["var a = (\n", "b, c\n", ") => d;\n", "class A<\n", "T> {\n", "}\n", "\n", "/// <a>\n", "@\"\n", "\";\n", "a<b\n"]),
+        ];
+        // xorshift: the same run every time.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut worker = Worker::new();
+        let mut fresh = Worker::new();
+        for (language, pieces) in samples {
+            for ending in ["\n", "\r\n"] {
+                worker.forget_documents();
+                let line = |at: usize| pieces[at].replace('\n', ending);
+                let mut text: Vec<String> = (0..400).map(|_| line(below(pieces.len()))).collect();
+                let mut dirty = Dirty::ALL;
+                for step in 0..12 {
+                    for _ in 0..below(3) {
+                        let at = below(text.len());
+                        let removed = below(4).min(text.len() - at - 1);
+                        let added: Vec<String> = (0..below(4)).map(|_| line(below(pieces.len()))).collect();
+                        dirty.edited(at, removed, added.len());
+                        text.splice(at..at + removed, added);
+                    }
+                    let source = text.concat();
+                    let now = std::mem::replace(&mut dirty, Dirty::CLEAN);
+                    let from = below(text.len());
+                    let window = (from, (from + 1 + below(40)).min(text.len()));
+                    fresh.forget_documents();
+                    let whole = fresh.ask(&source, language, window, 0);
+                    let caret = below(text.len());
+                    // A scope asked for carries the edits, as in the editor.
+                    arrived(&mut worker.docs, &mut [], worker.doc, 1, &Rope::from_str(&source), &now);
+                    if below(3) == 0 {
+                        fresh.forget_documents();
+                        let at = Rope::from_str(&source).line_to_char(caret);
+                        assert_eq!(worker.scope(&source, language, at), fresh.scope(&source, language, at), "{language:?} step {step}, caret on {caret}");
+                    }
+                    let map = after_edit_in(&mut worker, language, &source, Dirty::CLEAN, window);
+                    for at in map.first..window.1 {
+                        assert_eq!(per_char(&map, at), per_char(&whole, at), "{language:?} step {step}, line {at} of {window:?} in\n{}", text[at.saturating_sub(12)..(at + 6).min(text.len())].concat());
+                    }
+                }
+            }
+        }
+    }
+
+    /// A file's line ending is not part of what its definition reads.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_line_ending_changes_no_colour() {
+        for (language, source) in [
+            (Language::C, "#define A(x) \\\n  foo(x); \\\n  bar(x)\nint a; // b \\\n still\nint c;\nchar *s = \"a\\\nb\";\nint d;\n"),
+            (Language::Bash, "echo a \\\n  -b c\nfoo=1 # x\ncat <<EOF\n$a\nEOF\nls\n"),
+            (Language::Python, "x = 'a\\\nb'\ny = \\\n  1  # n\nz = 2\n"),
+            (Language::JavaScript, "let a = 'x\\\ny'; // c\nreturn\n1\nlet b = /a/\n"),
+            (Language::Markdown, "Title\n=====\n\n```c\nint a;\n```\n\n- a  \n  b\n\n| a |\n|---|\n| b |\n\ntext\n"),
+            (Language::Yaml, "a: |\n  b\nc: \"d\n  e\"\n# f\ng: h\n"),
+            (Language::Rust, "let a = \"b\\\n  c\"; // d\n/// e\nfn f() {}\n"),
+        ] {
+            let lines = source.lines().count();
+            let unix = map_of(source, language, (0, lines));
+            for ending in ["\r\n", "\r"] {
+                let other = map_of(&source.replace('\n', ending), language, (0, lines));
+                for line in 0..lines {
+                    assert_eq!(per_char(&other, line), per_char(&unix, line), "{language:?} line {line} with {ending:?}");
+                }
+            }
+        }
+    }
+
+    /// An empty line has no character in the string, and does not end it.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_template_goes_on_past_an_empty_line() {
+        let source = "const q = gql`\n  query A { a }\n\n  query B { b }\n`;\nlet x = 1;\n";
+        let map = map_of(source, Language::JavaScript, (0, 6));
+        assert!(has(&map, 3, "source.graphql"), "{:?}", runs(&map, 3));
+        assert!(!has(&map, 5, "source.graphql"), "{:?}", runs(&map, 5));
+    }
+
+    /// Code between backticks on one line opens no fence, so the fence after it is one.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn backticks_closed_on_their_line_open_no_fence_in_a_doc_comment() {
+        let source = "/// ```a``` is code\n///\n/// ```\n/// let x = 1;\n/// ```\n/// let prose\n";
+        let map = map_of(source, Language::Rust, (0, 6));
+        assert!(has(&map, 3, "keyword"), "{:?}", runs(&map, 3));
+        assert!(!has(&map, 5, "keyword"), "{:?}", runs(&map, 5));
     }
 
     /// Asking what is under the caret answers what it is coloured as: code.

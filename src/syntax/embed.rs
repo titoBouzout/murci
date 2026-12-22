@@ -240,7 +240,9 @@ fn fence(text: &str) -> Option<(u8, usize, &str)> {
     let text = text.trim_start_matches([' ', '\t']);
     let mark = *text.as_bytes().first().filter(|c| matches!(c, b'`' | b'~'))?;
     let len = text.bytes().take_while(|c| *c == mark).count();
-    (len >= 3).then(|| (mark, len, &text[len..]))
+    // Backticks further along are code between backticks, on this one line.
+    let inline = mark == b'`' && text[len..].contains('`');
+    (len >= 3 && !inline).then(|| (mark, len, &text[len..]))
 }
 
 /// What a run of a line is, as far as strings go.
@@ -448,6 +450,7 @@ pub enum Role {
 }
 
 /// What a region's language made of one line of it.
+#[derive(Clone)]
 pub struct Read {
     /// The character column of the line the text starts at.
     pub column: usize,
@@ -611,6 +614,18 @@ impl<'s> Reader<'s> {
             flush(&mut comment, &mut scan.markers);
         }
         scan.regions.extend(current);
+        // An empty line has no run to be in the string, and is still the string's.
+        if continued && line.trim_end_matches(['\n', '\r']).is_empty() {
+            scan.regions.push(Region {
+                depth: open_depth,
+                opened: None,
+                start: 0,
+                end: 0,
+                gaps: Vec::new(),
+                quote: Quote::Body,
+                embedded: opens_inside == Part::Embedded && !self.over,
+            });
+        }
         Some(scan)
     }
 

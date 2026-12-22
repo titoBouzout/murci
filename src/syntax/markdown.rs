@@ -95,9 +95,10 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
         }
         let trimmed = raw.trim_start();
         match &fence {
-            // Inside a fence: everything is code until the same marker returns.
+            // Inside a fence: everything is code until one as long closes it.
             Some((marker, _)) => {
-                if trimmed.starts_with(marker.as_str()) {
+                let is_mark = |c: char| marker.starts_with(c);
+                if trimmed.starts_with(marker.as_str()) && trimmed.trim_end().chars().all(is_mark) {
                     close(&lines, &mut run);
                     fence = None;
                     // A blank line after a block of code, always: prose that
@@ -212,15 +213,16 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
                         url,
                     });
                 }
+                let added = clip(if joining { text.trim_start() } else { &text });
+                written += added.chars().count();
                 match joining {
                     true => {
                         let last = lines.last_mut().expect("joining onto a line that is there");
                         last.push(' ');
-                        last.push_str(clip(text.trim_start()).as_str());
+                        last.push_str(&added);
                     }
-                    false => lines.push(clip(&text)),
+                    false => lines.push(added),
                 }
-                written += lines.last().map(|l| l.chars().count()).unwrap_or(0);
                 flowing = this_flows;
             }
         }
@@ -392,19 +394,20 @@ fn is_rule(line: &str) -> bool {
 
 /// ```` ```rust ```` -> the marker to look for and the tag it carried.
 fn fence_start(line: &str) -> Option<(String, String)> {
-    for marker in ["```", "~~~"] {
-        if let Some(rest) = line.strip_prefix(marker) {
-            // A tag is one word: ```rust,ignore is still Rust.
-            let tag = rest
-                .trim()
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            return Some((marker.to_string(), tag));
-        }
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = line.trim_start_matches(mark);
+    let marker = &line[..line.len() - rest.len()];
+    // Backticks further along are code between backticks, on this one line.
+    if marker.len() < 3 || (mark == '`' && rest.contains('`')) {
+        return None;
     }
-    None
+    // A tag is one word: ```rust,ignore is still Rust.
+    let tag = rest
+        .trim()
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    Some((marker.to_string(), tag.to_string()))
 }
 
 /// Where an emphasis ran within *one* line, in columns of the text the markers
@@ -432,12 +435,23 @@ fn inline(line: &str) -> (String, Vec<Run>, Vec<LinkRun>) {
                 out.push(chars[i + 1]);
                 i += 2;
             }
+            // Code is what it says: the stars and brackets in it are its own.
             '`' => {
-                let mut n = 0;
-                while i + n < chars.len() && chars[i + n] == '`' {
-                    n += 1;
-                }
+                let ticks = |at: usize| chars[at..].iter().take_while(|c| **c == '`').count();
+                let n = ticks(i);
                 i += n;
+                let mut at = i;
+                while at < chars.len() {
+                    match ticks(at) {
+                        0 => at += 1,
+                        closing if closing == n => {
+                            out.extend(&chars[i..at]);
+                            i = at + n;
+                            break;
+                        }
+                        other => at += other,
+                    }
+                }
             }
             '*' | '_' => {
                 // Emphasis only when it hugs a word; `a_b` and a bullet's `*`
@@ -590,6 +604,31 @@ mod tests {
         assert_eq!(text(r"a \* literal"), "a * literal");
         // An underscore inside a word is part of the word.
         assert_eq!(text("call some_function()"), "call some_function()");
+    }
+
+    /// What is between backticks is what it says, marks and brackets included.
+    #[test]
+    fn code_keeps_its_stars_and_brackets() {
+        let text = |line: &str| inline(line).0;
+        assert_eq!(text("a `*mut T` and a `*const T`"), "a *mut T and a *const T");
+        assert_eq!(text("`v[0]` is **bold**, `**kwargs` is not"), "v[0] is bold, **kwargs is not");
+        assert_eq!(text(r"`a\*b` and ``a`b``"), r"a\*b and a`b");
+        assert_eq!(text("a stray ` and *one*"), "a stray  and one");
+    }
+
+    #[test]
+    fn a_fence_is_closed_by_one_as_long() {
+        let rendered = render("````md\n```rust\nfn f()\n```\n````\nText.", Language::PlainText, None);
+        assert_eq!(rendered.text, "```rust\nfn f()\n```\n\nText.");
+        assert_eq!(render("```a``` is code\nand this too", Language::Rust, None).text, "a is code and this too");
+    }
+
+    /// Joining lines into a paragraph counts each of them once.
+    #[test]
+    fn a_long_answer_is_not_cut_for_its_paragraphs() {
+        let paragraph = format!("{}\n\n", "seventy characters of prose, give or take a few, on every line of it\n".repeat(20));
+        let text = render(&paragraph.repeat(15), Language::PlainText, None).text;
+        assert!(!text.ends_with('…'), "cut at {} characters", text.chars().count());
     }
 
     /// The markers leave the text, so what was between them is measured in

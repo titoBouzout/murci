@@ -17,7 +17,7 @@
 use std::ops::Range;
 use std::path::Path;
 
-use syntect::highlighting::ScopeSelector;
+use syntect::highlighting::{ScopeSelector, ScopeSelectors};
 use syntect::parsing::{Scope, SyntaxReference, SyntaxSet};
 #[cfg(test)]
 use syntect::parsing::ScopeStack;
@@ -122,19 +122,6 @@ pub struct Resolved<'a> {
     pub syntax: &'a SyntaxReference,
 }
 
-/// Every syntax the editor can colour with: one set, built at compile time,
-/// read in one go.
-///
-/// The order inside it is load-bearing and is decided by `build.rs`:
-/// the third-party definitions first, Sublime's on top of them, and the user's —
-/// if they keep any — appended last. That is the order `syntect` resolves a
-/// `scope:` reference in, since `find_id` takes the last syntax that answers;
-/// so Sublime's HTML embedding `scope:source.js` reaches Sublime's JavaScript,
-/// and a definition of the user's stands in for whichever of ours it names.
-///
-/// Looking a syntax up *by name or extension* is the other way round — the
-/// user's first, then Sublime's, then the rest — and that is this file's job
-/// rather than `syntect`'s, which is what [`Syntaxes::tiers`] is.
 /// Where a definition came from, which is the one thing a name on its own does
 /// not say.
 ///
@@ -194,6 +181,19 @@ impl SyntaxName {
     }
 }
 
+/// Every syntax the editor can colour with: one set, built at compile time,
+/// read in one go.
+///
+/// The order inside it is load-bearing and is decided by `build.rs`:
+/// the third-party definitions first, Sublime's on top of them, and the user's —
+/// if they keep any — appended last. That is the order `syntect` resolves a
+/// `scope:` reference in, since `find_id` takes the last syntax that answers;
+/// so Sublime's HTML embedding `scope:source.js` reaches Sublime's JavaScript,
+/// and a definition of the user's stands in for whichever of ours it names.
+///
+/// Looking a syntax up *by name or extension* is the other way round — the
+/// user's first, then Sublime's, then the rest — and that is this file's job
+/// rather than `syntect`'s, which is what [`Syntaxes::tiers`] is.
 pub struct Syntaxes {
     set: SyntaxSet,
     /// Where the user's own definitions start. Equal to the length when there
@@ -733,14 +733,6 @@ pub fn user_syntaxes_dir() -> Option<std::path::PathBuf> {
     crate::user::dir().map(|d| d.join("syntaxes"))
 }
 
-/// Is there anything in there to merge?
-///
-/// Recursive because `add_from_folder` is — a definition lives at
-/// `Packages/<Package>/<Name>.sublime-syntax` — but it stops at the first one
-/// it finds, so the answer is one `read_dir` in the ordinary case and never a
-/// walk of the folder. A symlinked directory is not followed: `file_type` on a
-/// directory entry describes the link itself, so a folder pointed at its own
-/// parent cannot make this loop.
 /// The binary's size and modification time, and the same for every definition
 /// in the user's folder — a stat each, on the colourer's thread, beside the
 /// read of every one of those files that building the set already did.
@@ -773,6 +765,14 @@ fn identity(user: Option<&Path>) -> Option<u64> {
     Some(hasher.finish())
 }
 
+/// Is there anything in there to merge?
+///
+/// Recursive because `add_from_folder` is — a definition lives at
+/// `Packages/<Package>/<Name>.sublime-syntax` — but it stops at the first one
+/// it finds, so the answer is one `read_dir` in the ordinary case and never a
+/// walk of the folder. A symlinked directory is not followed: `file_type` on a
+/// directory entry describes the link itself, so a folder pointed at its own
+/// parent cannot make this loop.
 fn has_definitions(dir: &std::path::Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
@@ -882,15 +882,26 @@ pub struct Proser {
 }
 
 /// One selector string as its terms. Commas and pipes both divide, exactly as
-/// they do in `ScopeSelectors`, and a term that will not parse is dropped
-/// rather than fatal: it came out of a file the user hand-edited, and the rest
-/// of the line still says something useful.
+/// they do in `ScopeSelectors` and so not inside parentheses, and a term that
+/// will not parse is dropped rather than fatal: it came out of a file the user
+/// hand-edited, and the rest of the line still says something useful.
 pub fn selectors(list: &str) -> Vec<ScopeSelector> {
-    list.split([',', '|'])
-        .map(str::trim)
-        .filter(|term| !term.is_empty())
-        .filter_map(|term| term.parse::<ScopeSelector>().ok())
-        .collect()
+    // One left open would take every term after it along.
+    let grouped = list.matches('(').count() == list.matches(')').count();
+    let mut depth = 0usize;
+    list.split(|c| {
+        match c {
+            '(' if grouped => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && matches!(c, ',' | '|')
+    })
+    .map(str::trim)
+    .filter(|term| !term.is_empty())
+    .filter_map(|term| term.parse::<ScopeSelectors>().ok())
+    .flat_map(|term| term.selectors)
+    .collect()
 }
 
 impl Proser {
@@ -1023,6 +1034,19 @@ pub fn prose_skip_term(scopes: &[String]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A comma or a pipe inside parentheses divides the group, not the list.
+    #[test]
+    fn a_group_in_a_list_of_selectors_is_one_term() {
+        let stack = |scopes: &str| scopes.split(' ').map(|s| Scope::new(s).unwrap()).collect::<Vec<_>>();
+        let mut proser = Proser::new("(source.a | source.b) & comment, text", "");
+        assert!(proser.prose(&stack("source.a comment.line")));
+        assert!(proser.prose(&stack("source.b comment.line")));
+        assert!(proser.prose(&stack("text.plain")));
+        assert!(!proser.prose(&stack("source.c comment.line")));
+        assert!(!proser.prose(&stack("source.a string")));
+        assert!(Proser::new("(((, text", "").prose(&stack("text.plain")));
+    }
 
     /// The two lists are one selector each, in the syntax the rest of the
     /// world writes them in: commas divide and ` - ` excludes.
