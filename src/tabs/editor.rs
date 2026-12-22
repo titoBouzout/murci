@@ -950,15 +950,20 @@ fn draw(
     let tab_stop = state.tab_width(doc).max(1) as u32;
     // The lines heading the blocks the top line is inside, pinned over the
     // rows they cover. Read off the indentation, as folding is.
-    let sticky: Vec<usize> = match chrome.gutter
+    //
+    // Never more than half the view, so a short one still shows its text.
+    let sticky_most = match chrome.gutter
         && view.prefs.sticky_headers(state.settings(), state.syntax_of(view.doc))
     {
-        true => {
+        true => state.settings().sticky_header_lines.min(rows_fit / 2),
+        false => 0,
+    };
+    let sticky: Vec<usize> = match sticky_most {
+        0 => Vec::new(),
+        most => {
             // Kept per view against what it was read from: a still frame or a
             // caret moving costs no walk back up the file.
             let key = ui.scope_id().with(("sticky", tab));
-            // Never more than half the view, so a short one still shows its text.
-            let most = state.settings().sticky_header_lines.min((rows_fit / 2).max(1));
             let from = (first_line, doc.version, tab_stop, most);
             match ui.data(|d| d.get_temp::<((usize, u64, u32, usize), Vec<usize>)>(key)) {
                 Some((was, heads)) if was == from => heads,
@@ -969,7 +974,6 @@ fn draw(
                 }
             }
         }
-        false => Vec::new(),
     };
 
     let page = Page {
@@ -1475,7 +1479,7 @@ fn draw(
     // reaches into the last one — or it parks the caret underneath it, which is
     // the caret being one row off screen as far as the eye is concerned.
     let clear = rect.bottom() - top - hrail.as_ref().map_or(0.0, |_| HBAR_H);
-    actions.extend(page.follow(clear, (at, rail_max), view_cols));
+    actions.extend(page.follow(clear, (at, rail_max), view_cols, (sticky.len(), sticky_most)));
 
     actions
 }
@@ -2906,15 +2910,16 @@ impl Page<'_> {
     }
 
     /// The scroll that keeps the caret on screen, when this view is following it.
-    fn follow(&self, clear: f32, (at, rail_max): (f32, f32), view_cols: f32) -> Vec<Action> {
+    /// `pinned` is how many headers cover the top rows now, `most` how many can.
+    fn follow(&self, clear: f32, (at, rail_max): (f32, f32), view_cols: f32, (pinned, most): (usize, usize)) -> Vec<Action> {
         let Page { state, tab, view, doc, folds, layout, m, rect, gutter_w, row_h, char_w, frac, wraps, wrap, tab_width, cursor, cursor_line, .. } = *self;
         let mut actions = Vec::new();
     let rows = (clear / row_h).floor().max(1.0) as usize;
     // How much of the file is kept beyond the caret. Zero by default, so a
     // click near an edge leaves the text exactly where the user aimed at it;
-    // bounded by half the view, because a margin that reaches both edges at
-    // once would have no scroll that satisfies it.
-    let margin = state.settings().scroll_off.min(rows.saturating_sub(1) / 2);
+    // bounded by half of what the headers can leave clear, because a margin that
+    // reaches both edges at once would have no scroll that satisfies it.
+    let margin = state.settings().scroll_off.min(rows.saturating_sub(1 + most) / 2);
     // The caret's visual row, counted from the top edge of the text. `None` is
     // a caret that was not laid out at all — above the first row or past the
     // last — and `frac` is what the top row is scrolled up by, so a row half
@@ -2922,7 +2927,7 @@ impl Page<'_> {
     let here = layout.caret(m, cursor);
     let row = here.map(|(index, _)| index as f32 - frac);
     let on_screen =
-        |row: f32| row >= margin as f32 && row + 1.0 + margin as f32 <= rows as f32;
+        |row: f32| row >= (pinned + margin) as f32 && row + 1.0 + margin as f32 <= rows as f32;
     // The caret's column, from the same paint pass that gave its row: its x
     // less the text's left edge, plus what is scrolled off. Wrapped text does
     // not scroll sideways, so there the caret is always across.
@@ -2957,10 +2962,11 @@ impl Page<'_> {
             row_of(&wrap_ranges(doc, tab_width, width.max(1), cursor_line), cursor - start)
         });
         // The scroll that puts the caret's row `above` rows below the top edge.
-        let top_at = |above: usize| {
+        let scroll_at = |above: usize| {
             let from = (folds.to_visible(cursor_line) as f32, caret_row);
-            line_position(doc, folds, tab_width, wrap, step_rows(doc, folds, tab_width, wrap, from, -(above as f32)))
+            step_rows(doc, folds, tab_width, wrap, from, -(above as f32))
         };
+        let top_at = |above: usize| line_position(doc, folds, tab_width, wrap, scroll_at(above));
         if view.center_cursor {
             // Somebody arrived here — a line number, a symbol out of a list —
             // so the line goes in the middle with its neighbours around it,
@@ -2975,10 +2981,24 @@ impl Page<'_> {
             // rather than aimed at one of its edges — so it moves as little as
             // it can, and, because neither end is worked out from where the
             // view happens to be, the answer cannot disagree with itself two
-            // frames running. The margin is at most half the rows, so
-            // `low <= high`.
-            let low = top_at(rows.saturating_sub(margin + 1));
-            let high = top_at(margin);
+            // frames running.
+            //
+            // The top edge is under the headers, and how many there are depends
+            // on the line the scroll puts at the top. So `high` is looked for:
+            // from where the caret is, or from the margin when it is off the
+            // top, up to the first scroll whose headers stop short of it. It
+            // stops at `low` at the latest, so `low <= high`.
+            let lowest = rows.saturating_sub(margin + 1);
+            let nearest = row.map_or(margin, |row| (row.ceil().max(0.0) as usize).max(margin)).min(lowest);
+            let covered = |above: usize| match most {
+                0 => 0,
+                most => {
+                    let first_line = folds.to_doc(scroll_at(above).0 as usize);
+                    crate::state::fold::heads(&doc.text, tab_width.max(1), first_line, most).len()
+                }
+            };
+            let low = top_at(lowest);
+            let high = top_at((nearest..lowest).find(|&above| covered(above) + margin <= above).unwrap_or(lowest));
             y = y.clamp(low, high);
         }
         // Never past the end: the same clamp `ScrollTo` applies, so a view
@@ -6291,6 +6311,69 @@ fn typed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The headers pinned over the top rows are in front of the text, so the
+    /// caret is kept below them wherever it is sent, a line at a time or at once.
+    #[test]
+    fn the_caret_is_never_parked_under_the_pinned_headers() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(900.0, 600.0);
+        // Blocks within blocks, and between them lines inside fewer of them.
+        let mut text = String::new();
+        for outer in 0..3 {
+            text.push_str(&format!("class A{outer} {{\n"));
+            for inner in 0..4 {
+                text.push_str(&format!("    fn f{inner}() {{\n        if a {{\n            if b {{\n"));
+                text.push_str(&"                one()\n\n".repeat(5));
+                text.push_str("            }\n        }\n    }\n\n");
+            }
+            text.push_str("}\n\n");
+        }
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &workers);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = ropey::Rope::from_str(&text);
+        let last = state.docs[doc].len_lines() - 2;
+
+        let mut held = 0;
+        for scroll_off in [0, 2, 100] {
+            state.settings.scroll_off = scroll_off;
+            // Up a line at a time, then across the file and back.
+            let walk = (last - 70..=last).rev().chain((0..=last).step_by(37)).chain((0..=last).rev().step_by(41));
+            for line in walk {
+                let pos = state.docs[doc].line_range(line).0;
+                state.apply(Action::PlaceCursor { tab, pos, extend: false }, &workers);
+                let mut asked = true;
+                for _ in 0..4 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    };
+                    let mut actions = Vec::new();
+                    crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(&state, ui));
+                    asked = actions.iter().any(|action| matches!(action, Action::ScrollTo { .. }));
+                    for action in actions {
+                        state.apply(action, &workers);
+                    }
+                }
+                assert!(!asked, "line {line} is still being scrolled to");
+                let view = &state.views[&tab];
+                let first = view.scroll_y.floor() as usize;
+                let most = state.settings().sticky_header_lines.min(view.rows / 2);
+                let pinned = crate::state::fold::heads(&state.docs[doc].text, 4, first, most).len();
+                held += pinned;
+                let row = line as f32 - view.scroll_y;
+                assert!(
+                    row >= pinned as f32 && row < view.rows as f32,
+                    "line {line} is on row {row} of {}, under {pinned} headers (scroll_off {scroll_off})",
+                    view.rows
+                );
+            }
+        }
+        assert!(held > 0, "nothing was ever pinned");
+    }
 
     /// One gap everywhere, whichever of the three columns are on: the air at
     /// the window's edge, between any two of them, and before the rule is the
