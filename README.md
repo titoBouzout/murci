@@ -14,6 +14,8 @@ A native code editor for Linux, macOS and Windows, written in Rust.
 - **Several carets everywhere**, and several windows onto the same files.
 - **A sidebar that opens at once, with millions of folders under it**: a folder is
   read when you open it, and only the rows on screen are drawn.
+- **Linked regions**: find in files opens its results in a tab where the lines
+  are the lines of the files. Edit them there and the files change with them.
 - **Go To Anything, find in files, a command palette**, and a Git menu.
 - **Everything is a command**: any of them can have a key, a mouse button or a
   menu entry.
@@ -25,13 +27,6 @@ Short for *murciélago* — a bat, which is what the icon is.
 
 **[Nightly build](https://github.com/titoBouzout/murci/releases/tag/nightly)** ·
 [all releases](https://github.com/titoBouzout/murci/releases)
-
-| system | file |
-| --- | --- |
-| Linux, x86-64 | `murci-linux-x86_64.tar.gz` |
-| macOS, Apple chip | `murci-macos-aarch64.tar.gz` |
-| macOS, Intel chip | `murci-macos-x86_64.tar.gz` |
-| Windows, x86-64 | `murci-windows-x86_64.zip` |
 
 Unpack it somewhere you can write to and start `murci` in the folder. There is
 no installer. To update, unpack a newer one over it: your settings are in a

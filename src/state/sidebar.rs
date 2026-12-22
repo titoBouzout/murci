@@ -329,10 +329,10 @@ impl AppState {
                     }
                 }
                 self.sync_tree_watches(w);
-                // Tinted, not selected: the user asked where a file is, not to
+                // Blinked, not selected: the user asked where a file is, not to
                 // throw away the rows they had picked. The row does not exist
                 // until the listings arrive, so this is a standing request the
-                // panel fills when it can — it centres the row and tints it,
+                // panel fills when it can — it centres the row and blinks it,
                 // which is what says *which* row the list moved to.
                 self.tree_mut()
                     .ask_for(crate::state::filetree::Ask::Locate, path);

@@ -296,13 +296,12 @@ pub struct FileTree {
 /// about what that is worth moving the list for.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Ask {
-    /// Put it in the middle of the list and tint it while the eye arrives: the
+    /// Put it in the middle of the list and blink it while the eye arrives: the
     /// user asked *where* a file is (a locate) and has to be able to find the
-    /// answer. The tint is the hover colour, never the selection's — locating a
-    /// file says where it is, it does not pick it — and it fades out, which is
-    /// what ends the ask.
+    /// answer. Locating a file says where it is, it does not pick it, so what
+    /// is picked stays as it was, and the end of the blink ends the ask.
     Locate,
-    /// Bring it into view with the least scroll that does, and no tint: the
+    /// Bring it into view with the least scroll that does, and no blink: the
     /// keyboard moved there, and the row it moved to says everything a mark
     /// could. Arrowing down a long list must not jump the list under the hand
     /// every row — it moves only when the row has reached an edge, and the edge

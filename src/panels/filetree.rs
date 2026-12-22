@@ -232,17 +232,16 @@ impl Panel for FileTreePanel {
         // over: which row, and how much moving the list is worth.
         let offset_id = ui.scope_id().with("tree-offset");
         let settle_id = ui.scope_id().with("tree-settle");
-        let since_id = ui.scope_id().with("tree-tint-since");
+        let since_id = ui.scope_id().with("tree-blink-since");
         // Where the list ended last frame, and what it still owes to come to
         // rest on a row — both worked out at the end of the frame below, where
         // the scroll area has said where it actually went.
         let was: f32 = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
         let owed: f32 = ui.ctx().data(|d| d.get_temp(settle_id)).unwrap_or(0.0);
-        let mut lit = 0.0f32;
-        let mut tinted: Option<std::path::PathBuf> = None;
+        let mut located: Option<(std::path::PathBuf, f32)> = None;
         // Whether the tree moved the list itself this frame, which is the one
         // thing the settle below gives way to. Not "is there a request" — a
-        // locate stands for as long as its tint is on the row, and the list is
+        // locate stands for as long as its row blinks, and the list is
         // free to be scrolled away from meanwhile.
         let mut followed = false;
         if let Some((ask, wanted)) = state.tree().asked() {
@@ -258,25 +257,20 @@ impl Panel for FileTreePanel {
                     area = scroll_to(area, index);
                     actions.push(Action::TreeAskDone);
                 }
-                // A locate says *which* row as well as where it is: the hover
-                // colour, so it reads as "here it is" and never as picked, held
-                // while the eye arrives and then faded out. So this one outlives
-                // its scroll, and the fade is what ends it.
+                // A locate says *which* row as well as where it is: the row
+                // blinks softly while the eye arrives. So this one outlives its
+                // scroll, and the last blink is what ends it.
                 //
                 // The clock starts when the row turns up, not when the locate
                 // was asked for: the folders holding it may still be listing,
-                // and a tint that spent its life on a row that did not exist
+                // and a blink that spent its life on a row that did not exist
                 // would say nothing. It is also what says the scroll has
                 // happened — the list has to be free to be scrolled away from
-                // while the tint is still on screen. Timed from the frame
+                // while the row is still blinking. Timed from the frame
                 // rather than from an instant in `AppState`, because nothing in
                 // the state ticks: a window that is not drawing is not fading
                 // anything.
                 (Ask::Locate, Some(index)) => {
-                    // Long enough to find with the eye, short enough not to be
-                    // taken for a mode the tree is now in.
-                    const HOLD: f64 = 1.0;
-                    const FADE: f64 = 0.5;
                     let now = ui.input(|i| i.time);
                     let at = match ui.ctx().data(|d| d.get_temp::<(std::path::PathBuf, f64)>(since_id)) {
                         Some((was, at)) if was == wanted => at,
@@ -293,10 +287,9 @@ impl Panel for FileTreePanel {
                     // it has to be *seen*, and a mark that blinks out between
                     // two frames is the one that is missed. Turning motion off
                     // is not asking to be told less.
-                    let gone = ((now - at - HOLD) / FADE).clamp(0.0, 1.0);
-                    lit = 1.0 - gone as f32;
-                    tinted = Some(wanted.to_path_buf());
-                    match lit <= 0.0 {
+                    let glow = blink(now - at);
+                    located = glow.map(|glow| (wanted.to_path_buf(), glow));
+                    match glow.is_none() {
                         // Done, and the clock with it: left behind, it would
                         // say the *next* locate of this row had already been
                         // answered, and that one would not scroll.
@@ -304,7 +297,7 @@ impl Panel for FileTreePanel {
                             ui.ctx().data_mut(|d| d.remove::<(std::path::PathBuf, f64)>(since_id));
                             actions.push(Action::TreeAskDone);
                         }
-                        // Nothing else on screen is moving while it fades, so
+                        // Nothing else on screen is moving while it blinks, so
                         // the frames it needs are asked for.
                         false => ui.ctx().request_repaint(),
                     }
@@ -374,14 +367,10 @@ impl Panel for FileTreePanel {
             }
         }
 
-        // How lit a row is short of being picked: the pointer on it, or a
-        // locate fading off it.
-        let lit_row = |row: &crate::state::filetree::Row, hovered: bool| match hovered {
-            true => 1.0,
-            false => match tinted.as_deref() == Some(row.entry.path.as_path()) {
-                true => lit,
-                false => 0.0,
-            },
+        // How far into a blink a row is: none of it, but for the one located.
+        let glow_of = |row: &crate::state::filetree::Row| match &located {
+            Some((path, glow)) if *path == row.entry.path => *glow,
+            _ => 0.0,
         };
         // Nothing is drawn for the keyboard's own row. It is the row that is
         // picked in every case but one — a plain arrow key selects what it
@@ -528,7 +517,8 @@ impl Panel for FileTreePanel {
                     rect,
                     row,
                     selected,
-                    lit_row(row, response.hovered()),
+                    response.hovered(),
+                    glow_of(row),
                     state.is_cut(&row.entry.path),
                     metrics,
                     theme,
@@ -747,7 +737,8 @@ impl Panel for FileTreePanel {
                         rect,
                         row,
                         selected,
-                        lit_row(row, false),
+                        false,
+                        glow_of(row),
                         state.is_cut(&row.entry.path),
                         metrics,
                         theme,
@@ -789,7 +780,8 @@ impl Panel for FileTreePanel {
                         rect,
                         row,
                         selected,
-                        lit_row(row, response.hovered()),
+                        response.hovered(),
+                        glow_of(row),
                         state.is_cut(&row.entry.path),
                         metrics,
                         theme,
@@ -1078,6 +1070,18 @@ impl Panel for FileTreePanel {
     }
 }
 
+/// How strong a located row's blink is at its brightest: seen, but soft.
+const GLOW: f32 = 0.14;
+
+/// How bright a located row is, `elapsed` seconds after it turned up, or `None`
+/// once it is done. It swells and fades rather than flashing on and off.
+fn blink(elapsed: f64) -> Option<f32> {
+    const PERIOD: f64 = 0.8;
+    const TIMES: f64 = 3.0;
+    let turn = elapsed / PERIOD;
+    (turn < TIMES).then(|| (0.5 - 0.5 * (turn * std::f64::consts::TAU).cos()) as f32)
+}
+
 /// Draw one row into the rectangle it has been given: the background it has
 /// earned, its icon and its name.
 ///
@@ -1085,7 +1089,7 @@ impl Panel for FileTreePanel {
 /// the same row it was a moment ago rather than a heading that resembles one —
 /// same indent, same glyph, same colours, and it lights up under the pointer
 /// the way it did in the list.
-// Eight, and each one is a separate fact about this row that the caller
+// Each one is a separate fact about this row that the caller
 // already has in hand. Bundling them into a struct would be the same list
 // written twice — once to fill it in and once to read it out.
 #[allow(clippy::too_many_arguments)]
@@ -1094,20 +1098,25 @@ fn paint_row(
     rect: egui::Rect,
     row: &crate::state::filetree::Row,
     selected: bool,
-    lit: f32,
+    hovered: bool,
+    glow: f32,
     cut: bool,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
     let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
     let rounding = metrics.rounding(metrics.row_rounding);
-    // Picked is `selection`, as in every list here; lit is `chrome_active`,
-    // the hover of every list, worn thin by `lit` — the pointer resting on a
-    // row, or a locate fading off one.
+    // Picked is `selection` and under the pointer is `chrome_active`, as in
+    // every list here.
     if selected {
         painter.rect_filled(rect, rounding, theme.selection);
-    } else if lit > 0.0 {
-        painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(lit));
+    } else if hovered {
+        painter.rect_filled(rect, rounding, theme.chrome_active);
+    }
+    // Over whichever of those it has, in a shade of the text: that shows on
+    // every background a name can be read on, so a picked row blinks too.
+    if glow > 0.0 {
+        painter.rect_filled(rect, rounding, theme.text.gamma_multiply(GLOW * glow));
     }
 
     // The icon column. A folder's icon *is* its disclosure control — open or
@@ -1517,6 +1526,16 @@ fn end_drag(ctx: &egui::Context, drag_id: egui::Id, scroll_id: egui::Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_located_row_blinks_softly_and_then_stops() {
+        assert_eq!(blink(0.0), Some(0.0), "it starts from the row as it was");
+        let glows: Vec<f32> = (0..).map_while(|frame| blink(frame as f64 / 60.0)).collect();
+        assert!(glows.windows(2).all(|pair| (pair[1] - pair[0]).abs() < 0.1), "no jump between frames");
+        let peaks = glows.windows(3).filter(|w| w[1] > 0.9 && w[0] < w[1] && w[1] >= w[2]).count();
+        assert!(peaks > 1, "one swell is not a blink");
+        assert!(glows.last().is_some_and(|glow| *glow < 0.1), "and ends as the row was");
+    }
 
     /// An empty sidebar is one block in the middle of it, whole at any width it
     /// can be dragged to, and offers the recent folders once there are some.
