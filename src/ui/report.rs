@@ -207,7 +207,7 @@ fn rows(
     // brackets after it. Worth the room: the language is detected sentence by
     // sentence, and a complaint that reads as nonsense is usually one made in
     // the wrong language about a word that is not in it.
-    ui.label(
+    crate::ui::words::label(ui, 
         egui::RichText::new(title(correction))
             .strong()
             .size(size)
@@ -218,7 +218,7 @@ fn rows(
     // colour, so the row says the same thing the squiggle does. The rule id is
     // there because "Disable Rule" below is about *that* id, and a button that
     // silences something unnamed is a button nobody presses twice.
-    ui.label(
+    crate::ui::words::label(ui, 
         egui::RichText::new(what(correction)).size(size - 2.0).color(
             match correction.misspelling {
                 true => state.scheme().globals().misspelling,
@@ -287,29 +287,8 @@ fn rows(
     // wraps, because it is a sentence and a sentence is what a menu could never
     // hold. It wraps at `report_width` and the box is only that wide when the
     // sentence is long enough to reach it.
-    // Selectable, and with the widget's own menu on it: the server's sentence
-    // is the one thing in the box worth taking away — into a search, or into a
-    // message to whoever wrote the rule — and everything else here is a button
-    // that already says what it does.
     let sentence = message(correction);
-    let said = ui.add(
-        egui::Label::new(
-            egui::RichText::new(&sentence)
-                .size(size)
-                .color(theme.text_dim),
-        )
-        .selectable(true)
-        // The drag is what takes part of it; clicks alone would trade the
-        // finer gesture for the coarser one, exactly as in a tooltip.
-        .sense(egui::Sense::click_and_drag()),
-    );
-    crate::ui::context_menu::attach(
-        state,
-        &said,
-        crate::user::menus::MenuId::Widget,
-        crate::keymap::command::Target::Text(sentence),
-        actions,
-    );
+    crate::ui::words::label(ui, egui::RichText::new(sentence).size(size).color(theme.text_dim));
 
     // And what to put there instead, with "Ignore" straight after the last of
     // them: leaving the word alone is the last of the answers about this word,

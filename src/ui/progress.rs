@@ -118,15 +118,11 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         0 => 0.0,
         _ => (ui.input(|i| i.time) as f32 / TURN).fract() * std::f32::consts::TAU,
     };
-    let level = rect.center().y - super::ink::cap_drop(ui.painter(), &font);
-    let centre = egui::pos2(rect.left() + pad + mark / 2.0, level);
+    let centre = egui::pos2(rect.left() + pad + mark / 2.0, rect.center().y);
     super::ink::turned(ui.painter(), centre, super::icon::PROGRESS, font.size, theme.text_dim, angle);
     if words.size().x > 0.0 {
-        let at = egui::pos2(
-            rect.left() + pad + mark + gap,
-            rect.center().y - words.size().y / 2.0,
-        );
-        ui.painter().galley(at, words, theme.text_dim);
+        let at = egui::pos2(rect.left() + pad + mark + gap, rect.center().y);
+        super::ink::caption_galley(ui.painter(), at, words, &font, theme.text_dim);
     }
 
     // The bar: across the foot of the whole button, so it is read as belonging

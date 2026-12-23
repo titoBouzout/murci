@@ -80,11 +80,11 @@
   // Corner radius of a row's highlight.
   "row_rounding": 3.0,
 
-  // Height of one row of the shelf, the bar under the tabs that holds find, replace and other controls for the tab below it.
+  // Height of a shelf with one row, the bar under the tabs that holds find, replace and other controls for the tab below it.
   "shelf_height": 28.0,
 
-  // Space between the shelf's edge and its contents.
-  "shelf_padding": [2.0,8.0,2.0,8.0],
+  // Space between the shelf's edge and its contents. The top one is also the space between two rows.
+  "shelf_padding": [4.0,4.0,4.0,4.0],
 
   // Space between two items on the shelf.
   "shelf_gap": 10.0,

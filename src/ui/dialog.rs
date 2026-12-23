@@ -65,14 +65,14 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         )
         .show(ui.ctx(), |ui| {
             ui.set_max_width(metrics.dialog_width);
-            ui.label(
+            crate::ui::words::label(ui, 
                 egui::RichText::new(&dialog.title)
                     .strong()
                     .size(state.ui_font_size() + 1.0)
                     .color(theme.text),
             );
             ui.add_space(metrics.dialog_gap);
-            ui.label(egui::RichText::new(&dialog.message).color(theme.text_dim));
+            crate::ui::words::label(ui, egui::RichText::new(&dialog.message).color(theme.text_dim));
 
             // The paths the question is about: one label each, so they are a
             // list to read down rather than a paragraph to pick apart. A size
@@ -91,7 +91,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     .max_height(metrics.dialog_paths_height)
                     .show(ui, |ui| {
                         for path in &dialog.paths {
-                            ui.label(
+                            crate::ui::words::label(ui, 
                                 egui::RichText::new(path)
                                     .size(state.ui_font_size() + 1.0)
                                     .color(theme.text),

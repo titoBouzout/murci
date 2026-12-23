@@ -26,12 +26,24 @@ pub fn of_active(state: &AppState) -> Option<TabId> {
     state.active_shelf()
 }
 
-/// How tall the band is: one row of the theme's height per row the shelf says
-/// it has. The panel is sized with this and the row is laid out inside it, so
-/// a shelf that asks two things cannot end up drawn in the space for one.
-pub fn height(state: &AppState, view: TabId) -> f32 {
-    let rows = state.shelves.get(&view).map(|shelf| shelf.rows()).unwrap_or(1);
-    state.theme().metrics.shelf_height * rows as f32
+/// How tall one row's fields and buttons are: what `shelf_height` leaves
+/// between the band's edges, and never less than a line of text in a field.
+fn row_height(state: &AppState, ctx: &egui::Context) -> f32 {
+    let metrics = &state.theme().metrics;
+    let font = egui::FontId::proportional(state.ui_font_size());
+    let text = ctx.fonts_mut(|fonts| fonts.row_height(&font)) + FIELD_MARGIN.sum().y;
+    (metrics.shelf_height - metrics.shelf_padding.vertical()).max(text)
+}
+
+/// The air inside a field, around what is typed.
+const FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(4, 2);
+
+/// How tall the band is. The air between two rows is the air above the first,
+/// so what is typed in is as far from everything around it.
+pub fn height(state: &AppState, ctx: &egui::Context, view: TabId) -> f32 {
+    let padding = &state.theme().metrics.shelf_padding;
+    let rows = state.shelves.get(&view).map_or(1, |shelf| shelf.rows().len()) as f32;
+    rows * (row_height(state, ctx) + padding.top) + padding.bottom
 }
 
 pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
@@ -54,11 +66,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     ui.spacing_mut().button_padding.x = pad;
     ui.spacing_mut().item_spacing.x = metrics.shelf_gap;
 
-    // Two rows when there is a replacement to type, one otherwise: what is
-    // looked for over what it becomes, each with the buttons that act on it.
-    // Side by side they were a form the width of the window with the document
-    // pushed off to the right of it, and the field somebody types in first
-    // ended up wherever the buttons left room.
+    // What is looked for, over what it becomes, over which files are looked in:
+    // side by side they were a form wider than the window.
     //
     // Dismissing goes down first and at the very end of the row, where the
     // close button of everything else in this editor already is — and it is the
@@ -67,8 +76,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     // measured against what it leaves: a caption laid out into the whole band
     // and then cropped would be painted straight over it.
     let band = ui.available_rect_before_wrap();
-    let row_h = band.height() / shelf.rows() as f32;
-    let room = egui::Rect::from_min_max(band.min, egui::pos2(band.max.x, band.min.y + row_h));
+    let row_h = row_height(state, ui.ctx());
+    ui.spacing_mut().interact_size.y = row_h;
+    let nth = |n: usize| {
+        let top = band.top() + n as f32 * (row_h + metrics.shelf_padding.top);
+        egui::Rect::from_x_y_ranges(band.x_range(), top..=top + row_h)
+    };
+    let room = nth(0);
     let side = metrics.icon_button.min(room.height());
     let close = egui::Rect::from_min_size(
         egui::pos2(room.right() - side, room.center().y - side * 0.5),
@@ -102,33 +116,24 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     // too narrow for both keeps the buttons.
     match shelf.field.is_some() {
         true => {
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(room)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    actions.extend(field(state, ui, view, shelf, Which::Query));
-                    actions.extend(buttons(state, ui, view, shelf, Row::Question, true));
-                    actions.extend(field(state, ui, view, shelf, Which::Include));
-                    message(state, ui, shelf);
-                },
-            );
-            // The second row, on the shelf that asks two things: what each
-            // match becomes, under the question it is an answer to, with the
-            // buttons that rewrite the file beside it rather than at the end
-            // of a queue of things about matching.
-            if shelf.replace.is_some() {
-                let under = egui::Rect::from_min_max(
-                    egui::pos2(band.min.x, room.max.y),
-                    band.max,
-                );
+            for (n, row) in shelf.rows().into_iter().enumerate() {
                 ui.scope_builder(
                     egui::UiBuilder::new()
-                        .max_rect(under)
+                        .max_rect(if n == 0 { room } else { nth(n) })
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
-                        actions.extend(field(state, ui, view, shelf, Which::Replacement));
-                        actions.extend(buttons(state, ui, view, shelf, Row::Replacement, true));
+                        let which = match row {
+                            Row::Question => Which::Query,
+                            Row::Replacement => Which::Replacement,
+                            Row::Files => Which::Include,
+                        };
+                        actions.extend(field(state, ui, view, shelf, which));
+                        actions.extend(buttons(state, ui, view, shelf, row, true));
+                        // Where it is looking goes beside which files there.
+                        let said_on = if shelf.find().is_some() { Row::Files } else { Row::Question };
+                        if row == said_on {
+                            message(state, ui, shelf);
+                        }
                     },
                 );
             }
@@ -229,11 +234,9 @@ fn field(
     // as every other field in the editor does: state is changed by an action
     // or it is not changed.
     let mut text = was.clone();
-    // Narrower for the files, or the row's own sentence is pushed off it.
     let width = match which {
-        Which::Include => state.theme().metrics.shelf_field_width * 0.5,
         Which::Context => size * 3.0,
-        Which::Query | Which::Replacement => state.theme().metrics.shelf_field_width,
+        Which::Query | Which::Replacement | Which::Include => state.theme().metrics.shelf_field_width,
     };
     let width = width.min(ui.available_width());
     // A pattern is code, and code is coloured — the same argument the editor
@@ -284,6 +287,9 @@ fn field(
                 egui::TextEdit::singleline(&mut text)
                     .id(field_id(view, which))
                     .desired_width(width)
+                    .margin(FIELD_MARGIN)
+                    .min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
+                    .align(egui::Align2::LEFT_CENTER)
                     .font(egui::FontId::proportional(size))
                     .layouter(&mut painter)
                     .hint_text(egui::RichText::new(hint).size(size).color(page.gutter_foreground)),
@@ -362,20 +368,17 @@ fn buttons(
 /// room for it at all it is left out rather than drawn over the things it is
 /// telling you about.
 fn message(state: &AppState, ui: &mut egui::Ui, shelf: &crate::state::shelf::Shelf) {
+    if shelf.message.is_empty() {
+        return;
+    }
     let theme = state.theme();
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(&shelf.message).size(state.ui_font_size()).color(match shelf.busy {
-                // Running says so by colour as well as by words: the row is
-                // glanced at, not read, while something is happening.
-                true => theme.accent,
-                false => theme.text_dim,
-            }),
-        )
-        // A truncated `Label` puts the full text on hover itself, and only when
-        // it was actually cropped — so nothing of ours on top of it.
-        .truncate(),
-    );
+    let color = match shelf.busy {
+        // Running says so by colour as well as by words: the row is
+        // glanced at, not read, while something is happening.
+        true => theme.accent,
+        false => theme.text_dim,
+    };
+    super::words::line(state, ui, egui::RichText::new(&shelf.message).size(state.ui_font_size()).color(color));
 }
 
 /// A regular expression, coloured as the editor colours code: through the
@@ -441,5 +444,55 @@ fn pattern(state: &AppState, text: &str, size: f32) -> egui::text::LayoutJob {
 fn press(state: &AppState, command: &Command, actions: &mut Vec<Action>) {
     if let Some(action) = command.to_action_for(state, &Target::None) {
         actions.push(action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows' own edges are as far from the band as they are from each other.
+    #[test]
+    fn a_field_has_the_same_air_on_every_side() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::FindInFile { view, pick: false }, &w);
+        let in_file = (view, vec![Which::Query, Which::Replacement]);
+        for scale in [1.0, 1.25, 1.9] {
+            check(&state, &in_file, scale);
+        }
+        state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
+        let view = state.active_tab_id().unwrap();
+        check(&state, &(view, vec![Which::Query, Which::Replacement, Which::Include]), 1.25);
+    }
+
+    fn check(state: &AppState, (view, fields): &(TabId, Vec<Which>), scale: f32) {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
+        let mut band = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 300.0))),
+                ..Default::default()
+            };
+            crate::testing::frame(&ctx, raw, |ui| {
+                let shown = egui::Panel::top("band")
+                    .exact_size(height(state, ui.ctx(), *view))
+                    .show_separator_line(false)
+                    .frame(egui::Frame::NONE.inner_margin(state.theme().metrics.shelf_padding.margin()))
+                    .show(ui, |ui| super::ui(state, ui, *view));
+                band = shown.response.rect;
+            });
+        }
+        let mut above = band.top();
+        for which in fields {
+            let rect = ctx.read_response(field_id(*view, *which)).expect("it is drawn").rect;
+            let left = rect.left() - band.left();
+            assert!((rect.top() - above - left).abs() < 1.01 / scale, "{which:?} at {scale}: {rect:?} in {band:?}, {above} above");
+            above = rect.bottom();
+        }
+        assert!((band.bottom() - above - state.theme().metrics.shelf_padding.bottom).abs() < 1.01 / scale, "{band:?} {above}");
     }
 }

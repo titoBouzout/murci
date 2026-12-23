@@ -175,8 +175,8 @@ impl AppState {
                 .check(buffer.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
                 .replacing(),
-            shelf::Button::new("Previous", Command::FindPrevious).hinted("the match before the caret"),
             shelf::Button::new("Next", Command::FindNext).hinted("or press Enter"),
+            shelf::Button::new("Previous", Command::FindPrevious).hinted("the match before the caret"),
             shelf::Button::new("Replace", Command::ReplaceNext)
                 .hinted("rewrite this one and go on")
                 .replacing(),
@@ -197,7 +197,8 @@ impl AppState {
                 // Never this one: the caret starts in the question.
                 grab: false,
             }),
-            message: if buffer.within.is_some() { "in the selection" } else { "in this file" }.into(),
+            // Only what is not already plain: a row over a file searches it.
+            message: if buffer.within.is_some() { "in the selection" } else { "" }.into(),
             buttons,
             busy: false,
             history,

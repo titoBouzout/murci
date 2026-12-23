@@ -38,11 +38,15 @@ pub fn caption(painter: &Painter, at: Pos2, align: Align, text: impl ToString, f
 
 /// The same for a line already laid out in `font`, from its left end.
 pub fn caption_galley(painter: &Painter, at: Pos2, galley: Arc<Galley>, font: &FontId, color: Color32) -> egui::Rect {
-    let top = at.y - galley.size().y * 0.5 + cap_drop(painter, font);
-    let corner = Pos2::new(at.x, settle(painter, top));
+    let corner = seat(painter, at, &galley, font);
     let rect = egui::Rect::from_min_size(corner, galley.size());
     painter.galley(corner, galley, color);
     rect
+}
+
+/// Where a line laid out in `font` is drawn for its capitals to be centred on `at.y`.
+pub fn seat(painter: &Painter, at: Pos2, galley: &Galley, font: &FontId) -> Pos2 {
+    Pos2::new(at.x, settle(painter, at.y - galley.size().y * 0.5 + cap_drop(painter, font)))
 }
 
 /// How far text moves down for its capitals to be centred where its line box

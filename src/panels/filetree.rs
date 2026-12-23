@@ -174,7 +174,7 @@ impl Panel for FileTreePanel {
                 .listing(root)
                 .and_then(|l| l.error.as_ref())
             {
-                ui.label(egui::RichText::new(error).size(cx.state.ui_font_size()).color(theme.error));
+                crate::ui::words::label(ui, egui::RichText::new(error).size(cx.state.ui_font_size()).color(theme.error));
             }
         }
 

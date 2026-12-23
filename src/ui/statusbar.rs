@@ -17,7 +17,7 @@ use crate::workers::lsp::LspStatus;
 /// them there are.
 ///
 /// One rhythm holds across all of it: every item — a fact, a button, a count —
-/// is drawn through `fact` or wears the same padding it does, one
+/// is drawn through `item`, one
 /// `statusbar_gap` of air stands between any two of them, and a divider stands
 /// only where one *group* of items ends and the next begins. Groups, not
 /// items: the caret's three numbers read as one thing, so do the file's, and so
@@ -25,7 +25,6 @@ use crate::workers::lsp::LspStatus;
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
-    let small = |text: String| egui::RichText::new(text).size(state.ui_font_size()).color(theme.text_dim);
     let pad = theme.metrics.statusbar_item_padding;
 
     // Centred down the bar's whole height, not down whatever a row of text
@@ -65,14 +64,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         };
         let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view()))
         else {
-            fact(ui, pad, small("no document".into()));
+            fact(state, ui, "no document");
             return;
         };
 
         let pos = view.cursor().min(doc.len_chars());
         let line = doc.text.char_to_line(pos);
         let col = pos - doc.text.line_to_char(line);
-        fact(ui, pad, small(format!("Ln {}, Col {}", line + 1, col + 1)));
+        fact(state, ui, &format!("Ln {}, Col {}", line + 1, col + 1));
 
         // With several carets the total is what matters — one caret's own
         // range says nothing about what Cut is about to take.
@@ -81,14 +80,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // Just the count and what it counts: the line already says
             // everything on it is about where the caret is, and "selected" was
             // a word that only ever appeared beside a selection.
-            fact(
-                ui,
-                pad,
-                small(format!("{selected} chars")),
-            );
+            fact(state, ui, &format!("{selected} chars"));
         }
         if view.carets().len() > 1 {
-            fact(ui, pad, small(format!("{} carets", view.carets().len())));
+            fact(state, ui, &format!("{} carets", view.carets().len()));
         }
 
         divider(ui, pad);
@@ -97,9 +92,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // rather than beside the caret: it is the same subject, read as a
         // fraction of it.
         fact(
+            state,
             ui,
-            pad,
-            small(match selected_lines {
+            &match selected_lines {
                 // Only past one. A selection inside a line is one line by
                 // arithmetic and says nothing — the characters beside the caret
                 // are what that selection is — and "(1 selected)" appearing the
@@ -107,7 +102,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // meaning anything.
                 0 | 1 => format!("{} lines", doc.len_lines()),
                 n => format!("{} lines ({n} selected)", doc.len_lines()),
-            }),
+            },
         );
         // What the file is: how big, and what branch it is on. Both are about
         // the file rather than the caret, and both sit beside the line count
@@ -119,7 +114,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // already keeps, so nothing is scanned to produce it. (A CRLF file
         // reads a byte per line short of what lands on disk, since the rope
         // holds the terminators it was read with.)
-        fact(ui, pad, small(size(doc.text.len_bytes())));
+        fact(state, ui, &size(doc.text.len_bytes()));
         // The branch, and the way off it. A button rather than a fact: the
         // thing you want when you are looking at which branch you are on is
         // usually to be on another one, and the list of them is a question the
@@ -129,19 +124,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // click, the chord and the menu entry are one path — and the command
         // acts on whatever is focused, which is the file this line is about.
         if let Some(branch) = &doc.git_branch {
-            // A `selectable_label`, like the syntax at the other end: it reads
-            // as the fact it was and takes a click, rather than growing a
-            // filled button into a line of plain words. The padding is the one
-            // `fact` wears, so nothing on the line moves.
-            let response = ui
-                .scope_builder(egui::UiBuilder::new(), |ui| {
-                    ui.style_mut().spacing.button_padding.x = pad;
-                    ui.selectable_label(
-                        false,
-                        marked(state, super::icon::BRANCH, branch, theme.text_dim),
-                    )
-                })
-                .inner;
+            let response = item(state, ui, Look::Link, Some(super::icon::BRANCH), branch, theme.text_dim);
             super::tooltip::on(
                 state,
                 &response,
@@ -169,12 +152,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 1 => what,
                 n => format!("{what}, and {} more", n - 1),
             };
-            fact(ui, pad, small(format!("{what}…")));
-            let response = ui.button(
-                egui::RichText::new("cancel")
-                    .size(state.ui_font_size())
-                    .color(theme.accent),
-            );
+            fact(state, ui, &format!("{what}…"));
+            let response = item(state, ui, Look::Button, None, "cancel", theme.accent);
             super::tooltip::on(state, &response, "stop what git is doing in this window");
             if response.clicked() {
                 actions.push(Action::CancelGit);
@@ -204,7 +183,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 divider(ui, pad);
                 actions.extend(indent_button(state, ui, doc));
                 divider(ui, pad);
-                actions.extend(lsp(state, ui, doc, pad, small));
+                actions.extend(lsp(state, ui, doc));
                 actions
             },
         );
@@ -250,30 +229,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         if full.is_empty() {
                             return;
                         }
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin {
-                                left: pad as i8,
-                                right: pad as i8,
-                                top: 0,
-                                bottom: 0,
-                            })
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(one_line(&full))
-                                            .size(state.ui_font_size())
-                                            .color(theme.text_dim),
-                                    )
-                                    // And nothing else: a truncated `Label`
-                                    // puts the full text on hover itself, and
-                                    // only when it was actually cropped. A
-                                    // tooltip of ours on top of that is the
-                                    // same words twice — and would appear over
-                                    // a message that fits, saying nothing the
-                                    // user cannot already read.
-                                    .truncate(),
-                                );
-                            });
+                        fact(state, ui, &one_line(&full));
                     },
                 );
             }
@@ -304,13 +260,6 @@ fn selected(ui: &egui::Ui, state: &AppState, doc: &Document, view: &crate::state
     }
 }
 
-/// One plain fact on the line, wearing the padding a clickable item wears.
-///
-/// Nothing here is drawn with a bare `ui.label`: a label's box is its text, a
-/// button's box is its text plus `button_padding`, and mixing the two under one
-/// `item_spacing` is exactly how a line ends up with three different gaps in it.
-/// The padding goes on both kinds, so the spacing between any two of them
-/// measures the same distance between what is actually read.
 /// How much is selected, in characters and in lines, across every caret.
 ///
 /// Both are totals: one caret's own range says nothing about what Cut is about
@@ -353,16 +302,62 @@ fn selection(doc: &Document, view: &crate::state::tab::EditorView) -> (usize, us
     (chars, lines)
 }
 
-fn fact(ui: &mut egui::Ui, pad: f32, text: egui::RichText) -> egui::Response {
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: pad as i8,
-            right: pad as i8,
-            top: 0,
-            bottom: 0,
-        })
-        .show(ui, |ui| ui.label(text))
-        .inner
+/// How an item of the line takes the pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Only read.
+    Fact,
+    /// Read as a fact, with a plate under the pointer that says it can be clicked.
+    Link,
+    /// Something to do: always on its plate.
+    Button,
+}
+
+fn fact(state: &AppState, ui: &mut egui::Ui, text: &str) {
+    item(state, ui, Look::Fact, None, text, state.theme().text_dim);
+}
+
+/// One item of the line, as tall as the line and level with every other: its
+/// icon and its capitals are centred on the middle of the bar. The words can be
+/// selected whether or not it can be clicked, and are cropped to the room.
+fn item(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    look: Look,
+    glyph: Option<&str>,
+    text: &str,
+    color: egui::Color32,
+) -> egui::Response {
+    let metrics = &state.theme().metrics;
+    let pad = metrics.statusbar_item_padding;
+    let font = egui::FontId::proportional(state.ui_font_size());
+    let lead = pad + glyph.map_or(0.0, |_| font.size + ui.spacing().icon_spacing);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - lead - pad).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    let sense = match look {
+        Look::Fact => super::words::read_only(),
+        Look::Link | Look::Button => egui::Sense::click_and_drag(),
+    };
+    let size = egui::vec2(lead + galley.size().x + pad, ui.available_height());
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let role = match look {
+        Look::Fact => egui::Role::Label,
+        Look::Link | Look::Button => egui::Role::Button,
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(role, true, text));
+    if look == Look::Button || (look == Look::Link && response.hovered()) {
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+    }
+    if let Some(glyph) = glyph {
+        let at = egui::pos2(rect.left() + pad + font.size * 0.5, rect.center().y);
+        super::ink::mark(ui.painter(), at, glyph, font.size, color);
+    }
+    let at = super::ink::seat(ui.painter(), egui::pos2(rect.left() + lead, rect.center().y), &galley, &font);
+    super::words::whole(state, &response, &galley);
+    super::words::paint(ui, &response, at, galley, color);
+    response
 }
 
 /// The same words on one line: every run of whitespace with a break in it
@@ -463,12 +458,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
         caption.push_str(" · ");
         caption.push_str(encoding.name());
     }
-    let response = ui.selectable_label(
-        false,
-        egui::RichText::new(caption)
-            .size(state.ui_font_size())
-            .color(state.theme().text_dim),
-    );
+    let response = item(state, ui, Look::Link, None, &caption, state.theme().text_dim);
     super::tooltip::on(
         state,
         &response,
@@ -659,12 +649,7 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
         (Language::PlainText, Some(syntax)) if syntax != "Plain Text" => syntax.to_string(),
         (language, _) => language.name().to_string(),
     };
-    let response = ui.selectable_label(
-        false,
-        egui::RichText::new(named)
-            .size(state.ui_font_size())
-            .color(state.theme().text_dim),
-    );
+    let response = item(state, ui, Look::Link, None, &named, state.theme().text_dim);
     super::tooltip::on(
         state,
         &response,
@@ -682,8 +667,6 @@ fn lsp(
     state: &AppState,
     ui: &mut egui::Ui,
     doc: &Document,
-    pad: f32,
-    small: impl Fn(String) -> egui::RichText,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
@@ -707,21 +690,13 @@ fn lsp(
             // the file, so pressing it repeatedly walks the file's errors —
             // or its warnings — round and round.
             //
-            // A `selectable_label` in the severity's own colour, like the
+            // A link in the severity's own colour, like the
             // branch at the other end: it reads as the fact it was, and the
             // count is what says how far there is to walk. It resolves the
             // command rather than the action, so the chord, the palette and
             // this are one path.
             let mut count = |ui: &mut egui::Ui, icon: &'static str, n: usize, color, severity, hint| {
-                let response = ui
-                    .scope_builder(egui::UiBuilder::new(), |ui| {
-                        ui.style_mut().spacing.button_padding.x = pad;
-                        ui.selectable_label(
-                            false,
-                            marked(state, icon, n, color),
-                        )
-                    })
-                    .inner;
+                let response = item(state, ui, Look::Link, Some(icon), &n.to_string(), color);
                 super::tooltip::on(state, &response, hint);
                 if response.clicked() {
                     actions.push(Action::RunCommand(Command::NextDiagnostic {
@@ -752,12 +727,7 @@ fn lsp(
     // A fact on the line that runs a command when clicked, drawn like the
     // counts beside it. Its words may be a server's, so they are made one line.
     let mut link = |text: String, hint: &str, command: Command| {
-        let response = ui
-            .scope_builder(egui::UiBuilder::new(), |ui| {
-                ui.style_mut().spacing.button_padding.x = pad;
-                ui.selectable_label(false, small(text))
-            })
-            .inner;
+        let response = item(state, ui, Look::Link, None, &text, theme.text_dim);
         super::tooltip::on(state, &response, hint);
         response.clicked().then_some(Action::RunCommand(command))
     };
@@ -783,8 +753,13 @@ fn lsp(
             // "lsp" after it — "install marksman" says nothing about what
             // marksman is, and this is the one place the user meets the name.
             let first = tried.split(',').next().unwrap_or(&tried).trim();
-            let response = ui.button(
-                marked(state, super::icon::DOWNLOAD, format!("install {first} lsp"), theme.accent),
+            let response = item(
+                state,
+                ui,
+                Look::Button,
+                Some(super::icon::DOWNLOAD),
+                &format!("install {first} lsp"),
+                theme.accent,
             );
             super::tooltip::on(
                 state,
@@ -838,16 +813,61 @@ fn lsp(
     actions
 }
 
-/// An icon and the words it is about, in one colour at the line's size.
-fn marked(state: &AppState, glyph: &'static str, words: impl ToString, color: egui::Color32) -> (egui::Atom<'static>, egui::RichText) {
-    let font = egui::FontId::proportional(state.ui_font_size());
-    let words = egui::RichText::new(words.to_string()).font(font.clone()).color(color);
-    (super::ink::atom(glyph, font, color), words)
-}
-
 #[cfg(test)]
 mod tests {
     use super::size;
+
+    /// Every item, words and icon, is centred on the middle of the bar, and the
+    /// first is as far from its edge as the last.
+    #[test]
+    fn the_line_is_level() {
+        use crate::state::action::Action;
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &w);
+        let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        state.docs.get_mut(doc).unwrap().git_branch = Some("master".into());
+        state.apply(Action::Status("Saved".into()), &w);
+        let metrics = &state.theme().metrics;
+        for scale in [1.0, 1.25, 1.5, 1.9, 2.0, 2.4] {
+            let ctx = egui::Context::default();
+            crate::ui::icon::install(&ctx, None, &[]);
+            ctx.set_pixels_per_point(scale);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0));
+            let mut bar = egui::Rect::NOTHING;
+            let mut drop = 0.0;
+            let mut out = None;
+            for _ in 0..3 {
+                let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                out = Some(crate::testing::frame(&ctx, raw, |ui| {
+                    drop = crate::ui::ink::cap_drop(ui.painter(), &egui::FontId::proportional(state.ui_font_size()));
+                    let shown = egui::Panel::bottom("bar")
+                        .exact_size(metrics.statusbar_height)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::NONE.inner_margin(metrics.statusbar_padding.margin()))
+                        .show(ui, |ui| super::ui(&state, ui));
+                    bar = shown.response.rect;
+                }));
+            }
+            let mut edges = egui::Rangef::NOTHING;
+            let mut said = Vec::new();
+            for shape in out.unwrap().shapes {
+                let egui::Shape::Text(text) = shape.shape else { continue };
+                let icon = text.galley.text() == crate::ui::icon::BRANCH;
+                let middle = match icon {
+                    true => text.pos.y + text.galley.mesh_bounds.center().y,
+                    false => text.pos.y + text.galley.size().y * 0.5 - drop,
+                };
+                let off = (middle - bar.center().y) * scale;
+                assert!(off.abs() < 1.01, "{:?} at {scale} is {off} pixels off", text.galley.text());
+                edges = egui::Rangef::new(edges.min.min(text.pos.x), edges.max.max(text.pos.x + text.galley.size().x));
+                said.push(text.galley.text().to_owned());
+            }
+            assert!(said.iter().any(|text| text == "Saved") && said.iter().any(|text| text == "master"), "{said:?}");
+            let (left, right) = (edges.min - bar.left(), bar.right() - edges.max);
+            assert!((left - right).abs() * scale < 1.01, "at {scale}: {left} before, {right} after");
+        }
+    }
 
     /// A size is read at a glance or it is not read at all.
     #[test]

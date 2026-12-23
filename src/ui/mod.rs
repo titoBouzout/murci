@@ -21,6 +21,7 @@ pub mod statusbar;
 pub mod tabbar;
 pub mod theme;
 pub mod tooltip;
+pub mod words;
 
 use crate::state::action::{Action, Side};
 use crate::state::tab::TabId;
@@ -199,7 +200,9 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // a window with no tab bar would open a file where nothing could show it.
     // What it does answer is Escape and its own three buttons.
     if state.win().settings.is_some() {
-        return settings::ui(state, ui);
+        let mut actions = settings::ui(state, ui);
+        words::menu(state, ui, &mut actions);
+        return actions;
     }
 
     // A modal is modal: while one is up nothing else in the window can be
@@ -339,7 +342,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // it has.
     if let Some(view) = shelf::of_active(state) {
         egui::Panel::top(egui::Id::unique(("shelf", win)))
-            .exact_size(shelf::height(state, view))
+            .exact_size(shelf::height(state, ui.ctx(), view))
             // No hairline. The band is its own colour against the page, which
             // is what says where the text stops; egui's separator is drawn
             // with the *parent's* painter, past the panel's edge, so it lands
@@ -382,7 +385,8 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             None => {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, state.scheme().globals().background);
                 ui.centered_and_justified(|ui| {
-                    ui.label(
+                    words::label(
+                        ui,
                         egui::RichText::new(no_tabs(&state.keymaps, ui.ctx()))
                             .color(state.scheme().globals().gutter_foreground),
                     );
@@ -402,10 +406,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     drop_hint(state, ui);
     carried_hint(state, ui);
     actions.extend(edges(state, ui));
-    // A tooltip is raised from too many places to hand each of them somewhere
-    // to return an action from, so a right-click on one leaves its text where
-    // this picks it up — once, here, with the rest of the frame's actions.
-    actions.extend(tooltip::taken(ui.ctx()));
+    words::menu(state, ui, &mut actions);
 
     actions
 }

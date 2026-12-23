@@ -35,8 +35,12 @@ pub fn attach(
     target: Target,
     actions: &mut Vec<Action>,
 ) {
-    egui::Popup::context_menu(response)
-        .id(moved_id(response))
+    show(state, egui::Popup::context_menu(response).id(moved_id(response)), id, &target, actions);
+}
+
+/// What is in one of the menus, in a popup the caller opened.
+pub fn show(state: &AppState, popup: egui::Popup<'_>, id: MenuId, target: &Target, actions: &mut Vec<Action>) {
+    popup
         // At the pointer: its top-left corner exactly where the click landed,
         // which is where every menu on this desktop comes up and the only
         // position that needs no explaining.
@@ -56,7 +60,7 @@ pub fn attach(
         .align_alternatives(&[])
         .show(|ui| {
             super::menu::scrolled(state, ui, |ui| {
-                let list = resolve(state, state.menus.get(id), &target);
+                let list = resolve(state, state.menus.get(id), target);
                 entries(state, ui, list, actions);
             });
         });

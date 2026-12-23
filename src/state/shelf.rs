@@ -355,6 +355,8 @@ pub enum Look {
 pub enum Row {
     Question,
     Replacement,
+    /// Which files are looked in.
+    Files,
 }
 
 /// One thing that can be pressed.
@@ -455,11 +457,13 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    /// How many rows tall the band is: two when there is a replacement to
-    /// type, one otherwise. The window asks it to size the panel and the
-    /// widget to split it, so there is one answer to how tall this row is.
-    pub fn rows(&self) -> usize {
-        1 + usize::from(self.replace.is_some())
+    /// The rows of the band, from the top. The window asks it to size the
+    /// panel and the widget to split it, so there is one answer to how tall it is.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = vec![Row::Question];
+        rows.extend(self.replace.is_some().then_some(Row::Replacement));
+        rows.extend(self.find().is_some().then_some(Row::Files));
+        rows
     }
 
     /// The job this shelf is reporting on, when it is reporting on one. One

@@ -728,13 +728,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .button("Reset to Defaults")
-                    .on_hover_text(
-                        "Reset every setting except zoom and font size. Cancel undoes it.",
-                    )
-                    .clicked()
-                {
+                let reset = ui.button("Reset to Defaults");
+                super::tooltip::on(state, &reset, "Reset every setting except zoom and font size. Cancel undoes it.");
+                if reset.clicked() {
                     actions.push(Action::ResetSettings { group: None });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -747,14 +743,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     {
                         actions.push(Action::CloseSettings { keep: true });
                     }
-                    if ui
-                        .add(
-                            egui::Button::new("Cancel")
-                                .min_size(egui::vec2(metrics.dialog_button_width, 0.0)),
-                        )
-                        .on_hover_text("Undo every change made in this window")
-                        .clicked()
-                    {
+                    let cancel = ui.add(egui::Button::new("Cancel").min_size(egui::vec2(metrics.dialog_button_width, 0.0)));
+                    super::tooltip::on(state, &cancel, "Undo every change made in this window");
+                    if cancel.clicked() {
                         actions.push(Action::CloseSettings { keep: false });
                     }
                     // What Save is going to do that the editing did not: the
@@ -767,7 +758,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         .as_ref()
                         .is_some_and(|page| !page.pending.is_empty());
                     if pending {
-                        ui.label(
+                        crate::ui::words::label(ui, 
                             RichText::new("Save will restart the editor to apply some changes")
                                 .color(theme.text_dim),
                         );
@@ -994,7 +985,7 @@ fn category(state: &AppState, ui: &mut egui::Ui, file: &File, first: bool) {
     if !first {
         ui.add_space(size * 1.6);
     }
-    ui.label(file_heading(state, file, size * 1.25));
+    crate::ui::words::label(ui, file_heading(state, file, size * 1.25));
     ui.add_space(size * 0.4);
 }
 
@@ -1155,7 +1146,7 @@ fn page(
         // rather than leaving a blank page that reads like a window that has
         // not finished loading.
         if FILES.iter().all(|file| shown(file, search, values.get(file.group)).is_empty()) {
-            ui.label(
+            crate::ui::words::label(ui, 
                 RichText::new(format!("No settings match \u{201c}{search}\u{201d}"))
                     .size(state.ui_font_size())
                     .color(theme.text_dim),
@@ -1199,7 +1190,7 @@ fn page(
                     if !first {
                         ui.add_space(size * 2.0);
                     }
-                    ui.label(file_heading(state, file, size * 1.6));
+                    crate::ui::words::label(ui, file_heading(state, file, size * 1.6));
                     ui.add_space(size * 0.5);
                     rule(state, ui);
                 } else {
@@ -1211,7 +1202,7 @@ fn page(
                 }
                 first = false;
                 ui.add_space(size * 1.2);
-                ui.label(
+                crate::ui::words::label(ui, 
                     RichText::new(heading).strong().size(size * 1.25).color(theme.text),
                 );
                 ui.add_space(size * 0.8);
@@ -1312,8 +1303,8 @@ fn row(
             // the setting is, and `word_wrap` is what to search the file for
             // when you go to edit it by hand — and this page and that file are
             // the same four files.
-            ui.label(RichText::new(title_case(name)).size(size).color(theme.text).strong());
-            ui.label(RichText::new(name).size(size * 0.9).color(theme.text_dim));
+            crate::ui::words::label(ui, RichText::new(title_case(name)).size(size).color(theme.text).strong());
+            crate::ui::words::label(ui, RichText::new(name).size(size * 0.9).color(theme.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Back to what the editor ships with. On every row, whatever
                 // the row says: a mark that appears only on the settings that
@@ -1334,9 +1325,8 @@ fn row(
                             },
                         ))
                         .frame(false),
-                    )
-                    .on_hover_text("Reset to default")
-                    .on_disabled_hover_text("Already the default");
+                    );
+                super::tooltip::on(state, &restore, if moved { "Reset to default" } else { "Already the default" });
                 if restore.clicked()
                     && let Some(default) = default
                 {
@@ -1363,14 +1353,14 @@ fn row(
         // that runs to two and three lines, and set solid it reads as a block
         // rather than as sentences. Half a line again, which is what a
         // paragraph of text is set at anywhere it is meant to be read.
-        ui.label(
+        crate::ui::words::label(ui, 
             RichText::new(doc)
                 .size(size * 0.95)
                 .line_height(Some(size * 1.5))
                 .color(theme.text_dim),
         );
         if pending.is_some() {
-            ui.label(
+            crate::ui::words::label(ui, 
                 RichText::new("Takes effect on Save, which restarts the editor")
                     .size(size * 0.95)
                     .line_height(Some(size * 1.5))
@@ -1530,7 +1520,7 @@ fn widget(
                             .range(0.0..=400.0),
                     )
                     .changed();
-                ui.label(
+                crate::ui::words::label(ui, 
                     RichText::new(*side)
                         .size(state.ui_font_size() * 0.9)
                         .color(state.theme().text_dim),
@@ -1547,11 +1537,9 @@ fn widget(
                     .add(egui::DragValue::new(&mut number).speed(1.0).range(0.0..=4000.0))
                     .changed();
             }
-            if ui
-                .checkbox(&mut set, "")
-                .on_hover_text("Off, no value is set")
-                .changed()
-            {
+            let on = ui.checkbox(&mut set, "");
+            super::tooltip::on(state, &on, "Off, no value is set");
+            if on.changed() {
                 return Some(match set {
                     true => Value::from(number.max(1.0)),
                     false => Value::Null,
