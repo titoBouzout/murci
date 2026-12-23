@@ -659,7 +659,7 @@ impl AppState {
             whole_word: find.whole_word,
             separators,
             context: self.find_settings.context(),
-            minified: self.find_settings.search_minified,
+            limits: self.find_settings.limits(),
             ignore: self.find_settings.ignore.clone(),
             include: find.include.clone(),
             open,

@@ -301,6 +301,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
             _ => (500.0, 120_000.0),
         });
     }
+    let sizes = |range: std::ops::RangeInclusive<usize>| (*range.start() as f64, *range.end() as f64);
     Some(match name {
         "font_size" => (6.0, 48.0),
         "tab_width" => (1.0, 16.0),
@@ -312,6 +313,9 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "place_dwell_ms" => (0.0, 3_600_000.0),
         "scroll_off" => (0.0, 100.0),
         "sticky_header_lines" => (1.0, 50.0),
+        "minified_file_size" => sizes(crate::user::find::FILE_SIZES),
+        "minified_line_length" => sizes(crate::user::find::AVERAGE_LINES),
+        "long_line_length" => sizes(crate::user::find::LONG_LINES),
         "context_lines" => (0.0, crate::user::find::MAX_CONTEXT as f64),
         "sidebar_width" => (crate::user::theme::SIDEBAR_WIDTH.min as f64, crate::user::theme::SIDEBAR_WIDTH.max as f64),
         "minimap_width" => (30.0, 600.0),

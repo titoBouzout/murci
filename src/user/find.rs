@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 pub const FIND: &str = "settings/find.json";
 pub const DEFAULT_FIND: &str = include_str!("../../assets/settings/find.json");
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Find {
     /// Names both searches walk past, folder and file alike.
@@ -29,16 +29,52 @@ pub struct Find {
     /// Whether text on lines nobody wrote by hand is looked in too: minified
     /// files, and a very long line of any other.
     pub search_minified: bool,
+    /// The bytes a file has to be over to be taken for minified.
+    pub minified_file_size: usize,
+    /// And the bytes its average line has to be over.
+    pub minified_line_length: usize,
+    /// The bytes past which a line of any other file is left out.
+    pub long_line_length: usize,
 }
 
-/// The bytes past which a line is shown to nobody unless asked for: a results
-/// tab holds a match's whole line.
-pub const LONG_LINE: usize = 10_000;
+impl Default for Find {
+    fn default() -> Find {
+        Find {
+            ignore: Vec::new(),
+            context_lines: 0,
+            search_minified: false,
+            minified_file_size: 10_000,
+            minified_line_length: super::lsp::GENERATED_LINE,
+            long_line_length: 10_000,
+        }
+    }
+}
 
-/// Whether a file is minified: long lines are what it is made of. A short one
-/// is let through, since a paragraph is a line too.
-pub fn is_minified(text: &ropey::Rope) -> bool {
-    text.len_bytes() > LONG_LINE && super::lsp::average_line(text) > super::lsp::GENERATED_LINE
+/// The least and the most each size may be; the settings page offers the same.
+/// Lower than these and code somebody wrote is left out.
+pub const FILE_SIZES: std::ops::RangeInclusive<usize> = 0..=10_000_000;
+pub const AVERAGE_LINES: std::ops::RangeInclusive<usize> = 200..=100_000;
+pub const LONG_LINES: std::ops::RangeInclusive<usize> = 500..=10_000_000;
+
+/// What text is too long to be shown, in bytes: a results tab holds a match's
+/// whole line.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    file_size: usize,
+    average_line: usize,
+    line: usize,
+}
+
+impl Limits {
+    /// Whether a file is minified: long lines are what it is made of. A small
+    /// one is let through, since a paragraph is a line too.
+    pub fn is_minified(self, text: &ropey::Rope) -> bool {
+        text.len_bytes() > self.file_size && super::lsp::average_line(text) > self.average_line
+    }
+
+    pub fn is_long(self, line: ropey::RopeSlice) -> bool {
+        line.len_bytes() > self.line
+    }
 }
 
 /// The most context a match is shown with; the settings page offers the same.
@@ -63,6 +99,16 @@ impl Find {
 
     pub fn context(&self) -> usize {
         self.context_lines.min(MAX_CONTEXT)
+    }
+
+    /// `None` where everything is shown.
+    pub fn limits(&self) -> Option<Limits> {
+        let within = |size: usize, range: std::ops::RangeInclusive<usize>| size.clamp(*range.start(), *range.end());
+        (!self.search_minified).then(|| Limits {
+            file_size: within(self.minified_file_size, FILE_SIZES),
+            average_line: within(self.minified_line_length, AVERAGE_LINES),
+            line: within(self.long_line_length, LONG_LINES),
+        })
     }
 }
 
@@ -114,12 +160,25 @@ pub const DOCS: &[(&str, &str)] = &[
         "search_minified",
         "Show what Find in Files finds in minified files, and on very long lines of any other. Each match brings its whole line, which in such a file can be all of it. Off, they are left out of the results and of Replace All, and the status line says how many there were.",
     ),
+    (
+        "minified_file_size",
+        "How large a file has to be, in bytes, to be taken for minified. Smaller ones never are.",
+    ),
+    (
+        "minified_line_length",
+        "How long its average line has to be too, in bytes.",
+    ),
+    (
+        "long_line_length",
+        "How long a line of any other file has to be, in bytes, to be left out by itself.",
+    ),
 ];
 
 /// Where the settings window puts a heading in this file.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("ignore", "What a Walk Goes Past"),
     ("context_lines", "What a Result Shows"),
+    ("search_minified", "Minified Files"),
 ];
 
 #[cfg(test)]
@@ -167,6 +226,8 @@ mod tests {
 
     #[test]
     fn a_file_is_minified_by_its_lines_and_not_by_one_of_them() {
+        let limits = Find::default().limits().unwrap();
+        let is_minified = |text: &ropey::Rope| limits.is_minified(text);
         let lines = |n: usize, len: usize| ropey::Rope::from_str(&format!("{}\n", "x".repeat(len)).repeat(n));
         assert!(is_minified(&lines(1, 50_000)));
         assert!(is_minified(&lines(4, 9_000)));
@@ -177,6 +238,10 @@ mod tests {
         code.push('\n');
         code.push_str(&"let x = 1;\n".repeat(2_000));
         assert!(!is_minified(&ropey::Rope::from_str(&code)));
+        let own = Find { minified_file_size: 60_000, long_line_length: 0, ..Find::default() }.limits().unwrap();
+        assert!(!own.is_minified(&lines(1, 50_000)));
+        assert!(!own.is_long(ropey::Rope::from_str("let x = 1;").slice(..)), "held to what makes sense");
+        assert!(Find { search_minified: true, ..Find::default() }.limits().is_none());
     }
 
     #[test]

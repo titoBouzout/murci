@@ -20,6 +20,7 @@ use crate::state::action::Action;
 use crate::state::progress::Reporter;
 use crate::state::filetree::{DirListing, FsEntry};
 use crate::state::found::{self, FileHits, LeftOut};
+use crate::user::find::Limits;
 use crate::state::shelf::Match;
 use crate::workers::anything::SAY_EVERY;
 use crate::workers::delete;
@@ -2166,8 +2167,8 @@ pub struct Search {
     pub whole_word: bool,
     pub separators: String,
     pub context: usize,
-    /// Whether minified files and very long lines are shown too.
-    pub minified: bool,
+    /// Past which a file or a line is left out.
+    pub limits: Option<Limits>,
     pub ignore: Vec<String>,
     /// Which files are looked in: [`Included`].
     pub include: String,
@@ -2192,7 +2193,7 @@ fn search(search: Search, actions: Sender<Action>) {
         whole_word,
         separators,
         context,
-        minified,
+        limits,
         ignore,
         include,
         open,
@@ -2254,7 +2255,7 @@ fn search(search: Search, actions: Sender<Action>) {
             let (pattern, open, current) = (&pattern, &open, &current);
             scope.spawn(move || {
                 for (at, path) in names {
-                    if !current() || told.send((at, look(&path, open.get(&path), pattern, context, minified))).is_err() {
+                    if !current() || told.send((at, look(&path, open.get(&path), pattern, context, limits))).is_err() {
                         return;
                     }
                 }
@@ -2403,8 +2404,8 @@ struct Looked {
 ///
 /// Nearly every file of a project does not have it, so the text is asked as it
 /// was read, and a rope is only made of one that does.
-fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Pattern, context: usize, minified: bool) -> Looked {
-    let found = |rope: &Rope| hits_in(path, rope, pattern, context, minified);
+fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Pattern, context: usize, limits: Option<Limits>) -> Looked {
+    let found = |rope: &Rope| hits_in(path, rope, pattern, context, limits);
     let unread = || Looked { hits: None, left_out: LeftOut { unread: 1, ..LeftOut::default() } };
     if let Some(rope) = open {
         return found(rope);
@@ -2431,13 +2432,13 @@ fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Patter
 }
 
 /// The lines of `text` that hold a match, and `context` lines around each. But
-/// for those of a minified file and the very long ones, unless `minified`.
-fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, context: usize, minified: bool) -> Looked {
+/// for those of a minified file and the very long ones, where there are `limits`.
+fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, context: usize, limits: Option<Limits>) -> Looked {
     let mut at = pattern.in_text(text);
     let mut left_out = LeftOut::default();
-    let shown = |line: usize| minified || text.line(line).len_bytes() <= crate::user::find::LONG_LINE;
-    if !minified && !at.is_empty() {
-        if crate::user::find::is_minified(text) {
+    let shown = |line: usize| limits.is_none_or(|limits| !limits.is_long(text.line(line)));
+    if let Some(limits) = limits.filter(|_| !at.is_empty()) {
+        if limits.is_minified(text) {
             left_out.minified = 1;
             return Looked { hits: None, left_out };
         }
@@ -3571,7 +3572,7 @@ mod tests {
             whole_word: true,
             separators: " ;=".into(),
             context: 1,
-            minified: false,
+            limits: crate::user::find::Find::default().limits(),
             ignore: vec!["skipped".into()],
             include: String::new(),
             open,
@@ -3644,7 +3645,7 @@ mod tests {
             };
             for minified in [false, true] {
                 let (mut request, _resume, _asked) = asking(vec![root.clone()], "needle", buffers.clone());
-                request.minified = minified;
+                request.limits = request.limits.filter(|_| !minified);
                 let (tx, rx) = crossbeam_channel::unbounded();
                 search(request, tx);
                 let (mut files, mut left_out) = (Vec::new(), LeftOut::default());
@@ -3832,7 +3833,7 @@ mod resolve_tests {
                     whole_word: false,
                     separators: String::new(),
                     context: 0,
-            minified: false,
+            limits: crate::user::find::Find::default().limits(),
                     ignore: ignore.clone(),
                     include: String::new(),
                     open: Default::default(),

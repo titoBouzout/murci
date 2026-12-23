@@ -6,5 +6,14 @@
   "context_lines": 0,
 
   // Show what Find in Files finds in minified files, and on very long lines of any other. Each match brings its whole line, which in such a file can be all of it. Off, they are left out of the results and of Replace All, and the status line says how many there were.
-  "search_minified": false
+  "search_minified": false,
+
+  // How large a file has to be, in bytes, to be taken for minified. Smaller ones never are.
+  "minified_file_size": 10000,
+
+  // How long its average line has to be too, in bytes.
+  "minified_line_length": 1000,
+
+  // How long a line of any other file has to be, in bytes, to be left out by itself.
+  "long_line_length": 10000
 }
