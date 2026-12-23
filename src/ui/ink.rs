@@ -12,13 +12,13 @@ pub fn mark(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Colo
 }
 
 /// The icon of something that is a link: `glyph` with a chain over its bottom
-/// left corner, half of it hanging out. `paper` is what the icon lies on, and is
+/// left corner, part of it hanging out. `paper` is what the icon lies on, and is
 /// left showing around the chain so the two do not run together.
 pub fn linked(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, chain: Color32, paper: Color32) {
     mark(painter, center, glyph, size, color);
     let ink = |glyph: &str, size: f32| painter.layout_no_wrap(glyph.to_owned(), FontId::proportional(size), color).mesh_bounds.size();
     let (icon, link) = (ink(glyph, size), ink(super::icon::LINK, size * CHAIN));
-    let at = center + Vec2::new(-icon.x * 0.5, (icon.y - link.y) * 0.5 - size * CHAIN_LIFT);
+    let at = center + Vec2::new(size * CHAIN_IN - icon.x * 0.5, (icon.y - link.y) * 0.5 - size * CHAIN_LIFT);
     let scale = painter.pixels_per_point();
     let edge = (size * CHAIN_EDGE * scale).round().max(1.0) / scale;
     for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
@@ -27,8 +27,10 @@ pub fn linked(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Co
     mark(painter, at, super::icon::LINK, size * CHAIN, chain);
 }
 
-/// Of the icon's size: the chain, how far it is off the bottom, and the gap around it.
+/// Of the icon's size: the chain, how far its middle is inside the left edge, how
+/// far it is off the bottom, and the gap around it.
 const CHAIN: f32 = 0.62;
+const CHAIN_IN: f32 = 0.1;
 const CHAIN_LIFT: f32 = 0.06;
 const CHAIN_EDGE: f32 = 0.07;
 
@@ -162,7 +164,7 @@ mod tests {
                 let (icon, chain) = (found[0], found[found.len() - 1]);
                 let what = format!("{glyph:?} at {scale}: {icon:?} {chain:?}");
                 let out = (icon.left() - chain.left()) / chain.width();
-                assert!((0.35..0.65).contains(&out), "{what}");
+                assert!((0.15..0.5).contains(&out), "{what}");
                 assert!(chain.bottom() < icon.bottom() && chain.center().y > icon.center().y, "{what}");
                 let row = (40.0 - size * 0.5 - metrics.row_padding.left) * scale;
                 assert!(chain.left() >= row, "{what}");
