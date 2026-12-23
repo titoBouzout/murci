@@ -175,8 +175,8 @@ impl AppState {
                 .check(buffer.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
                 .replacing(),
-            shelf::Button::new("Next", Command::FindNext).hinted("or press Enter"),
             shelf::Button::new("Previous", Command::FindPrevious).hinted("the match before the caret"),
+            shelf::Button::new("Next", Command::FindNext).hinted("or press Enter"),
             shelf::Button::new("Replace", Command::ReplaceNext)
                 .hinted("rewrite this one and go on")
                 .replacing(),
