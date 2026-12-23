@@ -454,9 +454,7 @@ impl Default for Metrics {
             shelf_item_padding: 8.0,
             shelf_field_width: 320.0,
             statusbar_height: 22.0,
-            // Nothing at the ends: an item brings its own air, which puts the
-            // first word where the tree and the shelf start theirs.
-            statusbar_padding: Edges::symmetric(2.0, 0.0),
+            statusbar_padding: Edges::symmetric(2.0, 4.0),
             statusbar_gap: 12.0,
             statusbar_item_padding: 4.0,
             // Two points: the same hairline weight the rest of the chrome is
