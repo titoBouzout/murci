@@ -833,6 +833,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         egui::TextEdit::singleline(&mut typed)
                             .id(field)
                             .desired_width(f32::INFINITY)
+                            .vertical_align(egui::Align::Center)
                             // Room for the cross, there or not, so the text
                             // does not move when it comes.
                             .suffix(egui::Atom::custom(egui::IdSalt::new("clear"), egui::Vec2::splat(state.ui_font_size())))
@@ -1474,7 +1475,7 @@ fn widget(
             crate::ui::caret::text_edit(
                 state,
                 ui,
-                egui::TextEdit::singleline(&mut text).desired_width(state.ui_font_size() * WORDS),
+                egui::TextEdit::singleline(&mut text).desired_width(state.ui_font_size() * WORDS).vertical_align(egui::Align::Center),
             )
                 .changed()
                 .then_some(Value::String(text))
@@ -1575,7 +1576,7 @@ fn when_left(
     field: impl for<'t> FnOnce(&'t mut String) -> egui::TextEdit<'t>,
 ) -> Option<String> {
     let mut text = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| live.clone());
-    crate::ui::caret::text_edit(state, ui, field(&mut text).id(id).desired_width(state.ui_font_size() * WORDS));
+    crate::ui::caret::text_edit(state, ui, field(&mut text).id(id).desired_width(state.ui_font_size() * WORDS).vertical_align(egui::Align::Center));
     // Asked of the memory: a window that lost the keyboard has not left its field.
     if ui.ctx().memory(|mem| mem.has_focus(id)) {
         ui.ctx().data_mut(|d| d.insert_temp(id, text));
@@ -1904,6 +1905,39 @@ mod tests {
         assert!(!rests_on(&marks, "3", 170.0, height));
     }
 
+    /// Whatever its widget, a field has the same air above its text as below.
+    #[test]
+    fn the_text_of_a_field_is_in_its_middle() {
+        let state = AppState::default();
+        for scale in [1.0, 1.25, 2.0, 2.2, 2.75] {
+            let ctx = egui::Context::default();
+            crate::ui::icon::install(&ctx, None, &[]);
+            state.theme().apply(&ctx);
+            ctx.set_pixels_per_point(scale);
+            crate::testing::frame(&ctx, Default::default(), |_| {});
+            let fields: [(&str, Kind, Value); 5] = [
+                ("words", Kind::Text, "H".into()),
+                ("words on leaving", Kind::TextOnBlur, "H".into()),
+                ("one line", Kind::Lines, serde_json::json!(["H"])),
+                ("number", Kind::Int, 8.into()),
+                ("choice", Kind::Choice(&[("H", "H")]), "H".into()),
+            ];
+            for (what, kind, value) in &fields {
+                let mut field = egui::Rect::NOTHING;
+                let out = crate::testing::frame(&ctx, Default::default(), |ui| {
+                    field_look(&state, ui);
+                    field = ui.horizontal(|ui| widget(&state, ui, Group::Settings, kind, "any", value)).response.rect;
+                });
+                let ink = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                    _ => None,
+                });
+                let off = (ink.expect("text").center().y - field.center().y) * scale;
+                assert!(off.abs() <= 1.05, "{what} at {scale}: {off} pixels off the middle");
+            }
+        }
+    }
+
     /// The cross in the search box empties it and leaves the keyboard there.
     #[test]
     fn the_cross_clears_the_search() {
@@ -1925,10 +1959,16 @@ mod tests {
         assert!(ctx.read_response(key(win, "clear")).is_none(), "nothing to clear");
         search_for(&ctx, win, "wrap".into());
         frame(Vec::new());
-        frame(Vec::new());
+        let out = frame(Vec::new());
         let cross = ctx.read_response(key(win, "clear")).expect("a cross").rect;
         let field = ctx.read_response(key(win, "search")).expect("the box").rect;
         assert!(field.contains_rect(cross), "{cross:?} is inside {field:?}");
+        let typed = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "wrap" => Some(text.galley.rect.translate(text.pos.to_vec2())),
+            _ => None,
+        });
+        let off = typed.expect("what was typed").center().y - field.center().y;
+        assert!(off.abs() <= 1.0, "the text is {off} points off the middle of the box");
         let pos = cross.center();
         for pressed in [true, false] {
             frame(vec![
