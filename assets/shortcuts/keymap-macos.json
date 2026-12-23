@@ -63,6 +63,8 @@
   { "keys": "ctrl+shift+w", "command": "wrap_in_tag", "args": { "tag": "p" } },
   { "keys": "alt+c", "command": "none" },
   { "keys": "ctrl+alt+c", "command": "shelf_case" },
+  { "keys": "alt+l", "command": "none" },
+  { "keys": "ctrl+alt+l", "command": "shelf_in_selection" },
   { "keys": "alt+b", "command": "none" },
   { "keys": "ctrl+alt+b", "command": "focus_sidebar" },
   { "keys": "alt+w", "command": "none" },

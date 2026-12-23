@@ -20,9 +20,8 @@ mod workers;
 fn main() -> eframe::Result<()> {
     // Two of the preferences have to be answered before there is a window to
     // ask them about: what a window is made *of* is decided when it is made.
-    // Everything else in `settings.json` is read again by `App::new` and
-    // reloaded whenever the file changes; these two cannot be, so changing one
-    // of them restarts the editor — see `restart` at the bottom of this file.
+    // Everything else is reloaded whenever its file changes; these two cannot
+    // be, so changing one of them restarts the editor (`restart`).
     // Before a window is made, and before any of it is read: if this install
     // is already running, this launch is that process's. It opens the folder
     // and the files, raises itself, and we exit without ever painting a frame.
@@ -55,10 +54,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    // Only the settings here: the complaints and the unreadable list belong to
-    // the running editor, which reads both files again through
-    // `AppState::load_settings` once there is a status line to say them on.
-    let settings = user::settings::Settings::load(&Default::default()).settings;
+    // Handed on whole, complaints included: the running editor has a status
+    // line to say them on, and does not read the files again.
+    let read = user::settings::Settings::load(&Default::default());
 
     // And the session, here rather than in `App::new`, for one field of it:
     // how big the window was and where. A window is *built* with its size, so
@@ -99,7 +97,7 @@ fn main() -> eframe::Result<()> {
             // which is the whole of what a title bar does — and a second bar
             // above it would only repeat the name of the file the active tab
             // is already showing.
-            .with_decorations(settings.window_decorations)
+            .with_decorations(read.settings.window_decorations)
             // The launcher's icon and the window's are one file, so the task
             // switcher shows what the desktop entry showed.
             .with_icon(ui::icon::app_icon());
@@ -118,13 +116,13 @@ fn main() -> eframe::Result<()> {
         // instead. See `App::new`.
         system_font_fallback: false,
         viewport,
-        event_loop_builder: display_server(settings.display_server.as_deref()),
+        event_loop_builder: display_server(read.settings.display_server.as_deref()),
         ..Default::default()
     };
     let result = eframe::run_native(
         "murci",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, session, args)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, read, session, args)))),
     );
 
     // A preference changed that is answered when a window is *made* — the

@@ -64,6 +64,8 @@ impl AppState {
             origin: Some(origin_of(editor)),
             seeking: false,
             stepping: None,
+            within: None,
+            asked: None,
         };
         let row = self.buffer_row(&buffer, query, String::new(), true, None);
         self.shelves.insert(view, row);
@@ -82,13 +84,7 @@ impl AppState {
         let Some(query) = selected_words(editor, doc) else { return };
         let (start, end) = editor.primary().range();
         let origin = origin_of(editor);
-        let text = doc.text.clone();
-        let found = match self.find_matches(view).filter(|found| !found.truncated) {
-            Some(found) => found.at.binary_search(&(start, end)).is_ok(),
-            None => self
-                .buffer_pattern(view)
-                .is_some_and(|pattern| pattern.replacement_at(&text, start, end, &pattern.replacement("", false)).is_some()),
-        };
+        let found = self.is_match(view, (start, end));
         let Some(shelf) = self.shelves.get_mut(&view) else { return };
         let shelf::Kind::Buffer(buffer) = &mut shelf.kind else { return };
         if found {
@@ -99,6 +95,47 @@ impl AppState {
             field.text = query;
         }
         shelf.history = None;
+        self.seek(view);
+    }
+
+    /// Whether these characters are a match of the row's question.
+    fn is_match(&mut self, view: TabId, at: (usize, usize)) -> bool {
+        if let Some(found) = self.find_matches(view).filter(|found| !found.truncated) {
+            return found.at.binary_search(&at).is_ok();
+        }
+        let Some(text) = self.doc_of(view).map(|doc| doc.text.clone()) else { return false };
+        self.buffer_search(view)
+            .is_some_and(|search| search.replacement_at(&text, at.0, at.1, &search.pattern.replacement("", false)).is_some())
+    }
+
+    /// Search what is selected and nothing else, or the whole file again.
+    ///
+    /// What every caret has selected, unless that is a match, which is where
+    /// the search put it: then what was selected when the row went up.
+    pub(super) fn toggle_in_selection(&mut self, view: TabId) {
+        let Some(buffer) = self.shelves.get(&view).and_then(|shelf| shelf.buffer()) else { return };
+        let turned_on = buffer.within.is_none();
+        let mut places = Vec::new();
+        let mut origin = buffer.origin.clone();
+        if turned_on {
+            let now = self.views.get(&view).map(origin_of);
+            for from in [now, origin.clone()].into_iter().flatten() {
+                places = from.carets.iter().map(Caret::range).filter(|(start, end)| end > start).collect();
+                places.retain(|&at| !self.is_match(view, at));
+                if !places.is_empty() {
+                    origin = Some(from);
+                    break;
+                }
+            }
+            if places.is_empty() {
+                self.set_status("nothing is selected to search in");
+                return;
+            }
+        }
+        let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) else { return };
+        buffer.within = turned_on.then(|| places.into());
+        buffer.origin = origin;
+        self.rebuild_shelf_row(view);
         self.seek(view);
     }
 
@@ -131,6 +168,9 @@ impl AppState {
             shelf::Button::new("Regexp", Command::ShelfRegex)
                 .check(buffer.regex)
                 .hinted("the query is a regular expression; $1 in the replacement is its first group, \\n a line break"),
+            shelf::Button::new("Selection", Command::ShelfInSelection)
+                .check(buffer.within.is_some())
+                .hinted("only in what is selected"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(buffer.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
@@ -141,7 +181,7 @@ impl AppState {
                 .hinted("rewrite this one and go on")
                 .replacing(),
             shelf::Button::new("Replace All", Command::ReplaceAll)
-                .hinted("rewrite every match in this file")
+                .hinted("rewrite every match")
                 .replacing(),
         ];
         shelf::Shelf {
@@ -157,7 +197,7 @@ impl AppState {
                 // Never this one: the caret starts in the question.
                 grab: false,
             }),
-            message: "in this file".into(),
+            message: if buffer.within.is_some() { "in the selection" } else { "in this file" }.into(),
             buttons,
             busy: false,
             history,
@@ -201,10 +241,10 @@ impl AppState {
 
     /// The same, as a matcher. A pattern that does not compile is said on the
     /// status line, once, here, and then there is nothing to look for.
-    pub(super) fn buffer_pattern(&mut self, view: TabId) -> Option<needle::Pattern> {
+    pub(super) fn buffer_search(&mut self, view: TabId) -> Option<needle::Search> {
         let query = self.buffer_query(view)?;
-        match query.pattern(&self.settings().word_separators) {
-            Ok(pattern) => Some(pattern),
+        match query.search(&self.settings().word_separators) {
+            Ok(search) => Some(search),
             Err(err) => {
                 self.set_status(format!("not a pattern: {err}"));
                 None
@@ -231,7 +271,7 @@ impl AppState {
     }
 
     /// The offsets into `doc` held outside its views, moved with its text: the
-    /// place each find row goes back to, and the colour a wheel is over.
+    /// place each find row goes back to, the places it searches, and the colour a wheel is over.
     /// `edited` is the view somebody typed in: that takes its search up, since
     /// Escape must not leave what was just typed.
     pub(super) fn origins_follow(&mut self, edited: Option<TabId>, doc: DocId, map: impl Fn(usize) -> usize) {
@@ -248,6 +288,9 @@ impl AppState {
             let shelf::Kind::Buffer(buffer) = &mut shelf.kind else { continue };
             if self.views.get(view).is_none_or(|v| v.doc != doc) {
                 continue;
+            }
+            if let Some(within) = &mut buffer.within {
+                *within = within.iter().map(|&(start, end)| (map(start), map(end))).collect();
             }
             if Some(*view) == edited {
                 buffer.origin = None;
@@ -314,7 +357,7 @@ impl AppState {
         // Nothing to look for — the row is empty again, or holds a pattern
         // half typed — so the reader goes back to where they were rather than
         // being left at the last thing a half-typed query happened to match.
-        let looking = self.buffer_pattern(view).is_some();
+        let looking = self.buffer_search(view).is_some();
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             buffer.seeking = looking;
             buffer.stepping = None;
@@ -355,6 +398,10 @@ impl AppState {
         }
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             buffer.seeking = false;
+            // The list goes on without it, so another look has to be asked for.
+            if let Some(asked) = &mut buffer.asked {
+                asked.from = None;
+            }
         }
         match hit {
             Some((start, end)) => {
@@ -416,7 +463,7 @@ impl AppState {
         let separators = self.settings().word_separators.clone();
         let asked = self.buffer_query(view).is_some();
         let from_row = match asked {
-            true => self.buffer_pattern(view),
+            true => self.buffer_search(view),
             false => None,
         };
         // A row asking a pattern that does not compile has said so; nothing moves.
@@ -429,8 +476,8 @@ impl AppState {
         let Some(doc) = self.docs.get(editor.doc) else {
             return;
         };
-        let pattern = match from_row {
-            Some(pattern) => pattern,
+        let search = match from_row {
+            Some(search) => search,
             None => {
                 // What the caret is on: the selection when there is one, and
                 // the word it is standing in when there is not. Capitals count
@@ -447,11 +494,12 @@ impl AppState {
                 }
                 let whole_word = word_bounded(&doc.text, start, end, &separators)
                     && doc.text.slice(start..end).chars().all(|c| is_word_char(c, &separators));
-                needle::Pattern::Plain(Needle::of(&doc.text, start, end, true, whole_word, &separators))
+                let needle = Needle::of(&doc.text, start, end, true, whole_word, &separators);
+                needle::Search::everywhere(needle::Pattern::Plain(needle))
             }
         };
         let enormous = |caret: &Caret| doc.text.line(doc.text.char_to_line(caret.cursor.min(doc.len_chars()))).len_chars() > LONG_LINE;
-        if matches!(pattern, needle::Pattern::Regex { .. })
+        if matches!(search.pattern, needle::Pattern::Regex { .. })
             && self.find_matches(view).is_none()
             && editor.carets().iter().any(enormous)
         {
@@ -472,7 +520,7 @@ impl AppState {
         let every: Option<std::borrow::Cow<[(usize, usize)]>> = match known {
             Some(found) => Some(found.at.as_slice().into()),
             None if editor.carets().len() > 1 => {
-                Some(pattern.find_in(&doc.text, 0, doc.len_chars(), usize::MAX).into())
+                Some(search.every(&doc.text, usize::MAX, &|| true).into())
             }
             None => None,
         };
@@ -482,8 +530,8 @@ impl AppState {
             let from = if forward { end } else { start }.min(doc.len_chars());
             let found = match (&every, forward) {
                 (Some(every), _) => needle::step_among(every, from, forward),
-                (None, true) => pattern.next(&doc.text, from),
-                (None, false) => pattern.previous(&doc.text, from),
+                (None, true) => search.next(&doc.text, from, &|| true),
+                (None, false) => search.previous(&doc.text, from),
             };
             let Some((at, to)) = found else {
                 self.set_status("no match");
@@ -518,12 +566,12 @@ impl AppState {
     /// on one. So the gesture is *look, then replace*, and there is no press of
     /// it that can rewrite text nobody was shown.
     pub(super) fn replace_next(&mut self, view: TabId, w: &Workers) {
-        let Some(pattern) = self.buffer_pattern(view) else {
+        let Some(search) = self.buffer_search(view) else {
             return;
         };
         let replacement = self.shelves.get(&view).map(|s| s.replacement().to_string()).unwrap_or_default();
         let preserve = self.shelves.get(&view).and_then(|s| s.buffer()).is_some_and(|b| b.preserve);
-        let replacement = pattern.replacement(&replacement, preserve);
+        let replacement = search.pattern.replacement(&replacement, preserve);
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -545,7 +593,7 @@ impl AppState {
             if end <= start || end > doc.len_chars() {
                 continue;
             }
-            let Some(fill) = pattern.replacement_at(&doc.text, start, end, &replacement) else {
+            let Some(fill) = search.replacement_at(&doc.text, start, end, &replacement) else {
                 continue;
             };
             fills.push(fill);
@@ -577,7 +625,7 @@ impl AppState {
             self.set_status("nothing to replace");
             return;
         }
-        let Some(pattern) = self.buffer_pattern(view) else {
+        let Some(search) = self.buffer_search(view) else {
             return;
         };
         let replacement = self.shelves.get(&view).map(|s| s.replacement().to_string()).unwrap_or_default();
@@ -593,7 +641,7 @@ impl AppState {
             return;
         }
         let (doc_id, version) = (editor.doc, doc.version);
-        let mut found = pattern.replacements(&doc.text, &pattern.replacement(&replacement, preserve), usize::MAX);
+        let mut found = search.replacements(&doc.text, &search.pattern.replacement(&replacement, preserve));
         // In a tab of results, only the lines of files are anybody's to change.
         if let Some(linked) = doc.linked.as_deref() {
             found.retain(|(at, _)| linked.holds(*at));
@@ -699,22 +747,26 @@ impl AppState {
         let Some(editor) = self.views.get(&view) else {
             return false;
         };
-        if editor.matches.inflight {
-            return false;
-        }
         let Some(doc) = self.docs.get(editor.doc) else {
             return false;
         };
-        buffer.seeking
-            || editor.matches.is_stale(doc.version)
-            || !editor.matches.get().is_some_and(|m| m.asks(&buffer.query(shelf.query()), &self.settings().word_separators))
+        let (query, separators) = (buffer.query(shelf.query()), &self.settings().word_separators);
+        let answered = !editor.matches.is_stale(doc.version)
+            && editor.matches.get().is_some_and(|m| m.asks(&query, separators));
+        let from = self.seek_from(view);
+        let running = buffer.asked.as_ref().is_some_and(|asked| {
+            asked.version == doc.version
+                && asked.query == query
+                && asked.separators == *separators
+                && (from.is_none() || asked.from == from)
+        });
+        (from.is_some() || !answered) && !running
     }
 
     /// Ask the find worker where every match in this document is.
     ///
-    /// One in flight per view: the flag is the coalescing, and the frame is
-    /// what redispatches — a query typed at speed leaves one job running and
-    /// one question outstanding rather than a queue of both.
+    /// One in flight per view (`Buffer::asked`): the frame asks again when the
+    /// question has moved on, and the worker gives up the one before it.
     pub(super) fn request_matches(&mut self, view: TabId, w: &Workers) {
         if !self.wants_matches(view) {
             return;
@@ -732,18 +784,12 @@ impl AppState {
         };
         // A rope snapshot is a refcount, not a copy: this is what makes handing
         // the whole document to a worker cheap enough to do on a keystroke.
-        let request = crate::workers::find::Request {
-            view,
-            version: doc.version,
-            text: doc.text.clone(),
-            query,
-            separators,
-            from,
-        };
-        if let Some(editor) = self.views.get_mut(&view) {
-            editor.matches.inflight = true;
+        let text = doc.text.clone();
+        let asked = shelf::Asked { version: doc.version, query, separators, from };
+        if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            buffer.asked = Some(asked.clone());
         }
-        w.find.matches(request);
+        w.find.matches(crate::workers::find::Request { view, text, asked });
     }
 
     /// Say where the caret is in the answer: "3 of 17", which is the count the
@@ -803,16 +849,12 @@ impl AppState {
     }
 
     pub(super) fn matched(&mut self, view: TabId, version: u64, matches: crate::state::tab::Matches, w: &Workers) {
-                // The job is over however this turns out, so the flag comes off
-                // first and before anything that can return. `inflight` is the
-                // whole of the coalescing — `wants_matches` will not dispatch
-                // while it is set, and there is no `dirty` here to redispatch
-                // on — so a way out of this arm that leaves it standing is a
-                // view that can never ask again: the marks and the count stop
-                // for the rest of the session on a tab where find otherwise
-                // still works, which looks like nothing at all being wrong.
-                if let Some(editor) = self.views.get_mut(&view) {
-                    editor.matches.inflight = false;
+                // The job is over however this turns out, so it stops being the
+                // one in flight before anything that can return: `wants_matches`
+                // asks for nothing it believes is on its way, and a view left
+                // believing it would never be marked or counted again.
+                if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                    buffer.asked.take_if(|asked| asked.version == version && matches.asks(&asked.query, &asked.separators));
                 }
                 // Two guards, and they answer different questions: the version
                 // says whether this is about the text on screen, and the query

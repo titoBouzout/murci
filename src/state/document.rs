@@ -538,9 +538,67 @@ pub struct Diagnostics {
     items: Vec<Diagnostic>,
     pub errors: usize,
     pub warnings: usize,
-    /// How many lines the longest of them runs on past its first: how far up
-    /// one reaching a line may start.
-    longest: usize,
+    ends: Ends,
+}
+
+/// The line each of a run of diagnostics ends on, and the furthest of every
+/// pair, and of every pair of those: those reaching a line are found without
+/// reading the ones that stop short of it. One as long as the file would
+/// otherwise have every row look at all of those above it.
+#[derive(Debug, Default)]
+struct Ends {
+    /// A binary tree, the root at 1 and the children of `at` at `2 * at` and
+    /// the one after; the ends themselves are its second half.
+    furthest: Vec<usize>,
+}
+
+impl Ends {
+    fn of(items: &[Diagnostic]) -> Ends {
+        let leaves = items.len().next_power_of_two();
+        let mut furthest = vec![0; leaves * 2];
+        for (leaf, item) in furthest[leaves..].iter_mut().zip(items) {
+            *leaf = item.end_line;
+        }
+        for at in (1..leaves).rev() {
+            furthest[at] = furthest[at * 2].max(furthest[at * 2 + 1]);
+        }
+        Ends { furthest }
+    }
+
+    fn set(&mut self, index: usize, end: usize) {
+        let mut at = self.furthest.len() / 2 + index;
+        self.furthest[at] = end;
+        while at > 1 {
+            at /= 2;
+            self.furthest[at] = self.furthest[at * 2].max(self.furthest[at * 2 + 1]);
+        }
+    }
+
+    /// The first from `index` on that ends on `line` or after it.
+    fn reaching(&self, index: usize, line: usize) -> Option<usize> {
+        let leaves = self.furthest.len() / 2;
+        if index >= leaves {
+            return None;
+        }
+        let mut at = leaves + index;
+        // Up and to the right until something there reaches, then down to it.
+        while self.furthest[at] < line {
+            while at % 2 == 1 {
+                at /= 2;
+            }
+            if at == 0 {
+                return None;
+            }
+            at += 1;
+        }
+        while at < leaves {
+            at *= 2;
+            if self.furthest[at] < line {
+                at += 1;
+            }
+        }
+        Some(at - leaves)
+    }
 }
 
 /// How a server came to say something: a file's complaints arrive unasked, as
@@ -553,11 +611,15 @@ pub enum Channel {
 }
 
 impl From<Vec<Diagnostic>> for Diagnostics {
-    fn from(items: Vec<Diagnostic>) -> Diagnostics {
+    fn from(mut items: Vec<Diagnostic>) -> Diagnostics {
+        // One that ends before it starts, which a server may say, is a point.
+        for item in &mut items {
+            (item.end_line, item.end_u16) = (item.end_line, item.end_u16).max((item.line, item.start_u16));
+        }
         Diagnostics {
             errors: items.iter().filter(|d| d.severity == Severity::Error).count(),
             warnings: items.iter().filter(|d| d.severity == Severity::Warning).count(),
-            longest: items.iter().map(|d| d.end_line.saturating_sub(d.line)).max().unwrap_or(0),
+            ends: Ends::of(&items),
             items,
         }
     }
@@ -567,9 +629,10 @@ impl Diagnostics {
     /// Follow a change to the text. Only what reaches past where it starts,
     /// and, where no line was added or taken, only what is on its lines.
     fn shift(&mut self, shift: &Shift) {
-        let first = self.items.partition_point(|d| d.line < shift.start.0.saturating_sub(self.longest));
         let moves_lines = shift.end.0 != shift.new_end.0;
-        for item in &mut self.items[first..] {
+        let mut next = self.ends.reaching(0, shift.start.0);
+        while let Some(index) = next {
+            let Some(item) = self.items.get_mut(index) else { break };
             if !moves_lines && item.line > shift.end.0 {
                 break;
             }
@@ -577,7 +640,8 @@ impl Diagnostics {
             let to = shift.map((item.end_line, item.end_u16), false).max(from);
             (item.line, item.start_u16) = from;
             (item.end_line, item.end_u16) = to;
-            self.longest = self.longest.max(to.0 - from.0);
+            self.ends.set(index, to.0);
+            next = self.ends.reaching(index + 1, shift.start.0);
         }
     }
 }
@@ -1266,10 +1330,11 @@ impl Document {
 
     /// The diagnostics with any of `line` in them, wherever they start.
     pub fn diagnostics_over(&self, line: usize) -> impl Iterator<Item = &Diagnostic> {
-        let longest = self.diagnostics.get().map_or(0, |items| items.longest);
-        self.diagnostics_in(line.saturating_sub(longest)..line + 1)
-            .iter()
-            .filter(move |d| d.end_line >= line)
+        self.diagnostics.get().into_iter().flat_map(move |items| {
+            let started = items.partition_point(|d| d.line <= line);
+            let reaching = move |from| items.ends.reaching(from, line).filter(|at| *at < started);
+            std::iter::successors(reaching(0), move |at| reaching(at + 1)).map(|at| &items[at])
+        })
     }
 
     /// The prose checker's marks that start on `line`. In the order of the
@@ -2026,6 +2091,68 @@ mod tests {
         assert_eq!(at(&d)[0], (2, 7, 2, 10));
         d.apply_edit(&Edit { start: 15, removed: "badx".into(), inserted: String::new() });
         assert_eq!(at(&d)[0], (2, 7, 2, 7));
+    }
+
+    /// The marks over a line are those a reading of all of them finds, before
+    /// and after edits, however far each runs.
+    #[test]
+    fn the_marks_over_a_line_are_all_of_them() {
+        let mut roll = crate::testing::dice(23);
+        for round in 0..200 {
+            let lines = 1 + roll(40);
+            let mut said: Vec<Diagnostic> = (0..roll(30))
+                .map(|_| {
+                    let line = roll(lines);
+                    let run = if roll(4) == 0 { roll(lines) } else { 0 };
+                    Diagnostic {
+                        said: Default::default(),
+                        line,
+                        start_u16: roll(4),
+                        end_line: line + run,
+                        end_u16: roll(4),
+                        severity: Severity::Error,
+                        message: String::new(),
+                        source: None,
+                        unused: false,
+                        deprecated: false,
+                        related: Vec::new(),
+                    }
+                })
+                .collect();
+            said.sort_by_key(|item| (item.line, item.start_u16));
+            let mut doc = Document::new(Some("/tmp/over.rs".into()), Rope::from_str(&"abcd\n".repeat(lines)));
+            doc.lsp_open = true;
+            doc.accept_diagnostics(doc.version, Channel::Pushed, said);
+            for _ in 0..5 {
+                let place = |item: &Diagnostic| (item.line, item.start_u16, item.end_line, item.end_u16);
+                let all: Vec<_> = doc.diagnostics.get().unwrap().iter().map(place).collect();
+                for line in 0..doc.len_lines() + 2 {
+                    let over: Vec<_> = doc.diagnostics_over(line).map(place).collect();
+                    let read: Vec<_> = all.iter().copied().filter(|at| at.0 <= line && at.2 >= line).collect();
+                    assert_eq!(over, read, "line {line} in round {round}");
+                }
+                let start = roll(doc.len_chars() + 1);
+                let removed = doc.text.slice(start..(start + roll(12)).min(doc.len_chars())).to_string();
+                let inserted = ["", "x", "\n", "x\ny\n"][roll(4)].to_string();
+                let change = Shift::of(&Change {
+                    line: doc.lsp_position(start).0,
+                    start_u16: doc.lsp_position(start).1,
+                    end_line: doc.lsp_position(start + removed.chars().count()).0,
+                    end_u16: doc.lsp_position(start + removed.chars().count()).1,
+                    text: inserted.clone(),
+                });
+                let moved: Vec<_> = all
+                    .iter()
+                    .map(|at| {
+                        let from = change.map((at.0, at.1), true);
+                        let to = change.map((at.2, at.3), false).max(from);
+                        (from.0, from.1, to.0, to.1)
+                    })
+                    .collect();
+                doc.apply_edit(&Edit { start, removed, inserted });
+                assert_eq!(doc.diagnostics.get().unwrap().iter().map(place).collect::<Vec<_>>(), moved);
+            }
+        }
     }
 
     /// The two numbers the status bar shows are counted where the list is

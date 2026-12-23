@@ -652,27 +652,10 @@ fn draw(
         // when it is at the bottom of the screen — with `scroll_past_end` on those
         // are half a screen apart. Bounded by the height of the window, like the
         // scroll bound it also is when scrolling past the end is off.
-        let content_max = tail_line(doc, folds, tab_width, wrap, rows_fit) as f32;
-        let max_scroll = match past_end {
-            true => tail_line(doc, folds, tab_width, wrap, bound_rows) as f32,
-            false => content_max,
-        };
-        // The rails measure in positions, so a wrapped line is somewhere to be
-        // rather than one step: the bounds go on into the rows of their line.
-        let position = |line: f32, rows: usize| match wrap {
-            Some(width) => line_position(
-                doc,
-                folds,
-                tab_width,
-                wrap,
-                (line, tail_row(doc, folds, tab_width, width.max(1), rows, line)),
-            ),
-            None => line,
-        };
-        let rail_content = position(content_max, rows_fit);
-        let rail_max = match past_end {
-            true => position(max_scroll, bound_rows),
-            false => rail_content,
+        let (content_max, rail_content) = tail(doc, folds, tab_width, wrap, rows_fit);
+        let (max_scroll, rail_max) = match past_end {
+            true => tail(doc, folds, tab_width, wrap, bound_rows),
+            false => (content_max, rail_content),
         };
         let at = line_position(doc, folds, tab_width, wrap, here);
         let bar_scale = Scale {
@@ -4708,6 +4691,26 @@ pub fn tail_row(
     rows.saturating_sub(fits).min(ceiling)
 }
 
+/// Where a view `rows` tall stops scrolling: its first line, and that as the
+/// rails measure it, in positions, since the bound of a wrapped view goes on
+/// into the rows of its line (`tail_row`).
+///
+/// Two windows of rows to walk when lines wrap, and the same answer until the
+/// text, the folds or the width move, so a scroll finds it where the last frame
+/// left it.
+fn tail(doc: &Document, folds: &Folds, tab_width: usize, wrap: Option<usize>, rows: usize) -> (f32, f32) {
+    let line = || tail_line(doc, folds, tab_width, wrap, rows) as f32;
+    let Some(width) = wrap else {
+        let line = line();
+        return (line, line);
+    };
+    doc.wraps.tail(doc.version, (rows, width, tab_width), folds, || {
+        let line = line();
+        let row = tail_row(doc, folds, tab_width, width.max(1), rows, line);
+        (line, line_position(doc, folds, tab_width, wrap, (line, row)))
+    })
+}
+
 /// The character ranges of the visual rows one line wraps to at `width`,
 /// relative to the start of the line — what `Layout::visible` computes for the
 /// lines on screen, for one line that may not be.
@@ -4747,6 +4750,14 @@ pub fn wrap_ranges(
 #[derive(Default)]
 pub struct WrapCache {
     rows: std::cell::RefCell<WrapRows>,
+    tails: std::cell::RefCell<(u64, Vec<Tail>)>,
+}
+
+/// What [`tail`] answered, and what it was asked.
+struct Tail {
+    rows_width_tab: (usize, usize, usize),
+    folds: Folds,
+    at: (f32, f32),
 }
 
 /// The version, and the rows by line, width and tab width.
@@ -4758,6 +4769,32 @@ impl WrapCache {
     /// Lines kept before they are all let go, so scrolling through a file of
     /// long lines cannot grow it.
     const KEPT: usize = 256;
+    /// Ends kept: a couple a view, and a resize asks about a new one a frame.
+    const TAILS: usize = 8;
+
+    fn tail(
+        &self,
+        version: u64,
+        rows_width_tab: (usize, usize, usize),
+        folds: &Folds,
+        measure: impl FnOnce() -> (f32, f32),
+    ) -> (f32, f32) {
+        let mut cache = self.tails.borrow_mut();
+        let (at, tails) = &mut *cache;
+        if *at != version {
+            *at = version;
+            tails.clear();
+        }
+        if let Some(known) = tails.iter().find(|t| t.rows_width_tab == rows_width_tab && t.folds == *folds) {
+            return known.at;
+        }
+        let at = measure();
+        if tails.len() >= Self::TAILS {
+            tails.remove(0);
+        }
+        tails.push(Tail { rows_width_tab, folds: folds.clone(), at });
+        at
+    }
 
     fn get(
         &self,
@@ -6918,6 +6955,29 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The end a view stops at is the one measured, kept or not: over edits,
+    /// widths, folds and heights.
+    #[test]
+    fn the_end_kept_is_the_end_measured() {
+        let mut doc = crate::state::document::Document::new(None, ropey::Rope::from_str(&"word word word\n\tshort\n".repeat(30)));
+        let mut folded = Folds::default();
+        folded.fold(&doc.text, doc.version, 50, 58);
+        assert!(!folded.is_empty());
+        for round in 0..4 {
+            for folds in [&Folds::default(), &folded] {
+                for (wrap, rows) in [(None, 5), (Some(6), 5), (Some(6), 9), (Some(11), 5), (Some(6), 5)] {
+                    let line = tail_line(&doc, folds, 4, wrap, rows) as f32;
+                    let row = wrap.map_or(0, |width| tail_row(&doc, folds, 4, width, rows, line));
+                    let measured = (line, line_position(&doc, folds, 4, wrap, (line, row)));
+                    assert_eq!(tail(&doc, folds, 4, wrap, rows), measured, "{wrap:?} {rows} in round {round}");
+                }
+            }
+            let end = doc.len_chars();
+            doc.apply_edit(&crate::state::document::Edit { start: end, removed: String::new(), inserted: "and one long line more\n".into() });
+            folded.sync(&doc.text, doc.version);
         }
     }
 

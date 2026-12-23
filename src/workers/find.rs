@@ -14,16 +14,19 @@
 //! A rope snapshot is a refcount, not a copy — that is what makes handing the
 //! whole document across cheap enough to do on a keystroke.
 //!
-//! One request per view is in flight at a time. The state layer holds that
-//! flag (`Derived::inflight`) and the frame asks again when what is on screen
-//! no longer matches the answer, so a query typed at speed leaves one job
-//! running and one question outstanding rather than a queue of both.
+//! The state layer keeps what it asked last (`shelf::Buffer::asked`) and asks
+//! again when the question or the text has moved on. The job for the one before
+//! is then given up part way, so a query typed at speed waits for one walk of
+//! the file and not for one a letter.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
 
 use crate::state::action::Action;
-use crate::state::needle::Query;
+use crate::state::shelf::Asked;
 use crate::state::tab::{Matches, TabId};
 
 /// Matches found before the search gives up on a document.
@@ -37,15 +40,12 @@ pub const MAX: usize = 100_000;
 
 pub struct Request {
     pub view: TabId,
-    /// The document version this text is — carried back so a reply about text
-    /// that has since been typed over is dropped rather than drawn.
-    pub version: u64,
     pub text: Rope,
-    pub query: Query,
-    pub separators: String,
-    /// Where the row's look starts, when it is waiting for the first match from
-    /// there: answered (`Action::Sought`) before the list, which costs the file.
-    pub from: Option<usize>,
+    /// The question. Carried back with the answer, so that one about text typed
+    /// over since, or a query typed past, is dropped rather than drawn. A look
+    /// (`from`) is answered (`Action::Sought`) before the list, which costs the
+    /// file.
+    pub asked: Asked,
 }
 
 pub struct FindHandle {
@@ -67,20 +67,54 @@ pub fn spawn(actions: Sender<Action>) -> FindHandle {
     FindHandle { tx }
 }
 
+/// What is waiting to be looked for.
+struct Waiting {
+    rx: Receiver<Request>,
+    taken: RefCell<VecDeque<Request>>,
+}
+
+impl Waiting {
+    /// The next question nothing newer has taken the place of.
+    fn next(&self) -> Option<Request> {
+        loop {
+            let first = self.taken.borrow_mut().pop_front();
+            let request = match first {
+                Some(request) => request,
+                None => self.rx.recv().ok()?,
+            };
+            if !self.superseded(request.view) {
+                return Some(request);
+            }
+        }
+    }
+
+    /// Whether this view has asked something else since.
+    fn superseded(&self, view: TabId) -> bool {
+        let mut taken = self.taken.borrow_mut();
+        taken.extend(self.rx.try_iter());
+        taken.iter().any(|request| request.view == view)
+    }
+}
+
 fn run(rx: Receiver<Request>, actions: Sender<Action>) {
-    while let Ok(request) = rx.recv() {
-        let Request { view, version, text, query, separators, from } = request;
+    let waiting = Waiting { rx, taken: RefCell::default() };
+    while let Some(Request { view, text, asked: Asked { version, query, separators, from } }) = waiting.next() {
+        let go = || !waiting.superseded(view);
         // A pattern that does not compile finds nothing; the row says why.
-        let pattern = query.pattern(&separators).ok();
+        let search = query.search(&separators).ok();
         if let Some(from) = from {
-            let hit = pattern.as_ref().and_then(|pattern| pattern.next(&text, from.min(text.len_chars())));
+            let hit = search.as_ref().and_then(|search| search.next(&text, from.min(text.len_chars()), &go));
+            if !go() {
+                continue;
+            }
             if actions.send(Action::Sought { view, version, query: query.clone(), from, hit }).is_err() {
                 break;
             }
         }
-        let at = pattern
-            .map(|pattern| pattern.find_in(&text, 0, text.len_chars(), MAX))
-            .unwrap_or_default();
+        let at = search.map(|search| search.every(&text, MAX, &go)).unwrap_or_default();
+        if !go() {
+            continue;
+        }
         let matches = Matches { truncated: at.len() >= MAX, at, query, separators };
         if actions.send(Action::Matched { view, version, matches }).is_err() {
             break;
@@ -91,7 +125,7 @@ fn run(rx: Receiver<Request>, actions: Sender<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::tab::TabId;
+    use crate::state::needle::Query;
 
     /// The list stops at `MAX`, and says so.
     ///
@@ -115,7 +149,50 @@ mod tests {
     }
 
     fn query(text: &str, case: bool, whole_word: bool, regex: bool) -> Query {
-        Query { text: text.into(), case, whole_word, regex }
+        Query { text: text.into(), case, whole_word, regex, within: None }
+    }
+
+    fn request(view: u64, version: u64, text: &str, query: Query) -> Request {
+        let asked = Asked { version, query, separators: " \n".into(), from: None };
+        Request { view: TabId(view), text: Rope::from_str(text), asked }
+    }
+
+    /// A view that asks something else is not answered about what it asked
+    /// before, however far that had got; another view still is.
+    #[test]
+    fn a_question_typed_past_is_given_up() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (ask, asked) = crossbeam_channel::unbounded();
+        let long = "needle\n".repeat(50_000);
+        for (view, version, text) in [(1, 1, "needle"), (2, 2, "needle"), (1, 3, "need"), (1, 4, "ne")] {
+            ask.send(request(view, version, &long, query(text, false, false, false))).unwrap();
+        }
+        drop(ask);
+        run(asked, tx);
+        let answered: Vec<u64> = rx
+            .try_iter()
+            .map(|action| match action {
+                Action::Matched { version, .. } => version,
+                _ => panic!("not an answer about a search"),
+            })
+            .collect();
+        assert_eq!(answered, [2, 4]);
+
+        // Given up part way, too.
+        let (ask, asked) = crossbeam_channel::unbounded();
+        let waiting = Waiting { rx: asked, taken: RefCell::default() };
+        ask.send(request(1, 1, &long, query("needle", false, false, false))).unwrap();
+        let first = waiting.next().unwrap();
+        let pieces = std::cell::Cell::new(0);
+        let found = first.asked.query.search(" \n").unwrap().every(&first.text, MAX, &|| {
+            pieces.set(pieces.get() + 1);
+            if pieces.get() == 5 {
+                ask.send(request(1, 2, "", query("x", false, false, false))).unwrap();
+            }
+            !waiting.superseded(first.view)
+        });
+        assert!(found.len() < 50_000);
+        assert_eq!(waiting.next().unwrap().asked.version, 2);
     }
 
     /// A pattern's matches are as wide as what they matched, and one that does
@@ -128,14 +205,7 @@ mod tests {
             (query(r"fo+", true, false, true), vec![(0, 2), (4, 8)]),
             (query("(", true, false, true), vec![]),
         ] {
-            handle.matches(Request {
-                view: TabId(1),
-                version: 1,
-                text: Rope::from_str("fo, fooo\n"),
-                query: asked,
-                separators: " \n".into(),
-                from: None,
-            });
+            handle.matches(request(1, 1, "fo, fooo\n", asked));
             let Action::Matched { matches, .. } = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply")
             else {
                 panic!("not an answer about a search");
@@ -154,14 +224,7 @@ mod tests {
     fn an_answer_says_what_it_is_an_answer_to() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn(tx);
-        handle.matches(Request {
-            view: TabId(1),
-            version: 42,
-            text: Rope::from_str("needle needle\n"),
-            query: query("needle", false, false, false),
-            separators: " \n".into(),
-            from: None,
-        });
+        handle.matches(request(1, 42, "needle needle\n", query("needle", false, false, false)));
         let action = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply");
         let Action::Matched { version, matches, .. } = action else {
             panic!("not an answer about a search");
@@ -181,14 +244,7 @@ mod tests {
     fn the_worker_is_asked_the_same_question_the_caret_is() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn(tx);
-        let ask = |case, whole_word| Request {
-            view: TabId(1),
-            version: 1,
-            text: Rope::from_str("Foo food foo\n"),
-            query: query("foo", case, whole_word, false),
-            separators: " \n".into(),
-            from: None,
-        };
+        let ask = |case, whole_word| request(1, 1, "Foo food foo\n", query("foo", case, whole_word, false));
         let answer = |rx: &Receiver<Action>| match rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("no reply")

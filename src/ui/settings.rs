@@ -53,6 +53,7 @@
 
 use egui::{Id, RichText};
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::state::action::Action;
 use crate::state::settings_page::Group;
@@ -496,35 +497,60 @@ fn shown(
     out
 }
 
-/// What the files say right now. Seven serialisations of seven small structs,
-/// once per frame in one window — and it is what lets every row be built from
+/// What the files say right now, which is what lets every row be built from
 /// the tables rather than written out by hand.
-fn live_values(state: &AppState) -> [Value; 9] {
-    [
-        serde_json::to_value(state.settings()).unwrap_or_default(),
-        serde_json::to_value(state.metrics()).unwrap_or_default(),
-        serde_json::to_value(&state.theme().colors).unwrap_or_default(),
-        serde_json::to_value(&*state.lsp_settings).unwrap_or_default(),
-        serde_json::to_value(&*state.language_tool).unwrap_or_default(),
-        serde_json::to_value(&*state.git_settings).unwrap_or_default(),
-        serde_json::to_value(&*state.find_settings).unwrap_or_default(),
-        serde_json::to_value(&*state.format_settings).unwrap_or_default(),
-        state.scheme().globals_written().clone(),
-    ]
+struct Live<'a> {
+    files: [Arc<Value>; 8],
+    scheme: &'a Value,
 }
 
-fn live(values: &[Value; 9], group: Group) -> &Value {
-    match group {
-        Group::Settings => &values[0],
-        Group::Theme => &values[1],
-        Group::Colors => &values[2],
-        Group::Lsp => &values[3],
-        Group::LanguageTool => &values[4],
-        Group::Git => &values[5],
-        Group::Find => &values[6],
-        Group::Format => &values[7],
-        Group::ColorScheme => &values[8],
+impl<'a> Live<'a> {
+    fn of(state: &'a AppState, ctx: &egui::Context) -> Live<'a> {
+        Live {
+            files: [
+                written(ctx, state.settings()),
+                written(ctx, state.metrics()),
+                written(ctx, &state.theme().colors),
+                written(ctx, &*state.lsp_settings),
+                written(ctx, &*state.language_tool),
+                written(ctx, &*state.git_settings),
+                written(ctx, &*state.find_settings),
+                written(ctx, &*state.format_settings),
+            ],
+            scheme: state.scheme().globals_written(),
+        }
     }
+
+    fn get(&self, group: Group) -> &Value {
+        match group {
+            Group::Settings => &self.files[0],
+            Group::Theme => &self.files[1],
+            Group::Colors => &self.files[2],
+            Group::Lsp => &self.files[3],
+            Group::LanguageTool => &self.files[4],
+            Group::Git => &self.files[5],
+            Group::Find => &self.files[6],
+            Group::Format => &self.files[7],
+            Group::ColorScheme => self.scheme,
+        }
+    }
+}
+
+/// One file's answers as JSON, from the last frame while they are the same
+/// answers. Kept in egui's memory, one of each kind.
+fn written<T>(ctx: &egui::Context, answers: &T) -> Arc<Value>
+where
+    T: Clone + PartialEq + serde::Serialize + Send + Sync + 'static,
+{
+    // egui tells the kinds apart by their type.
+    let id = Id::unique("settings-written");
+    let last: Option<Arc<(T, Arc<Value>)>> = ctx.data(|d| d.get_temp(id));
+    if let Some(last) = last.filter(|last| last.0 == *answers) {
+        return last.1.clone();
+    }
+    let value = Arc::new(serde_json::to_value(answers).unwrap_or_default());
+    ctx.data_mut(|d| d.insert_temp(id, Arc::new((answers.clone(), value.clone()))));
+    value
 }
 
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
@@ -728,7 +754,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .unwrap_or_default();
     let showing: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "showing")));
     let width = list_width(state, ui.ctx(), win);
-    let values = live_values(state);
+    let values = Live::of(state, ui.ctx());
     egui::Panel::left(Id::unique(("settings-list", win)))
         .exact_size(width)
         // Fixed, and no rule down its edge: the list has a colour of its own,
@@ -815,7 +841,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         // nowhere.
                         let mut first = true;
                         for file in FILES {
-                            let sections = shown(file, &search, live(&values, file.group));
+                            let sections = shown(file, &search, values.get(file.group));
                             if sections.is_empty() {
                                 continue;
                             }
@@ -1021,7 +1047,7 @@ fn page(
     win: u64,
     marks: &Marks,
     search: &str,
-    values: &[Value; 9],
+    values: &Live,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
@@ -1079,7 +1105,7 @@ fn page(
         // Nothing at all matched: say so where the rows would have been,
         // rather than leaving a blank page that reads like a window that has
         // not finished loading.
-        if FILES.iter().all(|file| shown(file, search, live(values, file.group)).is_empty()) {
+        if FILES.iter().all(|file| shown(file, search, values.get(file.group)).is_empty()) {
             ui.label(
                 RichText::new(format!("Nothing here is called \u{201c}{search}\u{201d}"))
                     .size(state.ui_font_size())
@@ -1090,7 +1116,7 @@ fn page(
             // Only the sections a search left, and only the rows under them it
             // left — which is the whole of what the search does to the page.
             for (nth, (index, rows)) in
-                shown(file, search, live(values, file.group)).into_iter().enumerate()
+                shown(file, search, values.get(file.group)).into_iter().enumerate()
             {
                 let (at, heading) = file.sections[index];
                 let id = section_id(file, at);
@@ -1146,7 +1172,7 @@ fn page(
                 );
                 ui.add_space(size * 0.8);
                 for (name, doc) in rows {
-                    actions.extend(row(state, ui, file, name, doc, live(values, file.group)));
+                    actions.extend(row(state, ui, file, name, doc, values.get(file.group)));
                 }
             }
             // A section's height is where the next one starts, and the last
@@ -1578,6 +1604,11 @@ fn color(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
 mod tests {
     use super::*;
 
+    /// The files' answers as the page is handed them, the scheme's last.
+    fn live(values: &[Value; 9]) -> Live<'_> {
+        Live { files: std::array::from_fn(|at| Arc::new(values[at].clone())), scheme: &values[8] }
+    }
+
     /// What a click away or Enter hands over is what was typed.
     #[test]
     fn a_field_left_hands_over_what_was_typed() {
@@ -1632,10 +1663,11 @@ mod tests {
             of(Group::Format),
             of(Group::ColorScheme),
         ];
+        let said = live(&values);
         let all = |needle: &str| -> Vec<&'static str> {
             FILES
                 .iter()
-                .flat_map(|file| shown(file, needle, live(&values, file.group)))
+                .flat_map(|file| shown(file, needle, said.get(file.group)))
                 .flat_map(|(_, rows)| rows)
                 .map(|(name, _)| *name)
                 .collect()
@@ -1725,9 +1757,10 @@ mod tests {
             serde_json::to_value(crate::user::format::Format::default()).unwrap(),
             crate::user::color_scheme::ColorScheme::default().globals_written().clone(),
         ];
+        let said = live(&values);
         let mut skipped = Vec::new();
         for file in FILES {
-            let values = live(&values, file.group);
+            let values = said.get(file.group);
             for (name, _) in file.docs {
                 let value = values.get(name).unwrap_or_else(|| {
                     panic!("`{name}` is documented in {} but is not a field", file.name)
@@ -1753,6 +1786,22 @@ mod tests {
     }
 
     /// A field name reads as a caption, and is still the name in the file.
+    #[test]
+    fn answers_are_written_out_again_only_when_they_change() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::default();
+        let first = Live::of(&state, &ctx);
+        let was: Vec<_> = first.files.to_vec();
+        let same = Live::of(&state, &ctx);
+        assert!(was.iter().zip(&same.files).all(|(a, b)| Arc::ptr_eq(a, b)));
+
+        state.settings.word_wrap = !state.settings.word_wrap;
+        let after = Live::of(&state, &ctx);
+        assert_eq!(after.get(Group::Settings)["word_wrap"], Value::Bool(state.settings.word_wrap));
+        assert_eq!(*after.get(Group::Settings), serde_json::to_value(state.settings()).unwrap());
+        assert!(was.iter().zip(&after.files).skip(1).all(|(a, b)| Arc::ptr_eq(a, b)), "and the others are as they were");
+    }
+
     #[test]
     fn a_field_name_reads_as_a_caption() {
         assert_eq!(title_case("word_wrap"), "Word Wrap");

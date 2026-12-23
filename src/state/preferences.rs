@@ -5,13 +5,16 @@ use super::*;
 
 impl AppState {
     /// Every one of the user's files, read here and now: startup, before the
-    /// first frame, which has nothing to draw until they are in.
-    pub fn load_settings(&mut self, w: &Workers) {
-        for kind in crate::user::UserFile::ALL {
+    /// first frame, which has nothing to draw until they are in. `settings` were
+    /// read already, to make the window with.
+    pub fn load_settings(&mut self, settings: crate::user::settings::Read, w: &Workers) {
+        use crate::user::{Read, UserFile};
+        for kind in UserFile::ALL.into_iter().filter(|kind| *kind != UserFile::Settings) {
             if let Some(last) = self.in_force(kind) {
                 self.put_user_read(last.again(), w);
             }
         }
+        self.put_user_read(Read::Settings(settings), w);
         self.settings_reloaded(None, w);
         // The one watch on the user folder is armed here.
         self.sync_user_watches(w);

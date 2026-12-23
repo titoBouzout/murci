@@ -3210,6 +3210,7 @@ impl AppState {
                 }
                 _ => {}
             },
+            Action::ToggleInSelection { view } => self.toggle_in_selection(view),
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
             Action::Matched { view, version, matches } => self.matched(view, version, matches, w),

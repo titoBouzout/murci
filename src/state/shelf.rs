@@ -118,6 +118,23 @@ pub struct Buffer {
     /// A step waiting for the worker's list, forwards or back: finding the
     /// match beside a caret in an enormous line is reading all of the line.
     pub stepping: Option<bool>,
+    /// The places searched, when it is what was selected and not the file.
+    /// Offsets into the text, carried along with it (`AppState::origins_follow`).
+    pub within: Option<crate::state::needle::Ranges>,
+    /// What the find worker was asked last and has not answered: the job in
+    /// flight. One that is no longer the question is asked over, and the
+    /// worker gives it up.
+    pub asked: Option<Asked>,
+}
+
+/// A question the find worker has: which text, what of it, and where a look
+/// that goes with it starts.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub version: u64,
+    pub query: crate::state::needle::Query,
+    pub separators: String,
+    pub from: Option<usize>,
 }
 
 impl Buffer {
@@ -128,6 +145,7 @@ impl Buffer {
             case: self.case,
             whole_word: self.whole_word,
             regex: self.regex,
+            within: self.within.clone(),
         }
     }
 }
@@ -561,6 +579,8 @@ mod tests {
             origin: None,
             seeking: false,
             stepping: None,
+            within: None,
+            asked: None,
         }));
         assert!(buffer.buffer().is_some_and(|b| b.case));
         assert!(buffer.files().is_none());

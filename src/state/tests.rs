@@ -16102,7 +16102,7 @@ fn main(el: DOMElement)
             if state.wants_matches(view) {
                 state.request_matches(view, w);
             }
-            let inflight = state.views.get(&view).is_some_and(|editor| editor.matches.inflight);
+            let inflight = state.shelves[&view].buffer().is_some_and(|row| row.asked.is_some());
             if !inflight && state.seek_from(view).is_none() {
                 return;
             }
@@ -16203,6 +16203,73 @@ fn main(el: DOMElement)
         assert_eq!(state.views[&tab].primary().range(), (0, 0), "a reply for another start is dropped");
         settle_find(&mut state, &w, &rx, tab);
         assert_eq!(state.views[&tab].primary().range(), (0, 6), "and the look is asked again from here");
+    }
+
+    /// A look asked for again while the list goes on is asked again: the answer
+    /// to the first has been and gone.
+    #[test]
+    fn a_second_look_does_not_wait_for_the_list() {
+        let (mut state, w, _rx, tab) = with_text("needle\nx\nneedle\n");
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        state.request_matches(tab, &w);
+        let version = state.doc_of(tab).unwrap().version;
+        let (query, from) = (state.buffer_query(tab).unwrap(), state.seek_from(tab).unwrap());
+        assert!(!state.wants_matches(tab));
+        state.apply(Action::Sought { view: tab, version, query, from, hit: Some((0, 6)) }, &w);
+        assert!(!state.wants_matches(tab), "the list is still on its way");
+        state.seek(tab);
+        assert!(state.wants_matches(tab));
+    }
+
+    /// Searching the selection: what every caret has selected is searched and
+    /// replaced, and the rest of the file is not.
+    #[test]
+    fn a_search_of_the_selection_stays_in_what_every_caret_selected() {
+        let (mut state, w, rx, tab) = with_text("foo\nfoo foo\nfoo\nfoo foo\n");
+        let caret = |anchor, cursor, primary| Caret { anchor, cursor, goal_col: None, primary };
+        state.views.get_mut(&tab).unwrap().set_carets(vec![caret(2, 11, true), caret(16, 19, false)]);
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        state.apply(Action::SetShelfQuery { view: tab, text: "foo".into() }, &w);
+        settle_find(&mut state, &w, &rx, tab);
+        // The look has moved the caret onto a match, and the second selection
+        // was one: what is searched is the other.
+        state.apply(Action::ToggleInSelection { view: tab }, &w);
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.find_matches(tab).unwrap().at, [(4, 7), (8, 11)]);
+        assert_eq!(state.views[&tab].primary().range(), (4, 7));
+        state.apply(Action::FindStep { view: tab, forward: false }, &w);
+        assert_eq!(state.views[&tab].primary().range(), (8, 11), "round inside the selection");
+
+        // The place grows and moves with the text.
+        state.apply(Action::SetShelfReplacement { view: tab, text: "fooo".into() }, &w);
+        state.apply(Action::ReplaceNext { view: tab }, &w);
+        assert_eq!(state.doc_of(tab).unwrap().text.to_string(), "foo\nfoo fooo\nfoo\nfoo foo\n");
+        state.apply(Action::ReplaceAll { view: tab }, &w);
+        assert_eq!(state.doc_of(tab).unwrap().text.to_string(), "foo\nfooo foooo\nfoo\nfoo foo\n");
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.find_matches(tab).unwrap().at, [(4, 7), (9, 12)]);
+
+        // Off again is the whole file.
+        state.apply(Action::ToggleInSelection { view: tab }, &w);
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.find_matches(tab).unwrap().at.len(), 6);
+
+        // Several selections, none of them a match, made with the row up.
+        state.views.get_mut(&tab).unwrap().set_carets(vec![caret(0, 8, true), caret(14, 21, false)]);
+        state.apply(Action::ToggleInSelection { view: tab }, &w);
+        settle_find(&mut state, &w, &rx, tab);
+        assert_eq!(state.find_matches(tab).unwrap().at, [(0, 3), (4, 7), (15, 18)]);
+    }
+
+    /// Nothing selected is nothing to search in, and it is said.
+    #[test]
+    fn searching_the_selection_needs_one() {
+        let (mut state, w, _rx, tab) = with_text("foo\n");
+        state.apply(Action::FindInFile { view: tab, pick: true }, &w);
+        state.apply(Action::ToggleInSelection { view: tab }, &w);
+        assert!(state.shelves[&tab].buffer().unwrap().within.is_none());
+        assert_eq!(state.win().status, "nothing is selected to search in");
     }
 
     #[test]
@@ -16542,9 +16609,10 @@ fn main(el: DOMElement)
 
         // The frame dispatches, and the user types on while it runs.
         state.request_matches(tab, &w);
-        assert!(state.views[&tab].matches.inflight, "a job went out");
+        assert!(state.shelves[&tab].buffer().unwrap().asked.is_some(), "a job went out");
         assert!(!state.wants_matches(tab), "and one in flight is enough");
         state.apply(Action::SetShelfQuery { view: tab, text: "needle".into() }, &w);
+        assert!(state.wants_matches(tab), "another question does not wait for it");
 
         // Right about the text, wrong about the question: dropped, and the job
         // it belonged to is over all the same.
@@ -16561,7 +16629,7 @@ fn main(el: DOMElement)
             },
             &w,
         );
-        assert!(!state.views[&tab].matches.inflight, "the job is over either way");
+        assert!(state.shelves[&tab].buffer().unwrap().asked.is_none(), "the job is over either way");
         assert!(state.wants_matches(tab), "so the question in the box gets asked");
     }
 

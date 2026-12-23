@@ -28,12 +28,23 @@ pub struct Query {
     pub case: bool,
     pub whole_word: bool,
     pub regex: bool,
+    /// The only places it is asked of, in order and disjoint; `None` is the
+    /// whole document.
+    pub within: Option<Ranges>,
 }
+
+/// Stretches of a document, in characters.
+pub type Ranges = std::sync::Arc<[(usize, usize)]>;
 
 impl Query {
     /// The matcher this asks for; `Err` says why a pattern will not compile.
     pub fn pattern(&self, separators: &str) -> Result<Pattern, String> {
         Pattern::new(&self.text, self.regex, self.case, self.whole_word, separators)
+    }
+
+    /// The same, with the places it is asked of.
+    pub fn search(&self, separators: &str) -> Result<Search, String> {
+        Ok(Search { pattern: self.pattern(separators)?, within: self.within.clone() })
     }
 }
 
@@ -105,11 +116,16 @@ impl Needle {
     /// as a match; `limit` is the whole difference between the cost of a chord
     /// and the cost of a file.
     pub fn find_in(&self, text: &Rope, start: usize, end: usize, limit: usize) -> Vec<usize> {
+        self.find_while(text, start, end, limit, &|| true)
+    }
+
+    /// [`Needle::find_in`], given up on once `go` says so.
+    fn find_while(&self, text: &Rope, start: usize, end: usize, limit: usize, go: &impl Fn() -> bool) -> Vec<usize> {
         let mut found = Vec::new();
         if limit == 0 {
             return found;
         }
-        self.scan(text, start, end, |at| {
+        self.scan(text, start, end, go, |at| {
             found.push(at);
             found.len() < limit
         });
@@ -127,7 +143,7 @@ impl Needle {
     /// with one number in it.
     pub fn last_in(&self, text: &Rope, start: usize, end: usize) -> Option<usize> {
         let mut last = None;
-        self.scan(text, start, end, |at| {
+        self.scan(text, start, end, &|| true, |at| {
             last = Some(at);
             true
         });
@@ -150,13 +166,15 @@ impl Needle {
     /// (Carets that share only a *boundary* are a separate question and are
     /// left alone (`overlapping`, in `state/tab.rs`), which is what lets the two
     /// matches in `aaaa` stay two.)
-    fn scan(&self, text: &Rope, start: usize, end: usize, mut take: impl FnMut(usize) -> bool) {
+    ///
+    /// `go` is asked once a piece of the rope, and ends the walk with `false`.
+    fn scan(&self, text: &Rope, start: usize, end: usize, go: &impl Fn() -> bool, mut take: impl FnMut(usize) -> bool) {
         let end = end.min(text.len_chars());
         if self.chars.is_empty() || end.saturating_sub(start) < self.chars.len() {
             return;
         }
         let (chunks, _, first, _) = text.chunks_at_char(start);
-        let mut chunks = chunks.peekable();
+        let mut chunks = chunks.take_while(move |_| go()).peekable();
         let skipped = chunks.peek().map_or(0, |chunk| byte_of(chunk, start - first));
         self.scan_chunks(chunks, skipped, start, end, |at| {
             let taken = !self.whole_word || self.bounded(text, at, at + self.chars.len());
@@ -289,22 +307,6 @@ impl Needle {
             self.find_in(text, 0, (from + self.chars.len()).min(len), 1).first().copied()
         })
     }
-
-    /// The last occurrence that *ends* at or before `from`, wrapping past the
-    /// beginning of the file back to the end.
-    ///
-    /// Backwards is forwards over the part before the caret, keeping the last
-    /// answer: there is no reading a rope from the right, and an index of every
-    /// match would be a thing to keep up to date on every keystroke for a
-    /// question that is asked once. So a step back costs the text above the
-    /// caret, which is the same walk the colourer does to know what line you
-    /// are on — but only the walk: `last_in` holds one offset, not one per
-    /// match it went past.
-    pub fn previous(&self, text: &Rope, from: usize) -> Option<usize> {
-        let len = text.len_chars();
-        self.last_in(text, 0, from.min(len))
-            .or_else(|| self.last_in(text, 0, len))
-    }
 }
 
 /// A character as it is compared: itself when capitals count, and otherwise
@@ -436,7 +438,7 @@ impl Pattern {
             Pattern::Plain(needle) => {
                 let rope = Rope::from_str(line);
                 let width = needle.width();
-                needle.scan(&rope, rope.byte_to_char(from), rope.len_chars(), |at| {
+                needle.scan(&rope, rope.byte_to_char(from), rope.len_chars(), &|| true, |at| {
                     take(rope.char_to_byte(at), rope.char_to_byte(at + width), None)
                 });
             }
@@ -673,6 +675,11 @@ impl Pattern {
     /// order, at most `limit` of them. A regex is matched a line at a time, as
     /// everywhere, so the walk is the lines the span touches.
     pub fn find_in(&self, text: &Rope, start: usize, end: usize, limit: usize) -> Vec<(usize, usize)> {
+        self.find_while(text, start, end, limit, &|| true)
+    }
+
+    /// [`Pattern::find_in`], given up on once `go` says so.
+    fn find_while(&self, text: &Rope, start: usize, end: usize, limit: usize, go: &impl Fn() -> bool) -> Vec<(usize, usize)> {
         let end = end.min(text.len_chars());
         let mut out = Vec::new();
         if limit == 0 || start > end {
@@ -680,7 +687,7 @@ impl Pattern {
         }
         match self {
             Pattern::Plain(needle) => needle
-                .find_in(text, start, end, limit)
+                .find_while(text, start, end, limit, go)
                 .into_iter()
                 .map(|at| (at, at + needle.width()))
                 .collect(),
@@ -689,7 +696,7 @@ impl Pattern {
                 let mut line_start = text.line_to_char(row);
                 let mut owned = String::new();
                 for line in text.lines_at(row) {
-                    if line_start > end {
+                    if line_start > end || !go() {
                         break;
                     }
                     // Most lines are in one piece of the rope, and are read there.
@@ -717,44 +724,28 @@ impl Pattern {
         }
     }
 
-    /// The first match at or after `from`, wrapping past the end of the file
-    /// back to the beginning. Costs the distance to it.
-    pub fn next(&self, text: &Rope, from: usize) -> Option<(usize, usize)> {
-        if let Pattern::Plain(needle) = self {
-            return needle.next(text, from).map(|at| (at, at + needle.width()));
+    /// The last match wholly inside `start..end`. A regex walks back a line at a
+    /// time, so it costs the distance to it.
+    fn last_in(&self, text: &Rope, start: usize, end: usize) -> Option<(usize, usize)> {
+        let end = end.min(text.len_chars());
+        if start > end {
+            return None;
         }
-        let len = text.len_chars();
-        self.find_in(text, from.min(len), len, 1)
-            .first()
-            .copied()
-            .or_else(|| self.find_in(text, 0, len, 1).first().copied())
-    }
-
-    /// The last match that ends at or before `from`, wrapping past the
-    /// beginning of the file back to the end. A regex walks back a line at a
-    /// time, so this too costs the distance to it.
-    pub fn previous(&self, text: &Rope, from: usize) -> Option<(usize, usize)> {
         if let Pattern::Plain(needle) = self {
-            return needle.previous(text, from).map(|at| (at, at + needle.width()));
+            return needle.last_in(text, start, end).map(|at| (at, at + needle.width()));
         }
-        let len = text.len_chars();
-        let from = from.min(len);
-        let last_before = |row: usize, limit: usize| {
+        (text.char_to_line(start)..=text.char_to_line(end)).rev().find_map(|row| {
             let line_start = text.line_to_char(row);
             self.spans(&row_text(text, row))
                 .into_iter()
                 .map(|(s, e)| (line_start + s, line_start + e))
-                .rfind(|&(_, e)| e <= limit)
-        };
-        (0..=text.char_to_line(from))
-            .rev()
-            .find_map(|row| last_before(row, from))
-            .or_else(|| (0..text.len_lines()).rev().find_map(|row| last_before(row, len)))
+                .rfind(|&(s, e)| s >= start && e <= end)
+        })
     }
 
     /// What the match at exactly `start..end` becomes, or `None` when that is
     /// not a match.
-    pub fn replacement_at(&self, text: &Rope, start: usize, end: usize, replacement: &Replacement) -> Option<String> {
+    fn replacement_at(&self, text: &Rope, start: usize, end: usize, replacement: &Replacement) -> Option<String> {
         let row = text.char_to_line(start.min(text.len_chars()));
         let line_start = text.line_to_char(row);
         let line = row_text(text, row);
@@ -771,13 +762,17 @@ impl Pattern {
         Some(replacement.of(&line, &hit))
     }
 
-    /// Every match in the document with what it becomes, at most `limit`:
-    /// what Replace All writes, one line's matches found once.
-    pub fn replacements(&self, text: &Rope, replacement: &Replacement, limit: usize) -> Vec<((usize, usize), String)> {
+    /// Every match inside `from..to` with what it becomes: what Replace All
+    /// writes, one line's matches found once.
+    fn replacements(&self, text: &Rope, (from, to): (usize, usize), replacement: &Replacement) -> Vec<((usize, usize), String)> {
+        let to = to.min(text.len_chars());
+        if from > to {
+            return Vec::new();
+        }
         // Plain text becomes the same thing everywhere, so no line is read out.
         if let Pattern::Plain(_) = self {
             return self
-                .find_in(text, 0, text.len_chars(), limit)
+                .find_in(text, from, to, usize::MAX)
                 .into_iter()
                 .map(|(start, end)| {
                     let was = text.slice(start..end).to_string();
@@ -787,10 +782,7 @@ impl Pattern {
                 .collect();
         }
         let mut out = Vec::new();
-        for row in 0..text.len_lines() {
-            if out.len() >= limit {
-                break;
-            }
+        for row in text.char_to_line(from)..=text.char_to_line(to) {
             let line = row_text(text, row);
             let line_start = text.line_to_char(row);
             let hits = self.hits(&line);
@@ -800,13 +792,91 @@ impl Pattern {
                 let start = line_start + chars;
                 chars += line[hit.start..hit.end].chars().count();
                 byte = hit.end;
-                out.push(((start, line_start + chars), replacement.of(&line, &hit)));
-                if out.len() >= limit {
-                    break;
+                let end = line_start + chars;
+                if start >= from && end <= to {
+                    out.push(((start, end), replacement.of(&line, &hit)));
                 }
             }
         }
         out
+    }
+}
+
+/// A query as it is looked for in a document: how a match is decided, and where
+/// one may be. A match is wholly inside one of the places, or it is none.
+pub struct Search {
+    pub pattern: Pattern,
+    within: Option<Ranges>,
+}
+
+impl Search {
+    /// Asked of the whole document.
+    pub fn everywhere(pattern: Pattern) -> Search {
+        Search { pattern, within: None }
+    }
+
+    fn places(&self, text: &Rope) -> Ranges {
+        self.within.clone().unwrap_or_else(|| [(0, text.len_chars())].into())
+    }
+
+    /// Every match, in order, at most `limit` of them. Cut short once `go` says
+    /// `false`, which it must then go on saying: the list is not to be used.
+    pub fn every(&self, text: &Rope, limit: usize, go: &impl Fn() -> bool) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for &(start, end) in self.places(text).iter() {
+            out.extend(self.pattern.find_while(text, start, end, limit - out.len(), go));
+            if out.len() >= limit || !go() {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The first match at or after `from`, round to the first of all. Costs the
+    /// distance to it; `go` is as in [`Search::every`].
+    pub fn next(&self, text: &Rope, from: usize, go: &impl Fn() -> bool) -> Option<(usize, usize)> {
+        let places = self.places(text);
+        let first = |start, end| self.pattern.find_while(text, start, end, 1, go).first().copied();
+        let after = places.iter().filter(|(_, end)| *end >= from).find_map(|&(start, end)| first(start.max(from), end));
+        after.or_else(|| {
+            places.iter().filter(|(start, _)| *start < from).find_map(|&(start, end)| {
+                // What starts at `from` or later was just looked for.
+                let end = match &self.pattern {
+                    Pattern::Plain(needle) => end.min(from.saturating_add(needle.width())),
+                    Pattern::Regex { .. } => end,
+                };
+                first(start, end)
+            })
+        })
+    }
+
+    /// The last match that ends at or before `from`, round to the last of all.
+    /// Plain text is read forwards from where its place starts, since a rope is
+    /// not read from the right.
+    pub fn previous(&self, text: &Rope, from: usize) -> Option<(usize, usize)> {
+        let places = self.places(text);
+        let last = |upto: usize| {
+            places
+                .iter()
+                .rev()
+                .filter(|(start, _)| *start < upto)
+                .find_map(|&(start, end)| self.pattern.last_in(text, start, end.min(upto)))
+        };
+        last(from).or_else(|| last(usize::MAX))
+    }
+
+    /// What the match at exactly `start..end` becomes, or `None` when that is
+    /// not a match.
+    pub fn replacement_at(&self, text: &Rope, start: usize, end: usize, replacement: &Replacement) -> Option<String> {
+        self.places(text)
+            .iter()
+            .any(|&(from, to)| from <= start && end <= to)
+            .then(|| self.pattern.replacement_at(text, start, end, replacement))?
+    }
+
+    /// Every match with what it becomes.
+    pub fn replacements(&self, text: &Rope, replacement: &Replacement) -> Vec<((usize, usize), String)> {
+        self.places(text).iter().flat_map(|&place| self.pattern.replacements(text, place, replacement)).collect()
     }
 }
 
@@ -864,7 +934,15 @@ mod tests {
     }
 
     fn pattern(query: &str, regex: bool) -> Pattern {
-        Query { text: query.into(), case: true, whole_word: false, regex }.pattern(" \n").unwrap()
+        Query { text: query.into(), case: true, regex, ..Default::default() }.pattern(" \n").unwrap()
+    }
+
+    fn within(query: &str, regex: bool, places: &[(usize, usize)]) -> Search {
+        Search { pattern: pattern(query, regex), within: Some(places.into()) }
+    }
+
+    fn go() -> bool {
+        true
     }
 
     /// A pattern steps through a document both ways, wrapping, and each match
@@ -874,12 +952,13 @@ mod tests {
         let text = Rope::from_str("a1 b22\nc333\n");
         let digits = pattern(r"\d+", true);
         assert_eq!(digits.find_in(&text, 0, text.len_chars(), usize::MAX), [(1, 2), (4, 6), (8, 11)]);
-        assert_eq!(digits.next(&text, 2), Some((4, 6)));
-        assert_eq!(digits.next(&text, 9), Some((1, 2)), "past the last, round to the first");
+        let digits = Search::everywhere(digits);
+        assert_eq!(digits.next(&text, 2, &go), Some((4, 6)));
+        assert_eq!(digits.next(&text, 9, &go), Some((1, 2)), "past the last, round to the first");
         assert_eq!(digits.previous(&text, 8), Some((4, 6)));
         assert_eq!(digits.previous(&text, 1), Some((8, 11)), "before the first, round to the last");
         // And plain text is the same answers through the needle.
-        assert_eq!(pattern("b22", false).next(&text, 0), Some((3, 6)));
+        assert_eq!(Search::everywhere(pattern("b22", false)).next(&text, 0, &go), Some((3, 6)));
     }
 
     /// Read from part way in, a line still starts where it starts.
@@ -887,7 +966,7 @@ mod tests {
     fn a_line_read_from_part_way_keeps_its_edges() {
         assert_eq!(pattern("^a", true).spans_from("aaa", 1), []);
         assert_eq!(pattern(r"\ba", true).spans_from("aa a", 1), [(3, 4)]);
-        let word = Query { text: "a".into(), case: true, whole_word: true, regex: false }.pattern(" ").unwrap();
+        let word = Query { text: "a".into(), case: true, whole_word: true, ..Default::default() }.pattern(" ").unwrap();
         assert_eq!(word.spans_from("aa a", 1), [(3, 4)]);
         assert_eq!(pattern("é", false).spans_from("éé", 1), [(1, 2)]);
     }
@@ -901,7 +980,7 @@ mod tests {
         assert_eq!(pair.replacement_at(&text, 4, 8, &pair.replacement("$2:$1", false)).as_deref(), Some("22:y"));
         assert_eq!(pair.replacement_at(&text, 4, 7, &pair.replacement("$2:$1", false)), None, "not the whole match");
         assert_eq!(
-            pair.replacements(&text, &pair.replacement("<$0>", false), usize::MAX),
+            pair.replacements(&text, (0, text.len_chars()), &pair.replacement("<$0>", false)),
             [((0, 3), "<x=1>".to_string()), ((4, 8), "<y=22>".to_string())]
         );
     }
@@ -990,8 +1069,9 @@ mod tests {
         let text = Rope::from_str("aaaa");
         assert_eq!(needle.next(&text, 0), Some(0));
         assert_eq!(needle.next(&text, 2), Some(2));
-        assert_eq!(needle.previous(&text, 4), Some(2));
-        assert_eq!(needle.previous(&text, 2), Some(0));
+        let search = Search::everywhere(Pattern::Plain(needle.clone()));
+        assert_eq!(search.previous(&text, 4), Some((2, 4)));
+        assert_eq!(search.previous(&text, 2), Some((0, 2)));
 
         // And from inside one it does not, which is the edge `next` documents:
         // a forward step is aligned to where the caret is, and the list is
@@ -1016,8 +1096,58 @@ mod tests {
         assert_eq!(needle.next(&text, 0), Some(0));
         assert_eq!(needle.next(&text, 1), Some(8));
         assert_eq!(needle.next(&text, 9), Some(0), "past the last one is the first");
-        assert_eq!(needle.previous(&text, 8), Some(0));
-        assert_eq!(needle.previous(&text, 0), Some(8), "before the first is the last");
+        let search = Search::everywhere(Pattern::Plain(needle));
+        assert_eq!(search.previous(&text, 8), Some((0, 3)));
+        assert_eq!(search.previous(&text, 0), Some((8, 11)), "before the first is the last");
+    }
+
+    /// Asked of some places, a match is wholly inside one of them: listed,
+    /// stepped to and replaced there, and nowhere else.
+    #[test]
+    fn a_search_of_some_places_stays_in_them() {
+        let text = Rope::from_str("foo foo\nfoo foo foo\nfoo\n");
+        let every = [(0, 3), (4, 7), (8, 11), (12, 15), (16, 19), (20, 23)];
+        for regex in [false, true] {
+            // The second place cuts the match before it and holds the next.
+            let search = within("foo", regex, &[(4, 11), (13, 19)]);
+            let found = search.every(&text, usize::MAX, &go);
+            assert_eq!(found, [(4, 7), (8, 11), (16, 19)]);
+            assert_eq!(search.every(&text, 2, &go), found[..2]);
+            for from in 0..=text.len_chars() {
+                assert_eq!(search.next(&text, from, &go), step_among(&found, from, true), "after {from}");
+                assert_eq!(search.previous(&text, from), step_among(&found, from, false), "before {from}");
+            }
+            let bar = search.pattern.replacement("bar", false);
+            let replaced: Vec<_> = search.replacements(&text, &bar).into_iter().map(|(at, _)| at).collect();
+            assert_eq!(replaced, found);
+            for at in every {
+                assert_eq!(search.replacement_at(&text, at.0, at.1, &bar).is_some(), found.contains(&at));
+            }
+            // Places left behind by a text that got shorter hold nothing.
+            let gone = within("foo", regex, &[(2, 2), (90, 99)]);
+            assert_eq!(gone.every(&text, usize::MAX, &go), []);
+            assert_eq!(gone.next(&text, 1, &go), None);
+            assert_eq!(gone.previous(&text, 95), None);
+            assert!(gone.replacements(&text, &bar).is_empty());
+        }
+    }
+
+    /// Told to stop, a walk stops: what it read is the start of the text.
+    #[test]
+    fn a_walk_stops_when_it_is_told_to() {
+        let text = Rope::from_str(&"foo bar\n".repeat(100_000));
+        for regex in [false, true] {
+            let asked = std::cell::Cell::new(0);
+            let few = || {
+                asked.set(asked.get() + 1);
+                asked.get() < 10
+            };
+            let found = Search::everywhere(pattern("foo", regex)).every(&text, usize::MAX, &few);
+            assert!(found.len() < 10_000, "{} found", found.len());
+            asked.set(0);
+            assert_eq!(Search::everywhere(pattern("nothing", regex)).next(&text, 0, &few), None);
+            assert!(asked.get() < 20);
+        }
     }
 
     /// A letter that lowers to two characters is folded as the text is.
@@ -1034,9 +1164,9 @@ mod tests {
     fn all_the_replacements_are_each_of_them() {
         let text = Rope::from_str("Foo foo\r\nxFOO \u{e9}foo\n");
         for (query, regex) in [("foo", false), ("f(o+)", true)] {
-            let pattern = Query { text: query.into(), case: false, whole_word: false, regex }.pattern(" \n").unwrap();
+            let pattern = Query { text: query.into(), regex, ..Default::default() }.pattern(" \n").unwrap();
             let bar = pattern.replacement("bar", true);
-            let all = pattern.replacements(&text, &bar, usize::MAX);
+            let all = pattern.replacements(&text, (0, text.len_chars()), &bar);
             assert_eq!(all.iter().map(|(at, _)| *at).collect::<Vec<_>>(), pattern.find_in(&text, 0, text.len_chars(), usize::MAX));
             for ((start, end), becomes) in all {
                 assert_eq!(pattern.replacement_at(&text, start, end, &bar), Some(becomes));

@@ -1326,8 +1326,8 @@ impl SyntaxSet {
     /// compiled as a parse first tries them, which spreads the cost over the
     /// first lines of every file in a language not seen yet. This pays it up
     /// front, from another thread if need be, for a syntax a caller knows is
-    /// coming. Escape patterns are left to their first `embed`. An index past
-    /// the end does nothing.
+    /// coming. An `escape` that names its match's captures is a new pattern each
+    /// time and is left to its `embed`. An index past the end does nothing.
     ///
     /// # Errors
     ///
@@ -1342,6 +1342,11 @@ impl SyntaxSet {
                     pattern
                         .regex
                         .compile_for(!super::parser::leaves_the_stack(&pattern.operation));
+                    if let MatchOperation::Embed { escape, .. } = &pattern.operation {
+                        if !escape.has_captures {
+                            escape.escape_regex.compile_for(true);
+                        }
+                    }
                 }
             }
         }
@@ -5934,6 +5939,29 @@ contexts:
         }
         assert_eq!(parse(&set, 0, "one one\n"), cold);
         set.warm(99).unwrap();
+    }
+
+    #[test]
+    fn warming_compiles_the_escapes_that_are_one_pattern() {
+        let host = "name: Host\nscope: source.host\ncontexts:\n  main:\n    - match: '<'\n      embed: guest\n      escape: '>'\n    - match: '(=+)'\n      embed: guest\n      escape: '\\1!'\n  guest:\n    - match: 'x'\n      scope: x.host\n";
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add(SyntaxDefinition::load_from_str(host, None).unwrap());
+        let set = builder.build();
+        set.warm(0).unwrap();
+        let mut escapes = Vec::new();
+        for context in set.syntaxes()[0].contexts().unwrap() {
+            for pattern in &context.patterns {
+                if let Pattern::Match(MatchPattern {
+                    operation: MatchOperation::Embed { escape, .. },
+                    ..
+                }) = pattern
+                {
+                    escapes.push((escape.has_captures, escape.escape_regex.is_compiled()));
+                }
+            }
+        }
+        escapes.sort_unstable();
+        assert_eq!(escapes, [(false, true), (true, false)]);
     }
 
     #[test]

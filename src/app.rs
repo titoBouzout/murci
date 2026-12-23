@@ -96,9 +96,11 @@ impl App {
     /// `session` is what `main` read on its way to building the window — it
     /// needed the size out of it before there was a window at all, and reading
     /// the file a second time here would be one read of the disk per start for
-    /// an answer already in hand.
+    /// an answer already in hand. `settings` is the same: what a window is made
+    /// of is in them.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
+        settings: crate::user::settings::Read,
         mut session: Option<Session>,
         args: Vec<std::path::PathBuf>,
     ) -> Self {
@@ -137,7 +139,7 @@ impl App {
         };
 
         // The user's maps, layered over the built-in ones.
-        app.state.load_settings(&app.workers);
+        app.state.load_settings(settings, &app.workers);
 
         // Where the editor was in the files it has been in. Read here, before
         // the first frame and before anything can be opened, for the same

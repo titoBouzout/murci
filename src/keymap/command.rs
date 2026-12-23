@@ -336,6 +336,8 @@ pub enum Command {
     ShelfWholeWord,
     /// Whether the query on a find row — in files or in this file — is a regex.
     ShelfRegex,
+    /// Whether the search in this file is of what is selected and nothing else.
+    ShelfInSelection,
     /// Whether a replacement wears the capitals of what it replaces.
     ShelfPreserveCase,
     /// Walk the query box back through the searches already made, and forward
@@ -1052,6 +1054,7 @@ impl Command {
             ("Match Case".into(), Command::ShelfCase),
             ("Match Whole Words".into(), Command::ShelfWholeWord),
             ("Find: Regexp".into(), Command::ShelfRegex),
+            ("Find: In Selection".into(), Command::ShelfInSelection),
             ("Preserve Case on Replace".into(), Command::ShelfPreserveCase),
             ("Find in Files…".into(), Command::Find),
             ("Find Files Named…".into(), Command::FindFilesNamed),
@@ -1625,6 +1628,7 @@ impl Command {
             "replace_next" | "replace" => Command::ReplaceNext,
             "shelf_whole_word" | "whole_word" => Command::ShelfWholeWord,
             "shelf_regex" | "find_regex" => Command::ShelfRegex,
+            "shelf_in_selection" | "find_in_selection" => Command::ShelfInSelection,
             "shelf_preserve_case" | "preserve_case" => Command::ShelfPreserveCase,
             "shelf_history_older" | "shelf_history_previous" => Command::ShelfHistoryOlder,
             "shelf_history_newer" | "shelf_history_next" => Command::ShelfHistoryNewer,
@@ -2403,6 +2407,7 @@ impl Command {
             Command::ShelfRegex => Action::ToggleRegex {
                 view: find_shelf(state).or_else(|| buffer_shelf(state))?,
             },
+            Command::ShelfInSelection => Action::ToggleInSelection { view: buffer_shelf(state)? },
             Command::ShelfPreserveCase => {
                 Action::TogglePreserveCase { view: replacing_shelf(state)? }
             }
