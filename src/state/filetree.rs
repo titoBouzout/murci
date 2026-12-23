@@ -20,6 +20,8 @@ pub struct DirListing {
     /// Shared with the rows drawn from them, which are laid out again whenever
     /// a folder opens or one of them changes.
     pub entries: Vec<Arc<FsEntry>>,
+    /// Whether the directory is itself a link, for a root: no listing holds one.
+    pub is_link: bool,
     pub error: Option<String>,
 }
 
@@ -1050,11 +1052,10 @@ impl FileTree {
                 path: root.clone(),
                 name: self.root_label(root),
                 is_dir: true,
-                // A root's own row is synthesised here rather than read from a
-                // listing, and answering this would be a stat on the UI thread.
-                is_link: false,
+                // Said by its own listing: asking here is a stat on the UI thread.
+                is_link: cache.listing(root).is_some_and(|listing| listing.is_link),
             };
-            let own = Arc::new(DirListing { entries: vec![Arc::new(entry)], error: None });
+            let own = Arc::new(DirListing { entries: vec![Arc::new(entry)], ..Default::default() });
             out.push(own, 0..1, 0, index, expanded);
             if let Some(open) = open.filter(|_| expanded) {
                 out.push_folder(root, 1, index, open, cache);
@@ -1249,7 +1250,7 @@ mod tests {
                     std::sync::Arc::new(FsEntry { path: dir.join(&name), name, is_dir: false, is_link: false })
                 })
                 .collect(),
-            error: None,
+            ..Default::default()
         };
 
         // Two folders on screen, and a browse through a great many that are
@@ -1413,7 +1414,7 @@ mod tests {
             dir,
             DirListing {
                 entries,
-                error: None,
+                ..Default::default()
             },
         )
     }

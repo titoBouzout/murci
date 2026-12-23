@@ -1699,6 +1699,7 @@ fn list_dir(dir: &Path) -> DirListing {
         Err(e) => {
             return DirListing {
                 entries,
+                is_link: dir.is_symlink(),
                 error: Some(e.to_string()),
             }
         }
@@ -1730,6 +1731,7 @@ fn list_dir(dir: &Path) -> DirListing {
 
     DirListing {
         entries,
+        is_link: dir.is_symlink(),
         error: None,
     }
 }
@@ -3468,6 +3470,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         std::os::unix::fs::symlink(root.join("real.rs"), root.join("link.rs")).unwrap();
 
+        assert!(!list_dir(&root).is_link && list_dir(&root.join("link")).is_link, "a root learns it from its own");
         let mut entries = list_dir(&root).entries;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         let seen: Vec<(&str, bool, bool)> = entries

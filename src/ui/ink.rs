@@ -11,7 +11,19 @@ pub fn mark(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Colo
     turned(painter, center, glyph, size, color, 0.0);
 }
 
-/// The same, turned about that middle by `angle` radians.
+/// The icon of something that is a link: `glyph` with a chain cut out of its
+/// lower part, where a folder is solid whether it is shut or open. `paper` is
+/// what the icon lies on.
+pub fn linked(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, paper: Color32) {
+    mark(painter, center, glyph, size, color);
+    mark(painter, center + Vec2::new(0.0, size * CHAIN_DROP), super::icon::LINK, size * CHAIN, paper);
+}
+
+/// The chain's size and how far under the middle it goes, of the icon's size.
+const CHAIN: f32 = 0.62;
+const CHAIN_DROP: f32 = 0.125;
+
+/// An icon turned about the middle of its ink by `angle` radians.
 pub fn turned(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, angle: f32) {
     let galley = painter.layout_no_wrap(glyph.to_owned(), FontId::proportional(size), color);
     let corner = center - Rot2::from_angle(angle) * middle(&galley).to_vec2();
@@ -125,6 +137,30 @@ mod tests {
             for ((glyph, y), pair) in rows.iter().zip(found.chunks(2)) {
                 level(pair[0], pair[1], &format!("{glyph:?} at {scale}, {y}"));
                 assert!((pair[1].center().y - y * scale).abs() < 0.55, "the name is on its line");
+            }
+        }
+    }
+
+    /// The chain is cut out of something: every icon it goes on is solid there.
+    #[test]
+    fn a_chain_lies_on_the_solid_of_its_icon() {
+        const SIZE: f32 = 96.0;
+        let ctx = egui::Context::default();
+        icon::install(&ctx, None, &[]);
+        crate::testing::frame(&ctx, Default::default(), |_| {});
+        for name in [icon::FOLDER, icon::FOLDER_OPEN, icon::PAGE] {
+            let (uv, atlas) = ctx.fonts_mut(|fonts| {
+                let galley = fonts.layout_no_wrap(name.to_owned(), FontId::proportional(SIZE), Color32::WHITE);
+                (galley.rows[0].glyphs[0].uv_rect, fonts.image())
+            });
+            let [x0, y0, x1, y1] = [uv.min[0], uv.min[1], uv.max[0], uv.max[1]].map(f32::from);
+            // The chain fills five sixths of its em across and under half of it down.
+            let half = Vec2::new(5.0 / 12.0, 5.0 / 24.0) * SIZE * CHAIN;
+            let middle = Pos2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5 + SIZE * CHAIN_DROP);
+            for (x, y) in [(0.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (-0.7, -1.0), (0.7, -1.0), (-0.7, 1.0), (0.7, 1.0)] {
+                let at = middle + half * Vec2::new(x, y);
+                let ink = atlas.pixels()[at.y as usize * atlas.resolution()[0] + at.x as usize].a();
+                assert!(ink >= 128, "{name:?} is empty under the chain at {x}, {y}");
             }
         }
     }

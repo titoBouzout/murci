@@ -22,21 +22,32 @@ fn name_offset(metrics: &crate::user::theme::Metrics) -> f32 {
     metrics.icon_size
 }
 
-/// What a row is drawn with. A folder says whether it is open, and a symlink
-/// says so on the icon itself rather than by pinning a second mark beside the
-/// name — one column, one glyph, whatever the row is.
-///
-/// A symlinked folder shows the linked-folder glyph in both states: Material
-/// has no open form of it, and whether a folder is open is already on screen
-/// underneath it, in the rows that are or are not indented below.
-fn glyph(entry: &crate::state::filetree::FsEntry, expanded: bool) -> &'static str {
-    use crate::ui::icon;
-    match (entry.is_dir, entry.is_link, expanded) {
-        (true, true, _) => icon::FOLDER_LINK,
-        (true, false, true) => icon::FOLDER_OPEN,
-        (true, false, false) => icon::FOLDER,
-        (false, true, _) => icon::LINK,
-        (false, false, _) => icon::FILE,
+/// The icon of a row: a folder says whether it is open, and a link of either
+/// kind says so on the icon itself, so there is one column whatever the row is.
+#[derive(Clone, Copy, PartialEq)]
+struct Mark {
+    glyph: &'static str,
+    linked: bool,
+}
+
+impl Mark {
+    fn of(entry: &crate::state::filetree::FsEntry, expanded: bool) -> Mark {
+        use crate::ui::icon;
+        let glyph = match (entry.is_dir, expanded) {
+            (true, true) => icon::FOLDER_OPEN,
+            (true, false) => icon::FOLDER,
+            // The lines of text on the other would run through the chain.
+            (false, _) if entry.is_link => icon::PAGE,
+            (false, _) => icon::FILE,
+        };
+        Mark { glyph, linked: entry.is_link }
+    }
+
+    fn paint(self, painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32, paper: Color32) {
+        match self.linked {
+            true => ink::linked(painter, center, self.glyph, size, color, paper),
+            false => ink::mark(painter, center, self.glyph, size, color),
+        }
     }
 }
 
@@ -1109,10 +1120,13 @@ fn paint_row(
     let rounding = metrics.rounding(metrics.row_rounding);
     // Picked is `selection` and under the pointer is `chrome_active`, as in
     // every list here.
-    if selected {
-        painter.rect_filled(rect, rounding, theme.selection);
-    } else if hovered {
-        painter.rect_filled(rect, rounding, theme.chrome_active);
+    let paper = match (selected, hovered) {
+        (true, _) => theme.selection,
+        (false, true) => theme.chrome_active,
+        (false, false) => theme.sidebar,
+    };
+    if selected || hovered {
+        painter.rect_filled(rect, rounding, paper);
     }
     // Over whichever of those it has, in a shade of the text: that shows on
     // every background a name can be read on, so a picked row blinks too.
@@ -1147,7 +1161,7 @@ fn paint_row(
     if row.loading {
         painter.circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, icon));
     } else {
-        ink::mark(painter, icon_at, glyph(&row.entry, row.expanded), metrics.icon_size, icon);
+        Mark::of(&row.entry, row.expanded).paint(painter, icon_at, metrics.icon_size, icon, paper);
     }
     ink::caption(
         painter,
@@ -1306,7 +1320,7 @@ fn take(
 /// not.
 #[derive(Clone, PartialEq)]
 struct Held {
-    glyph: &'static str,
+    mark: Mark,
     name: String,
 }
 
@@ -1339,7 +1353,7 @@ fn held_rows(rows: &crate::state::filetree::Rows, paths: &[std::path::PathBuf]) 
         // promoted out of a root that is still open — is one thing in the hand.
         if wanted.remove(row.entry.path.as_path()) {
             held.push(Held {
-                glyph: glyph(&row.entry, row.expanded),
+                mark: Mark::of(&row.entry, row.expanded),
                 name: row.entry.name.clone(),
             });
         }
@@ -1389,12 +1403,12 @@ fn paint_carried(
         top_left + Vec2::new(0.0, row_h * (n as f32 + 0.5))
     };
     for (n, one) in carry.held.iter().enumerate() {
-        ink::mark(
+        one.mark.paint(
             painter,
             line(n) + Vec2::new(indent + offset * 0.5, 0.0),
-            one.glyph,
             metrics.icon_size,
             theme.text_dim,
+            theme.chrome_active,
         );
         ink::caption(
             painter,

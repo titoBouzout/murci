@@ -5575,7 +5575,7 @@
             PathBuf::from("/p"),
             DirListing {
                 entries: vec![entry("assets", true), entry("README.md", false)],
-                error: None,
+                ..Default::default()
             },
         );
         state.apply(
@@ -11416,7 +11416,7 @@ fn main(el: DOMElement)
                     })
                     .map(std::sync::Arc::new)
                     .collect(),
-                error: None,
+                ..Default::default()
             },
         );
         state.apply(
@@ -13457,7 +13457,7 @@ fn main(el: DOMElement)
                     })
                     .map(std::sync::Arc::new)
                     .collect(),
-                error: None,
+                ..Default::default()
             },
         );
 
@@ -13798,7 +13798,7 @@ fn main(el: DOMElement)
                     })
                     .map(std::sync::Arc::new)
                     .collect(),
-                error: None,
+                ..Default::default()
             },
         );
         let pick = |state: &mut AppState, names: &[&str]| {
