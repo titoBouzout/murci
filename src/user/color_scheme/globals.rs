@@ -111,44 +111,44 @@ macro_rules! globals {
 }
 
 globals! {
-    background: Color32, "Behind the text of a document.";
-    foreground: Color32, "Text no rule of the scheme colours.";
-    caret: Color32, "The caret.";
-    block_caret: Color32, "The caret drawn as a block. Sublime's answer when the scheme gives none is `selection`.";
-    line_highlight: Color32, "The band across the line a caret is on.";
-    invisibles: Color32, "The dot standing in for a space and the arrow for a tab, while those are shown.";
-    misspelling: Color32, "The squiggle under a word the prose checker cannot spell.";
-    gutter: Color32, "Behind the line numbers.";
-    gutter_foreground: Color32, "A line number.";
-    gutter_foreground_highlight: Color32, "The line number of a line a caret is on.";
-    selection: Color32, "Behind selected text.";
-    selection_foreground: Color32, "Selected text, over whatever the scheme colours it. Transparent leaves it its own colour.";
-    selection_border: Color32, "The line round a selection. Transparent draws none.";
-    selection_border_width: f32, "How thick that line is.";
-    inactive_selection: Color32, "Behind selected text in a view that does not have the keyboard.";
-    inactive_selection_foreground: Color32, "Selected text in a view that does not have the keyboard. Transparent leaves it its own colour.";
-    find_highlight: Color32, "Behind every other place the search under the tab bar matches, and what a tab of find results marks.";
-    find_highlight_foreground: Color32, "The text of those matches, over its own colours. Transparent leaves it its own colour.";
-    highlight: Color32, "The outline round them, and round what a tab of find results marks.";
-    scroll_highlight: Color32, "Where those are, down the scrollbar and on the minimap.";
-    scroll_selected_highlight: Color32, "Where the match the caret is on is, down the scrollbar.";
-    guide: Color32, "The hairline down each level of indentation.";
-    rulers: Color32, "The lines ruled down the columns `rulers` in editor.json names.";
-    brackets_options: Marks, "How the bracket the caret touches and the one answering it are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`, `bold`, `italic`.";
-    brackets_foreground: Color32, "What they are marked in.";
-    brackets_background: Color32, "A box behind them. Not one of Sublime's — a .tmTheme's `bracketsBackground` — so transparent, drawing none, unless a scheme says.";
-    tags_options: Marks, "How the tag name the caret is in and the one answering it are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`.";
-    tags_foreground: Color32, "What they are marked in.";
-    shadow: Color32, "The shadow the gutter and the minimap cast onto the text that scrolls under them.";
+    background: Color32, "Background of the document.";
+    foreground: Color32, "Text the color scheme gives no other color.";
+    caret: Color32, "Caret.";
+    block_caret: Color32, "Caret when its style is a block. Falls back to `selection`, as in Sublime Text.";
+    line_highlight: Color32, "Background of the line the caret is on.";
+    invisibles: Color32, "Dots and arrows that stand for spaces and tabs, when shown.";
+    misspelling: Color32, "Wavy line under misspelled words.";
+    gutter: Color32, "Background of the gutter.";
+    gutter_foreground: Color32, "Line numbers.";
+    gutter_foreground_highlight: Color32, "Line number of the line the caret is on.";
+    selection: Color32, "Background of selected text.";
+    selection_foreground: Color32, "Selected text. Transparent keeps its own colors.";
+    selection_border: Color32, "Outline of a selection. Transparent draws none.";
+    selection_border_width: f32, "Thickness of the selection's outline.";
+    inactive_selection: Color32, "Background of selected text in a view without keyboard focus.";
+    inactive_selection_foreground: Color32, "Selected text in a view without keyboard focus. Transparent keeps its own colors.";
+    find_highlight: Color32, "Background of search matches.";
+    find_highlight_foreground: Color32, "Text of search matches. Transparent keeps its own colors.";
+    highlight: Color32, "Outline of search matches.";
+    scroll_highlight: Color32, "Search matches on the scrollbar and the minimap.";
+    scroll_selected_highlight: Color32, "Current search match on the scrollbar.";
+    guide: Color32, "Indentation guides.";
+    rulers: Color32, "Rulers, at the columns set by `rulers` in editor.json.";
+    brackets_options: Marks, "How matching brackets are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`, `bold`, `italic`.";
+    brackets_foreground: Color32, "Color of the mark on matching brackets.";
+    brackets_background: Color32, "Background of matching brackets, from a .tmTheme's `bracketsBackground`. Transparent draws none.";
+    tags_options: Marks, "How matching tags are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`.";
+    tags_foreground: Color32, "Color of the mark on matching tags.";
+    shadow: Color32, "Shadow the gutter and the minimap cast on the text.";
 }
 
 /// Where the page's headings start.
 pub const SECTIONS: &[(&str, &str)] = &[
-    ("background", "The Page"),
-    ("gutter", "The Gutter"),
+    ("background", "Page"),
+    ("gutter", "Gutter"),
     ("selection", "Selection"),
-    ("find_highlight", "Find"),
-    ("guide", "Marks in the Text"),
+    ("find_highlight", "Search Matches"),
+    ("guide", "Guides, Brackets and Tags"),
 ];
 
 fn rgba(color: Color32) -> [u8; 4] {

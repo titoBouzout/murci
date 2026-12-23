@@ -83,7 +83,7 @@ const FILES: &[File] = &[
     },
     File {
         group: Group::Settings,
-        title: "Code",
+        title: "Editor",
         name: "editor.json",
         docs: crate::user::settings::EDITOR_DOCS,
         sections: crate::user::settings::EDITOR_SECTIONS,
@@ -125,21 +125,21 @@ const FILES: &[File] = &[
     },
     File {
         group: Group::Git,
-        title: "What Git Is Asked",
+        title: "Git",
         name: "git.json",
         docs: crate::user::git::DOCS,
         sections: crate::user::git::SECTIONS,
     },
     File {
         group: Group::Find,
-        title: "Finding Files",
+        title: "Find in Files",
         name: "find.json",
         docs: crate::user::find::DOCS,
         sections: crate::user::find::SECTIONS,
     },
     File {
         group: Group::Format,
-        title: "Laying Code Out",
+        title: "Formatting",
         name: "format.json",
         docs: crate::user::format::DOCS,
         sections: crate::user::format::SECTIONS,
@@ -225,14 +225,14 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
             ("block", "Block"),
             ("underline", "Underline"),
         ]),
-        "native_typescript" => Kind::Choice(&[("never", "Never"), ("projects", "Projects That Have It"), ("always", "Always")]),
+        "native_typescript" => Kind::Choice(&[("never", "Never"), ("projects", "When the Project Has It"), ("always", "Always")]),
         "binary_files" => Kind::Choice(&[
-            ("desktop", "Hand It to the Desktop"),
-            ("open", "Open It Here Anyway"),
-            ("refuse", "Refuse"),
+            ("desktop", "Open With Default App"),
+            ("open", "Open Here"),
+            ("refuse", "Do Not Open"),
         ]),
         "display_server" => Kind::Choice(&[
-            ("", "Whatever the Session Runs"),
+            ("", "Automatic"),
             ("wayland", "Wayland"),
             ("x11", "X11"),
         ]),
@@ -416,6 +416,76 @@ fn needle(ctx: &egui::Context, win: u64) -> String {
     ctx.data(|d| d.get_temp::<String>(key(win, "filter"))).unwrap_or_default()
 }
 
+/// Put `text` in the search box, and the page back at its top: what it was
+/// scrolled to, or asked to scroll to, was a place on a page that is gone.
+fn search_for(ctx: &egui::Context, win: u64, text: String) {
+    ctx.data_mut(|d| {
+        d.insert_temp(key(win, "filter"), text);
+        d.remove_temp::<String>(key(win, "wanted"));
+        d.remove_temp::<String>(key(win, "picked"));
+        d.insert_temp(key(win, "top"), true);
+    });
+}
+
+/// The heading being read, `top` points down a page `height` of which shows:
+/// the last to start above a line that is the top of the view, and that slides
+/// to its foot over the end of the page, whose headings never reach the top.
+fn reading(marks: &Marks, top: f32, height: f32) -> Option<&str> {
+    let range = (marks.last().map(|(_, y, tall)| y + tall)? - height).max(0.0);
+    let slide = range.min(height);
+    let left = (range - top).max(0.0);
+    let line = match left < slide {
+        true => top + height * (1.0 - left / slide),
+        false => top,
+    };
+    let after = marks.partition_point(|(_, y, _)| *y <= line + 1.0);
+    marks.get(after.saturating_sub(1)).map(|(id, _, _)| id.as_str())
+}
+
+/// Whether the page is still where picking this heading in the list left it.
+fn rests_on(marks: &Marks, id: &str, top: f32, height: f32) -> bool {
+    let Some((_, end, tall)) = marks.last() else { return false };
+    let range = (end + tall - height).max(0.0);
+    marks.iter().any(|(mark, y, _)| mark == id && (y.min(range) - top.min(range)).abs() < 1.5)
+}
+
+/// How wide a field that holds words is, and one that holds a number, against
+/// the size of the text in them.
+const WORDS: f32 = 22.0;
+const NUMBER: f32 = 6.0;
+
+/// How tall a field is, the same way.
+const FIELD: f32 = 2.0;
+
+/// One look for every field in this window, whatever its widget: the same
+/// text, height, fill and outline.
+fn field_look(state: &AppState, ui: &mut egui::Ui) {
+    let theme = state.theme();
+    let size = state.ui_font_size();
+    let style = ui.style_mut();
+    for text in [egui::TextStyle::Body, egui::TextStyle::Button] {
+        style.text_styles.insert(text, egui::FontId::proportional(size));
+    }
+    style.drag_value_text_style = egui::TextStyle::Button;
+    style.spacing.interact_size = egui::vec2(size * NUMBER, size * FIELD);
+    style.spacing.combo_width = size * WORDS;
+    let visuals = &mut style.visuals;
+    visuals.extreme_bg_color = theme.chrome;
+    let line = |color| egui::Stroke::new(theme.metrics.border.max(1.0), color);
+    visuals.selection.stroke = line(theme.accent);
+    for (widget, color) in [
+        (&mut visuals.widgets.inactive, theme.text_dim.gamma_multiply(0.6)),
+        (&mut visuals.widgets.hovered, theme.text_dim),
+        (&mut visuals.widgets.active, theme.accent),
+        (&mut visuals.widgets.open, theme.accent),
+    ] {
+        widget.bg_stroke = line(color);
+        widget.bg_fill = theme.chrome;
+        widget.weak_bg_fill = theme.chrome;
+        widget.expansion = 0.0;
+    }
+}
+
 /// The rows one heading covers: from the field it starts at to the field the
 /// next heading starts at. Worked out rather than written down, so the
 /// sections table stays one line per heading and cannot fall out of step with
@@ -588,7 +658,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             true => actions.push(Action::CloseWindow(state.win().id)),
             false => {
                 search.clear();
-                ui.ctx().data_mut(|d| d.remove_temp::<String>(key(win, "filter")));
+                search_for(ui.ctx(), win, String::new());
             }
         }
     }
@@ -659,9 +729,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui
-                    .button("Defaults")
+                    .button("Reset to Defaults")
                     .on_hover_text(
-                        "Put every setting back to what the editor ships with, except the zoom and the font size. Cancel still takes it back.",
+                        "Reset every setting except zoom and font size. Cancel undoes it.",
                     )
                     .clicked()
                 {
@@ -682,7 +752,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                             egui::Button::new("Cancel")
                                 .min_size(egui::vec2(metrics.dialog_button_width, 0.0)),
                         )
-                        .on_hover_text("Put back everything this window changed")
+                        .on_hover_text("Undo every change made in this window")
                         .clicked()
                     {
                         actions.push(Action::CloseSettings { keep: false });
@@ -698,7 +768,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         .is_some_and(|page| !page.pending.is_empty());
                     if pending {
                         ui.label(
-                            RichText::new("Save restarts the editor: a window is made with those")
+                            RichText::new("Save will restart the editor to apply some changes")
                                 .color(theme.text_dim),
                         );
                     }
@@ -747,12 +817,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // be a field half the installs do not have. Here it is above the
             // thing it is about, in both.
             let mut typed = needle(ui.ctx(), win);
-            // A step above the rows it filters, and no ring around it. The
-            // ring says which of several places the keyboard is in, and this
-            // window has one place to type — a line drawn round the whole
-            // field would be telling the user what they already know. The same
-            // argument the palette's field makes, and the same three strokes
-            // turned off to make it.
             // The keyboard starts here, once, and from before the field reads
             // the frame the window opens on.
             let field = key(win, "search");
@@ -762,32 +826,32 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
             let edit = ui
                 .scope(|ui| {
-                    let visuals = ui.visuals_mut();
-                    visuals.selection.stroke = egui::Stroke::NONE;
-                    visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                    visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
-                    visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+                    field_look(state, ui);
                     crate::ui::caret::text_edit(
                         state,
                         ui,
                         egui::TextEdit::singleline(&mut typed)
                             .id(field)
                             .desired_width(f32::INFINITY)
-                            .font(egui::FontId::proportional(state.ui_font_size() * 1.15))
+                            // Room for the cross, there or not, so the text
+                            // does not move when it comes.
+                            .suffix(egui::Atom::custom(egui::IdSalt::new("clear"), egui::Vec2::splat(state.ui_font_size())))
                             .hint_text("Search settings"),
                     )
                 })
                 .inner;
             if edit.changed() {
-                ui.ctx().data_mut(|d| d.insert_temp(key(win, "filter"), typed));
-                // And the page goes back to the top: what it was scrolled to
-                // was a distance down a page that no longer exists, and every
-                // keystroke makes a different one. The heading the list was
-                // asked for goes with it, for the same reason.
-                ui.ctx().data_mut(|d| {
-                    d.remove_temp::<String>(key(win, "wanted"));
-                    d.insert_temp(key(win, "top"), true);
-                });
+                search_for(ui.ctx(), win, typed.clone());
+            }
+            if !typed.is_empty() {
+                let side = edit.rect.height();
+                let end = egui::Rect::from_min_max(egui::pos2(edit.rect.right() - side, edit.rect.top()), edit.rect.max);
+                let clear = super::button::icon_at(state, ui, end, key(win, "clear"), super::icon::CLOSE, "Clear search")
+                    .on_hover_cursor(egui::CursorIcon::Default);
+                if clear.clicked() {
+                    search_for(ui.ctx(), win, String::new());
+                    edit.request_focus();
+                }
             }
             ui.add_space(metrics.dialog_padding.top);
             egui::ScrollArea::vertical()
@@ -818,7 +882,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                                 let (field, heading) = file.sections[index];
                                 let id = section_id(file, field);
                                 let here = showing.as_deref() == Some(id.as_str());
-                                if entry(state, ui, heading, here).clicked() {
+                                let row = entry(state, ui, heading, here);
+                                // Brought into the list's view when the page
+                                // moves on to it, and only then: the list can
+                                // still be scrolled by hand.
+                                let followed = key(win, "followed");
+                                if here && ui.ctx().data(|d| d.get_temp::<String>(followed)).as_ref() != Some(&id) {
+                                    ui.ctx().data_mut(|d| d.insert_temp(followed, id.clone()));
+                                    let near = row.rect.expand2(egui::vec2(0.0, row.rect.height() * 2.0));
+                                    let glide = match state.settings().smooth_scrolling {
+                                        true => egui::style::ScrollAnimation::default(),
+                                        false => egui::style::ScrollAnimation::none(),
+                                    };
+                                    ui.scroll_to_rect_animation(near, None, glide);
+                                }
+                                if row.clicked() {
                                     ui.ctx().data_mut(|d| {
                                         d.insert_temp(key(win, "wanted"), id.clone())
                                     });
@@ -1037,6 +1115,9 @@ fn page(
         ui.ctx().data_mut(|d| {
             d.remove_temp::<String>(key(win, "wanted"));
             d.remove_temp::<bool>(key(win, "top"));
+            if let Some(id) = wanted.filter(|_| !retyped) {
+                d.insert_temp(key(win, "picked"), id);
+            }
         });
     }
 
@@ -1059,8 +1140,7 @@ fn page(
     }
 
     let mut next: Marks = Vec::new();
-    let mut showing: Option<String> = None;
-    area.show_viewport(ui, |ui, viewport| {
+    let viewport = area.show_viewport(ui, |ui, viewport| {
         // The area has already kept the bar's width to itself, so what is
         // available here is the page and nothing else.
         ui.set_min_width(ui.available_width());
@@ -1075,7 +1155,7 @@ fn page(
         // not finished loading.
         if FILES.iter().all(|file| shown(file, search, values.get(file.group)).is_empty()) {
             ui.label(
-                RichText::new(format!("Nothing here is called \u{201c}{search}\u{201d}"))
+                RichText::new(format!("No settings match \u{201c}{search}\u{201d}"))
                     .size(state.ui_font_size())
                     .color(theme.text_dim),
             );
@@ -1089,11 +1169,6 @@ fn page(
                 let (at, heading) = file.sections[index];
                 let id = section_id(file, at);
                 let y = ui.cursor().top() - top;
-                // Which heading the list points at: the last one that starts
-                // at or above the top of what is on screen.
-                if y <= viewport.top() + 1.0 || showing.is_none() {
-                    showing = Some(id.clone());
-                }
                 // Off screen, and known from the last frame to be: leave the
                 // gap it took and lay out none of it. This is what keeps a
                 // page of a hundred and sixty rows costing the dozen that are
@@ -1148,13 +1223,26 @@ fn page(
             let end = ui.cursor().top() - top;
             close_heights(&mut next, end);
         }
-    });
+        viewport
+    }).inner;
+    // Which heading the list points at: the one picked there while the page
+    // rests on it, and otherwise the one being read.
+    let picked: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "picked")));
+    let picked = picked.filter(|id| rests_on(&next, id, viewport.top(), viewport.height()));
+    let showing = picked.clone().or_else(|| reading(&next, viewport.top(), viewport.height()).map(str::to_owned));
     ui.ctx().data_mut(|d| {
-        d.insert_temp(key(win, "marks"), (search.to_string(), next));
-        if let Some(showing) = showing {
-            d.insert_temp(key(win, "showing"), showing);
+        if picked.is_none() {
+            d.remove_temp::<String>(key(win, "picked"));
         }
+        d.insert_temp(key(win, "marks"), (search.to_string(), next));
     });
+    if let Some(showing) = showing
+        && ui.ctx().data(|d| d.get_temp::<String>(key(win, "showing"))).as_ref() != Some(&showing)
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(key(win, "showing"), showing));
+        // The list was drawn before the page, pointing at the last one.
+        ui.ctx().request_repaint();
+    }
     actions
 }
 
@@ -1216,6 +1304,7 @@ fn row(
 
     let size = state.ui_font_size();
     ui.push_id(("row", file.name, name), |ui| {
+        field_look(state, ui);
         ui.horizontal(|ui| {
             // Read as a caption, then spelled as the file spells it. Both,
             // because they answer different questions: "Word Wrap" is what
@@ -1245,8 +1334,8 @@ fn row(
                         ))
                         .frame(false),
                     )
-                    .on_hover_text("Back to the default")
-                    .on_disabled_hover_text("This is the default");
+                    .on_hover_text("Reset to default")
+                    .on_disabled_hover_text("Already the default");
                 if restore.clicked()
                     && let Some(default) = default
                 {
@@ -1281,7 +1370,7 @@ fn row(
         );
         if pending.is_some() {
             ui.label(
-                RichText::new("Applied when you press Save; the editor restarts")
+                RichText::new("Takes effect on Save, which restarts the editor")
                     .size(size * 0.95)
                     .line_height(Some(size * 1.5))
                     .color(theme.warning),
@@ -1308,7 +1397,11 @@ fn title_case(name: &str) -> String {
     const SPELLED: &[(&str, &str)] = &[
         ("ui", "UI"),
         ("lsp", "LSP"),
-        ("ms", "ms"),
+        ("ms", "(ms)"),
+        ("api", "API"),
+        ("eof", "EOF"),
+        ("jsdoc", "JSDoc"),
+        ("typescript", "TypeScript"),
         ("bg", "Background"),
     ];
     let mut out = String::with_capacity(name.len() + 4);
@@ -1381,7 +1474,7 @@ fn widget(
             crate::ui::caret::text_edit(
                 state,
                 ui,
-                egui::TextEdit::singleline(&mut text).desired_width(240.0),
+                egui::TextEdit::singleline(&mut text).desired_width(state.ui_font_size() * WORDS),
             )
                 .changed()
                 .then_some(Value::String(text))
@@ -1426,13 +1519,9 @@ fn widget(
             let mut changed = false;
             // The order `theme.json` writes them in, which is the order CSS
             // writes them in, labelled so nobody has to remember which is
-            // which.
-            for (index, side) in ["T", "R", "B", "L"].iter().enumerate() {
-                ui.label(
-                    RichText::new(*side)
-                        .size(state.ui_font_size() * 0.9)
-                        .color(state.theme().text_dim),
-                );
+            // which. Backwards, each number before its letter: the row fills
+            // from its right end.
+            for (index, side) in ["T", "R", "B", "L"].iter().enumerate().rev() {
                 changed |= ui
                     .add(
                         egui::DragValue::new(&mut edges[index])
@@ -1440,6 +1529,11 @@ fn widget(
                             .range(0.0..=400.0),
                     )
                     .changed();
+                ui.label(
+                    RichText::new(*side)
+                        .size(state.ui_font_size() * 0.9)
+                        .color(state.theme().text_dim),
+                );
             }
             changed.then(|| Value::from(edges))
         }
@@ -1454,7 +1548,7 @@ fn widget(
             }
             if ui
                 .checkbox(&mut set, "")
-                .on_hover_text("Off leaves it unset")
+                .on_hover_text("Off, no value is set")
                 .changed()
             {
                 return Some(match set {
@@ -1481,7 +1575,7 @@ fn when_left(
     field: impl for<'t> FnOnce(&'t mut String) -> egui::TextEdit<'t>,
 ) -> Option<String> {
     let mut text = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| live.clone());
-    crate::ui::caret::text_edit(state, ui, field(&mut text).id(id).desired_width(240.0));
+    crate::ui::caret::text_edit(state, ui, field(&mut text).id(id).desired_width(state.ui_font_size() * WORDS));
     // Asked of the memory: a window that lost the keyboard has not left its field.
     if ui.ctx().memory(|mem| mem.has_focus(id)) {
         ui.ctx().data_mut(|d| d.insert_temp(id, text));
@@ -1539,18 +1633,14 @@ fn color(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
         .unwrap_or(egui::Color32::BLACK)
         .to_srgba_unmultiplied();
     let metrics = &state.theme().metrics;
-    let height = state.ui_font_size() * 1.4;
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(height * 3.0, height),
-        egui::Sense::click(),
-    );
+    let (rect, response) = ui.allocate_exact_size(ui.spacing().interact_size, egui::Sense::click());
     let color = egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
     let rounding = metrics.rounding(metrics.row_rounding);
     ui.painter().rect_filled(rect, rounding, color);
     ui.painter().rect_stroke(
         rect,
         rounding,
-        egui::Stroke::new(metrics.border, state.theme().border),
+        ui.style().interact(&response).bg_stroke,
         egui::StrokeKind::Inside,
     );
     let mut picked = None;
@@ -1753,7 +1843,6 @@ mod tests {
         );
     }
 
-    /// A field name reads as a caption, and is still the name in the file.
     #[test]
     fn answers_are_written_out_again_only_when_they_change() {
         let ctx = egui::Context::default();
@@ -1798,6 +1887,111 @@ mod tests {
         }
     }
 
+    /// Scrolling through the page points at every heading in turn, the ones
+    /// too near its end to reach the top included, and picking one points at it.
+    #[test]
+    fn the_list_points_at_every_heading() {
+        let marks: Marks = (0..12).map(|n| (n.to_string(), n as f32 * 50.0, 50.0)).collect();
+        let height = 220.0;
+        let mut seen: Vec<&str> = (0..=380).filter_map(|top| reading(&marks, top as f32, height)).collect();
+        seen.dedup();
+        assert_eq!(seen, marks.iter().map(|(id, _, _)| id.as_str()).collect::<Vec<_>>());
+        // A page that fits is one being read from its top.
+        assert_eq!(reading(&marks, 0.0, 900.0), Some("0"));
+        assert_eq!(reading(&Marks::new(), 0.0, 900.0), None);
+        assert!(rests_on(&marks, "3", 150.0, height));
+        assert!(rests_on(&marks, "11", 380.0, height), "as far as the page goes");
+        assert!(!rests_on(&marks, "3", 170.0, height));
+    }
+
+    /// The cross in the search box empties it and leaves the keyboard there.
+    #[test]
+    fn the_cross_clears_the_search() {
+        let state = AppState::default();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        let win = state.win().id.0;
+        let frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            crate::testing::frame(&ctx, raw, |ui| {
+                super::ui(&state, ui);
+            })
+        };
+        frame(Vec::new());
+        assert!(ctx.read_response(key(win, "clear")).is_none(), "nothing to clear");
+        search_for(&ctx, win, "wrap".into());
+        frame(Vec::new());
+        frame(Vec::new());
+        let cross = ctx.read_response(key(win, "clear")).expect("a cross").rect;
+        let field = ctx.read_response(key(win, "search")).expect("the box").rect;
+        assert!(field.contains_rect(cross), "{cross:?} is inside {field:?}");
+        let pos = cross.center();
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() },
+            ]);
+        }
+        assert_eq!(needle(&ctx, win), "");
+        assert!(ctx.memory(|mem| mem.has_focus(key(win, "search"))));
+    }
+
+    /// Moving down the page brings the heading it is on into the list's view.
+    #[test]
+    fn the_list_follows_the_page() {
+        let state = AppState::default();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        let win = state.win().id.0;
+        let size = egui::vec2(900.0, 500.0);
+        let frame = |time: f64, scroll: f32| {
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(700.0, 250.0))];
+            if scroll != 0.0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, scroll),
+                    source: egui::MouseWheelSource::Wheel,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Default::default(),
+                });
+            }
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            crate::testing::frame(&ctx, raw, |ui| {
+                super::ui(&state, ui);
+            })
+        };
+        for step in 0..4 {
+            frame(step as f64 * 0.1, 0.0);
+        }
+        frame(0.5, -1_000_000.0);
+        let mut out = frame(0.6, 0.0);
+        for step in 7..40 {
+            out = frame(step as f64 * 0.1, 0.0);
+        }
+        let last = FILES.iter().flat_map(|file| shown(file, "", Live::of(&state, &ctx).get(file.group)).into_iter().map(move |(index, _)| (file, index))).last();
+        let (file, index) = last.expect("a page with sections");
+        let (field, heading) = file.sections[index];
+        assert_eq!(ctx.data(|d| d.get_temp::<String>(key(win, "showing"))), Some(section_id(file, field)));
+        let list = list_width(&state, &ctx, win);
+        let seen = out.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => {
+                text.galley.text() == heading && text.pos.x < list && clipped.clip_rect.contains(text.pos)
+            }
+            _ => false,
+        });
+        assert!(seen, "`{heading}` is not in the list's view");
+    }
+
+    /// A field name reads as a caption, and is still the name in the file.
     #[test]
     fn a_field_name_reads_as_a_caption() {
         assert_eq!(title_case("word_wrap"), "Word Wrap");
@@ -1806,7 +2000,7 @@ mod tests {
             "Trim Trailing Whitespace on Save"
         );
         assert_eq!(title_case("ui_font_size"), "UI Font Size");
-        assert_eq!(title_case("caret_blink_ms"), "Caret Blink ms");
+        assert_eq!(title_case("caret_blink_ms"), "Caret Blink (ms)");
         assert_eq!(title_case("bg"), "Background");
         // Nothing is dropped and nothing is empty: every name in the four
         // files comes out as something to read.

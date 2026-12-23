@@ -1,55 +1,55 @@
 {
-  // Behind the settings page, and inside the fields of dialogs, the palette and the settings. A document's page, and the find fields typed onto it, are the color scheme's `background`.
+  // Background of the settings page, and of text fields in dialogs and the palette. A document's background is the color scheme's `background`.
   "bg": "#1e2024",
 
-  // Behind the shell: menus, dialogs, the status line.
+  // Background of menus, dialogs, the status line and the fields of the settings page.
   "chrome": "#25282d",
 
-  // The same, for the piece of chrome under the pointer or in force.
+  // Background of buttons, and of items under the pointer.
   "chrome_active": "#2e3238",
 
-  // Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.
+  // Background of the sidebar.
   "sidebar": "#1a1c20",
 
-  // Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
+  // Background of the tab bar.
   "tabbar": "#181a1e",
 
-  // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
+  // Background of tooltips.
   "tooltip": "#363b42",
 
-  // The hairline between one section and the next.
+  // Lines between parts of the window.
   "border": "#141619",
 
-  // Ordinary text in the chrome. Text in a document is the color scheme's `foreground`.
+  // Interface text. Text in a document is the color scheme's `foreground`.
   "text": "#c8ccd4",
 
-  // Text that is there for reference rather than to be read.
+  // Secondary interface text, and the outline of fields on the settings page.
   "text_dim": "#7d8490",
 
-  // What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.
+  // What is active: the current tab, the focused field, the visible part of the minimap.
   "accent": "#569cd6",
 
-  // Behind the picked row of a list, and behind text selected in a field. Selected text in a document is the color scheme's `selection`.
+  // Background of the selected row in a list and of selected text in a field. Selected text in a document is the color scheme's `selection`.
   "selection": "#2f4c6d",
 
-  // An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as for Sublime's LSP package; a warning's is `region.yellowish` and an info's `region.bluish`.
+  // Errors. In code, the color scheme's `region.redish` is used first; likewise `region.yellowish` for warnings and `region.bluish` for information.
   "error": "#e06c75",
 
-  // A warning.
+  // Warnings.
   "warning": "#e5c07b",
 
-  // An informational diagnostic.
+  // Informational messages from a language server.
   "info": "#61afef",
 
-  // A hint — the quietest of the four.
+  // Hints from a language server.
   "hint": "#7d8490",
 
-  // The name a character with no glyph of its own is drawn under, like a zero-width space.
+  // Labels for characters that have no shape of their own, such as a zero-width space.
   "invisible": "#b97d4a",
 
-  // The dotted mark under a matter of grammar, style or punctuation the prose checker raises. A misspelling is the color scheme's `misspelling`.
+  // Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.
   "grammar": "#5ca89e",
 
-  // The line under the other places the name the caret is in is used.
+  // Line under other uses of the name at the caret.
   "occurrence": "#a6e22e"
 }

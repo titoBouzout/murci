@@ -150,34 +150,34 @@ impl Find {
 pub const DOCS: &[(&str, &str)] = &[
     (
         "ignore",
-        "Names that Find in Files and Find Files Named walk past, folders and files alike — for example [\"node_modules\", \"dist\", \".git\"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. What `.gitignore` names in a repository is always walked past, whatever is here.",
+        "Files and folders to leave out of Find in Files and Find Files Named, by name rather than path: \"node_modules\", \"dist\", \".git\". `*` matches anything. What .gitignore names is always left out.",
     ),
     (
         "context_lines",
-        "Lines shown above and below each match in a Find in Files tab. They can be edited and saved back like the matches.",
+        "Lines shown above and below each match in a Find in Files tab. They can be edited and saved like the matches.",
     ),
     (
         "search_minified",
-        "Show what Find in Files finds in minified files, and on very long lines of any other. Each match brings its whole line, which in such a file can be all of it. Off, they are left out of the results and of Replace All, and the status line says how many there were.",
+        "Include minified files and very long lines in Find in Files. Each match shows its whole line, which can be the entire file. Off, they are left out of the results and of Replace All, and the status line says how many there were.",
     ),
     (
         "minified_file_size",
-        "How large a file has to be, in bytes, to be taken for minified. Smaller ones never are.",
+        "Smallest size of a file treated as minified, in bytes.",
     ),
     (
         "minified_line_length",
-        "How long its average line has to be too, in bytes.",
+        "Average line length such a file must also have, in bytes.",
     ),
     (
         "long_line_length",
-        "How long a line of any other file has to be, in bytes, to be left out by itself.",
+        "Length at which a single line in any other file is left out, in bytes.",
     ),
 ];
 
 /// Where the settings window puts a heading in this file.
 pub const SECTIONS: &[(&str, &str)] = &[
-    ("ignore", "What a Walk Goes Past"),
-    ("context_lines", "What a Result Shows"),
+    ("ignore", "Ignored Files"),
+    ("context_lines", "Results"),
     ("search_minified", "Minified Files"),
 ];
 

@@ -1,259 +1,259 @@
 {
-  // Whether anything is drawn with rounded corners at all. false squares off everything at once — tabs, rows, popups, dialogs, the palette, and egui's own buttons and menus — whatever the radii below say, and they are left alone so turning it back on restores them.
+  // Round the corners of tabs, rows, popups, dialogs, buttons and menus. Off squares them all, and keeps the radii below for when it is turned back on.
   "rounded_corners": true,
 
-  // Thickness of the hairline between one section of the shell and the next.
+  // Thickness of the lines between parts of the window.
   "border": 1.0,
 
-  // How wide the strip you can grab to drag an edge is, in points: the sidebar's, the minimap's, a popup's, the picker's, and the window's own corners. One number, so the gesture is the same wherever it is offered.
+  // Width of the area you can grab to drag an edge, in points: the sidebar's, the minimap's, a popup's and the window's own.
   "grip": 5.0,
 
-  // How far a box the pointer opened sits from the pointer, in points — the colour wheel, the report under a squiggle. Clear of the cursor, so it does not open with the hand already on a button, and close enough that the answer is one twitch away.
+  // Distance between the pointer and a box it opens, such as the color picker or a spelling report, in points.
   "aim_gap": 14.0,
 
-  // How far the gutter and the minimap shade the text they are drawn over, in place of a rule between them. 0 leaves them meeting with nothing between.
+  // Width of the shadow the gutter and the minimap cast on the text. 0 draws none.
   "shadow_width": 6.0,
 
-  // How far the shadow under a surface the editor raises — a popup, a menu, the palette, a dialog, a tooltip — spreads out from under it, in points. It is cast straight down rather than to a side, so every raised box reads as the same height. 0 leaves them flat on the page.
+  // Size of the shadow around popups, menus, dialogs, tooltips and the palette, in points. 0 draws none.
   "shadow_blur": 24.0,
 
-  // Space between two things laid out side by side anywhere in the chrome.
+  // Space between items placed side by side in the interface.
   "item_spacing": 6.0,
 
-  // Air inside an ordinary button.
+  // Space inside a button, around its caption.
   "button_padding": [3.0,6.0,3.0,6.0],
 
-  // How big the text in the chrome is — tabs, sidebar, status line, menus, dialogs, a popup's title bar — in points. It follows zoom in settings.json, like every other size here, and not the editor's font_size: turning the code up leaves the interface where it is.
+  // Size of the interface's text, in points: tabs, sidebar, status line, menus and dialogs. It scales with zoom, not with the editor's font_size.
   "ui_font_size": 11.0,
 
-  // How big text about the code is — the prose checker's complaint under a squiggle — as a fraction of the editor's font_size, so the one thing read at the same moment as a word grows with the word.
+  // Size of text shown about the code, such as a spelling report, as a fraction of the editor's font_size.
   "note_font_scale": 0.75,
 
-  // Height of the tab strip.
+  // Height of the tab bar.
   "tabbar_height": 30.0,
 
-  // Air around the tabs inside that strip. Nothing below them, which is where a tab meets the document — and neither the top nor the left one is paid while the window is maximized or fullscreen, so the first tab reaches the corner of the screen and every tab can be hit by throwing the pointer at the top of it.
+  // Space around the tabs in the tab bar. The top and left are dropped while the window is maximized or fullscreen, so tabs reach the edge of the screen.
   "tabbar_padding": [3.0,0.0,0.0,3.0],
 
-  // Air inside one tab, around its name. Wider on the left than on the right on purpose: the right is measured to the close square, which is a box larger than the dot or the cross drawn inside it, so an equal number leaves the name looking flush against the edge while the mark looks spaced. Taller above than below on purpose too: the name and the mark are centred in what this leaves, so more at the top drops the pair towards the seam where the tab meets the document.
+  // Space inside a tab, around its name. More at the top than at the bottom moves the name down, toward the document.
   "tab_padding": [4.0,6.0,1.0,8.0],
 
-  // Air between two tabs. The same as the strip's own left padding by default, so it is one margin, the same one the first tab keeps from the edge of the window. While the window floats it is a gap of bare bar; while it is maximized or fullscreen the same width is a border along each tab's right instead — it looks the same, and it belongs to the tab, so there is no strip of bar left between two tabs for a click to fall down.
+  // Space between two tabs. While the window is maximized or fullscreen it belongs to the tab on its left, so there is no gap to click in.
   "tab_spacing": 3.0,
 
-  // The narrowest a tab is, however short its name. Tabs are never squeezed below their name and close button; when they do not fit, the strip scrolls.
+  // Smallest width of a tab. Tabs never shrink below their name and close button; the bar scrolls when they do not fit.
   "tab_min_width": 44.0,
 
-  // The widest a tab grows; a longer name is cut short.
+  // Largest width of a tab. Longer names are cut short.
   "tab_max_width": 180.0,
 
-  // Corner radius of a tab's two top corners.
+  // Radius of a tab's top corners.
   "tab_rounding": 0.0,
 
-  // Blank kept at the end of the tab bar, before the corner buttons, to drag the window by.
+  // Empty space kept at the end of the tab bar for dragging the window.
   "tabbar_grip": 30.0,
 
-  // The square one icon button occupies, wherever one is drawn in the chrome.
+  // Size of an icon button.
   "icon_button": 24.0,
 
-  // The glyph inside an icon button.
+  // Size of the icon inside an icon button.
   "icon_size": 15.0,
 
-  // How wide the sidebar is, in points, in a window where its inner edge has not been dragged.
+  // Width of the sidebar, in points. A window where its edge was dragged keeps its own.
   "sidebar_width": 260.0,
 
-  // Air between the sidebar's edge and what is in it.
+  // Space between the sidebar's edge and its contents.
   "sidebar_padding": [4.0,6.0,4.0,6.0],
 
-  // Height of one row of any sidebar list — a file, a search hit, a diagnostic.
+  // Height of a row in the sidebar.
   "row_height": 20.0,
 
-  // Air inside one of those rows, around its label.
+  // Space inside a row, around its label.
   "row_padding": [0.0,4.0,0.0,4.0],
 
-  // How far one level of nesting moves a row to the right — half a row's icon by default.
+  // How far each level of nesting is indented.
   "row_indent": 8.0,
 
-  // Gap between a row's icon and its caption.
+  // Space between a row's icon and its name.
   "row_icon_gap": 4.0,
 
   // Corner radius of a row's highlight.
   "row_rounding": 3.0,
 
-  // Height of one row of the shelf: the controls under the tab bar, over the tab they are about. It is there only when that tab has something to offer — an install to run, a fetch to watch — and a shelf that asks two things, find and replace, is two rows of this.
+  // Height of one row of the shelf, the bar under the tabs that holds find, replace and other controls for the tab below it.
   "shelf_height": 28.0,
 
-  // Air between the shelf's edge and what is on it.
+  // Space between the shelf's edge and its contents.
   "shelf_padding": [2.0,8.0,2.0,8.0],
 
-  // Gap between two things on the shelf, measured between their texts.
+  // Space between two items on the shelf.
   "shelf_gap": 10.0,
 
-  // Air inside one of the shelf's buttons, around its caption.
+  // Space inside a shelf button, around its caption.
   "shelf_item_padding": 8.0,
 
-  // How wide the field is on a shelf that has one to type in — find files named. Never wider than the room the buttons leave.
+  // Width of the shelf's text field. It shrinks to fit beside the buttons.
   "shelf_field_width": 320.0,
 
   // Height of the status line.
   "statusbar_height": 22.0,
 
-  // Air between the status line's edge and its text.
+  // Space between the status line's edge and its text.
   "statusbar_padding": [2.0,8.0,2.0,8.0],
 
-  // Gap between two things in the status line, measured between their texts.
+  // Space between two items in the status line.
   "statusbar_gap": 12.0,
 
-  // Air inside one thing on the status line — what a clickable one highlights around its caption, and what a plain fact wears too so the gaps stay even.
+  // Space inside a status line item, around its caption.
   "statusbar_item_padding": 4.0,
 
-  // How thick the bar showing how far along a job is gets drawn: the sliver across the bottom of the status line's progress button, and the bar on each row of the list it opens. 0 leaves the captions and no bars.
+  // Thickness of the progress bars, on the status line's progress button and in the list it opens. 0 hides them.
   "progress_bar_height": 2.0,
 
-  // How wide one row of that list is, and so how wide its bar is. A row names the job and the file it is on, both of which can be long.
+  // Width of a row in the progress list.
   "progress_row_width": 280.0,
 
-  // Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code.
+  // Space between the editor's edge and the text. The top is above the first line; the left is between the gutter and the code.
   "editor_padding": [3.0,0.0,0.0,12.0],
 
-  // Air between two columns of the gutter — the diagnostic marks, the line numbers, the fold arrows — and at each end of it. `left` is that gap; `right` is the last one, between the gutter and the rule down its edge.
+  // Space between the gutter's columns: icons, line numbers and fold arrows. The left is the space between them and at the start, the right the space at the end.
   "gutter_padding": [0.0,4.0,0.0,4.0],
 
-  // How big a fold arrow is drawn, as a fraction of the editor's font_size — so it stays the size of the line numbers beside it at any font. Its column is exactly that wide, with the gutter's own air on each side. Whether folding happens at all is `folding` in settings.json.
+  // Size of the fold arrows, as a fraction of the editor's font_size. Turn folding itself on or off with folding in editor.json.
   "fold_scale": 1.015625,
 
-  // How big the mark for a line the language server complained about is drawn, as a fraction of the editor's font_size, so it stays the size of the line numbers beside it at any font. A little under one, because an icon fills its em box where a digit does not. Its column at the gutter's left edge is exactly that wide, with the gutter's own air on each side. Whether it is drawn at all is `gutter_diagnostics` in settings.json.
+  // Size of the error and warning icons in the gutter, as a fraction of the editor's font_size. Turn them on or off with gutter_diagnostics in editor.json.
   "diagnostic_scale": 0.875,
 
-  // Extra height given to every line of text, on top of the font's own.
+  // Extra height added to every line of text.
   "line_spacing": 0.0,
 
-  // How wide the plain scrollbar down the right of a view is, in points.
+  // Width of the scrollbar, in points.
   "scrollbar_width": 9.0,
 
-  // How wide the miniature of the document is, in points. Dragged by its left edge.
+  // Width of the minimap, in points. Can be dragged by its left edge.
   "minimap_width": 60.0,
 
-  // How tall one line of the minimap is, in points. It is a diagram of the text rather than a rendering of it, so this and the column below are the whole of its scale.
+  // Height of one line in the minimap, in points.
   "minimap_row": 3.0,
 
-  // How wide one character of the minimap is, in points.
+  // Width of one character in the minimap, in points.
   "minimap_column": 1.0,
 
-  // Corner radius of a popup's frame.
+  // Corner radius of a popup.
   "popup_rounding": 4.0,
 
-  // Air between a popup's frame and the text inside it.
+  // Space between a popup's edge and its text.
   "popup_padding": [6.0,6.0,6.0,6.0],
 
-  // How tall the fade is where a popup's text runs on under the row of buttons along the bottom — the page's own colour, solid where it meets the row and gone by the top of the strip. Drawn only while there is text below to scroll to, so it never lies over the last line of an answer. 0 leaves the text cut off square.
+  // Height of the fade above a popup's buttons, shown while there is more text to scroll to. 0 draws none.
   "popup_fade": 16.0,
 
-  // The widest a popup may open, in points. null until one is dragged by its edge.
+  // Largest width of a popup once one has been dragged by its edge, in points. null until then.
   "popup_width": null,
 
-  // The tallest a popup may open, in points. null until one is dragged by its bottom edge or its corner. A shorter answer opens shorter, and a longer one scrolls.
+  // Largest height of a popup once one has been dragged by its bottom edge or corner, in points. null until then. Longer content scrolls.
   "popup_height": null,
 
-  // The widest a popup opens when nothing has been dragged, in points. A popup is a glance at something, not a second window: past this it wraps, exactly as a tab does.
+  // Largest width of a popup that has not been dragged, in points. Longer lines wrap.
   "popup_max_width": 760.0,
 
-  // The tallest a popup opens when nothing has been dragged, in points. Past this it scrolls.
+  // Largest height of a popup that has not been dragged, in points. Longer content scrolls.
   "popup_max_height": 400.0,
 
-  // The narrowest a popup may be, in points. A popup has nothing to be wide enough for but the words in it, so this is a floor rather than a size.
+  // Smallest width of a popup, in points.
   "popup_min_width": 80.0,
 
-  // Air between a popup and the edge of the screen it is nearest, in points.
+  // Space kept between a popup and the edge of the screen, in points.
   "popup_margin": 4.0,
 
-  // How wide the command palette opens.
+  // Width of the command palette.
   "palette_width": 560.0,
 
-  // How many rows of it are on screen at once.
+  // How many rows the palette shows at once.
   "palette_rows": 12,
 
-  // Height of one of those rows.
+  // Height of a palette row.
   "palette_row_height": 22.0,
 
-  // The column a symbol's icon occupies in the palette, left of its name. The same on every row, so the names line up whatever they are marked with.
+  // Width of the icon column, left of a symbol's name.
   "palette_icon_width": 16.0,
 
-  // Air inside the palette's frame.
+  // Space inside the palette's frame.
   "palette_padding": [6.0,6.0,6.0,6.0],
 
-  // Corner radius of the picked row's highlight.
+  // Corner radius of the selected row's highlight.
   "palette_row_rounding": 3.0,
 
-  // How many rows of the completion list stand on screen at once. The rest are scrolled to, by the arrows or the wheel.
+  // How many completions are shown at once. The rest scroll.
   "completion_rows": 10,
 
-  // The widest that list may open. It measures itself around the longest name it is showing and stops here, wrapping nothing: a name is one word and a box that cut it in half would be a list of halves.
+  // Largest width of the completion list. It otherwise fits its longest name.
   "completion_max_width": 520.0,
 
-  // Height of one of its rows.
+  // Height of a completion row.
   "completion_row_height": 20.0,
 
-  // Air inside the list, around the rows.
+  // Space inside the list, around its rows.
   "completion_padding": [4.0,4.0,4.0,4.0],
 
-  // The column each row's icon occupies, left of the name, so the names line up whatever kind of thing they are.
+  // Width of the icon column, left of the names.
   "completion_icon_width": 16.0,
 
-  // Air inside one context-menu entry.
+  // Space inside a menu entry.
   "menu_item_padding": [3.0,6.0,3.0,6.0],
 
-  // Corner radius of a menu's frame and of the highlight under the entry the pointer is on.
+  // Corner radius of a menu and of the highlight on its entries.
   "menu_rounding": 0.0,
 
-  // How big a menu's text is, as a fraction of ui_font_size.
+  // Size of a menu's text, as a fraction of ui_font_size.
   "menu_font_scale": 0.9200000166893005,
 
-  // Gap between one menu entry and the next.
+  // Space between two menu entries.
   "menu_row_gap": 2.0,
 
-  // How tall a context menu may grow before it scrolls. 0 means no ceiling but the window's.
+  // Largest height of a context menu before it scrolls. 0 lets it use the whole window.
   "menu_max_height": 0.0,
 
-  // Air inside a tooltip, around what it says.
+  // Space inside a tooltip, around its text.
   "tooltip_padding": [4.0,7.0,4.0,7.0],
 
-  // Distance between the box a tooltip belongs to and the tooltip centred under it.
+  // Distance between a tooltip and what it describes.
   "tooltip_gap": 4.0,
 
-  // How wide a modal dialog opens.
+  // Width of a dialog.
   "dialog_width": 420.0,
 
-  // Air inside a dialog's frame.
+  // Space inside a dialog's frame.
   "dialog_padding": [14.0,14.0,14.0,14.0],
 
-  // Gap between a dialog's title, message and buttons.
+  // Space between a dialog's title, message and buttons.
   "dialog_gap": 6.0,
 
-  // How wide each of a dialog's buttons is, at least.
+  // Smallest width of a dialog button.
   "dialog_button_width": 88.0,
 
-  // Corner radius of a dialog's frame.
+  // Corner radius of a dialog.
   "dialog_rounding": 6.0,
 
-  // How tall the list of paths a dialog is about grows before it scrolls.
+  // Largest height of the list of paths in a dialog before it scrolls.
   "dialog_paths_height": 220.0,
 
-  // How thick the ring around the dialog button Enter would press is.
+  // Thickness of the ring around the button Enter will press.
   "dialog_focus_ring": 2.0,
 
-  // How wide the spelling and grammar report may grow before the sentence in it wraps, in points. The box is otherwise as wide as what is in it.
+  // Largest width of a spelling or grammar report before its text wraps, in points.
   "report_width": 320.0,
 
-  // Air inside the report's frame.
+  // Space inside a report's frame.
   "report_padding": [8.0,8.0,8.0,8.0],
 
-  // Gap between the report's rows: what it is, what it says, what you can do about it.
+  // Space between a report's rows.
   "report_gap": 5.0,
 
-  // How wide the colour picker opens, in points — which is its whole size, since the square in it is as tall as it is wide. Dragged by its right edge.
+  // Width of the color picker, in points; its height follows. Can be dragged by its right edge.
   "picker_width": 320.0,
 
-  // How tall the bar of colour under a hex or rgb value is, in points. It is drawn under the text rather than beside it, so it costs no columns and moves nothing.
+  // Thickness of the line drawn under a color value in the text, in points.
   "color_swatch_height": 3.0
 }

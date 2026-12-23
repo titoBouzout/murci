@@ -90,24 +90,24 @@ macro_rules! colors {
 }
 
 colors! {
-    bg = "bg", "Behind the settings page, and inside the fields of dialogs, the palette and the settings. A document's page, and the find fields typed onto it, are the color scheme's `background`.", 0x1e 0x20 0x24;
-    chrome = "chrome", "Behind the shell: menus, dialogs, the status line.", 0x25 0x28 0x2d;
-    chrome_active = "chrome_active", "The same, for the piece of chrome under the pointer or in force.", 0x2e 0x32 0x38;
-    sidebar = "sidebar", "Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.", 0x1a 0x1c 0x20;
-    tabbar = "tabbar", "Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.", 0x18 0x1a 0x1e;
-    tooltip = "tooltip", "Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.", 0x36 0x3b 0x42;
-    border = "border", "The hairline between one section and the next.", 0x14 0x16 0x19;
-    text = "text", "Ordinary text in the chrome. Text in a document is the color scheme's `foreground`.", 0xc8 0xcc 0xd4;
-    text_dim = "text_dim", "Text that is there for reference rather than to be read.", 0x7d 0x84 0x90;
-    accent = "accent", "What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.", 0x56 0x9c 0xd6;
-    selection = "selection", "Behind the picked row of a list, and behind text selected in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d;
-    error = "error", "An error, wherever one is shown. Under code, the color scheme's `region.redish` answers first, as for Sublime's LSP package; a warning's is `region.yellowish` and an info's `region.bluish`.", 0xe0 0x6c 0x75;
-    warning = "warning", "A warning.", 0xe5 0xc0 0x7b;
-    info = "info", "An informational diagnostic.", 0x61 0xaf 0xef;
-    hint = "hint", "A hint — the quietest of the four.", 0x7d 0x84 0x90;
-    invisible = "invisible", "The name a character with no glyph of its own is drawn under, like a zero-width space.", 0xb9 0x7d 0x4a;
-    grammar = "grammar", "The dotted mark under a matter of grammar, style or punctuation the prose checker raises. A misspelling is the color scheme's `misspelling`.", 0x5c 0xa8 0x9e;
-    occurrence = "occurrence", "The line under the other places the name the caret is in is used.", 0xa6 0xe2 0x2e;
+    bg = "bg", "Background of the settings page, and of text fields in dialogs and the palette. A document's background is the color scheme's `background`.", 0x1e 0x20 0x24;
+    chrome = "chrome", "Background of menus, dialogs, the status line and the fields of the settings page.", 0x25 0x28 0x2d;
+    chrome_active = "chrome_active", "Background of buttons, and of items under the pointer.", 0x2e 0x32 0x38;
+    sidebar = "sidebar", "Background of the sidebar.", 0x1a 0x1c 0x20;
+    tabbar = "tabbar", "Background of the tab bar.", 0x18 0x1a 0x1e;
+    tooltip = "tooltip", "Background of tooltips.", 0x36 0x3b 0x42;
+    border = "border", "Lines between parts of the window.", 0x14 0x16 0x19;
+    text = "text", "Interface text. Text in a document is the color scheme's `foreground`.", 0xc8 0xcc 0xd4;
+    text_dim = "text_dim", "Secondary interface text, and the outline of fields on the settings page.", 0x7d 0x84 0x90;
+    accent = "accent", "What is active: the current tab, the focused field, the visible part of the minimap.", 0x56 0x9c 0xd6;
+    selection = "selection", "Background of the selected row in a list and of selected text in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d;
+    error = "error", "Errors. In code, the color scheme's `region.redish` is used first; likewise `region.yellowish` for warnings and `region.bluish` for information.", 0xe0 0x6c 0x75;
+    warning = "warning", "Warnings.", 0xe5 0xc0 0x7b;
+    info = "info", "Informational messages from a language server.", 0x61 0xaf 0xef;
+    hint = "hint", "Hints from a language server.", 0x7d 0x84 0x90;
+    invisible = "invisible", "Labels for characters that have no shape of their own, such as a zero-width space.", 0xb9 0x7d 0x4a;
+    grammar = "grammar", "Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.", 0x5c 0xa8 0x9e;
+    occurrence = "occurrence", "Line under other uses of the name at the caret.", 0xa6 0xe2 0x2e;
 }
 
 impl Colors {
@@ -229,11 +229,11 @@ pub fn to_hex(color: Color32) -> String {
 /// Where a heading starts in the settings window's page of this file. See
 /// `settings::APP_SECTIONS`: a field name and the heading that begins at it.
 pub const SECTIONS: &[(&str, &str)] = &[
-    ("bg", "Surfaces"),
+    ("bg", "Backgrounds"),
     ("text", "Text"),
     ("selection", "Lists and Fields"),
-    ("error", "What the Server Said"),
-    ("invisible", "Marks in the Text"),
+    ("error", "Diagnostics"),
+    ("invisible", "Text Marks"),
 ];
 
 #[cfg(test)]

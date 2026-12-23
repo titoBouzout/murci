@@ -1,40 +1,40 @@
 {
-  // Scale of the whole interface — chrome, spacing and text together.
+  // Scale of the whole interface, text and spacing together.
   "zoom": 1.0,
 
-  // Which edge the sidebar sits on: "left" or "right".
+  // Side of the window the sidebar is on: "left" or "right".
   "sidebar_side": "right",
 
-  // Whether the sidebar is shown, in a window where it has not been shown or hidden by hand.
+  // Show the sidebar. A window where it was shown or hidden by hand keeps its own answer.
   "sidebar_visible": true,
 
-  // Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch.
+  // Slide the rows of the file tree into place when a folder is expanded or collapsed. Off, they move at once.
   "tree_animation": false,
 
-  // Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside.
+  // Keep the parent folders of the rows on screen pinned to the top of the sidebar while it scrolls.
   "tree_sticky_parents": true,
 
-  // Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately.
+  // Animate wheel scrolling, in the editor and in every list, menu and panel. Off, each notch jumps.
   "smooth_scrolling": false,
 
-  // How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always.
+  // How long the mouse pointer stays hidden after a keystroke, in milliseconds. Moving it brings it back at once. 0 never hides it.
   "pointer_hide_ms": 1500,
 
-  // Where Search the Web goes. `{query}` is where the selected words are put, escaped as a URL component; anything else in the line is the address of whatever search you use. It is only ever handed to the desktop's own browser.
+  // Address used by Search the Web, opened in the browser. {query} is replaced with the selected words, escaped for a URL.
   "web_search": "https://duckduckgo.com/?q={query}",
 
-  // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
+  // What happens when you open a file that is not text: "desktop" opens it with the system's default application, "open" shows its bytes here, "refuse" only says so.
   "binary_files": "desktop",
 
-  // The program Open in Browser hands a file's file:// address to: "firefox", "chromium". Empty is whatever the desktop opens that file with, which for a page is the browser.
+  // Program used by Open in Browser, such as "firefox" or "chromium". Empty uses the system's default.
   "browser": "",
 
   // Programs to run on a file, offered by name under Run Tool…: [{"name": "Lint", "argv": ["eslint", "{path}"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. Bound by name with run_tool and {"name": "Lint"}.
   "tools": [],
 
-  // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. A compositor that draws no title bars (GNOME on Wayland) gets none either way. Changing it restarts the editor: what a window is made of is decided when it is made.
+  // Use the desktop's title bar. Off, the tab bar takes its place and carries the window buttons. Some desktops, such as GNOME on Wayland, draw no title bar either way. Changing it restarts the editor.
   "window_decorations": false,
 
-  // Linux only: "wayland", "x11", or null for whatever the session runs. Both carry drag and drop now, so this is only for a compositor that misbehaves — "x11" on a Wayland session means XWayland, and XWayland's scaling. Changing it restarts the editor.
+  // Display server to use, on Linux only: "wayland", "x11", or null for the session's own. Only needed when a compositor misbehaves; "x11" on a Wayland session runs through XWayland, with its scaling. Changing it restarts the editor.
   "display_server": null
 }

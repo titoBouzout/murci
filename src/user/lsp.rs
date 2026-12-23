@@ -352,18 +352,18 @@ pub fn average_line(text: &ropey::Rope) -> usize {
 /// described does not get past `cargo test` — and read by the settings
 /// window, which builds its rows out of this and nothing else.
 pub const DOCS: &[(&str, &str)] = &[
-    ("hover_delay_ms", "How long the pointer rests on a word before the language server is asked what it is. 0 turns the hover off; the chord still asks."),
-    ("occurrence_delay_ms", "How long the caret sits in a name before the server is asked where else in the file that name is used, and those places are underlined. 0 turns the underlines off."),
-    ("complete_while_typing", "Open the list of what could be typed here as you type, rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
-    ("complete_after_chars", "How many characters of a word are typed before that list opens on its own. The characters the server names as triggers — a dot, Rust's ::, a quote in a path — open it at once whatever this says."),
-    ("complete_selector", "Where typing a word opens that list on its own, as a scope selector: \"source - comment - string\". Empty is everywhere. The server's trigger characters are not held to it."),
+    ("hover_delay_ms", "How long the pointer must rest on a word before its documentation opens, in milliseconds. 0 turns this off; the keyboard shortcut still works."),
+    ("occurrence_delay_ms", "How long the caret must rest on a name before its other uses in the file are underlined, in milliseconds. 0 turns this off."),
+    ("complete_while_typing", "Open the completion list as you type. Off, it opens only when asked for."),
+    ("complete_after_chars", "How many characters to type before the list opens. A server's trigger characters, such as a dot, open it at once."),
+    ("complete_selector", "Where typing opens the list, as a scope selector: \"source - comment - string\". Empty is everywhere. A server's trigger characters work regardless."),
     ("complete_triggers", "More characters that open the list at once, each where its scope selector matches: [{\"selector\": \"text.html\", \"characters\": \"<\"}]. For what a language wants that its server does not ask for."),
-    ("popup_code_width", "How many columns code in an answer is broken to. A signature with several arguments, members or type parameters is a line each though it would fit. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to."),
-    ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
-    ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
-    ("generated_line_length", "The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file."),
-    ("native_typescript", "TypeScript has a language server of its own, used from 7.1 on: quicker and smaller, with fewer quick fixes and no refactorings yet. \"never\" uses typescript-language-server for every project; \"projects\" uses the new one in projects that have such a version; \"always\" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives."),
-    ("server_memory_percent", "How much of the machine's memory one language server may use, with everything it starts, in percent. Past that and a little swap it is ended and started again, and given up on if it keeps happening, rather than the whole machine slowing to a halt. 0 is no limit. Changing it starts the servers again. Only on Linux with systemd."),
+    ("popup_code_width", "Column at which code in a popup is broken into several lines. Prose wraps at the popup's width instead."),
+    ("answer_timeout_ms", "How long to wait for an answer from a server, in milliseconds. After three unanswered in a row it is restarted. 0 waits forever."),
+    ("signature_while_typing", "Show a function's parameters as you type a call. Off, they are shown only when asked for."),
+    ("generated_line_length", "Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file."),
+    ("native_typescript", "When to use the language server built into TypeScript from 7.1 on. It is faster and smaller, with fewer quick fixes and no refactorings yet. \"never\" always uses typescript-language-server, \"projects\" uses the built-in one where the project has such a version, \"always\" uses it everywhere, through the copy Install Language Server gets where the project has none; errors may then differ from the project's own version."),
+    ("server_memory_percent", "Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd."),
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 
@@ -372,13 +372,13 @@ pub const DOCS: &[(&str, &str)] = &[
 /// in, because a heading is a place in the file rather than a grouping of its
 /// own.
 pub const SECTIONS: &[(&str, &str)] = &[
-    ("hover_delay_ms", "Asking as You Point"),
+    ("hover_delay_ms", "Hover and Occurrences"),
     ("complete_while_typing", "Completion"),
-    ("popup_code_width", "How an Answer Is Laid Out"),
-    ("answer_timeout_ms", "Waiting"),
-    ("signature_while_typing", "Signatures"),
-    ("generated_line_length", "Files Not Sent"),
-    ("native_typescript", "The Servers"),
+    ("popup_code_width", "Popups"),
+    ("answer_timeout_ms", "Timeouts"),
+    ("signature_while_typing", "Signature Help"),
+    ("generated_line_length", "Generated Files"),
+    ("native_typescript", "Servers"),
 ];
 
 
