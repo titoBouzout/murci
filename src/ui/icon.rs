@@ -138,10 +138,9 @@ pub const SETTINGS: &str = "\u{e8b8}"; // settings
 /// What puts one setting back to what the editor ships with, on the row it is
 /// about — and the same mark on the button that does it for all of them.
 pub const RESET: &str = "\u{e166}"; // undo
-/// One file in the tree, and the empty page a symlink to one is drawn on.
+/// One file in the tree.
 pub const FILE: &str = "\u{e873}"; // description
-pub const PAGE: &str = "\u{e66d}"; // draft
-/// What `ink::linked` cuts into the icon of a symlink.
+/// What `ink::linked` hangs on the icon of a symlink.
 pub const LINK: &str = "\u{e250}"; // link
 /// An arrow into a tray: the status line's offer to fetch a language server
 /// this machine does not have.
@@ -559,7 +558,6 @@ mod tests {
             (super::SETTINGS, "SETTINGS"),
             (super::RESET, "RESET"),
             (super::FILE, "FILE"),
-            (super::PAGE, "PAGE"),
             (super::LINK, "LINK"),
             (super::DOWNLOAD, "DOWNLOAD"),
             (super::WARNING, "WARNING"),

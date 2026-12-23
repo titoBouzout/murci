@@ -11,17 +11,26 @@ pub fn mark(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Colo
     turned(painter, center, glyph, size, color, 0.0);
 }
 
-/// The icon of something that is a link: `glyph` with a chain cut out of its
-/// lower part, where a folder is solid whether it is shut or open. `paper` is
-/// what the icon lies on.
-pub fn linked(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, paper: Color32) {
+/// The icon of something that is a link: `glyph` with a chain over its bottom
+/// left corner, half of it hanging out. `paper` is what the icon lies on, and is
+/// left showing around the chain so the two do not run together.
+pub fn linked(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, chain: Color32, paper: Color32) {
     mark(painter, center, glyph, size, color);
-    mark(painter, center + Vec2::new(0.0, size * CHAIN_DROP), super::icon::LINK, size * CHAIN, paper);
+    let ink = |glyph: &str, size: f32| painter.layout_no_wrap(glyph.to_owned(), FontId::proportional(size), color).mesh_bounds.size();
+    let (icon, link) = (ink(glyph, size), ink(super::icon::LINK, size * CHAIN));
+    let at = center + Vec2::new(-icon.x * 0.5, (icon.y - link.y) * 0.5 - size * CHAIN_LIFT);
+    let scale = painter.pixels_per_point();
+    let edge = (size * CHAIN_EDGE * scale).round().max(1.0) / scale;
+    for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+        mark(painter, at + Vec2::new(x, y) * edge, super::icon::LINK, size * CHAIN, paper);
+    }
+    mark(painter, at, super::icon::LINK, size * CHAIN, chain);
 }
 
-/// The chain's size and how far under the middle it goes, of the icon's size.
+/// Of the icon's size: the chain, how far it is off the bottom, and the gap around it.
 const CHAIN: f32 = 0.62;
-const CHAIN_DROP: f32 = 0.125;
+const CHAIN_LIFT: f32 = 0.06;
+const CHAIN_EDGE: f32 = 0.07;
 
 /// An icon turned about the middle of its ink by `angle` radians.
 pub fn turned(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, angle: f32) {
@@ -141,26 +150,22 @@ mod tests {
         }
     }
 
-    /// The chain is cut out of something: every icon it goes on is solid there.
+    /// The chain hangs out of the icon's left side and stops short of its
+    /// bottom, without reaching past the room a row leaves before its icon.
     #[test]
-    fn a_chain_lies_on_the_solid_of_its_icon() {
-        const SIZE: f32 = 96.0;
-        let ctx = egui::Context::default();
-        icon::install(&ctx, None, &[]);
-        crate::testing::frame(&ctx, Default::default(), |_| {});
-        for name in [icon::FOLDER, icon::FOLDER_OPEN, icon::PAGE] {
-            let (uv, atlas) = ctx.fonts_mut(|fonts| {
-                let galley = fonts.layout_no_wrap(name.to_owned(), FontId::proportional(SIZE), Color32::WHITE);
-                (galley.rows[0].glyphs[0].uv_rect, fonts.image())
-            });
-            let [x0, y0, x1, y1] = [uv.min[0], uv.min[1], uv.max[0], uv.max[1]].map(f32::from);
-            // The chain fills five sixths of its em across and under half of it down.
-            let half = Vec2::new(5.0 / 12.0, 5.0 / 24.0) * SIZE * CHAIN;
-            let middle = Pos2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5 + SIZE * CHAIN_DROP);
-            for (x, y) in [(0.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (-0.7, -1.0), (0.7, -1.0), (-0.7, 1.0), (0.7, 1.0)] {
-                let at = middle + half * Vec2::new(x, y);
-                let ink = atlas.pixels()[at.y as usize * atlas.resolution()[0] + at.x as usize].a();
-                assert!(ink >= 128, "{name:?} is empty under the chain at {x}, {y}");
+    fn a_chain_hangs_off_the_bottom_left_of_its_icon() {
+        let metrics = crate::user::theme::Metrics::default();
+        let size = metrics.icon_size;
+        for scale in SCALES {
+            for glyph in [icon::FOLDER, icon::FOLDER_OPEN, icon::FILE] {
+                let found = inks(scale, |ui| linked(ui.painter(), Pos2::new(40.0, 40.0), glyph, size, Color32::GRAY, Color32::WHITE, Color32::BLACK));
+                let (icon, chain) = (found[0], found[found.len() - 1]);
+                let what = format!("{glyph:?} at {scale}: {icon:?} {chain:?}");
+                let out = (icon.left() - chain.left()) / chain.width();
+                assert!((0.35..0.65).contains(&out), "{what}");
+                assert!(chain.bottom() < icon.bottom() && chain.center().y > icon.center().y, "{what}");
+                let row = (40.0 - size * 0.5 - metrics.row_padding.left) * scale;
+                assert!(chain.left() >= row, "{what}");
             }
         }
     }

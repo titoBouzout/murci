@@ -36,16 +36,14 @@ impl Mark {
         let glyph = match (entry.is_dir, expanded) {
             (true, true) => icon::FOLDER_OPEN,
             (true, false) => icon::FOLDER,
-            // The lines of text on the other would run through the chain.
-            (false, _) if entry.is_link => icon::PAGE,
             (false, _) => icon::FILE,
         };
         Mark { glyph, linked: entry.is_link }
     }
 
-    fn paint(self, painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32, paper: Color32) {
+    fn paint(self, painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32, chain: Color32, paper: Color32) {
         match self.linked {
-            true => ink::linked(painter, center, self.glyph, size, color, paper),
+            true => ink::linked(painter, center, self.glyph, size, color, chain, paper),
             false => ink::mark(painter, center, self.glyph, size, color),
         }
     }
@@ -1152,16 +1150,18 @@ fn paint_row(
     // user has of what a paste is about to move. A shade of the colour it
     // would have been, so it follows the theme rather than naming one.
     let mut icon = theme.text_dim;
+    let mut chain = theme.text;
     if cut {
         color = color.gamma_multiply(0.45);
         icon = icon.gamma_multiply(0.45);
+        chain = chain.gamma_multiply(0.45);
     }
     let offset = name_offset(metrics);
     let icon_at = rect.left_center() + Vec2::new(indent + offset * 0.5, 0.0);
     if row.loading {
         painter.circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, icon));
     } else {
-        Mark::of(&row.entry, row.expanded).paint(painter, icon_at, metrics.icon_size, icon, paper);
+        Mark::of(&row.entry, row.expanded).paint(painter, icon_at, metrics.icon_size, icon, chain, paper);
     }
     ink::caption(
         painter,
@@ -1408,6 +1408,7 @@ fn paint_carried(
             line(n) + Vec2::new(indent + offset * 0.5, 0.0),
             metrics.icon_size,
             theme.text_dim,
+            theme.text,
             theme.chrome_active,
         );
         ink::caption(
