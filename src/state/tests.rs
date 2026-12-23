@@ -10732,7 +10732,7 @@ fn main(el: DOMElement)
         let doc = state.views[&view].doc;
         assert_eq!(state.docs[doc].linked.as_ref().unwrap().asked.roots, [PathBuf::from("/p")]);
         assert_eq!(state.docs[doc].label.as_deref(), Some("Find: needle"));
-        assert_eq!(state.docs[doc].text.to_string(), "Searching for \"needle\" in p\n");
+        assert_eq!(state.docs[doc].text.to_string(), "0 matches in 0 files\n");
 
         let hits = found::FileHits {
             path: PathBuf::from("/p/src/main.rs"),
@@ -10745,7 +10745,7 @@ fn main(el: DOMElement)
         );
         assert_eq!(
             state.docs[doc].text.to_string(),
-            "Searching for \"needle\" in p\n\n/p/src/main.rs:\n    let needle = 1;\n\n1 match in 1 file\n"
+            "1 match in 1 file\n\n/p/src/main.rs:\n    let needle = 1;"
         );
         assert!(!state.docs[doc].is_dirty(), "what the walk wrote is not an edit");
         assert!(!state.shelves[&view].busy);
@@ -10769,7 +10769,7 @@ fn main(el: DOMElement)
             Action::SearchResults { generation, files: vec![hits], left_out: Default::default(), done: true },
             &w,
         );
-        assert_eq!(state.docs[doc].text.to_string(), "Searching for \"thread\" in p\n");
+        assert_eq!(state.docs[doc].text.to_string(), "0 matches in 0 files\n");
         assert_eq!(state.shelves[&view].find().unwrap().found, 0);
         // What is typed to replace with survives the row being said again: it
         // is the answer to a question the search did not change.
@@ -10888,8 +10888,7 @@ fn main(el: DOMElement)
         assert_eq!(
             shown(&state),
             format!(
-                "Searching for \"needle\" in {}\n\n{}:\n    let needle = 1;\n\n{}:\nneedle here\n\n2 matches in 2 files\n",
-                open.parent().unwrap().display(),
+                "2 matches in 2 files\n\n{}:\n    let needle = 1;\n\n{}:\nneedle here",
                 open.display(),
                 closed.display()
             )
@@ -10940,7 +10939,7 @@ fn main(el: DOMElement)
 
         // A caret in a file that is not open opens it, in no tab.
         let tabs = state.win().tabs.len();
-        let line = state.docs[results].text.len_lines() - 4;
+        let line = state.docs[results].text.len_lines() - 1;
         let pos = state.docs[results].text.line_to_char(line);
         state.apply(Action::PlaceCursor { tab: view, pos, extend: false }, &w);
         assert!(state.linking.contains(&closed), "the caret asked for the file");
@@ -11177,7 +11176,7 @@ fn main(el: DOMElement)
         state.apply(Action::Edit { tab: view, op: EditOp::Newline }, &w);
         state.apply(Action::Edit { tab: view, op: EditOp::Insert("z".into()) }, &w);
         assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;// x\r\nz\r\nb\r\n");
-        assert!(shown(&state).contains("let needle = 1;// x\r\nz\n\n"), "{:?}", shown(&state));
+        assert!(shown(&state).ends_with("let needle = 1;// x\r\nz"), "{:?}", shown(&state));
         // The caret is after the z, where it was typed.
         let caret = state.views[&view].cursor();
         assert_eq!(state.docs[results].text.char(caret - 1), 'z');
@@ -11194,7 +11193,7 @@ fn main(el: DOMElement)
             state.apply(Action::Undo { tab }, &w);
         }
         assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;\r\nb\r\n");
-        assert!(shown(&state).contains("let needle = 1;\n"), "{:?}", shown(&state));
+        assert!(shown(&state).ends_with("let needle = 1;"), "{:?}", shown(&state));
         // And the tab's own undo has nothing left that is still on top.
         state.apply(Action::Undo { tab: view }, &w);
         assert_eq!(state.docs[file].text.to_string(), "a\r\nlet needle = 1;\r\nb\r\n");

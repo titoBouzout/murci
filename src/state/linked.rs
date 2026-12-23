@@ -1,7 +1,7 @@
 //! A tab of find-in-files results whose lines *are* the lines of the files they
 //! came from.
 //!
-//! The tab's text is a derived view: a head line, then per file a header and
+//! The tab's text is a derived view: how much was found, then per file a header and
 //! the excerpts the search found, each excerpt a run of whole lines. An excerpt
 //! of a file that is open is linked to its document (`Src::Linked`), and from
 //! then on the document is the only truth: an edit typed in the tab is mapped
@@ -357,8 +357,18 @@ impl Linked {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.excerpts.is_empty()
+    /// The head says something else now: the edit that writes it in the tab.
+    pub fn retitle(&mut self, head: String) -> Option<Edit> {
+        if head == self.head {
+            return None;
+        }
+        let delta = head.chars().count() as isize - self.head.chars().count() as isize;
+        if let Some(first) = self.excerpts.first_mut() {
+            first.gap = first.gap.wrapping_add_signed(delta);
+            self.sums.add(0, delta);
+        }
+        let removed = std::mem::replace(&mut self.head, head.clone());
+        Some(Edit { start: 0, removed, inserted: head })
     }
 
     pub fn widest(&self) -> usize {

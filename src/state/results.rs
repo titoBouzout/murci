@@ -709,7 +709,7 @@ impl AppState {
         }
         let message = format!(
             "Replace {} with \"{}\" in {}? Each file is changed in memory and left unsaved: save this tab to write them all, or undo here to take it back.",
-            found::foot(find.found, find.files).trim(),
+            found::count(find.found, find.files),
             shelf.replacement(),
             self.scope_words(&find.roots),
         );

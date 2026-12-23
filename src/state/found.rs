@@ -84,14 +84,9 @@ pub struct Asked {
     pub roots: Vec<PathBuf>,
 }
 
-/// The first line of the tab: what is being looked for, and where.
-pub fn head(query: &str, scope: &str) -> String {
-    format!("Searching for \"{query}\" in {scope}\n")
-}
-
-/// The last line of the tab, once the walk is over.
-pub fn foot(matches: usize, files: usize) -> String {
-    format!("\n{} in {}\n", plural(matches, "match", "matches"), plural(files, "file", "files"))
+/// How much was found: the first line of the tab, and what the window says.
+pub fn count(matches: usize, files: usize) -> String {
+    format!("{} in {}", plural(matches, "match", "matches"), plural(files, "file", "files"))
 }
 
 #[cfg(test)]

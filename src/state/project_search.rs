@@ -621,7 +621,7 @@ impl AppState {
             include => format!("{}, files {include}", self.scope_words(&find.roots)),
         };
         if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
-            let head = found::head(&query, &scope);
+            let head = format!("{}\n", found::count(0, 0));
             doc.apply_edit(&Edit {
                 start: 0,
                 removed: String::new(),
@@ -691,27 +691,26 @@ impl AppState {
             .get(&view)
             .and_then(|s| s.find())
             .map_or((0, 0), |f| (f.found, f.files));
+        matches += files.iter().map(|file| file.matches).sum::<usize>();
+        count += files.len();
+        let said = found::count(matches, count);
         let mut text = String::new();
+        let mut head = None;
         if let Some(linked) = self.docs.get_mut(doc_id).and_then(|d| d.linked.as_mut()) {
+            head = linked.retitle(format!("{said}\n"));
             for file in &files {
-                matches += file.matches;
-                count += 1;
                 text.push_str(&linked.append(file));
-            }
-            if done {
-                // After the last block, whose own line has no break yet.
-                if !linked.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&found::foot(matches, count));
             }
         }
         if let Some(doc) = self.docs.get_mut(doc_id)
-            && !text.is_empty()
+            && (head.is_some() || !text.is_empty())
         {
             // Not through the history: what the walk wrote is not an edit
             // anybody made, and undo must not take a file's hits away.
             let saved = doc.history.is_saved();
+            if let Some(head) = &head {
+                doc.apply_edit(head);
+            }
             doc.apply_edit(&Edit {
                 start: doc.len_chars(),
                 removed: String::new(),
@@ -720,6 +719,10 @@ impl AppState {
             if saved {
                 doc.history.mark_saved();
             }
+        }
+        // A longer count pushes everything under it along, the carets included.
+        if let Some(head) = head {
+            self.follow_views(None, doc_id, &[head]);
         }
         // A file that is open is already the buffer its lines are in.
         for file in &files {
@@ -739,7 +742,7 @@ impl AppState {
         self.set_status(match (done, matches) {
             (false, matches) => format!("{matches} matches…"),
             (true, 0) => format!("nothing found{}", left_out.said()),
-            (true, _) => format!("{}{}", found::foot(matches, count).trim(), left_out.said()),
+            (true, _) => format!("{said}{}", left_out.said()),
         });
         if then_replace {
             self.ask_replace_all(view);
@@ -862,8 +865,8 @@ mod tests {
         assert!(!state.shelves[&view].find().unwrap().then_replace);
     }
 
-    /// The files to look in are part of the question: in the head of the answer,
-    /// and refused where they cannot be read.
+    /// The files to look in are part of the question, and refused where they
+    /// cannot be read.
     #[test]
     fn a_search_says_which_files_it_looks_in() {
         let (mut state, w, _rx, view) = searching(&[Path::new("/p")], "x");
@@ -875,10 +878,49 @@ mod tests {
         state.apply(Action::SetShelfInclude { view, text: "*.rs".into() }, &w);
         state.apply(Action::RunShelf { view }, &w);
         let doc = state.views[&view].doc;
-        assert_eq!(state.docs[doc].text.to_string(), "Searching for \"x\" in p, files *.rs\n");
+        assert_eq!(state.win().status, "looking through p, files *.rs…");
         assert_eq!(state.find_asked(view), state.docs[doc].linked.as_ref().map(|l| l.asked.clone()));
         state.apply(Action::SetShelfInclude { view, text: String::new() }, &w);
         assert_ne!(state.find_asked(view), state.docs[doc].linked.as_ref().map(|l| l.asked.clone()));
+    }
+
+    /// The count is on the first line from the first batch on, and growing
+    /// longer moves the carets and the links under it, not what they are on.
+    #[test]
+    fn the_count_on_top_grows_without_moving_anything_off_its_place() {
+        let root = crate::testing::temp_path("count");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "needle here\n").unwrap();
+        let (mut state, w, _rx, view) = searching(&[&root], "needle");
+        state.apply(Action::RunShelf { view }, &w);
+        let generation = state.shelves[&view].find().unwrap().generation;
+        let batch = |path: &Path, matches| found::FileHits {
+            path: path.to_path_buf(),
+            lines: vec![found::Line { line: 0, text: "needle here".into(), col: Some(0) }],
+            matches,
+        };
+        let land = |state: &mut AppState, hits, done| {
+            state.apply(Action::SearchResults { generation, files: vec![hits], left_out: Default::default(), done }, &w);
+        };
+        land(&mut state, batch(&file, 1), false);
+        let doc = state.views[&view].doc;
+        let text = |state: &AppState| state.docs[doc].text.to_string();
+        assert!(text(&state).starts_with("1 match in 1 file\n\n"), "{}", text(&state));
+        let chars = |text: &str, what: &str| text[..text.find(what).unwrap()].chars().count();
+        let at = chars(&text(&state), "here");
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(at)]);
+
+        land(&mut state, batch(&root.join("b.txt"), 1000), true);
+        let said = text(&state);
+        assert!(said.starts_with("1001 matches in 2 files\n\n") && said.ends_with("needle here"), "{said}");
+        assert_eq!(state.views[&view].cursor(), chars(&said, "here"));
+        let linked = state.docs[doc].linked.as_ref().unwrap();
+        for (line, _) in said.lines().enumerate().filter(|(_, text)| *text == "needle here") {
+            assert_eq!(linked.place(&state.docs[doc].text, line, |_| None).map(|(_, line)| line), Some(0));
+        }
+        assert!(!state.docs[doc].is_dirty());
+        crate::workers::delete::dir_all(&root).unwrap();
     }
 
     /// A batch landing leaves the walk back through earlier searches where it is.
