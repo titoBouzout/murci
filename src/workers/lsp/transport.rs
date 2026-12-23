@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
@@ -85,7 +85,13 @@ pub(super) struct Ears {
     pub(super) pending: Pending,
     /// Set by every message: a server that says anything is not wedged.
     pub(super) heard: Arc<AtomicBool>,
+    /// Told once where the server runs is settled, and nothing where it is
+    /// not held to any memory.
+    pub(super) starved: Receiver<Starved>,
 }
+
+/// Whether a server that is gone was ended for want of memory. Waits.
+pub(super) type Starved = Box<dyn FnOnce() -> bool + Send>;
 
 /// A message, with what it is about left as text until it is known what to
 /// read it as.
@@ -180,6 +186,9 @@ pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
         Lost::Garbled(why) => why,
         // Its own last words say more than ours, once the stderr drain has
         // had a moment to catch them.
+        Lost::Ended(_) if listener.ears.starved.recv().is_ok_and(|starved| starved()) => {
+            format!("{} was ended for running out of memory (server_memory_percent in lsp.json)", listener.ears.command)
+        }
         Lost::Ended(why) => {
             std::thread::sleep(Duration::from_millis(120));
             let tail = read_log(&listener.ears.stderr_tail);

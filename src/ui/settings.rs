@@ -321,13 +321,14 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "menu_font_scale" => (0.6, 1.0),
         "selection_border_width" => (0.0, 4.0),
         // `lsp.json`, at the limits `Lsp::clamped` enforces. `0` is a real
-        // answer in three of them — never, and wait for ever — which is why
+        // answer in some of them — never, no limit, wait for ever — which is why
         // the floor is 0 and the clamp lifts anything between.
         "hover_delay_ms" | "occurrence_delay_ms" => (0.0, 5_000.0),
         "complete_after_chars" => (1.0, 8.0),
         "popup_code_width" => (20.0, 400.0),
         "answer_timeout_ms" => (0.0, 300_000.0),
         "generated_line_length" => (0.0, 100_000.0),
+        "server_memory_percent" => (0.0, 100.0),
         // And `language-tool.json`, the same way.
         "delay_ms" => (100.0, 60_000.0),
         "max_chars" => (500.0, 200_000.0),

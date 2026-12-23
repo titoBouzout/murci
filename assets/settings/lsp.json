@@ -32,6 +32,9 @@
   // TypeScript has a language server of its own, used from 7.1 on: quicker and smaller, with fewer quick fixes and no refactorings yet. "never" uses typescript-language-server for every project; "projects" uses the new one in projects that have such a version; "always" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives.
   "native_typescript": "projects",
 
+  // How much of the machine's memory one language server may use, with everything it starts, in percent. Past that and a little swap it is ended and started again, and given up on if it keeps happening, rather than the whole machine slowing to a halt. 0 is no limit. Changing it starts the servers again. Only on Linux with systemd.
+  "server_memory_percent": 33,
+
   // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before.
   "servers": {
     "tsc": {

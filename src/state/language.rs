@@ -1455,6 +1455,7 @@ impl AppState {
         w.lsp.settings(
             config.answer_timeout_ms,
             config.native_typescript,
+            config.server_memory_percent,
             std::sync::Arc::new(config.servers.clone()),
         );
         self.lsp_settings = config;

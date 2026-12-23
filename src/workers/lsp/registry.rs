@@ -26,6 +26,8 @@ pub struct ServerSpec {
 pub enum Found {
     /// By its name: our own folders, then `PATH`.
     Named,
+    /// By what `MURCI_LSP_<LANG>` says.
+    Told,
     /// In a TypeScript package new enough to have it, the project's or ours: a
     /// `tsc` on `PATH` may be of any version, and most are no server.
     Typescript,
@@ -318,7 +320,7 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
             command,
             args: parts.collect(),
             env: Vec::new(),
-            found: Found::Named,
+            found: Found::Told,
         }];
     }
 
@@ -372,7 +374,7 @@ pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers
     let mut found: Vec<Launch> = Vec::with_capacity(specs.len());
     for spec in specs {
         match spec.found {
-            Found::Named => found.push(Launch { spec, program: None }),
+            Found::Named | Found::Told => found.push(Launch { spec, program: None }),
             Found::Typescript => {
                 let theirs = root.filter(|_| native != NativeTypescript::Never).and_then(typescript::of_project);
                 let first = theirs.is_some() || native == NativeTypescript::Always;

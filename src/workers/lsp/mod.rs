@@ -698,6 +698,7 @@ pub enum LspMessage {
     Settings {
         answer_timeout_ms: u64,
         native_typescript: crate::user::lsp::NativeTypescript,
+        server_memory_percent: u8,
         servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     },
     DidSave {
@@ -845,11 +846,13 @@ impl LspHandle {
         &self,
         answer_timeout_ms: u64,
         native_typescript: crate::user::lsp::NativeTypescript,
+        server_memory_percent: u8,
         servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     ) {
         let _ = self.tx.send(LspMessage::Settings {
             answer_timeout_ms,
             native_typescript,
+            server_memory_percent,
             servers,
         });
     }
@@ -977,6 +980,7 @@ mod tests {
                 stderr_tail: Arc::new(Mutex::new(Vec::new())),
                 pending: Arc::new(Mutex::new(HashMap::new())),
                 heard: Arc::default(),
+                starved: crossbeam_channel::bounded(0).1,
             };
             (ears, heard, actions_rx, writer_rx)
         };
@@ -1011,6 +1015,18 @@ mod tests {
         // The reader ran off the end of the pipe, which is a server that
         // closed its stdout — said once, and not as a failure of the message.
         assert!(heard.try_iter().count() >= 1);
+
+        // One ended for want of memory says that, not its last words.
+        let (mut ears, heard, _a, _w) = plumbing(0);
+        let (settled, starved) = crossbeam_channel::bounded::<Starved>(1);
+        settled.send(Box::new(|| true)).unwrap();
+        ears.starved = starved;
+        read_loop(std::io::empty(), ears);
+        let said = heard.try_iter().find_map(|msg| match msg {
+            LspMessage::Internal(_, _, Said::Exited(why)) => Some(why),
+            _ => None,
+        });
+        assert!(said.is_some_and(|why| why.contains("server_memory_percent")));
 
         // A question for the user goes to the state with the process that
         // asked it, which is the only one its answer may go back to.
@@ -1805,7 +1821,7 @@ while True:
         handle.did_open(java, Language::Java, None, 1, Rope::from_str("class X {}\n"));
         assert_eq!(failed(Language::Java, 1), None, "started again");
 
-        handle.settings(200, Default::default(), Default::default());
+        handle.settings(200, Default::default(), crate::user::lsp::Lsp::default().server_memory_percent, Default::default());
         let c = dir.join("x.c");
         handle.query(8, Ask::Format, c, Language::C, None, 0, 0, Detail::None, Some(Duration::from_millis(50)));
         let asked = std::time::Instant::now();
@@ -2179,7 +2195,7 @@ while True:
         let command = named.split_whitespace().next().unwrap_or_default().to_string();
         let args = vec![path.with_file_name("server.py").display().to_string(), "more".into()];
         let mine = crate::user::lsp::Server { args, ..Default::default() };
-        handle.settings(20_000, crate::user::lsp::NativeTypescript::Never, Arc::new([(command, mine)].into()));
+        handle.settings(20_000, crate::user::lsp::NativeTypescript::Never, crate::user::lsp::Lsp::default().server_memory_percent, Arc::new([(command, mine)].into()));
         wait(20_000, &|action| matches!(action, Action::LspNotOpened(_) | Action::LspServerLost { .. })).expect("its files handed back");
         handle.did_open(path.clone(), Language::CSharp, None, 2, Rope::from_str("x\n"));
         hover(2, "opened 1 args 2");
@@ -2200,7 +2216,7 @@ while True:
             ask(request, Ask::Format, Some(Duration::from_millis(50)));
             wait(5_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)).expect("given up on");
         }
-        handle.settings(300, Default::default(), Default::default());
+        handle.settings(300, Default::default(), crate::user::lsp::Lsp::default().server_memory_percent, Default::default());
         for (request, kind) in [(10, Ask::Hover), (11, Ask::Occurrences), (12, Ask::Definition), (13, Ask::References)] {
             ask(request, kind, None);
         }

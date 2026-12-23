@@ -287,6 +287,8 @@ pub(super) struct Tuning {
     timeout: Option<Duration>,
     /// Whether TypeScript's own server is for every project.
     native_typescript: NativeTypescript,
+    /// How much of the machine's memory a server may use, and 0 for all of it.
+    memory_percent: u8,
     /// What the user said about each server, by the name it is started under.
     /// Empty until the settings arrive, which is before any server does: the
     /// first thing the state does with `lsp.json` is send it here.
@@ -302,6 +304,7 @@ impl Default for Tuning {
         Tuning {
             timeout: Some(Duration::from_secs(30)),
             native_typescript: NativeTypescript::default(),
+            memory_percent: crate::user::lsp::Lsp::default().server_memory_percent,
             servers: Arc::new(BTreeMap::new()),
         }
     }
@@ -596,11 +599,12 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Settings { answer_timeout_ms, native_typescript, servers: configured } => {
+                    LspMessage::Settings { answer_timeout_ms, native_typescript, server_memory_percent, servers: configured } => {
                         let before = std::mem::replace(&mut tuning, Tuning {
                             timeout: (answer_timeout_ms > 0)
                                 .then(|| Duration::from_millis(answer_timeout_ms)),
                             native_typescript,
+                            memory_percent: server_memory_percent,
                             servers: configured,
                         });
                         // The servers already running hear the half of it that
@@ -1986,10 +1990,11 @@ fn resettle(
     actions: &Sender<Action>,
 ) {
     let another = since.native_typescript != tuning.native_typescript;
+    let held = since.memory_percent != tuning.memory_percent;
     let keys: Vec<Key> = servers.keys().cloned().collect();
     for key in keys {
         let Some(server) = servers.get_mut(&key) else { continue };
-        if !tuning.starts_as(&server.command, &server.said) {
+        if held || !tuning.starts_as(&server.command, &server.said) {
             renew(servers, pending, &key, registry, actions);
         } else if another {
             look(server, &key, registry, tuning.native_typescript, self_tx);
@@ -1997,7 +2002,7 @@ fn resettle(
     }
     let changed = |spec: &ServerSpec| {
         let was = since.of(&spec.command).cloned().unwrap_or_default();
-        (another && spec.found == Found::Typescript) || !tuning.starts_as(&spec.command, &was)
+        held || (another && spec.found == Found::Typescript) || !tuning.starts_as(&spec.command, &was)
     };
     let tried: Vec<(Key, Language)> = crashes
         .keys()
@@ -2086,6 +2091,11 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
     // a server that exists and failed for its own reasons is the answer, and
     // silently falling through to a different one would hide that.
     for Launch { spec, program } in &launches {
+        // A test talks to the stand-in it named, never to a server that
+        // happens to be on the machine and would index a project for it.
+        if cfg!(test) && spec.found == Found::Named {
+            continue;
+        }
         // What `lsp.json` says about this one, if anything: the arguments it
         // is to be started with instead of ours, and the environment it wants
         // on top of the environment it needs. Both are read here rather than
@@ -2189,13 +2199,18 @@ fn welcome(
     // Failing that, it runs where it is. On the writer's thread, because it
     // waits on systemd.
     let what = spec_command.clone();
+    let memory = with.memory_percent;
+    let (settled, starved) = crossbeam_channel::bounded::<Starved>(1);
     let writer = spawn_writer(stdin, move || {
         #[cfg(target_os = "linux")]
-        if let Err(why) = crate::workers::scope::adopt(pid, &what) {
-            eprintln!("{what}: not in a scope of its own: {why}");
+        match crate::workers::scope::adopt(pid, &what, memory) {
+            Ok(scope) => {
+                let _ = settled.send(Box::new(move || scope.ran_out_of_memory()));
+            }
+            Err(why) => eprintln!("{what}: not in a scope of its own: {why}"),
         }
         #[cfg(not(target_os = "linux"))]
-        drop(what);
+        drop((what, memory, settled));
     });
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let heard = Arc::new(AtomicBool::new(false));
@@ -2209,6 +2224,7 @@ fn welcome(
         stderr_tail: Arc::clone(&stderr_tail),
         pending: Arc::clone(&pending),
         heard: Arc::clone(&heard),
+        starved,
     };
     let reader = std::thread::Builder::new().name(format!("lsp-reader-{spec_command}")).spawn(move || read_loop(stdout, ears));
     if let Err(why) = reader {

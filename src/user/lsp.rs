@@ -103,6 +103,10 @@ pub struct Lsp {
     pub generated_line_length: usize,
     /// Which projects TypeScript's own server answers for.
     pub native_typescript: NativeTypescript,
+    /// How much of the machine's memory one server may use, with what it
+    /// starts, in percent. `0` is no limit. Past it the server is ended, where
+    /// it would have had the kernel choose what to end.
+    pub server_memory_percent: u8,
     /// What to say to each language server, by the name it is started under —
     /// `rust-analyzer`, `pylsp`, `typescript-language-server`.
     ///
@@ -214,6 +218,7 @@ impl Default for Lsp {
             signature_while_typing: true,
             generated_line_length: 1_000,
             native_typescript: NativeTypescript::default(),
+            server_memory_percent: 33,
             servers: default_servers(),
         }
     }
@@ -319,6 +324,10 @@ impl Lsp {
         if self.generated_line_length > 0 {
             self.generated_line_length = self.generated_line_length.clamp(200, 100_000);
         }
+        // Less than this and hardly a server gets as far as its first answer.
+        if self.server_memory_percent > 0 {
+            self.server_memory_percent = self.server_memory_percent.clamp(5, 100);
+        }
         self
     }
 
@@ -345,6 +354,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
     ("generated_line_length", "The average line length, in bytes, past which a file is taken for machine-written — a minified bundle — and is never sent to a language server, which can spend gigabytes on one. 0 sends every file."),
     ("native_typescript", "TypeScript has a language server of its own, used from 7.1 on: quicker and smaller, with fewer quick fixes and no refactorings yet. \"never\" uses typescript-language-server for every project; \"projects\" uses the new one in projects that have such a version; \"always\" uses it in all of them, by a copy Install Language Server gets as tsc where the project has none, and its errors may then not be the ones the project's own version gives."),
+    ("server_memory_percent", "How much of the machine's memory one language server may use, with everything it starts, in percent. Past that and a little swap it is ended and started again, and given up on if it keeps happening, rather than the whole machine slowing to a halt. 0 is no limit. Changing it starts the servers again. Only on Linux with systemd."),
     ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 

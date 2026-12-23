@@ -7,9 +7,28 @@
 //! row and the editor went with it, though the editor itself held 160 MB. In a
 //! scope of its own a server dies alone, and the worker's crash handling does
 //! the rest — the same as any other crash.
+//!
+//! The scope also has a ceiling (`server_memory_percent`), so a server that
+//! grows without end is stopped there rather than by the machine running out.
+
+use std::time::{Duration, Instant};
 
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedObjectPath, Value};
+
+/// What a server may swap on top of its share of memory. Swapping is what
+/// freezes a desktop, so past this it is ended instead.
+const SWAP: u64 = 1024 * 1024 * 1024;
+
+/// How long systemd is given to say what ended a scope.
+const VERDICT: Duration = Duration::from_secs(1);
+
+/// A scope of ours. systemd keeps what it knows of it for as long as this
+/// connection is open, and forgets it after.
+pub struct Scope {
+    connection: Connection,
+    unit: OwnedObjectPath,
+}
 
 /// Move `pid` into a new transient scope on the user's systemd, bound to the
 /// unit the editor is running in so it still goes when the editor does.
@@ -17,7 +36,10 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 /// Waits for the job to finish, not just to be queued: the caller has not
 /// spoken to the server yet, and a process it forks before the move lands
 /// would be left behind in the editor's unit.
-pub fn adopt(pid: u32, what: &str) -> Result<(), String> {
+///
+/// `memory_percent` is how much of the machine's memory everything in it may
+/// use together, and 0 is no limit.
+pub fn adopt(pid: u32, what: &str, memory_percent: u8) -> Result<Scope, String> {
     let connection = Connection::session().map_err(|e| e.to_string())?;
     let manager = Proxy::new(
         &connection,
@@ -38,7 +60,14 @@ pub fn adopt(pid: u32, what: &str) -> Result<(), String> {
         // A scope the OOM killer ended is failed, and a failed unit stays
         // listed until somebody resets it; this one is nobody's to reset.
         ("CollectMode", Value::from("inactive-or-failed")),
+        // Or it is forgotten before `ran_out_of_memory` can ask.
+        ("AddRef", Value::from(true)),
     ];
+    if memory_percent > 0 {
+        let share = u64::from(u32::MAX) * u64::from(memory_percent.min(100)) / 100;
+        properties.push(("MemoryMaxScale", Value::from(share as u32)));
+        properties.push(("MemorySwapMax", Value::from(SWAP)));
+    }
     properties.push(("BindsTo", Value::from(vec![own.as_str()])));
     let name = format!("murci-server-{pid}.scope");
     let auxiliary: Vec<(&str, Vec<(&str, Value)>)> = Vec::new();
@@ -51,12 +80,65 @@ pub fn adopt(pid: u32, what: &str) -> Result<(), String> {
             signal.body().deserialize().map_err(|e| e.to_string())?;
         if path == job {
             return match result.as_str() {
-                "done" => Ok(()),
+                "done" => {
+                    let unit = manager.call("GetUnit", &(name.as_str(),)).map_err(|e| e.to_string())?;
+                    // A scope given a process already dead never hears that it
+                    // is empty, and would be listed for ever.
+                    if has_ended(pid) {
+                        let _: OwnedObjectPath =
+                            manager.call("StopUnit", &(name.as_str(), "replace")).map_err(|e| e.to_string())?;
+                    }
+                    Ok(Scope { connection, unit })
+                }
                 other => Err(format!("{name}: {other}")),
             };
         }
     }
     Err(format!("{name}: the bus closed before the job finished"))
+}
+
+impl Scope {
+    /// Whether what was in it was ended for want of memory, its own share or
+    /// the machine's. Asked once the server is gone; waits for systemd to have
+    /// noticed, so never on a thread anything waits for.
+    pub fn ran_out_of_memory(&self) -> bool {
+        let until = Instant::now() + VERDICT;
+        loop {
+            match self.ask("Scope", "Result").as_deref() {
+                Ok("success") => {}
+                Ok(result) => return result == "oom-kill",
+                Err(_) => return false,
+            }
+            let over = self.ask("Unit", "ActiveState").is_ok_and(|state| state == "inactive" || state == "failed");
+            // `Result` is settled before the state is, so it is read once more.
+            if over || Instant::now() >= until {
+                return self.ask("Scope", "Result").is_ok_and(|result| result == "oom-kill");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Asked of systemd every time: a proxy would answer from its cache.
+    fn ask(&self, interface: &str, property: &str) -> zbus::Result<String> {
+        let interface = format!("org.freedesktop.systemd1.{interface}");
+        let reply = self.connection.call_method(
+            Some("org.freedesktop.systemd1"),
+            &self.unit,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(interface.as_str(), property),
+        )?;
+        let value: zbus::zvariant::OwnedValue = reply.body().deserialize()?;
+        Ok(String::try_from(value)?)
+    }
+}
+
+/// Whether a process is gone, or only waits for its parent to hear of it.
+fn has_ended(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| stat.rsplit_once(')').map(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])))
+        .unwrap_or(true)
 }
 
 /// The unit this process runs in, as systemd names it. Not read off the
@@ -77,12 +159,44 @@ mod tests {
     #[ignore = "starts a scope on the user's systemd; run with `cargo test -- --ignored adopted`"]
     fn an_adopted_process_is_in_its_own_scope() {
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let adopted = super::adopt(child.id(), "sleep");
+        let adopted = super::adopt(child.id(), "sleep", 0);
         let cgroup = std::fs::read_to_string(format!("/proc/{}/cgroup", child.id()));
         child.kill().unwrap();
         child.wait().unwrap();
         adopted.unwrap();
         let wanted = format!("/murci-server-{}.scope", child.id());
         assert!(cgroup.unwrap().trim_end().ends_with(&wanted));
+    }
+
+    #[test]
+    #[ignore = "starts a scope on the user's systemd; run with `cargo test -- --ignored adopted`"]
+    fn an_adopted_process_is_held_to_its_share_and_says_so() {
+        // Waits to be adopted, then takes more than one percent and its swap.
+        let greedy = "import sys; sys.stdin.read(1); kept = [bytearray(b'x' * (1 << 20)) for _ in range(3000)]";
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", greedy])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let scope = super::adopt(child.id(), "greedy", 1).unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"x").unwrap();
+        let ended = child.wait().unwrap();
+        assert!(!ended.success(), "it was let have all of it");
+        assert!(scope.ran_out_of_memory());
+    }
+
+    #[test]
+    #[ignore = "starts a scope on the user's systemd; run with `cargo test -- --ignored adopted`"]
+    fn an_adopted_process_is_not_listed_once_dead() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        while !super::has_ended(child.id()) {
+            std::thread::yield_now();
+        }
+        let adopted = super::adopt(child.id(), "true", 0);
+        assert!(!adopted.is_ok_and(|scope| scope.ran_out_of_memory()));
+        let name = format!("murci-server-{}.scope", child.id());
+        child.wait().unwrap();
+        let listed = std::process::Command::new("systemctl").args(["--user", "is-active", &name]).output().unwrap();
+        assert_ne!(String::from_utf8_lossy(&listed.stdout).trim(), "active");
     }
 }
