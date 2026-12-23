@@ -472,7 +472,6 @@ fn field_look(state: &AppState, ui: &mut egui::Ui) {
     let visuals = &mut style.visuals;
     visuals.extreme_bg_color = theme.chrome;
     let line = |color| egui::Stroke::new(theme.metrics.border.max(1.0), color);
-    visuals.selection.stroke = line(theme.accent);
     for (widget, color) in [
         (&mut visuals.widgets.inactive, theme.text_dim.gamma_multiply(0.6)),
         (&mut visuals.widgets.hovered, theme.text_dim),
@@ -1436,12 +1435,9 @@ fn widget(
         Kind::Int => {
             let mut number = value.as_f64().unwrap_or(0.0);
             let (min, max) = range(group, name).unwrap_or((0.0, u32::MAX as f64));
-            let response = ui.add(
-                egui::DragValue::new(&mut number)
-                    .speed(1.0)
-                    .range(min..=max)
-                    .max_decimals(0),
-            );
+            let response = crate::ui::caret::ringed(ui, |ui| {
+                ui.add(egui::DragValue::new(&mut number).speed(1.0).range(min..=max).max_decimals(0))
+            });
             response
                 .changed()
                 .then(|| Value::from(number.round() as i64))
@@ -1456,7 +1452,7 @@ fn widget(
                 true => 0.01,
                 false => 0.25,
             };
-            ui.add(egui::DragValue::new(&mut number).speed(speed).range(min..=max))
+            crate::ui::caret::ringed(ui, |ui| ui.add(egui::DragValue::new(&mut number).speed(speed).range(min..=max)))
                 .changed()
                 .then(|| Value::from(number))
         }
@@ -1513,12 +1509,9 @@ fn widget(
             // which. Backwards, each number before its letter: the row fills
             // from its right end.
             for (index, side) in ["T", "R", "B", "L"].iter().enumerate().rev() {
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut edges[index])
+                changed |= crate::ui::caret::ringed(ui, |ui| ui.add(egui::DragValue::new(&mut edges[index])
                             .speed(0.25)
-                            .range(0.0..=400.0),
-                    )
+                            .range(0.0..=400.0)))
                     .changed();
                 crate::ui::words::label(ui, 
                     RichText::new(*side)
@@ -1533,9 +1526,7 @@ fn widget(
             let mut number = value.as_f64().unwrap_or(0.0);
             let mut changed = false;
             if set {
-                changed |= ui
-                    .add(egui::DragValue::new(&mut number).speed(1.0).range(0.0..=4000.0))
-                    .changed();
+                changed |= crate::ui::caret::ringed(ui, |ui| ui.add(egui::DragValue::new(&mut number).speed(1.0).range(0.0..=4000.0))).changed();
             }
             let on = ui.checkbox(&mut set, "");
             super::tooltip::on(state, &on, "Off, no value is set");

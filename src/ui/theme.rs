@@ -74,7 +74,8 @@ impl Theme {
         visuals.faint_bg_color = self.chrome_active;
         visuals.override_text_color = Some(self.text);
         visuals.selection.bg_fill = self.selection;
-        visuals.selection.stroke = egui::Stroke::new(m.border, self.accent);
+        // Selected text is drawn in the colour of this stroke.
+        visuals.selection.stroke = egui::Stroke::new(m.border, self.text);
         visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(m.border, self.border);
         visuals.widgets.inactive.weak_bg_fill = self.chrome_active;
         visuals.widgets.hovered.weak_bg_fill = self.chrome_active;

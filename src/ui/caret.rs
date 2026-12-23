@@ -122,19 +122,40 @@ pub fn keep_blinking(ui: &egui::Ui, elapsed: f64, period_ms: u64, smooth: bool) 
     ui.ctx().request_repaint_after(next + slack);
 }
 
+/// Something typed into, with the outline `widgets.active` gives it while it has
+/// the keyboard. egui has one stroke for that outline and for the colour of
+/// selected text, so a field without one had text that vanished when selected.
+pub fn ringed(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.stroke.width = 0.0;
+            add(ui)
+        })
+        .inner;
+    if response.has_focus() {
+        let active = &ui.visuals().widgets.active;
+        ui.painter().rect_stroke(response.rect, active.corner_radius, active.bg_stroke, egui::StrokeKind::Inside);
+    }
+    response
+}
+
 /// A text field that draws the editor's caret rather than egui's.
 ///
 /// Everything else about it is the field the caller built: this only takes the
 /// bar away from egui and puts the shape the settings ask for back, in the
 /// editor's own colour and on the editor's own beat.
 pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
-    let out = ui
-        .scope(|ui| {
-            ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
-            edit.show(ui)
-        })
-        .inner;
-    let response = out.response.response;
+    let mut shown = None;
+    let response = ringed(ui, |ui| {
+        ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
+        let out = edit.show(ui);
+        let response = out.response.response.clone();
+        shown = Some(out);
+        response
+    });
+    let Some(out) = shown else {
+        return response;
+    };
     let Some(range) = out.cursor_range.filter(|_| response.has_focus()) else {
         return response;
     };
@@ -288,6 +309,72 @@ pub fn wake(time: f64, period_ms: u64, smooth: bool) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Selected text can be read on its selection, in a field with an outline
+    /// and in one without.
+    #[test]
+    fn selected_text_in_a_field_can_be_read() {
+        use crate::state::action::Action;
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        let selected = |state: &AppState, what: &str, settings: bool, background: Color32| {
+            let ctx = egui::Context::default();
+            crate::ui::icon::install(&ctx, None, &[]);
+            state.theme().apply(&ctx);
+            // The palette fades in, and no time passes here.
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            let frame = |events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 700.0))),
+                    ..Default::default()
+                };
+                crate::testing::frame(&ctx, raw, |ui| {
+                    match settings {
+                        true => crate::ui::settings::ui(state, ui),
+                        false => crate::ui::render(state, ui),
+                    };
+                })
+            };
+            frame(Vec::new());
+            frame(Vec::new());
+            let id = ctx.memory(|m| m.focused()).expect("a field has the keyboard");
+            if settings {
+                frame(vec![egui::Event::Text("needle".into())]);
+            }
+            let mut field = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+            field.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(6))));
+            field.store(&ctx, id);
+            let shapes = frame(Vec::new()).shapes;
+            let text = shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "needle" && text.galley.rows[0].visuals.mesh.vertices.iter().any(|v| v.color == background) => Some(text),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("nothing is selected in {what}"));
+            let light = |colour: Color32| {
+                let [r, g, b, _] = egui::Rgba::from(colour).to_array();
+                0.2126 * r + 0.7152 * g + 0.0722 * b
+            };
+            for vertex in text.galley.rows[0].visuals.mesh.vertices.iter().filter(|v| v.color != background) {
+                assert_eq!(vertex.color.a(), 255, "{what}");
+                let (a, b) = (light(vertex.color), light(background));
+                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(contrast > 4.5, "{what}: {contrast}");
+            }
+        };
+        selected(&state, "the settings", true, state.theme().selection);
+        state.apply(Action::FindInFile { view, pick: false }, &w);
+        state.apply(Action::SetShelfQuery { view, text: "needle".into() }, &w);
+        selected(&state, "the find row", false, state.scheme().globals().selection);
+        state.apply(Action::DismissShelf { view }, &w);
+        state.apply(Action::OpenPalette(crate::state::palette::Kind::Command), &w);
+        state.apply(Action::SetPaletteQuery("needle".into()), &w);
+        selected(&state, "the palette", false, state.theme().selection);
+    }
 
     /// The find row's caret is drawn whole wherever it is in the text, the end
     /// of it included, and a question longer than the field stays on one line.

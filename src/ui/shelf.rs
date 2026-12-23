@@ -275,10 +275,13 @@ fn field(
     // same reason. What has the keyboard is said by the caret, which is in it.
     ui.scope(|ui| {
             let visuals = ui.visuals_mut();
-            visuals.selection.stroke = egui::Stroke::NONE;
             visuals.extreme_bg_color = page.background;
             visuals.override_text_color = Some(page.foreground);
             visuals.selection.bg_fill = page.selection;
+            visuals.selection.stroke.color = match page.selection_foreground.a() {
+                0 => page.foreground,
+                _ => page.selection_foreground,
+            };
             visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
             visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
             visuals.widgets.active.bg_stroke = egui::Stroke::NONE;

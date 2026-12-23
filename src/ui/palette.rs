@@ -104,7 +104,6 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     ui.memory_mut(|mem| mem.request_focus(field));
                     ui.scope(|ui| {
                             let visuals = ui.visuals_mut();
-                            visuals.selection.stroke = Stroke::NONE;
                             visuals.widgets.inactive.bg_stroke = Stroke::NONE;
                             visuals.widgets.hovered.bg_stroke = Stroke::NONE;
                             visuals.widgets.active.bg_stroke = Stroke::NONE;
