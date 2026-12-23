@@ -833,7 +833,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         egui::TextEdit::singleline(&mut typed)
                             .id(field)
                             .desired_width(f32::INFINITY)
-                            .vertical_align(egui::Align::Center)
+                            .align(egui::Align2::LEFT_CENTER)
                             // Room for the cross, there or not, so the text
                             // does not move when it comes.
                             .suffix(egui::Atom::custom(egui::IdSalt::new("clear"), egui::Vec2::splat(state.ui_font_size())))
@@ -1475,7 +1475,7 @@ fn widget(
             crate::ui::caret::text_edit(
                 state,
                 ui,
-                egui::TextEdit::singleline(&mut text).desired_width(state.ui_font_size() * WORDS).vertical_align(egui::Align::Center),
+                egui::TextEdit::singleline(&mut text).desired_width(state.ui_font_size() * WORDS).align(egui::Align2::LEFT_CENTER),
             )
                 .changed()
                 .then_some(Value::String(text))
@@ -1576,7 +1576,7 @@ fn when_left(
     field: impl for<'t> FnOnce(&'t mut String) -> egui::TextEdit<'t>,
 ) -> Option<String> {
     let mut text = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| live.clone());
-    crate::ui::caret::text_edit(state, ui, field(&mut text).id(id).desired_width(state.ui_font_size() * WORDS).vertical_align(egui::Align::Center));
+    crate::ui::caret::text_edit(state, ui, field(&mut text).id(id).desired_width(state.ui_font_size() * WORDS).align(egui::Align2::LEFT_CENTER));
     // Asked of the memory: a window that lost the keyboard has not left its field.
     if ui.ctx().memory(|mem| mem.has_focus(id)) {
         ui.ctx().data_mut(|d| d.insert_temp(id, text));
