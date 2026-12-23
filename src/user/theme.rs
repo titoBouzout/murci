@@ -393,7 +393,7 @@ pub struct Metrics {
 impl Default for Metrics {
     fn default() -> Metrics {
         Metrics {
-            rounded_corners: true,
+            rounded_corners: false,
             border: 1.0,
             grip: 5.0,
             aim_gap: 14.0,

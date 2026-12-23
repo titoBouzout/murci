@@ -1795,7 +1795,7 @@ impl Page<'_> {
                 Pos2::new(x, y + lead * 0.5 + 1.0),
                 Vec2::new(w, (row_h - lead - 2.0).max(4.0)),
             );
-            painter.rect_filled(mark, 3.0, g.selection);
+            painter.rect_filled(mark, state.metrics().rounding(state.metrics().row_rounding), g.selection);
             painter.text(
                 mark.center(),
                 Align2::CENTER_CENTER,

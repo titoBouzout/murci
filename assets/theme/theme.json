@@ -1,6 +1,6 @@
 {
   // Round the corners of tabs, rows, popups, dialogs, buttons and menus. Off squares them all, and keeps the radii below for when it is turned back on.
-  "rounded_corners": true,
+  "rounded_corners": false,
 
   // Thickness of the lines between parts of the window.
   "border": 1.0,
