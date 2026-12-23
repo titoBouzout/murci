@@ -25,7 +25,7 @@ const CLOSE_SIZE: f32 = 11.0;
 /// The settings window's title bar counts its corner in the same squares, so
 /// the three buttons are in the same place in both — a window's corner is a
 /// window's corner whatever is under it.
-pub const BUTTON_W: f32 = 28.0;
+const BUTTON_W: f32 = 28.0;
 /// Points of wheel travel that count as one notch, for the devices that report
 /// their scrolling in points rather than in lines.
 const SCROLL_PER_NOTCH: f32 = 60.0;
@@ -132,12 +132,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // the folders button stays, because nothing else on the desktop draws that
     // one.
     let window_buttons = super::sidebar::window_buttons_shown(state);
-    let at = |back: f32| {
-        Rect::from_center_size(
-            Pos2::new(full.right() - BUTTON_W * (back + 0.5), buttons_y),
-            Vec2::new(BUTTON_W, h),
-        )
-    };
+    let at = |back: f32| corner_button(full, back);
     // The gear sits beside the folder list, one place further from the corner:
     // the two of them are what this bar carries about the *program* rather
     // than about the document, and the window's own three buttons stay in the
@@ -145,12 +140,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let corner_first = if window_buttons { 3.0 } else { 0.0 };
     let settings = Some(at(corner_first + 1.0));
     let folders = Some(at(corner_first));
-    let corner = window_buttons.then(|| [at(2.0), at(1.0), at(0.0)]);
     // Where the row of tabs has to stop. The tabs never claim the blank the
     // grip needs, so a bar full of tabs is still a window you can move.
     let tail = settings
         .or(folders)
-        .or(corner.map(|buttons| buttons[0]))
         .map_or(full.right(), |first| first.left());
     let mut strip = Rect::from_min_max(
         full.left_top(),
@@ -601,49 +594,49 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             |ui| actions.extend(super::sidebar::folders_menu(state, ui)),
         );
     }
-    // The window's own buttons, when this bar is the one holding the corner. A
-    // window with no title bar of its own has to put them somewhere, and it is
-    // the top-right of the window wherever the sidebar happens to be.
-    //
-    // Which mark the middle one wears is asked of the viewport every frame —
-    // the window manager is the one that knows whether the window is maximized,
-    // and it is not only this button that can have maximized it.
-    if let Some([minimize, maximize, close]) = corner {
-        let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
-        let (icon, tip) = match maximized {
-            true => (super::icon::RESTORE, "Restore window"),
-            false => (super::icon::MAXIMIZE, "Maximize window"),
-        };
-        for (rect, id, icon, tip, action) in [
-            (
-                minimize,
-                "tabbar_minimize",
-                super::icon::MINIMIZE,
-                "Minimize window",
-                Action::MinimizeWindow(state.win().id),
-            ),
-            (
-                maximize,
-                "tabbar_maximize",
-                icon,
-                tip,
-                Action::MaximizeWindow(state.win().id),
-            ),
-            (
-                close,
-                "tabbar_close",
-                super::icon::CLOSE,
-                "Close window",
-                Action::CloseWindow(state.win().id),
-            ),
-        ] {
-            if super::button::icon_at(state, ui, rect, ui.scope_id().with(id), icon, tip).clicked() {
-                actions.push(action);
-            }
-        }
+    if window_buttons {
+        actions.extend(self::window_buttons(state, ui, full));
     }
 
     actions
+}
+
+/// A button's place on a title bar, `back` places from the end of it.
+fn corner_button(bar: Rect, back: f32) -> Rect {
+    Rect::from_center_size(
+        Pos2::new(bar.right() - BUTTON_W * (back + 0.5), bar.center().y),
+        Vec2::new(BUTTON_W, bar.height().max(1.0)),
+    )
+}
+
+/// Where the window's own buttons are on a title bar.
+pub fn window_buttons_rect(bar: Rect) -> Rect {
+    corner_button(bar, 2.0).union(corner_button(bar, 0.0))
+}
+
+/// Minimize, maximize and close, at the end of whichever strip is the title
+/// bar of the window being drawn.
+///
+/// Which mark the middle one wears is asked of the viewport every frame: the
+/// window manager can maximize a window without this button.
+pub fn window_buttons(state: &AppState, ui: &egui::Ui, bar: Rect) -> Vec<Action> {
+    let window = state.win().id;
+    let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
+    let (icon, tip) = match maximized {
+        true => (super::icon::RESTORE, "Restore window"),
+        false => (super::icon::MAXIMIZE, "Maximize window"),
+    };
+    [
+        (2.0, "window_minimize", super::icon::MINIMIZE, "Minimize window", Action::MinimizeWindow(window)),
+        (1.0, "window_maximize", icon, tip, Action::MaximizeWindow(window)),
+        (0.0, "window_close", super::icon::CLOSE, "Close window", Action::CloseWindow(window)),
+    ]
+    .into_iter()
+    .filter_map(|(back, id, icon, tip, action)| {
+        let rect = corner_button(bar, back);
+        super::button::icon_at(state, ui, rect, ui.scope_id().with(id), icon, tip).clicked().then_some(action)
+    })
+    .collect()
 }
 
 /// A tab in the pointer's hand: what the pointer looks like while it holds one,

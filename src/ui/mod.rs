@@ -308,10 +308,6 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // `tabbar::ui`, where each tab keeps that much of itself as a border on its
     // right instead, so there is nowhere along the strip that is bar rather than
     // tab.
-    let tabbar_padding = match fills_screen(ui) {
-        true => user::theme::Edges { top: 0.0, left: 0.0, ..metrics.tabbar_padding },
-        false => metrics.tabbar_padding,
-    };
     egui::Panel::top(egui::Id::unique(("tabbar", win)))
         .exact_size(metrics.tabbar_height)
         // egui draws a hairline of its own at a panel's edge, with the *parent*
@@ -326,7 +322,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // active tab is the document's own background, and it only
                 // reads as sitting *on* the bar if the bar is darker than it.
                 .fill(theme.tabbar)
-                .inner_margin(tabbar_padding.margin()),
+                .inner_margin(tabbar_padding(ui, metrics).margin()),
         )
         .show(ui, |ui| {
             actions.extend(tabbar::ui(state, ui));
@@ -692,6 +688,14 @@ pub fn ghost(ctx: &egui::Context) -> Option<Ghost> {
 /// the command is sent in `app`, the viewport being drawn is the root one.
 pub fn handed_over_drag(ctx: &egui::Context) {
     ctx.stop_dragging();
+}
+
+/// The air around what a title bar holds, in the window being drawn.
+fn tabbar_padding(ui: &egui::Ui, metrics: &user::theme::Metrics) -> user::theme::Edges {
+    match fills_screen(ui) {
+        true => user::theme::Edges { top: 0.0, left: 0.0, ..metrics.tabbar_padding },
+        false => metrics.tabbar_padding,
+    }
 }
 
 /// Is this window against the edges of the screen — maximized, or fullscreen?

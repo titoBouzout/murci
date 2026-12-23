@@ -619,52 +619,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             .frame(egui::Frame::NONE.fill(theme.tabbar))
             .show(ui, |ui| {
                 let full = ui.max_rect();
-                let side = super::tabbar::BUTTON_W;
-                let button = |back: f32| {
-                    egui::Rect::from_center_size(
-                        egui::Pos2::new(full.right() - side * (back + 0.5), full.center().y),
-                        egui::vec2(side, full.height()),
-                    )
-                };
-                // The window's own three, counted back from the corner in the
-                // order a title bar has them.
-                for (back, icon, hint, action) in [
-                    (
-                        2.0,
-                        super::icon::MINIMIZE,
-                        "Minimize window",
-                        Action::MinimizeWindow(state.win().id),
-                    ),
-                    (
-                        1.0,
-                        super::icon::MAXIMIZE,
-                        "Maximize window",
-                        Action::MaximizeWindow(state.win().id),
-                    ),
-                    (
-                        0.0,
-                        super::icon::CLOSE,
-                        "Close window",
-                        Action::CloseWindow(state.win().id),
-                    ),
-                ] {
-                    if super::button::icon_at(
-                        state,
-                        ui,
-                        button(back),
-                        ui.scope_id().with(("settings_corner", back as i32)),
-                        icon,
-                        hint,
-                    )
-                    .clicked()
-                    {
-                        actions.push(action);
-                    }
-                }
+                // The tab bar's padding, so the buttons are where its own are.
+                let bar = full - super::tabbar_padding(ui, metrics).margin();
+                actions.extend(super::tabbar::window_buttons(state, ui, bar));
                 // What it is, and blank bar out to the buttons to drag it by —
                 // the same gesture the tab bar's blank is, because it is the
                 // same thing: a window with nowhere to grab cannot be moved.
-                let blank = egui::Rect::from_min_max(full.left_top(), button(2.0).left_bottom());
+                let blank = egui::Rect::from_min_max(full.left_top(), egui::Pos2::new(super::tabbar::window_buttons_rect(bar).left(), full.bottom()));
                 let response =
                     ui.interact(blank, ui.scope_id().with("settings_drag"), egui::Sense::click_and_drag());
                 if response.drag_started_by(egui::PointerButton::Primary) {
@@ -675,7 +636,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 }
                 super::ink::caption(
                     ui.painter(),
-                    egui::Pos2::new(blank.left() + metrics.tab_padding.left, blank.center().y),
+                    egui::Pos2::new(blank.left() + metrics.tab_padding.left, bar.center().y),
                     egui::Align::Min,
                     "Settings",
                     &egui::FontId::proportional(state.ui_font_size()),
@@ -1807,6 +1768,34 @@ mod tests {
         assert_eq!(after.get(Group::Settings)["word_wrap"], Value::Bool(state.settings.word_wrap));
         assert_eq!(*after.get(Group::Settings), serde_json::to_value(state.settings()).unwrap());
         assert!(was.iter().zip(&after.files).skip(1).all(|(a, b)| Arc::ptr_eq(a, b)), "and the others are as they were");
+    }
+
+    /// The middle button says what pressing it would do, as in every window.
+    #[test]
+    fn a_maximized_window_offers_to_restore() {
+        let state = AppState::default();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        let mut drawn = |maximized: bool| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
+            let out = crate::testing::frame(&ctx, raw, |ui| {
+                super::ui(&state, ui);
+            });
+            let texts = out.shapes.into_iter().filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            texts.collect()
+        };
+        for (maximized, wears, not) in [
+            (false, crate::ui::icon::MAXIMIZE, crate::ui::icon::RESTORE),
+            (true, crate::ui::icon::RESTORE, crate::ui::icon::MAXIMIZE),
+        ] {
+            let texts = drawn(maximized);
+            assert!(texts.iter().any(|t| t == wears), "maximized {maximized}: {texts:?}");
+            assert!(!texts.iter().any(|t| t == not), "maximized {maximized}: {texts:?}");
+        }
     }
 
     #[test]
