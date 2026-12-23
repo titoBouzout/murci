@@ -416,11 +416,6 @@ fn draw(
     // The editing area is the scheme's to colour; the window around it is the theme's.
     let scheme = state.scheme();
     let g = scheme.globals();
-    // Whether typing lands here: a view that is not is drawn with the scheme's
-    // inactive selection, and its caret holds still.
-    let has_keyboard = cx.is_active_tab
-        && ui.ctx().input(|i| i.viewport().focused).unwrap_or(true)
-        && state.win().pane == crate::state::window::Pane::Editor;
     let mut actions: Vec<Action> = Vec::new();
     // How *this* view draws, which is what it has said for itself and the
     // settings everywhere it has not. Read once: it is asked for all over the
@@ -955,6 +950,13 @@ fn draw(
         }
     };
 
+    // Whether typing lands here: a view it does not is drawn with the scheme's
+    // inactive selection and a faint, still caret. Not while a field holds the
+    // keyboard either; when nothing does, this view is about to take it.
+    let has_keyboard = cx.is_active_tab
+        && ui.ctx().input(|i| i.viewport().focused).unwrap_or(true)
+        && state.win().pane == crate::state::window::Pane::Editor
+        && ui.memory(|mem| mem.focused()).is_none_or(|id| id == response.id);
     let page = Page {
         state,
         theme,
@@ -2403,13 +2405,13 @@ impl Page<'_> {
         // caret has nothing to say and blinking it is a frame a second thirty
         // times over for a window nobody is looking at — the whole of what
         // this editor was doing while it sat idle behind something else. It
-        // stays drawn, solid, so the window still shows where you were.
+        // stays drawn, faint and still, so the window still shows where you were.
         // The sidebar having the keyboard is the same thing said inside one
         // window: while the file tree is what the arrows move in, typing does
         // not land here either, and two things drawn as though they had the
         // keyboard — a ring on a row and a blinking caret — is the interface
-        // lying to whichever of them the user is not in. The caret stays,
-        // solid, saying where you were.
+        // lying to whichever of them the user is not in. A find row's field is
+        // the same again.
         // Every caret blinks on the same beat: out of phase they read as
         // separate cursors rather than one multi-caret edit.
         //
@@ -2449,7 +2451,10 @@ impl Page<'_> {
             0
         };
         let smooth = state.settings().caret_blink_smooth;
-        let alpha = caret::alpha(elapsed, blink_ms, smooth);
+        let alpha = match has_keyboard {
+            true => caret::alpha(elapsed, blink_ms, smooth),
+            false => caret::AWAY,
+        };
         let span = layout.span();
         let mut any = false;
         // Where an input method is to put its candidates, and what it has

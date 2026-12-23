@@ -50,6 +50,10 @@ fn bar_width(style: CaretStyle) -> f32 {
 /// underline a link wears.
 const UNDERLINE: f32 = 2.0;
 
+/// How solid a caret is where typing does not land: still there to say where it
+/// was, too faint to be taken for the one that has the keyboard. It holds still.
+pub const AWAY: f32 = 0.35;
+
 /// Paint one caret, `alpha` deep — the blink, which every caret on the screen
 /// is in step with.
 pub fn paint(painter: &egui::Painter, shape: &Shape, alpha: f32) {
@@ -150,7 +154,10 @@ pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) 
     // moved the text under it.
     let beat = (cursor.index, range.secondary.index, galley.text().len(), has_keyboard);
     let elapsed = phase(ui, response.id.with("caret_beat"), beat, now);
-    let alpha = alpha(elapsed, period, settings.caret_blink_smooth);
+    let alpha = match has_keyboard {
+        true => alpha(elapsed, period, settings.caret_blink_smooth),
+        false => AWAY,
+    };
     // Where the galley was painted, which is where its cursors are: egui hangs
     // it off the left of its own rect (`TextEdit::show`).
     let offset = out.galley_pos.to_vec2() - Vec2::new(galley.rect.left(), 0.0);
@@ -279,6 +286,44 @@ pub fn wake(time: f64, period_ms: u64, smooth: bool) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the find row or the file tree holding the keyboard, the caret in
+    /// the text is faint and asks for no frames; without them it is itself.
+    #[test]
+    fn the_caret_fades_where_typing_does_not_land() {
+        use crate::state::action::Action;
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        let ctx = egui::Context::default();
+        let shown = |state: &AppState, alpha: f32| {
+            let mut found = false;
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                    ..Default::default()
+                };
+                let out = crate::testing::frame(&ctx, raw, |ui| {
+                    crate::ui::render(state, ui);
+                });
+                let colour = state.scheme().globals().caret.gamma_multiply(alpha);
+                found = out.shapes.iter().any(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) => rect.fill == colour && rect.rect.width() == bar_width(state.settings().caret_style),
+                    _ => false,
+                });
+            }
+            found
+        };
+        assert!(shown(&state, 1.0) && !shown(&state, AWAY));
+        state.apply(Action::FindInFile { view, pick: false }, &w);
+        assert!(shown(&state, AWAY) && !shown(&state, 1.0), "the find row has it");
+        state.apply(Action::DismissShelf { view }, &w);
+        ctx.memory_mut(|m| m.stop_text_input());
+        assert!(shown(&state, 1.0));
+        state.apply(Action::FocusPane(crate::state::window::Pane::Sidebar), &w);
+        assert!(shown(&state, AWAY) && !shown(&state, 1.0), "the sidebar has it");
+    }
 
     /// A blink that is mostly plateau: solid at the start of the cycle, gone at
     /// the middle, and never stuck at some permanent half-drawn grey.
