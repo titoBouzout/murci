@@ -594,7 +594,8 @@ impl Default for Settings {
             indent_brackets: true,
             reindent_paste: true,
             continue_lists: true,
-            auto_edits_off: std::collections::BTreeMap::new(),
+            // Two spaces at the end of a line are a line break there.
+            auto_edits_off: ["Markdown", "MultiMarkdown"].map(|name| (name.to_string(), vec![AutoEdits::TRIM.to_string()])).into(),
             color_preview: true,
             color_scopes: DEFAULT_COLOR_SCOPES.to_string(),
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
@@ -763,6 +764,8 @@ pub struct AutoEdits {
     pub lists: bool,
     /// A save gives a file with no final terminator one.
     pub final_newline: bool,
+    /// A save takes the blanks off the ends of lines.
+    pub trim: bool,
 }
 
 impl AutoEdits {
@@ -778,6 +781,7 @@ impl AutoEdits {
     pub const REINDENT_PASTE: &'static str = "reindent_paste";
     pub const LISTS: &'static str = "continue_lists";
     pub const FINAL_NEWLINE: &'static str = "ensure_newline_at_eof_on_save";
+    pub const TRIM: &'static str = "trim_trailing_whitespace_on_save";
     /// All of them, in the order they are offered, grouped by what sets them
     /// off: what Return does by itself, what typing a closing token does, what
     /// a paste does, what a save does. A menu draws a rule between the groups
@@ -787,7 +791,7 @@ impl AutoEdits {
         &[Self::INDENT, Self::BRACKETS, Self::CLOSE_BLOCKS, Self::LISTS],
         &[Self::DEDENT, Self::PAIRS],
         &[Self::REINDENT_PASTE],
-        &[Self::FINAL_NEWLINE],
+        &[Self::TRIM, Self::FINAL_NEWLINE],
     ];
 
     /// The answer for the switch of this name, `None` for a name that is none.
@@ -801,6 +805,7 @@ impl AutoEdits {
             Self::REINDENT_PASTE => self.reindent_paste,
             Self::LISTS => self.lists,
             Self::FINAL_NEWLINE => self.final_newline,
+            Self::TRIM => self.trim,
             _ => return None,
         })
     }
@@ -818,6 +823,7 @@ impl AutoEdits {
         reindent_paste: true,
         lists: true,
         final_newline: true,
+        trim: true,
     };
 }
 
@@ -872,6 +878,7 @@ impl Settings {
             reindent_paste: on(AutoEdits::REINDENT_PASTE, self.reindent_paste),
             lists: on(AutoEdits::LISTS, self.continue_lists),
             final_newline: on(AutoEdits::FINAL_NEWLINE, self.ensure_newline_at_eof_on_save),
+            trim: on(AutoEdits::TRIM, self.trim_trailing_whitespace_on_save),
         }
     }
 
@@ -1180,7 +1187,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("indent_brackets", "Indent the next line after one that ends with an unclosed bracket. The language decides which brackets count."),
     ("reindent_paste", "Lay out text pasted with indentation by the language's rules. Off, such a paste puts back exactly what was copied."),
     ("continue_lists", "Continue a list when you press Return: bullets, numbers, > quotes and [ ] tasks. Only in prose such as Markdown and plain text. Return on an empty item ends the list."),
-    ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, and ensure_newline_at_eof_on_save. Set from the status bar's whitespace menu, under the language's own name."),
+    ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Underline color values in the text with the color they name."),
     ("color_scopes", "Where to look for color values, as a scope selector. The default covers CSS and its relatives. Empty turns the preview off."),
     ("word_separators", "Characters that end a word, besides whitespace."),
@@ -1190,7 +1197,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("match_tags", "Mark the tag name at the caret and the tag that matches it. Works in every language; match_scan_limit is how far it looks."),
     ("place_lines", "How many lines count as one place for Back and Forward. Moving within one adds no step. Larger values make fewer, coarser steps."),
     ("place_dwell_ms", "How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one."),
-    ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving."),
+    ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving. Can be turned off per language with auto_edits_off, as it is for Markdown."),
     ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Can be turned off per language with auto_edits_off."),
     ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
@@ -1284,7 +1291,7 @@ mod tests {
     #[test]
     fn an_automatic_edit_is_on_until_something_says_otherwise() {
         let mut settings = Settings::default();
-        assert_eq!(settings.auto_edits(Some("Markdown")), AutoEdits::ALL);
+        assert_eq!(settings.auto_edits(Some("Markdown")), AutoEdits { trim: false, ..AutoEdits::ALL });
         assert_eq!(settings.auto_edits(None), AutoEdits::ALL, "and with no language");
 
         settings

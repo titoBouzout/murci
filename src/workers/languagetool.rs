@@ -802,9 +802,9 @@ mod tests {
     }
 
     /// The one test that needs the thing this module talks to. Ignored by
-    /// default — a suite that fails because a container is not running is a
+    /// default — a suite that fails because a server is not answering is a
     /// suite nobody trusts — and run by hand with
-    /// `cargo test -- --ignored languagetool` against a server on the port
+    /// `cargo test -- --ignored a_live_server` against the server
     /// `language-tool.json` names.
     #[test]
     #[ignore = "needs a LanguageTool server"]

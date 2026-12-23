@@ -781,6 +781,8 @@ pub struct AppState {
     /// query is a regex.
     pub search_whole_word: bool,
     pub search_regex: bool,
+    /// Whether it shows the lines around a match.
+    pub search_context: bool,
     /// And the same three answers for the search that is about *one file*:
     /// whether capitals count, whether a match has to be a whole word, and
     /// whether a replacement wears the capitals of what it lands on. Kept for
@@ -1264,6 +1266,7 @@ impl Default for AppState {
             search_case: false,
             search_whole_word: false,
             search_regex: false,
+            search_context: true,
             buffer_case: false,
             buffer_whole_word: false,
             buffer_regex: false,
@@ -3210,6 +3213,16 @@ impl AppState {
                 }
                 _ => {}
             },
+            Action::ToggleContext { view } => {
+                if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                    find.context = !find.context;
+                    self.search_context = find.context;
+                    self.rebuild_find_shelf(view, false);
+                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
+                        self.run_find_in_files(view, w);
+                    }
+                }
+            }
             Action::ToggleInSelection { view } => self.toggle_in_selection(view),
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
             Action::FindMatches { view } => self.request_matches(view, w),
@@ -3224,6 +3237,19 @@ impl AppState {
             Action::SetShelfInclude { view, text } => {
                 if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
                     find.include = text;
+                }
+            }
+            // Read when the search is next run, as the box of files is. A
+            // number typed is context asked for, so it ticks the box beside it.
+            Action::SetShelfContext { view, lines } => {
+                if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+                    find.context_lines = lines.map(|lines| lines.min(crate::user::find::MAX_CONTEXT));
+                    if lines.is_some() {
+                        find.context = true;
+                        self.search_context = true;
+                    }
+                    let running = self.shelves.get(&view).is_some_and(|s| s.busy);
+                    self.rebuild_find_shelf(view, running);
                 }
             }
             Action::SetShelfMode { view, mode } => self.set_shelf_mode(view, mode, w),

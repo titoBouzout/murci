@@ -41,7 +41,7 @@ impl Default for Find {
     fn default() -> Find {
         Find {
             ignore: Vec::new(),
-            context_lines: 0,
+            context_lines: 2,
             search_minified: false,
             minified_file_size: 10_000,
             minified_line_length: super::lsp::GENERATED_LINE,

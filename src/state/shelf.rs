@@ -180,6 +180,10 @@ pub struct Find {
     /// Which of the files there are looked in, as typed in the row's third box:
     /// globs as `.gitignore` writes them, `!` before one for those left out.
     pub include: String,
+    /// Whether the lines around a match are shown with it.
+    pub context: bool,
+    /// How many, as typed on the row; `None` is `context_lines` in the settings.
+    pub context_lines: Option<usize>,
     /// The folders and files looked through, empty meaning the folders the
     /// window shows — resolved when the search runs rather than remembered
     /// here, exactly as [`Files::roots`] is.
@@ -201,6 +205,16 @@ pub struct Find {
     /// Replace All was pressed before there were hits for this question, so it
     /// is asked again when the walk is done.
     pub then_replace: bool,
+}
+
+impl Find {
+    /// The lines shown above and below a match, where the settings say `preferred`.
+    pub fn around(&self, preferred: usize) -> usize {
+        match self.context {
+            true => self.context_lines.unwrap_or(preferred),
+            false => 0,
+        }
+    }
 }
 
 /// The question a find-files shelf is asking.

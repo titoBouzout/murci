@@ -392,6 +392,8 @@ impl AppState {
             regex: self.search_regex,
             preserve: self.preserve_case,
             include: String::new(),
+            context: self.search_context,
+            context_lines: None,
             roots: scopes,
             generation: 0,
             found: 0,
@@ -474,6 +476,10 @@ impl AppState {
                 .check(find.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
                 .replacing(),
+            // The row draws the box for how many right after this one.
+            shelf::Button::new("Context", Command::ShelfContext)
+                .check(find.context)
+                .hinted("show the lines around each match, as many as the box beside this says"),
         ];
         buttons.push(match running {
             true => shelf::Button::new("Stop", Command::StopShelf).hinted("call the walk off"),
@@ -658,7 +664,7 @@ impl AppState {
             case: find.case,
             whole_word: find.whole_word,
             separators,
-            context: self.find_settings.context(),
+            context: find.around(self.find_settings.context()),
             limits: self.find_settings.limits(),
             ignore: self.find_settings.ignore.clone(),
             include: find.include.clone(),
@@ -755,6 +761,37 @@ mod tests {
         let view = state.active_tab_id().unwrap();
         state.apply(Action::SetShelfQuery { view, text: query.into() }, &w);
         (state, w, rx, view)
+    }
+
+    /// The box says whether there is context and the number beside it how much,
+    /// with the settings answering until a number is typed.
+    #[test]
+    fn the_row_says_how_much_context_a_match_has() {
+        let root = crate::testing::temp_path("search-context");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "l1\nl2\nl3\nl4\nneedle\nl6\nl7\nl8\nl9\n").unwrap();
+        let (mut state, w, rx, view) = searching(&[&root], "needle");
+        let shown = |state: &mut AppState, rerun: bool| {
+            if rerun {
+                state.apply(Action::RunShelf { view }, &w);
+            }
+            settle(state, &w, &rx, view);
+            let text = state.docs[state.views[&view].doc].text.to_string();
+            text.lines().filter(|line| line.len() == 2 && line.starts_with('l')).count()
+        };
+        assert_eq!(shown(&mut state, true), state.find_settings.context() * 2);
+        state.apply(Action::SetShelfContext { view, lines: Some(1) }, &w);
+        assert_eq!(shown(&mut state, true), 2);
+        // The box asks again by itself.
+        state.apply(Action::ToggleContext { view }, &w);
+        assert_eq!(shown(&mut state, false), 0);
+        // A number typed is context asked for.
+        state.apply(Action::SetShelfContext { view, lines: Some(3) }, &w);
+        assert!(state.shelves[&view].find().unwrap().context);
+        assert_eq!(shown(&mut state, true), 6);
+        state.apply(Action::SetShelfContext { view, lines: None }, &w);
+        assert_eq!(shown(&mut state, true), state.find_settings.context() * 2);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// Apply what arrives until no walk is out for the view.

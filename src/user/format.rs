@@ -24,9 +24,8 @@
 //!
 //! **An entry may also stand aside.** `unless` is `when` backwards — none of
 //! these names may exist above the file — and it is how an entry that has an
-//! opinion of its own gives way to a project that has one. The markdown entry
-//! re-wraps prose at seventy columns, which is a choice; where there is a
-//! `.prettierrc` that choice is the project's, so the entry declines and the
+//! opinion of its own gives way to a project that has one: one that has prettier
+//! re-wrap prose at some width declines where there is a `.prettierrc`, and the
 //! plain prettier entry behind it runs with the project's config.
 //!
 //! And `unless_run` asks the tool rather than the folder — `prettier
@@ -115,19 +114,18 @@ pub struct Formatter {
     /// or above it. Empty means nothing is in the way.
     ///
     /// What it is for is an entry that says something the *project* would
-    /// rather say itself. The markdown entry re-wraps prose at seventy
-    /// columns, which is an opinion, and a project with a `.prettierrc` in it
-    /// has its own — so that entry stands aside there and the plain prettier
-    /// entry behind it runs with the project's config instead. `when` cannot
+    /// rather say itself. One that re-wraps markdown at some width has an
+    /// opinion, and a project with a `.prettierrc` in it has its own — so that
+    /// entry stands aside there and the plain prettier entry behind it runs
+    /// with the project's config instead. `when` cannot
     /// express that: it is about a file being *there*, and this is about one
     /// not being.
     ///
     /// Names, like `when`, so it costs a handful of `exists` per folder on the
     /// way up and never a listing. That means a project configuring prettier
     /// somewhere a name cannot see it — the `prettier` key inside
-    /// `package.json` — is not noticed, and `package.json` is deliberately not
-    /// in the list, since every JavaScript project has one whether or not it
-    /// says anything about prettier.
+    /// `package.json` — is not noticed: every JavaScript project has that file
+    /// whether or not it says anything about prettier.
     pub unless: Vec<String>,
     /// And the same question asked of the tool itself: an argv that, when it
     /// succeeds, means this entry stands aside.
@@ -164,7 +162,9 @@ pub struct Formatter {
     /// Substituted anywhere inside a word: `{file}` the file's absolute path,
     /// `{dir}` the folder it is in (which is also the working directory the
     /// formatter runs in), `{tabs}` `true` or `false` for whether this
-    /// document is indented with tabs, `{tab_width}` how wide one is.
+    /// document is indented with tabs, `{tab_width}` how wide one is, and
+    /// `{edition}` the Rust edition of the package the file is in, which
+    /// `rustfmt` does not look up for itself.
     pub command: Vec<String>,
 }
 
@@ -197,40 +197,12 @@ fn default_formatters() -> Vec<Formatter> {
             command: words(&["biome", "format", "--stdin-file-path", "{file}"]),
         },
         Formatter {
-            // Markdown, where prettier on its own does close to nothing: its
-            // default is to leave every paragraph's line breaks exactly as
-            // they were written, so a `.md` file goes through it unchanged.
-            // Told to wrap, it turns a paragraph written as one enormous line
-            // into something a person can read in a diff.
-            //
-            // Seventy columns is a choice, and `unless` is what keeps it from
-            // being imposed: a project with a prettier config of its own has
-            // already said what it wants, and this entry stands aside for the
-            // plain one below.
-            name: "prettier (markdown)".into(),
-            extensions: words(&["md", "mdx", "markdown"]),
-            syntax: Vec::new(),
-            when: Vec::new(),
-            unless: prettier_config(),
-            // And prettier's own answer, for the config a name cannot see.
-            unless_run: words(&["prettier", "--find-config-path", "{file}"]),
-            command: words(&[
-                "prettier",
-                "--stdin-filepath",
-                "{file}",
-                "--prose-wrap",
-                "always",
-                "--print-width",
-                "70",
-            ]),
-        },
-        Formatter {
             name: "prettier".into(),
             extensions: web
                 .iter()
                 .chain(&[
                     "css", "scss", "less", "html", "vue", "svelte", "json", "jsonc", "json5",
-                    "md", "mdx", "yaml", "yml", "graphql",
+                    "md", "mdx", "markdown", "yaml", "yml", "graphql",
                 ])
                 .map(|e| (*e).to_string())
                 .collect(),
@@ -252,7 +224,7 @@ fn default_formatters() -> Vec<Formatter> {
             when: Vec::new(),
             unless: Vec::new(),
             unless_run: Vec::new(),
-            command: words(&["rustfmt", "--emit", "stdout", "--quiet"]),
+            command: words(&["rustfmt", "--edition", "{edition}", "--emit", "stdout", "--quiet"]),
         },
         Formatter {
             name: "ruff".into(),
@@ -314,36 +286,6 @@ fn default_formatters() -> Vec<Formatter> {
             command: words(&["shfmt", "--filename", "{file}"]),
         },
     ]
-}
-
-/// Every name prettier reads its configuration out of, which is what "this
-/// project has already said how it wants to be laid out" comes to. The list
-/// prettier's own documentation gives; `package.json` is not on it on purpose
-/// (see [`Formatter::unless`]).
-fn prettier_config() -> Vec<String> {
-    [
-        ".prettierrc",
-        ".prettierrc.json",
-        ".prettierrc.json5",
-        ".prettierrc.yml",
-        ".prettierrc.yaml",
-        ".prettierrc.toml",
-        ".prettierrc.js",
-        ".prettierrc.mjs",
-        ".prettierrc.cjs",
-        ".prettierrc.ts",
-        ".prettierrc.mts",
-        ".prettierrc.cts",
-        "prettier.config.js",
-        "prettier.config.mjs",
-        "prettier.config.cjs",
-        "prettier.config.ts",
-        "prettier.config.mts",
-        "prettier.config.cts",
-    ]
-    .iter()
-    .map(|name| (*name).to_string())
-    .collect()
 }
 
 impl Format {
@@ -431,7 +373,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("timeout_ms", "How long a formatter may run before it is stopped, in milliseconds. The file is then saved unformatted."),
     ("ignore", "Files never formatted, by name rather than path. `*` matches anything."),
     ("not_on_save", "Languages not formatted when saving, by the syntax name in the status bar. Format still works on them."),
-    ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: the markdown entry wraps prose at seventy columns, and declines where there is a prettier config saying what the project wants instead. `unless_run` asks the tool itself the same question — an argv that means stand aside when it succeeds, which is how `prettier --find-config-path` finds the config a name cannot see, at the price of a subprocess before the one that formats. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}` and `{tab_width}` are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
+    ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: an entry that wraps markdown at some width can decline where there is a .prettierrc saying what the project wants instead. `unless_run` asks the tool itself the same question — an argv that means stand aside when it succeeds, which is how `prettier --find-config-path` finds the config a name cannot see, at the price of a subprocess before the one that formats. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}`, `{tab_width}` and `{edition}` (the Rust edition the file's Cargo.toml names) are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
 ];
 
 /// Where the settings window puts a heading in this file. See `lsp::SECTIONS`.

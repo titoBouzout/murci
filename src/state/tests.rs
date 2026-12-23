@@ -1425,6 +1425,15 @@
         state.docs.get_mut(doc).unwrap().syntax = Some("Other".into());
         state.tidy_for_save(tab, doc, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a\r\n");
+
+        // Two blanks at the end of a line of Markdown are a line break.
+        state.docs.get_mut(doc).unwrap().syntax = Some("Markdown".into());
+        set(&mut state, "a  \nb\r\n");
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a  \nb\r\n");
+        state.toggle_auto_edit("Markdown".into(), crate::user::settings::AutoEdits::TRIM.into());
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a\nb\r\n");
     }
 
     /// Centring is asked of the frame, which knows how tall the view is; the

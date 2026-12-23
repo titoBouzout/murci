@@ -24,7 +24,7 @@
   "button_padding": [3.0,6.0,3.0,6.0],
 
   // Size of the interface's text, in points: tabs, sidebar, status line, menus and dialogs. It scales with zoom, not with the editor's font_size.
-  "ui_font_size": 11.0,
+  "ui_font_size": 13.0,
 
   // Size of text shown about the code, such as a spelling report, as a fraction of the editor's font_size.
   "note_font_scale": 0.75,
@@ -48,7 +48,7 @@
   "tab_max_width": 180.0,
 
   // Radius of a tab's top corners.
-  "tab_rounding": 0.0,
+  "tab_rounding": 4.0,
 
   // Empty space kept at the end of the tab bar for dragging the window.
   "tabbar_grip": 30.0,
@@ -204,10 +204,10 @@
   "menu_item_padding": [3.0,6.0,3.0,6.0],
 
   // Corner radius of a menu and of the highlight on its entries.
-  "menu_rounding": 0.0,
+  "menu_rounding": 4.0,
 
   // Size of a menu's text, as a fraction of ui_font_size.
-  "menu_font_scale": 0.9200000166893005,
+  "menu_font_scale": 1.0,
 
   // Space between two menu entries.
   "menu_row_gap": 2.0,

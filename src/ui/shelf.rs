@@ -108,7 +108,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
                     actions.extend(field(state, ui, view, shelf, Which::Query));
-                    actions.extend(buttons(state, ui, shelf, Row::Question, true));
+                    actions.extend(buttons(state, ui, view, shelf, Row::Question, true));
                     actions.extend(field(state, ui, view, shelf, Which::Include));
                     message(state, ui, shelf);
                 },
@@ -128,7 +128,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
                         actions.extend(field(state, ui, view, shelf, Which::Replacement));
-                        actions.extend(buttons(state, ui, shelf, Row::Replacement, true));
+                        actions.extend(buttons(state, ui, view, shelf, Row::Replacement, true));
                     },
                 );
             }
@@ -138,7 +138,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                 egui::UiBuilder::new()
                     .max_rect(room)
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                |ui| buttons(state, ui, shelf, Row::Question, false),
+                |ui| buttons(state, ui, view, shelf, Row::Question, false),
             );
             actions.extend(right.inner);
             let left = egui::Rect::from_min_max(
@@ -161,13 +161,15 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
 }
 
 /// Which of a shelf's boxes is being drawn: the question, what the answer
-/// becomes, or which files are looked in. They are the same widget and differ
+/// becomes, which files are looked in, or how many lines are shown around a
+/// match. They are the same widget and differ
 /// in where what is typed goes, and whether a pattern is coloured as one.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 enum Which {
     Query,
     Replacement,
     Include,
+    Context,
 }
 
 /// The widget id of one of the shelf's fields: named, so the frame can tell
@@ -181,7 +183,7 @@ fn field_id(view: TabId, which: Which) -> egui::Id {
 pub fn field_with_keyboard(state: &AppState, ctx: &egui::Context) -> Option<Target> {
     let view = state.active_shelf()?;
     let focused = ctx.memory(|m| m.focused())?;
-    [(Which::Query, Target::Question), (Which::Replacement, Target::Replacement), (Which::Include, Target::Include)]
+    [(Which::Query, Target::Question), (Which::Replacement, Target::Beside), (Which::Include, Target::Beside), (Which::Context, Target::Beside)]
         .into_iter()
         .find(|(which, _)| field_id(view, *which) == focused)
         .map(|(_, target)| target)
@@ -201,6 +203,11 @@ fn field(
         Which::Query => shelf.field.as_ref().map(typed),
         Which::Replacement => shelf.replace.as_ref().map(typed),
         Which::Include => shelf.find().map(|find| (find.include.clone(), "In files: *.rs, !tests…".to_string(), false)),
+        // Empty follows the settings, whose number is the hint.
+        Which::Context => shelf.find().map(|find| {
+            let said = find.context_lines.map(|lines| lines.to_string()).unwrap_or_default();
+            (said, state.find_settings.context().to_string(), false)
+        }),
     }) else {
         return actions;
     };
@@ -225,6 +232,7 @@ fn field(
     // Narrower for the files, or the row's own sentence is pushed off it.
     let width = match which {
         Which::Include => state.theme().metrics.shelf_field_width * 0.5,
+        Which::Context => size * 3.0,
         Which::Query | Which::Replacement => state.theme().metrics.shelf_field_width,
     };
     let width = width.min(ui.available_width());
@@ -286,6 +294,12 @@ fn field(
             Which::Query => Action::SetShelfQuery { view, text },
             Which::Replacement => Action::SetShelfReplacement { view, text },
             Which::Include => Action::SetShelfInclude { view, text },
+            Which::Context => {
+                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                // Digits that will not parse are a number past the most there is.
+                let lines = (!digits.is_empty()).then(|| digits.parse().unwrap_or(crate::user::find::MAX_CONTEXT));
+                Action::SetShelfContext { view, lines }
+            }
         });
     }
     if grab {
@@ -302,6 +316,7 @@ fn field(
 fn buttons(
     state: &AppState,
     ui: &mut egui::Ui,
+    view: TabId,
     shelf: &crate::state::shelf::Shelf,
     row: Row,
     forwards: bool,
@@ -332,6 +347,9 @@ fn buttons(
         }
         if response.clicked() {
             press(state, &button.command, &mut actions);
+        }
+        if button.command == Command::ShelfContext {
+            actions.extend(field(state, ui, view, shelf, Which::Context));
         }
     }
     actions

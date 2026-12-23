@@ -157,7 +157,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // on every side, and never squeezed below that: a tab that cannot show its
     // name is a tab you have to hover to identify. When they do not fit, the
     // strip scrolls. `tab_max_width` still caps a very long name.
-    let font = FontId::proportional(11.0);
+    let font = FontId::proportional(state.ui_font_size());
     // The name's own width, plus the padding at both ends, plus the close
     // square and the air before it — which is a padding too, so the mark is
     // spaced the same from the name as from the edge — and the border, so a

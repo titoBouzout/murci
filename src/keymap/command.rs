@@ -63,10 +63,8 @@ pub enum Target {
     Text(String),
     /// The box a question is typed in has the keyboard.
     Question,
-    /// The box beside it does, for what a match becomes or which files are
-    /// looked in: a key about the question means nothing there.
-    Replacement,
-    Include,
+    /// One of the boxes beside it does: a key about the question means nothing there.
+    Beside,
 }
 
 /// How far `move` walks a caret.
@@ -336,6 +334,8 @@ pub enum Command {
     ShelfWholeWord,
     /// Whether the query on a find row — in files or in this file — is a regex.
     ShelfRegex,
+    /// Whether a search in files shows the lines around a match.
+    ShelfContext,
     /// Whether the search in this file is of what is selected and nothing else.
     ShelfInSelection,
     /// Whether a replacement wears the capitals of what it replaces.
@@ -1054,6 +1054,7 @@ impl Command {
             ("Match Case".into(), Command::ShelfCase),
             ("Match Whole Words".into(), Command::ShelfWholeWord),
             ("Find: Regexp".into(), Command::ShelfRegex),
+            ("Find in Files: Context".into(), Command::ShelfContext),
             ("Find: In Selection".into(), Command::ShelfInSelection),
             ("Preserve Case on Replace".into(), Command::ShelfPreserveCase),
             ("Find in Files…".into(), Command::Find),
@@ -1269,6 +1270,13 @@ impl Command {
                 Command::ToggleAutoEdit {
                     syntax: None,
                     setting: crate::user::settings::AutoEdits::LISTS.into(),
+                },
+            ),
+            (
+                "Trim Trailing Whitespace on Save Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::TRIM.into(),
                 },
             ),
             (
@@ -1628,6 +1636,7 @@ impl Command {
             "replace_next" | "replace" => Command::ReplaceNext,
             "shelf_whole_word" | "whole_word" => Command::ShelfWholeWord,
             "shelf_regex" | "find_regex" => Command::ShelfRegex,
+            "shelf_context" | "find_context" => Command::ShelfContext,
             "shelf_in_selection" | "find_in_selection" => Command::ShelfInSelection,
             "shelf_preserve_case" | "preserve_case" => Command::ShelfPreserveCase,
             "shelf_history_older" | "shelf_history_previous" => Command::ShelfHistoryOlder,
@@ -2407,16 +2416,17 @@ impl Command {
             Command::ShelfRegex => Action::ToggleRegex {
                 view: find_shelf(state).or_else(|| buffer_shelf(state))?,
             },
+            Command::ShelfContext => Action::ToggleContext { view: find_shelf(state)? },
             Command::ShelfInSelection => Action::ToggleInSelection { view: buffer_shelf(state)? },
             Command::ShelfPreserveCase => {
                 Action::TogglePreserveCase { view: replacing_shelf(state)? }
             }
             Command::ShelfHistoryOlder => Action::ShelfHistory {
-                view: query_shelf(state).filter(|_| !matches!(target, Target::Replacement | Target::Include))?,
+                view: query_shelf(state).filter(|_| !matches!(target, Target::Beside))?,
                 older: true,
             },
             Command::ShelfHistoryNewer => Action::ShelfHistory {
-                view: query_shelf(state).filter(|_| !matches!(target, Target::Replacement | Target::Include))?,
+                view: query_shelf(state).filter(|_| !matches!(target, Target::Beside))?,
                 older: false,
             },
             // The row on screen, and only when it is one that searches files:
@@ -2428,7 +2438,7 @@ impl Command {
             // screen yet for it to be about.
             Command::FindInFile => Action::FindInFile {
                 view: view?,
-                pick: !matches!(target, Target::Question | Target::Replacement | Target::Include),
+                pick: !matches!(target, Target::Question | Target::Beside),
             },
             // Neither of these needs a row, which is the point of them: with
             // one up they mean its query, and without one they mean the word

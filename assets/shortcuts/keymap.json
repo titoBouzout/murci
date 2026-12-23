@@ -110,6 +110,7 @@
   { "keys": "alt+f3", "command": "select_all_occurrences" },
   { "keys": "alt+c", "command": "shelf_case" },
   { "keys": "alt+l", "command": "shelf_in_selection" },
+  { "keys": "alt+shift+c", "command": "shelf_context" },
   { "keys": "primary+k", "command": "skip_occurrence" },
 
   { "keys": "primary+shift+[", "command": "fold" },

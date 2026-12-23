@@ -10,9 +10,6 @@ use crate::user::menus::MenuId;
 use super::Panel;
 use crate::ui::ink;
 
-/// The size a row's name is drawn at.
-const NAME_SIZE: f32 = 13.0;
-
 /// Where the name starts, measured from the row's indent: the icon lives to
 /// the left of it. Clicking before this expands, clicking after it selects, so
 /// walking the tree never disturbs the selection and picking a folder never
@@ -130,7 +127,7 @@ impl Panel for FileTreePanel {
             return None;
         }
         let metrics = &cx.state.theme().metrics;
-        let font = egui::FontId::proportional(13.0);
+        let font = egui::FontId::proportional(cx.state.ui_font_size());
         let widest = ctx.fonts_mut(|fonts| {
             rows.iter()
                 .map(|row| {
@@ -1157,7 +1154,7 @@ fn paint_row(
         rect.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
         egui::Align::Min,
         &row.entry.name,
-        &egui::FontId::proportional(NAME_SIZE),
+        &egui::FontId::proportional(metrics.ui_font_size),
         color,
     );
 }
@@ -1404,7 +1401,7 @@ fn paint_carried(
             line(n) + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
             egui::Align::Min,
             &one.name,
-            &egui::FontId::proportional(NAME_SIZE),
+            &egui::FontId::proportional(metrics.ui_font_size),
             theme.text,
         );
     }
@@ -1416,7 +1413,7 @@ fn paint_carried(
             line(lines - 1) + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
             egui::Align::Min,
             format!("and {extra} more"),
-            &egui::FontId::proportional(NAME_SIZE),
+            &egui::FontId::proportional(metrics.ui_font_size),
             theme.text_dim,
         );
     }

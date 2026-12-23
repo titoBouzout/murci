@@ -231,10 +231,67 @@ fn expand(word: &str, job: &Job) -> String {
         return word.to_string();
     }
     let dir = job.path.parent().unwrap_or(std::path::Path::new("."));
+    let word = match word.contains("{edition}") {
+        true => word.replace("{edition}", &edition(dir)),
+        false => word.to_string(),
+    };
     word.replace("{file}", &job.path.to_string_lossy())
         .replace("{dir}", &dir.to_string_lossy())
         .replace("{tabs}", if job.tabs { "true" } else { "false" })
         .replace("{tab_width}", &job.tab_width.to_string())
+}
+
+/// The edition a Rust file in no package is read as: the newest there is.
+const NEWEST_EDITION: &str = "2024";
+
+/// The Rust edition of a file in this folder, as `cargo fmt` finds it: the
+/// package's own, or its workspace's. Outside a package, what a `rustfmt.toml` says.
+fn edition(dir: &std::path::Path) -> String {
+    let above = |name: &'static str| dir.ancestors().filter_map(move |here| std::fs::read_to_string(here.join(name)).ok());
+    let mut inherited = false;
+    for manifest in above("Cargo.toml") {
+        if !inherited && has_table(&manifest, "package") {
+            match toml_entry(&manifest, "package", "edition") {
+                Some(said) if !said.starts_with('{') => return unquoted(said),
+                None if toml_entry(&manifest, "package", "edition.workspace").is_none() => return "2015".to_string(),
+                _ => inherited = true,
+            }
+        }
+        if inherited && let Some(said) = toml_entry(&manifest, "workspace.package", "edition") {
+            return unquoted(said);
+        }
+    }
+    above("rustfmt.toml")
+        .chain(above(".rustfmt.toml"))
+        .find_map(|config| toml_entry(&config, "", "edition").map(unquoted))
+        .unwrap_or_else(|| NEWEST_EDITION.to_string())
+}
+
+/// The table a line of TOML opens, if it is one that does.
+fn table_of(line: &str) -> Option<&str> {
+    line.trim().strip_prefix('[')?.split(']').next().map(str::trim)
+}
+
+fn has_table(toml: &str, table: &str) -> bool {
+    toml.lines().any(|line| table_of(line) == Some(table))
+}
+
+/// What one entry of a table is set to, as written, when it is on one line;
+/// the empty name is the entries above every table.
+fn toml_entry<'a>(toml: &'a str, table: &str, entry: &str) -> Option<&'a str> {
+    let mut within = "";
+    toml.lines().find_map(|line| {
+        if let Some(opened) = table_of(line) {
+            within = opened;
+            return None;
+        }
+        let (name, value) = line.split_once('=')?;
+        (within == table && name.trim() == entry).then(|| value.split('#').next().unwrap_or(value).trim())
+    })
+}
+
+fn unquoted(value: &str) -> String {
+    value.trim_matches(['"', '\'']).to_string()
 }
 
 /// Run it: the text in on stdin, the text out on stdout, a budget over both.
@@ -647,10 +704,31 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
+    /// Two entries for markdown: one with an opinion, that stands aside for a
+    /// project that has its own, and the plain one behind it.
+    fn opinionated() -> crate::user::format::Format {
+        let words = |args: &[&str]| args.iter().map(|a| (*a).to_string()).collect::<Vec<String>>();
+        let entry = |name: &str| crate::user::format::Formatter {
+            name: name.into(),
+            extensions: words(&["md"]),
+            ..Default::default()
+        };
+        crate::user::format::Format {
+            formatters: vec![
+                crate::user::format::Formatter {
+                    unless: words(&[".prettierrc"]),
+                    unless_run: words(&["prettier", "--find-config-path", "{file}"]),
+                    ..entry("wraps")
+                },
+                entry("plain"),
+            ],
+            ..Default::default()
+        }
+    }
+
     /// The whole point of `unless`, end to end: a markdown file in a project
-    /// with no prettier config gets the entry that wraps its prose, and the
-    /// same file under a `.prettierrc` gets the plain entry behind it, which
-    /// lets the project's own config say what happens.
+    /// with no config gets the entry with an opinion, and the same file under a
+    /// `.prettierrc` gets the plain one behind it.
     #[test]
     fn an_entry_stands_aside_for_a_project_that_has_said() {
         let root = crate::testing::temp_path("format-unless");
@@ -660,7 +738,7 @@ mod tests {
         std::fs::create_dir_all(&configured).unwrap();
         std::fs::write(configured.join(".prettierrc"), "{}").unwrap();
 
-        let config = crate::user::format::Format::default();
+        let config = opinionated();
         let chosen = |dir: &std::path::Path| -> String {
             let path = dir.join("notes.md");
             config
@@ -670,8 +748,8 @@ mod tests {
                 .map(|f| f.name.clone())
                 .unwrap_or_default()
         };
-        assert_eq!(chosen(&plain), "prettier (markdown)");
-        assert_eq!(chosen(&configured), "prettier");
+        assert_eq!(chosen(&plain), "wraps");
+        assert_eq!(chosen(&configured), "plain");
         let _ = crate::workers::delete::dir_all(&root);
     }
 
@@ -699,7 +777,7 @@ mod tests {
         )
         .unwrap();
 
-        let config = crate::user::format::Format::default();
+        let config = opinionated();
         let chosen = |dir: &std::path::Path| -> String {
             let path = dir.join("notes.md");
             let job = Job {
@@ -718,8 +796,51 @@ mod tests {
                 .map(|f| f.name.clone())
                 .unwrap_or_default()
         };
-        assert_eq!(chosen(&plain), "prettier (markdown)", "nothing was said here");
-        assert_eq!(chosen(&inside), "prettier", "the project said it in package.json");
+        assert_eq!(chosen(&plain), "wraps", "nothing was said here");
+        assert_eq!(chosen(&inside), "plain", "the project said it in package.json");
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// The edition is the package's, its workspace's where it says so, and
+    /// what cargo takes a package that says nothing for.
+    #[test]
+    fn a_rust_file_is_laid_out_in_its_packages_edition() {
+        let root = crate::testing::temp_path("format-edition");
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        };
+        write("ws/Cargo.toml", "[workspace]\nmembers = [\"a\"]\n[workspace.package]\nedition = \"2021\"\n");
+        write("ws/own/Cargo.toml", "[package]\nname = \"own\"\nedition = \"2018\" # old\n");
+        write("ws/dotted/Cargo.toml", "[package]\nedition.workspace = true\n");
+        write("ws/inline/Cargo.toml", "[package]\nedition = { workspace = true }\n");
+        write("ws/silent/Cargo.toml", "[package]\nname = \"silent\"\n[dependencies]\nedition = \"1\"\n");
+        write("loose/rustfmt.toml", "edition = \"2021\"\n");
+        for (folder, said) in [("ws/own/src", "2018"), ("ws/dotted/src", "2021"), ("ws/inline/src", "2021"), ("ws/silent/src", "2015"), ("loose", "2021")] {
+            let dir = root.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert_eq!(edition(&dir), said, "{folder}");
+        }
+
+        // And the built-in entry lays out what an older edition will not parse.
+        if resolve("rustfmt", std::path::Path::new("/")).is_some() {
+            let path = root.join("ws/dotted/src/lib.rs");
+            let job = Job {
+                formatters: crate::user::format::Format::default().candidates(&path, Some("Rust")).into_iter().cloned().collect(),
+                path,
+                text: ropey::Rope::from_str("async   fn a() {}\n"),
+                ending: "\n",
+                tabs: false,
+                tab_width: 4,
+                timeout_ms: 30_000,
+            };
+            match perform(&job) {
+                Laid::Edits(edits) => assert_eq!(applied("async   fn a() {}\n", &edits), "async fn a() {}\n"),
+                Laid::Failed(why) => panic!("{why}"),
+                _ => panic!("nothing was laid out"),
+            }
+        }
         let _ = crate::workers::delete::dir_all(&root);
     }
 

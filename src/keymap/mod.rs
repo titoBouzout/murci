@@ -1929,7 +1929,7 @@ mod tests {
         let up = || vec![key(Key::ArrowUp, Key::ArrowUp, Modifiers::NONE)];
         let (fired, _) = fire(&keymap, &state, up(), &command::Target::Question, true);
         assert!(matches!(fired.as_slice(), [Action::ShelfHistory { older: true, .. }]), "{}", fired.len());
-        let (fired, left) = fire(&keymap, &state, up(), &command::Target::Replacement, true);
+        let (fired, left) = fire(&keymap, &state, up(), &command::Target::Beside, true);
         assert!(fired.is_empty(), "{}", fired.len());
         assert_eq!(left.len(), 1);
     }

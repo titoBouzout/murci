@@ -278,6 +278,10 @@ pub struct SearchSession {
     pub whole_word: bool,
     /// Which files there, as typed.
     pub include: String,
+    /// Whether the lines around a match are shown, and how many when the row
+    /// says so itself rather than following `find.json`.
+    pub context: bool,
+    pub context_lines: Option<usize>,
     /// The folders and files searched. Empty means the folders the window is
     /// showing.
     pub roots: Vec<PathBuf>,

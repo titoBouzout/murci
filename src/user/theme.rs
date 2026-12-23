@@ -340,10 +340,10 @@ pub struct Metrics {
     pub completion_icon_width: f32,
     pub menu_item_padding: Edges,
     /// Its own, not `popup_rounding`: a menu is a list to run the eye down,
-    /// and a curve on every hovered row is noise in it.
+    /// and a big curve on every hovered row is noise in it.
     pub menu_rounding: f32,
-    /// A fraction of `ui_font_size`, so a menu stays a shade quieter than the
-    /// chrome it opens from however big that is.
+    /// A fraction of `ui_font_size`, so a menu can be a shade quieter than the
+    /// chrome it opens from, however big that is.
     pub menu_font_scale: f32,
     pub menu_row_gap: f32,
     pub menu_max_height: f32,
@@ -407,7 +407,7 @@ impl Default for Metrics {
             button_padding: Edges::symmetric(3.0, 6.0),
             // Where the chrome's fixed sizes sat before there was a number for
             // them, and the zoom is what moves it.
-            ui_font_size: 11.0,
+            ui_font_size: 13.0,
             note_font_scale: 0.75,
 
             tabbar_height: 30.0,
@@ -431,7 +431,7 @@ impl Default for Metrics {
             // a radius at the top rounds the corner away from the bar and puts
             // a nick of chrome between the two. Kept as a number rather than
             // deleted: a taste for round tabs is one line of theme.json away.
-            tab_rounding: 0.0,
+            tab_rounding: 4.0,
             tabbar_grip: 30.0,
 
             icon_button: 24.0,
@@ -494,8 +494,8 @@ impl Default for Metrics {
             completion_padding: Edges::all(4.0),
             completion_icon_width: 16.0,
             menu_item_padding: Edges::symmetric(3.0, 6.0),
-            menu_rounding: 0.0,
-            menu_font_scale: 0.92,
+            menu_rounding: 4.0,
+            menu_font_scale: 1.0,
             menu_row_gap: 2.0,
             // No ceiling of its own: a menu is as tall as the entries in it,
             // and the only thing that may cut it short is the window it has to

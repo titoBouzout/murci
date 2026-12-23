@@ -122,8 +122,15 @@
   // Continue a list when you press Return: bullets, numbers, > quotes and [ ] tasks. Only in prose such as Markdown and plain text. Return on an empty item ends the list.
   "continue_lists": true,
 
-  // Which of the automatic edits are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, and ensure_newline_at_eof_on_save. Set from the status bar's whitespace menu, under the language's own name.
-  "auto_edits_off": {},
+  // Which of the automatic edits are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break. Set from the status bar's whitespace menu, under the language's own name.
+  "auto_edits_off": {
+    "Markdown": [
+      "trim_trailing_whitespace_on_save"
+    ],
+    "MultiMarkdown": [
+      "trim_trailing_whitespace_on_save"
+    ]
+  },
 
   // Underline color values in the text with the color they name.
   "color_preview": true,
@@ -152,7 +159,7 @@
   // How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one.
   "place_dwell_ms": 900,
 
-  // Remove spaces and tabs at the end of lines when saving.
+  // Remove spaces and tabs at the end of lines when saving. Can be turned off per language with auto_edits_off, as it is for Markdown.
   "trim_trailing_whitespace_on_save": true,
 
   // End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Can be turned off per language with auto_edits_off.

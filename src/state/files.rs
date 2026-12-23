@@ -868,11 +868,11 @@ impl AppState {
         if doc.read_only {
             return;
         }
-        let final_newline = self.settings().auto_edits(doc.syntax.as_deref()).final_newline;
+        let auto = self.settings().auto_edits(doc.syntax.as_deref());
         // Bottom-up like the trims below it, so the one at the very end goes
         // first and the trim of the last line still finds its blanks.
-        let mut edits: Vec<Edit> = final_newline_edit(doc).filter(|_| final_newline).into_iter().collect();
-        if self.settings().trim_trailing_whitespace_on_save {
+        let mut edits: Vec<Edit> = final_newline_edit(doc).filter(|_| auto.final_newline).into_iter().collect();
+        if auto.trim {
             edits.extend(trailing_blanks(doc));
         }
         if edits.is_empty() {

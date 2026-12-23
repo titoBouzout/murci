@@ -632,6 +632,7 @@ fn caption_of(setting: &str) -> String {
         AutoEdits::BRACKETS => "Indent After a Bracket",
         AutoEdits::REINDENT_PASTE => "Reindent Pasted Text",
         AutoEdits::LISTS => "Continue Lists",
+        AutoEdits::TRIM => "Trim Trailing Whitespace on Save",
         AutoEdits::FINAL_NEWLINE => "Final Newline on Save",
         other => other,
     }

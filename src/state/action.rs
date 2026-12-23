@@ -729,6 +729,9 @@ pub enum Action {
     SetShelfReplacement { view: TabId, text: String },
     /// Which files a search in files looks in, as typed in its third box.
     SetShelfInclude { view: TabId, text: String },
+    /// How many lines are shown around a match in a search in files; `None`
+    /// follows the settings.
+    SetShelfContext { view: TabId, lines: Option<usize> },
     /// How that field's words are matched: plainly, as a regex, or fuzzily.
     SetShelfMode { view: TabId, mode: shelf::Match },
     /// Whether the capitals in the field have to be the capitals in the path.
@@ -922,6 +925,8 @@ pub enum Action {
     ToggleWholeWord { view: TabId },
     /// Whether the query on a find-in-files row is a regex.
     ToggleRegex { view: TabId },
+    /// Whether a search in files shows the lines around a match.
+    ToggleContext { view: TabId },
     /// Whether the search is of what is selected and nothing else.
     ToggleInSelection { view: TabId },
     /// Whether a replacement wears the capitals of the match it lands on.

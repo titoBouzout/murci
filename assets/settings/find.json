@@ -3,7 +3,7 @@
   "ignore": [],
 
   // Lines shown above and below each match in a Find in Files tab. They can be edited and saved like the matches.
-  "context_lines": 0,
+  "context_lines": 2,
 
   // Include minified files and very long lines in Find in Files. Each match shows its whole line, which can be the entire file. Off, they are left out of the results and of Replace All, and the status line says how many there were.
   "search_minified": false,
