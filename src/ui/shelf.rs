@@ -252,7 +252,7 @@ fn field(
     // A field is a line of text typed onto the scheme's page, in its colours,
     // so a pattern's colours read on any scheme.
     let page = state.scheme().globals();
-    let mut painter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+    let mut painter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
         let mut job = match regex {
             true => pattern(state, text.as_str(), size),
             false => {
@@ -265,7 +265,8 @@ fn field(
                 job
             }
         };
-        job.wrap.max_width = wrap;
+        // One line, scrolled along: wrapped, a long question grew out of its row.
+        job.break_on_newline = false;
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
     // No ring and no box around it. The row it is in is already a band of

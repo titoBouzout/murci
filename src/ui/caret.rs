@@ -197,7 +197,9 @@ pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) 
             colour: ui.visuals().extreme_bg_color,
         }),
     };
-    paint(&ui.painter().with_clip_rect(out.text_clip_rect), &shape, alpha);
+    // To the field, not `text_clip_rect`: that ends where the text does, which
+    // is where a caret after the last character starts.
+    paint(&ui.painter_at(response.rect), &shape, alpha);
     keep_blinking(ui, elapsed, period, settings.caret_blink_smooth);
     response
 }
@@ -286,6 +288,61 @@ pub fn wake(time: f64, period_ms: u64, smooth: bool) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The find row's caret is drawn whole wherever it is in the text, the end
+    /// of it included, and a question longer than the field stays on one line.
+    #[test]
+    fn a_field_shows_its_caret_at_every_place_in_the_text() {
+        use crate::state::action::Action;
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::FindInFile { view, pick: false }, &w);
+        let ctx = egui::Context::default();
+        let frame = |state: &AppState| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 500.0))),
+                ..Default::default()
+            };
+            crate::testing::frame(&ctx, raw, |ui| {
+                crate::ui::render(state, ui);
+            })
+        };
+        frame(&state);
+        state.apply(Action::ShelfFieldFocused { view }, &w);
+        let id = ctx.memory(|m| m.focused()).expect("the field has the keyboard");
+        let long = "a needle in a haystack ".repeat(12);
+        for (text, scale) in ["", "x", "needle", &long].into_iter().flat_map(|text| [1.0, 1.25, 1.9].map(|scale| (text, scale))) {
+            state.apply(Action::SetShelfQuery { view, text: text.into() }, &w);
+            ctx.set_pixels_per_point(scale);
+            frame(&state);
+            frame(&state);
+            let chars = text.chars().count();
+            let tall = ctx.read_response(id).unwrap().rect.height();
+            assert!(tall < 30.0, "{chars} characters are {tall} tall");
+            for at in [0, chars / 2, chars] {
+                let mut field = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                field.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+                field.store(&ctx, id);
+                let field = ctx.read_response(id).unwrap().rect;
+                let colour = state.scheme().globals().foreground;
+                let mut seen = Vec::new();
+                for clipped in frame(&state).shapes {
+                    if let egui::Shape::Rect(rect) = &clipped.shape
+                        && rect.fill == colour
+                        && field.expand(2.0).contains_rect(rect.rect)
+                    {
+                        seen.push((rect.rect, clipped.clip_rect.intersect(rect.rect)));
+                    }
+                }
+                assert!(
+                    seen.iter().any(|(whole, shown)| shown.width() * scale > whole.width() * scale - 0.5 && shown.height() * scale > whole.height() * scale - 0.5),
+                    "caret {at} of {chars} at {scale}: {seen:?} in {field:?}"
+                );
+            }
+        }
+    }
 
     /// With the find row or the file tree holding the keyboard, the caret in
     /// the text is faint and asks for no frames; without them it is itself.
