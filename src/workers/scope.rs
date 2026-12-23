@@ -170,19 +170,22 @@ mod tests {
 
     #[test]
     #[ignore = "starts a scope on the user's systemd; run with `cargo test -- --ignored adopted`"]
-    fn an_adopted_process_is_held_to_its_share_and_says_so() {
-        // Waits to be adopted, then takes more than one percent and its swap.
-        let greedy = "import sys; sys.stdin.read(1); kept = [bytearray(b'x' * (1 << 20)) for _ in range(3000)]";
-        let mut child = std::process::Command::new("python3")
-            .args(["-c", greedy])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let scope = super::adopt(child.id(), "greedy", 1).unwrap();
-        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"x").unwrap();
-        let ended = child.wait().unwrap();
-        assert!(!ended.success(), "it was let have all of it");
-        assert!(scope.ran_out_of_memory());
+    fn an_adopted_process_is_held_to_its_share() {
+        // Read back and not run into: the desktop reports every process the
+        // kernel ends for memory as a crash, a test's too.
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let adopted = super::adopt(child.id(), "sleep", 50);
+        let name = format!("murci-server-{}.scope", child.id());
+        let shown = std::process::Command::new("systemctl")
+            .args(["--user", "show", &name, "--property=MemoryMax,MemorySwapMax"])
+            .output();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!adopted.unwrap().ran_out_of_memory());
+        let shown = String::from_utf8(shown.unwrap().stdout).unwrap();
+        let limit = |property: &str| shown.lines().find_map(|line| line.strip_prefix(property)?.parse::<u64>().ok());
+        assert_eq!(limit("MemorySwapMax="), Some(super::SWAP), "{shown}");
+        assert!(limit("MemoryMax=").is_some(), "{shown}");
     }
 
     #[test]
