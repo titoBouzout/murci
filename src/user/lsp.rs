@@ -218,7 +218,7 @@ impl Default for Lsp {
             signature_while_typing: true,
             generated_line_length: 1_000,
             native_typescript: NativeTypescript::default(),
-            server_memory_percent: 33,
+            server_memory_percent: 90,
             servers: default_servers(),
         }
     }

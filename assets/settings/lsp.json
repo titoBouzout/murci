@@ -33,7 +33,7 @@
   "native_typescript": "projects",
 
   // How much of the machine's memory one language server may use, with everything it starts, in percent. Past that and a little swap it is ended and started again, and given up on if it keeps happening, rather than the whole machine slowing to a halt. 0 is no limit. Changing it starts the servers again. Only on Linux with systemd.
-  "server_memory_percent": 33,
+  "server_memory_percent": 90,
 
   // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before.
   "servers": {
