@@ -454,7 +454,9 @@ impl Default for Metrics {
             shelf_item_padding: 8.0,
             shelf_field_width: 320.0,
             statusbar_height: 22.0,
-            statusbar_padding: Edges::symmetric(2.0, 8.0),
+            // Nothing at the ends: an item brings its own air, which puts the
+            // first word where the tree and the shelf start theirs.
+            statusbar_padding: Edges::symmetric(2.0, 0.0),
             statusbar_gap: 12.0,
             statusbar_item_padding: 4.0,
             // Two points: the same hairline weight the rest of the chrome is
@@ -762,7 +764,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("shelf_item_padding", "Space inside a shelf button, around its caption."),
     ("shelf_field_width", "Width of the shelf's text field. It shrinks to fit beside the buttons."),
     ("statusbar_height", "Height of the status line."),
-    ("statusbar_padding", "Space between the status line's edge and its text."),
+    ("statusbar_padding", "Space between the status line's edge and its items, which have `statusbar_item_padding` of their own."),
     ("statusbar_gap", "Space between two items in the status line."),
     ("statusbar_item_padding", "Space inside a status line item, around its caption."),
     ("progress_bar_height", "Thickness of the progress bars, on the status line's progress button and in the list it opens. 0 hides them."),

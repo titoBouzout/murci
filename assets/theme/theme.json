@@ -98,8 +98,8 @@
   // Height of the status line.
   "statusbar_height": 22.0,
 
-  // Space between the status line's edge and its text.
-  "statusbar_padding": [2.0,8.0,2.0,8.0],
+  // Space between the status line's edge and its items, which have `statusbar_item_padding` of their own.
+  "statusbar_padding": [2.0,0.0,2.0,0.0],
 
   // Space between two items in the status line.
   "statusbar_gap": 12.0,
