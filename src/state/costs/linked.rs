@@ -24,7 +24,7 @@ fn what_linked_results_cost() {
             matches: n,
         };
         let start = Instant::now();
-        bench.apply(Action::SearchResults { generation, files: vec![hits], done: true, skipped: 0 });
+        bench.apply(Action::SearchResults { generation, files: vec![hits], done: true, left_out: Default::default() });
         let arrive = start.elapsed();
 
         let results = bench.state.views[&view].doc;

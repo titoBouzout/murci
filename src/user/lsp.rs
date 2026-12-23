@@ -216,7 +216,7 @@ impl Default for Lsp {
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
-            generated_line_length: 1_000,
+            generated_line_length: GENERATED_LINE,
             native_typescript: NativeTypescript::default(),
             server_memory_percent: 90,
             servers: default_servers(),
@@ -334,8 +334,17 @@ impl Lsp {
     /// Whether a file of this shape is one no server is to be told about.
     pub fn is_generated(&self, text: &ropey::Rope) -> bool {
         self.generated_line_length > 0
-            && text.len_bytes() / text.len_lines() > self.generated_line_length
+            && average_line(text) > self.generated_line_length
     }
+}
+
+/// The average line past which a file is taken for machine-written, unless
+/// `generated_line_length` says another.
+pub const GENERATED_LINE: usize = 1_000;
+
+/// The bytes of an average line. The rope's two lengths, with nothing scanned.
+pub fn average_line(text: &ropey::Rope) -> usize {
+    text.len_bytes() / text.len_lines()
 }
 
 /// Every entry, in the order the file lists them, and the one line each gets

@@ -3345,8 +3345,8 @@ impl AppState {
             }
             Action::EncodingFound { path, encoding } => self.encoding_found(path, encoding),
             Action::FsChanged(paths) => self.fs_changed(paths, w),
-            Action::SearchResults { generation, files, skipped, done } => {
-                self.found_in_files(generation, files, skipped, done)
+            Action::SearchResults { generation, files, left_out, done } => {
+                self.found_in_files(generation, files, left_out, done)
             }
             Action::SearchPaused { generation, matches } => self.search_paused(generation, matches),
             Action::FilesNamed {
@@ -6181,15 +6181,6 @@ enum Held {
     Folders(Vec<PathBuf>),
     /// Keymaps and menus: nothing but their files changes them.
     Fixed,
-}
-
-/// What a search did not look in, for the end of what it says.
-fn left_out(files: usize) -> String {
-    match files {
-        0 => String::new(),
-        1 => " (1 file is too large or could not be read)".to_string(),
-        n => format!(" ({n} files are too large or could not be read)"),
-    }
 }
 
 fn wrote_user_file(

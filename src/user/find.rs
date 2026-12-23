@@ -26,6 +26,19 @@ pub struct Find {
     pub ignore: Vec<String>,
     /// Lines shown above and below each match in a find in files.
     pub context_lines: usize,
+    /// Whether text on lines nobody wrote by hand is looked in too: minified
+    /// files, and a very long line of any other.
+    pub search_minified: bool,
+}
+
+/// The bytes past which a line is shown to nobody unless asked for: a results
+/// tab holds a match's whole line.
+pub const LONG_LINE: usize = 10_000;
+
+/// Whether a file is minified: long lines are what it is made of. A short one
+/// is let through, since a paragraph is a line too.
+pub fn is_minified(text: &ropey::Rope) -> bool {
+    text.len_bytes() > LONG_LINE && super::lsp::average_line(text) > super::lsp::GENERATED_LINE
 }
 
 /// The most context a match is shown with; the settings page offers the same.
@@ -97,6 +110,10 @@ pub const DOCS: &[(&str, &str)] = &[
         "context_lines",
         "Lines shown above and below each match in a Find in Files tab. They can be edited and saved back like the matches.",
     ),
+    (
+        "search_minified",
+        "Show what Find in Files finds in minified files, and on very long lines of any other. Each match brings its whole line, which in such a file can be all of it. Off, they are left out of the results and of Replace All, and the status line says how many there were.",
+    ),
 ];
 
 /// Where the settings window puts a heading in this file.
@@ -146,6 +163,20 @@ mod tests {
         let find = Find::default();
         assert!(!find.skips("node_modules"));
         assert!(!find.skips(".git"));
+    }
+
+    #[test]
+    fn a_file_is_minified_by_its_lines_and_not_by_one_of_them() {
+        let lines = |n: usize, len: usize| ropey::Rope::from_str(&format!("{}\n", "x".repeat(len)).repeat(n));
+        assert!(is_minified(&lines(1, 50_000)));
+        assert!(is_minified(&lines(4, 9_000)));
+        assert!(!is_minified(&lines(1, 3_000)), "a paragraph");
+        assert!(!is_minified(&lines(3_000, 45)));
+        assert!(!is_minified(&ropey::Rope::new()));
+        let mut code = "y".repeat(50_000);
+        code.push('\n');
+        code.push_str(&"let x = 1;\n".repeat(2_000));
+        assert!(!is_minified(&ropey::Rope::from_str(&code)));
     }
 
     #[test]

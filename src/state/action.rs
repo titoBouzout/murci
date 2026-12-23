@@ -1048,7 +1048,7 @@ pub enum Action {
     RaiseWindow,
     FsChanged(Vec<(PathBuf, crate::workers::lsp::Touch)>),
     /// Files that hold the query, with their lines, in walk order.
-    SearchResults { generation: u64, files: Vec<crate::state::found::FileHits>, skipped: usize, done: bool },
+    SearchResults { generation: u64, files: Vec<crate::state::found::FileHits>, left_out: crate::state::found::LeftOut, done: bool },
     /// The walk has found this many matches and waits to be told whether to
     /// go on.
     SearchPaused { generation: u64, matches: usize },

@@ -10731,7 +10731,7 @@ fn main(el: DOMElement)
             matches: 1,
         };
         state.apply(
-            Action::SearchResults { generation, files: vec![hits.clone()], skipped: 0, done: true },
+            Action::SearchResults { generation, files: vec![hits.clone()], left_out: Default::default(), done: true },
             &w,
         );
         assert_eq!(
@@ -10757,7 +10757,7 @@ fn main(el: DOMElement)
         state.apply(Action::SetShelfQuery { view, text: "thread".into() }, &w);
         state.apply(Action::RunShelf { view }, &w);
         state.apply(
-            Action::SearchResults { generation, files: vec![hits], skipped: 0, done: true },
+            Action::SearchResults { generation, files: vec![hits], left_out: Default::default(), done: true },
             &w,
         );
         assert_eq!(state.docs[doc].text.to_string(), "Searching for \"thread\" in p\n");
@@ -10855,7 +10855,7 @@ fn main(el: DOMElement)
             matches: 1,
         };
         state.apply(
-            Action::SearchResults { generation, files: vec![hits(&open, open_text), hits(&closed, closed_text)], skipped: 0, done: true },
+            Action::SearchResults { generation, files: vec![hits(&open, open_text), hits(&closed, closed_text)], left_out: Default::default(), done: true },
             &w,
         );
         (state, w, rx, tab, view, open, closed)
@@ -10960,7 +10960,7 @@ fn main(el: DOMElement)
             lines: vec![found::Line { line: 0, text: "a needle here".into(), col: Some(2) }],
             matches: 1,
         };
-        state.apply(Action::SearchResults { generation, files: vec![hit], skipped: 0, done: true }, &w);
+        state.apply(Action::SearchResults { generation, files: vec![hit], left_out: Default::default(), done: true }, &w);
         assert_ne!(second, view, "a second tab of results");
         let session = state.window_session(state.win());
         let kept = session.tabs.iter().filter(|t| t.path.as_deref() == Some(closed.as_path())).count();
@@ -11066,7 +11066,7 @@ fn main(el: DOMElement)
             lines: vec![found::Line { line: 0, text: "needle c".into(), col: Some(0) }],
             matches: 1,
         };
-        state.apply(Action::SearchResults { generation, files: vec![hit], skipped: 0, done: true }, &w);
+        state.apply(Action::SearchResults { generation, files: vec![hit], left_out: Default::default(), done: true }, &w);
         let second = state.views[&other_view].doc;
         // The first tab opens the file; the second links it as it lands.
         let pos = state.docs[first].text.to_string().find("needle c").unwrap();

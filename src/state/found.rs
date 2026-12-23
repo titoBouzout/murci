@@ -25,6 +25,53 @@ pub struct FileHits {
     pub matches: usize,
 }
 
+/// What a search did not show, for the end of what it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Files too large, or that the disk would not give.
+    pub unread: usize,
+    /// Minified files that hold a match.
+    pub minified: usize,
+    /// Lines that hold one, too long to show, of files that are not minified.
+    pub long_lines: usize,
+}
+
+impl std::ops::AddAssign for LeftOut {
+    fn add_assign(&mut self, more: LeftOut) {
+        self.unread += more.unread;
+        self.minified += more.minified;
+        self.long_lines += more.long_lines;
+    }
+}
+
+impl LeftOut {
+    /// Empty when nothing was.
+    pub fn said(self) -> String {
+        let mut said = String::new();
+        let long = [(self.minified, "minified file", "minified files"), (self.long_lines, "very long line", "very long lines")]
+            .into_iter()
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, one, many)| plural(n, one, many))
+            .collect::<Vec<_>>();
+        if !long.is_empty() {
+            said.push_str(&format!(" (matches in {} not shown: search_minified in find.json)", long.join(" and ")));
+        }
+        match self.unread {
+            0 => {}
+            1 => said.push_str(" (1 file is too large or could not be read)"),
+            n => said.push_str(&format!(" ({n} files are too large or could not be read)")),
+        }
+        said
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    }
+}
+
 /// The question a tab of results answers. Replace All compares it with the
 /// row before it rewrites anything, so it never acts on hits for another query.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,16 +91,21 @@ pub fn head(query: &str, scope: &str) -> String {
 
 /// The last line of the tab, once the walk is over.
 pub fn foot(matches: usize, files: usize) -> String {
-    let plural = |n: usize, one: &str, many: &str| match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {many}"),
-    };
     format!("\n{} in {}\n", plural(matches, "match", "matches"), plural(files, "file", "files"))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::LeftOut;
     use crate::state::needle::{replaced, Pattern};
+
+    #[test]
+    fn what_was_left_out_is_said() {
+        assert_eq!(LeftOut::default().said(), "");
+        let said = LeftOut { unread: 1, minified: 2, long_lines: 1 }.said();
+        assert!(said.contains("2 minified files and 1 very long line not shown"), "{said}");
+        assert!(said.contains("1 file is too large"), "{said}");
+    }
 
     #[test]
     fn a_replacement_keeps_the_rest_of_the_line() {

@@ -659,6 +659,7 @@ impl AppState {
             whole_word: find.whole_word,
             separators,
             context: self.find_settings.context(),
+            minified: self.find_settings.search_minified,
             ignore: self.find_settings.ignore.clone(),
             include: find.include.clone(),
             open,
@@ -670,7 +671,7 @@ impl AppState {
 
     /// Files, appended as they are found — in batches, for the reason
     /// [`AppState::files_named`] appends rather than rebuilds.
-    pub(super) fn found_in_files(&mut self, generation: u64, files: Vec<found::FileHits>, skipped: usize, done: bool) {
+    pub(super) fn found_in_files(&mut self, generation: u64, files: Vec<found::FileHits>, left_out: found::LeftOut, done: bool) {
         // The tab asking this question — not "the find tab", of which there may
         // be several, each waiting on a walk of its own.
         let Some(view) = self.find_view(generation) else {
@@ -731,8 +732,8 @@ impl AppState {
         self.rebuild_find_shelf(view, !done);
         self.set_status(match (done, matches) {
             (false, matches) => format!("{matches} matches…"),
-            (true, 0) => format!("nothing found{}", left_out(skipped)),
-            (true, _) => format!("{}{}", found::foot(matches, count).trim(), left_out(skipped)),
+            (true, 0) => format!("nothing found{}", left_out.said()),
+            (true, _) => format!("{}{}", found::foot(matches, count).trim(), left_out.said()),
         });
         if then_replace {
             self.ask_replace_all(view);
@@ -852,7 +853,7 @@ mod tests {
         state.apply(Action::ShelfHistory { view, older: true }, &w);
         state.apply(Action::ShelfHistory { view, older: true }, &w);
         let generation = state.shelves[&view].find().unwrap().generation;
-        state.apply(Action::SearchResults { generation, files: Vec::new(), skipped: 0, done: false }, &w);
+        state.apply(Action::SearchResults { generation, files: Vec::new(), left_out: Default::default(), done: false }, &w);
         state.apply(Action::ShelfHistory { view, older: true }, &w);
         assert_eq!(state.shelves[&view].query(), "oldest");
     }

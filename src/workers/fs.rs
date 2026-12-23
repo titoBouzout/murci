@@ -19,7 +19,7 @@ use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, Recom
 use crate::state::action::Action;
 use crate::state::progress::Reporter;
 use crate::state::filetree::{DirListing, FsEntry};
-use crate::state::found::{self, FileHits};
+use crate::state::found::{self, FileHits, LeftOut};
 use crate::state::shelf::Match;
 use crate::workers::anything::SAY_EVERY;
 use crate::workers::delete;
@@ -2166,6 +2166,8 @@ pub struct Search {
     pub whole_word: bool,
     pub separators: String,
     pub context: usize,
+    /// Whether minified files and very long lines are shown too.
+    pub minified: bool,
     pub ignore: Vec<String>,
     /// Which files are looked in: [`Included`].
     pub include: String,
@@ -2190,6 +2192,7 @@ fn search(search: Search, actions: Sender<Action>) {
         whole_word,
         separators,
         context,
+        minified,
         ignore,
         include,
         open,
@@ -2197,21 +2200,21 @@ fn search(search: Search, actions: Sender<Action>) {
         asked,
         resume,
     } = search;
-    let send = |files: Vec<FileHits>, skipped: usize, done: bool| {
-        actions.send(Action::SearchResults { generation, files, skipped, done }).is_ok()
+    let send = |files: Vec<FileHits>, left_out: LeftOut, done: bool| {
+        actions.send(Action::SearchResults { generation, files, left_out, done }).is_ok()
     };
     if query.is_empty() {
-        send(Vec::new(), 0, true);
+        send(Vec::new(), LeftOut::default(), true);
         return;
     }
     // A pattern that will not compile is refused before the walk is asked
     // for (`AppState::run_find_in_files`); this is the belt to those braces.
     let Ok(pattern) = crate::state::needle::Pattern::new(&query, regex, case, whole_word, &separators) else {
-        send(Vec::new(), 0, true);
+        send(Vec::new(), LeftOut::default(), true);
         return;
     };
     let mut total = 0usize;
-    let mut skipped = 0usize;
+    let mut left_out = LeftOut::default();
     let mut pause_at = PAUSE_EVERY;
     let mut batch: Vec<FileHits> = Vec::new();
     let mut batched = 0usize;
@@ -2251,7 +2254,7 @@ fn search(search: Search, actions: Sender<Action>) {
             let (pattern, open, current) = (&pattern, &open, &current);
             scope.spawn(move || {
                 for (at, path) in names {
-                    if !current() || told.send((at, look(&path, open.get(&path), pattern, context))).is_err() {
+                    if !current() || told.send((at, look(&path, open.get(&path), pattern, context, minified))).is_err() {
                         return;
                     }
                 }
@@ -2268,7 +2271,7 @@ fn search(search: Search, actions: Sender<Action>) {
             if batched >= 200 || !batch.is_empty() && said.elapsed() >= SAY_EVERY {
                 batched = 0;
                 said = Instant::now();
-                if !send(std::mem::take(&mut batch), 0, false) {
+                if !send(std::mem::take(&mut batch), LeftOut::default(), false) {
                     return;
                 }
             }
@@ -2284,20 +2287,14 @@ fn search(search: Search, actions: Sender<Action>) {
                 },
             };
             turn += 1;
-            let hits = match looked {
-                Looked::Found(hits) => hits,
-                Looked::Nothing => continue,
-                Looked::LeftOut => {
-                    skipped += 1;
-                    continue;
-                }
-            };
+            left_out += looked.left_out;
+            let Some(hits) = looked.hits else { continue };
             total += hits.matches;
             batched += hits.lines.len();
             batch.push(hits);
             if total >= pause_at {
                 batched = 0;
-                if !send(std::mem::take(&mut batch), 0, false)
+                if !send(std::mem::take(&mut batch), LeftOut::default(), false)
                     || actions.send(Action::SearchPaused { generation, matches: total }).is_err()
                 {
                     return;
@@ -2311,7 +2308,7 @@ fn search(search: Search, actions: Sender<Action>) {
             }
         }
         if current() {
-            send(batch, skipped, true);
+            send(batch, left_out, true);
         }
     });
 }
@@ -2396,48 +2393,68 @@ fn split_globs(typed: &str) -> Vec<&str> {
 }
 
 /// What looking in one file came to.
-enum Looked {
-    Found(FileHits),
-    Nothing,
-    /// Too large, or the disk would not give it.
-    LeftOut,
+#[derive(Default)]
+struct Looked {
+    hits: Option<FileHits>,
+    left_out: LeftOut,
 }
 
 /// Look for a pattern in one file, or in the buffer it is open in.
 ///
 /// Nearly every file of a project does not have it, so the text is asked as it
 /// was read, and a rope is only made of one that does.
-fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Pattern, context: usize) -> Looked {
-    let found = |rope: &Rope| hits_in(path, rope, pattern, context).map_or(Looked::Nothing, Looked::Found);
+fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Pattern, context: usize, minified: bool) -> Looked {
+    let found = |rope: &Rope| hits_in(path, rope, pattern, context, minified);
+    let unread = || Looked { hits: None, left_out: LeftOut { unread: 1, ..LeftOut::default() } };
     if let Some(rope) = open {
         return found(rope);
     }
     if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_FILE_BYTES) {
-        return Looked::LeftOut;
+        return unread();
     }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         // Deleted since the walk named it: there is nothing to have looked in.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Looked::Nothing,
-        Err(_) => return Looked::LeftOut,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Looked::default(),
+        Err(_) => return unread(),
     };
     // A NUL in the first block is a binary, whose "lines" nobody reads.
     let head = &bytes[..bytes.len().min(BINARY_SNIFF)];
     if memchr::memchr(0, head).is_some() && !crate::state::encoding::is_marked_utf16(head) {
-        return Looked::Nothing;
+        return Looked::default();
     }
     let (text, _) = crate::state::encoding::detect(bytes);
     match pattern.is_in(&text) {
         true => found(&Rope::from_str(&text)),
-        false => Looked::Nothing,
+        false => Looked::default(),
     }
 }
 
-/// The lines of `text` that hold a match, and `context` lines around each.
-fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, context: usize) -> Option<FileHits> {
-    let at = pattern.in_text(text);
+/// The lines of `text` that hold a match, and `context` lines around each. But
+/// for those of a minified file and the very long ones, unless `minified`.
+fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, context: usize, minified: bool) -> Looked {
+    let mut at = pattern.in_text(text);
+    let mut left_out = LeftOut::default();
+    let shown = |line: usize| minified || text.line(line).len_bytes() <= crate::user::find::LONG_LINE;
+    if !minified && !at.is_empty() {
+        if crate::user::find::is_minified(text) {
+            left_out.minified = 1;
+            return Looked { hits: None, left_out };
+        }
+        // Asked once a line, however many matches it holds.
+        let mut asked = None;
+        at.retain(|&(line, _)| match asked {
+            Some((known, shown)) if known == line => shown,
+            _ => {
+                let shown = shown(line);
+                left_out.long_lines += usize::from(!shown);
+                asked = Some((line, shown));
+                shown
+            }
+        });
+    }
     if at.is_empty() {
-        return None;
+        return Looked { hits: None, left_out };
     }
     // The empty line after a final break is not a line of the file.
     let last = text.len_lines().saturating_sub(1);
@@ -2454,14 +2471,14 @@ fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, co
     while let Some(&(line, col)) = matched.next() {
         // The first match on a line is where opening the line goes.
         while matched.next_if(|(other, _)| *other == line).is_some() {}
-        lines.extend((line.saturating_sub(context).max(next)..line).map(|before| row(before, None)));
+        lines.extend((line.saturating_sub(context).max(next)..line).filter(|before| shown(*before)).map(|before| row(before, None)));
         lines.push(row(line, Some(col)));
         let until = matched.peek().map_or(usize::MAX, |(other, _)| *other);
         let after = (line + context).min(last).min(until.saturating_sub(1));
-        lines.extend((line + 1..=after).map(|after| row(after, None)));
+        lines.extend((line + 1..=after).filter(|after| shown(*after)).map(|after| row(after, None)));
         next = after.max(line) + 1;
     }
-    Some(FileHits { path: path.to_path_buf(), lines, matches: at.len() })
+    Looked { hits: Some(FileHits { path: path.to_path_buf(), lines, matches: at.len() }), left_out }
 }
 
 /// Which files under `roots` match, one path per answer.
@@ -3554,6 +3571,7 @@ mod tests {
             whole_word: true,
             separators: " ;=".into(),
             context: 1,
+            minified: false,
             ignore: vec!["skipped".into()],
             include: String::new(),
             open,
@@ -3607,6 +3625,51 @@ mod tests {
         let _ = delete::dir_all(&root);
     }
 
+    /// A minified file is left out whole and a very long line by itself, as a
+    /// match and as context, and both are counted. Asked for, they are there.
+    #[test]
+    fn a_search_leaves_out_lines_nobody_wrote() {
+        let root = crate::testing::temp_root().join(format!("te-minified-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let long = "needle ".repeat(3_000);
+        std::fs::write(root.join("app.min.js"), &long).unwrap();
+        std::fs::write(root.join("other.min.js"), "nothing ".repeat(3_000)).unwrap();
+        let code = "let x = 1;\n".repeat(200);
+        std::fs::write(root.join("code.js"), format!("{long}\nlet needle = 1;\n{long}\n{code}")).unwrap();
+        for open in [false, true] {
+            let buffers = match open {
+                true => HashMap::from([(root.join("app.min.js"), Rope::from_str(&long))]),
+                false => HashMap::new(),
+            };
+            for minified in [false, true] {
+                let (mut request, _resume, _asked) = asking(vec![root.clone()], "needle", buffers.clone());
+                request.minified = minified;
+                let (tx, rx) = crossbeam_channel::unbounded();
+                search(request, tx);
+                let (mut files, mut left_out) = (Vec::new(), LeftOut::default());
+                while let Ok(Action::SearchResults { files: batch, left_out: more, .. }) = rx.try_recv() {
+                    files.extend(batch);
+                    left_out += more;
+                }
+                files.sort_by(|a, b| a.path.cmp(&b.path));
+                let shown: Vec<(usize, Vec<usize>)> =
+                    files.iter().map(|file| (file.matches, file.lines.iter().map(|line| line.line).collect())).collect();
+                match minified {
+                    true => {
+                        assert_eq!(shown, [(3_000, vec![0]), (6_001, vec![0, 1, 2, 3])]);
+                        assert_eq!(left_out, LeftOut::default());
+                    }
+                    false => {
+                        assert_eq!(shown, [(1, vec![1])]);
+                        assert_eq!(left_out, LeftOut { unread: 0, minified: 1, long_lines: 2 });
+                    }
+                }
+            }
+        }
+        let _ = delete::dir_all(&root);
+    }
+
     /// A regex is matched a line at a time, with its own idea of what matches.
     #[test]
     fn a_regex_search_finds_what_the_pattern_says() {
@@ -3635,7 +3698,7 @@ mod tests {
         let root = crate::testing::temp_root().join(format!("te-pause-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("many.txt"), "a ".repeat(PAUSE_EVERY + 1)).unwrap();
+        std::fs::write(root.join("many.txt"), "a\n".repeat(PAUSE_EVERY + 1)).unwrap();
         let (request, resume, asked) = asking(vec![root.clone()], "a", HashMap::new());
         let (tx, rx) = crossbeam_channel::unbounded();
         let walk = std::thread::spawn(move || search(request, tx));
@@ -3769,6 +3832,7 @@ mod resolve_tests {
                     whole_word: false,
                     separators: String::new(),
                     context: 0,
+            minified: false,
                     ignore: ignore.clone(),
                     include: String::new(),
                     open: Default::default(),

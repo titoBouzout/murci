@@ -337,8 +337,8 @@ the platform config dir only if the install folder is read-only), laid out as
 - `settings/`: `settings.json` (the application: zoom, sidebar side, pointer,
   window) and `editor.json` (the code: font, font size, wrap, minimap, caret,
   color scheme) — one struct, two files; plus `lsp.json`, `language-tool.json`
-  with `language-tool-ignore.json` (the words it accepts), `git.json` (argv per Git-menu operation), `find.json` (names find-in-files
-  skips), `format.json` (formatters, then the language server).
+  with `language-tool-ignore.json` (the words it accepts), `git.json` (argv per Git-menu operation), `find.json` (what find-in-files
+  skips and shows), `format.json` (formatters, then the language server).
 - `theme/`: `theme.json` (every gap and size) and `colors.json` (every
   interface colour).
 - `color-schemes/`: `.tmTheme` and `.sublime-color-scheme` schemes, chosen by

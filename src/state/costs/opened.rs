@@ -22,7 +22,7 @@ fn what_linked_results_cost_by_files() {
                 matches: 1,
             })
             .collect();
-        bench.apply(Action::SearchResults { generation, files, done: true, skipped: 0 });
+        bench.apply(Action::SearchResults { generation, files, done: true, left_out: Default::default() });
         bench.state.linking.extend(paths.iter().cloned());
 
         let start = Instant::now();
