@@ -2,8 +2,8 @@
   // Check spelling and grammar. The editor's context menu switches this too.
   "enabled": true,
 
-  // Address of the LanguageTool server to use. The default is LanguageTool's public server: the text being checked is sent to it, and it limits how often it answers. To keep text on this machine run a server yourself, such as "http://localhost:8010", the usual container's port; the standalone jar uses 8081.
-  "server": "https://api.languagetool.org",
+  // Address of the LanguageTool server to use. The editor does not install or start one. "http://localhost:8010" is the usual container's port; the standalone jar uses 8081. A public server such as "https://api.languagetool.org" also works, but your text is sent to it, and it limits how often it answers.
+  "server": "http://localhost:8010",
 
   // Language of the text: "auto", or a code such as "en-US", "en-GB", "de-DE", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "uk", "ca-ES", "sv", "da", "ja-JP" or "zh-CN".
   "language": "auto",
@@ -51,7 +51,7 @@
   "api_key": "",
 
   // How long to wait after you stop typing before checking, in milliseconds.
-  "delay_ms": 1500,
+  "delay_ms": 600,
 
   // Most characters sent in one check. Longer text is cut where a passage ends.
   "max_chars": 20000,

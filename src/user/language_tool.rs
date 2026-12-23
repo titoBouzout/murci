@@ -226,7 +226,8 @@ pub struct LanguageTool {
     /// the toggle writes the file: a checker turned off in a hurry stays off.
     pub enabled: bool,
     /// The server. Nothing is installed and nothing is started: the default is
-    /// the public one, which works with nothing set up and is sent the text.
+    /// the port the usual container publishes. Never a public one, which would
+    /// be sent somebody's text without their having said so.
     pub server: String,
     /// What language the prose is in, or `"auto"` to let the server work it
     /// out sentence by sentence.
@@ -332,7 +333,7 @@ impl Default for LanguageTool {
     fn default() -> Self {
         LanguageTool {
             enabled: true,
-            server: "https://api.languagetool.org".to_string(),
+            server: "http://localhost:8010".to_string(),
             language: "auto".to_string(),
             preferred_variants: [
                 "en-US", "de-DE", "pt-BR", "ca-ES", "es-ES", "fr-FR", "nl-NL", "it-IT",
@@ -356,8 +357,7 @@ impl Default for LanguageTool {
             enabled_only: false,
             username: String::new(),
             api_key: String::new(),
-            // The public server answers a limited number of checks a minute.
-            delay_ms: 1_500,
+            delay_ms: 600,
             max_chars: 20_000,
             timeout_ms: 8_000,
         }
@@ -551,7 +551,7 @@ impl LanguageTool {
 /// setting nobody will touch.
 pub const DOCS: &[(&str, &str)] = &[
     ("enabled", "Check spelling and grammar. The editor's context menu switches this too."),
-    ("server", "Address of the LanguageTool server to use. The default is LanguageTool's public server: the text being checked is sent to it, and it limits how often it answers. To keep text on this machine run a server yourself, such as \"http://localhost:8010\", the usual container's port; the standalone jar uses 8081."),
+    ("server", "Address of the LanguageTool server to use. The editor does not install or start one. \"http://localhost:8010\" is the usual container's port; the standalone jar uses 8081. A public server such as \"https://api.languagetool.org\" also works, but your text is sent to it, and it limits how often it answers."),
     ("language", "Language of the text: \"auto\", or a code such as \"en-US\", \"en-GB\", \"de-DE\", \"es\", \"fr\", \"pt-BR\", \"it\", \"nl\", \"pl\", \"ru\", \"uk\", \"ca-ES\", \"sv\", \"da\", \"ja-JP\" or \"zh-CN\"."),
     ("preferred_variants", "Variant to assume for each language that has several, when language is \"auto\". Name only one per language: \"en-US\", \"en-GB\", \"en-AU\", \"en-CA\", \"en-NZ\", \"en-ZA\", \"de-DE\", \"de-AT\", \"de-CH\", \"pt-BR\", \"pt-PT\", \"pt-AO\", \"pt-MZ\", \"ca-ES\", \"ca-ES-valencia\", \"nl-NL\", \"nl-BE\"."),
     ("mother_tongue", "Your first language, such as \"es\", \"de\" or \"fr\", to also catch mistakes its speakers often make. Empty checks for none."),
