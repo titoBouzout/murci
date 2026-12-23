@@ -193,7 +193,7 @@ pub fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         entry(ui, "Edit Folders…", Command::EditFolders, Target::None);
         ui.separator();
         if state.folders.is_empty() {
-            super::menu::note(state, ui, "No folders yet");
+            super::menu::note(ui, "No folders yet");
         }
         for folder in &state.folders {
             entry(

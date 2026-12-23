@@ -223,11 +223,11 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                             );
                         if let Some(kind) = row.symbol {
                             let (glyph, scope) = crate::ui::icon::symbol(kind);
-                            ui.painter().text(
+                            crate::ui::ink::mark(
+                                ui.painter(),
                                 left + Vec2::new(metrics.palette_icon_width * 0.5, 0.0),
-                                egui::Align2::CENTER_CENTER,
                                 glyph,
-                                egui::FontId::proportional(metrics.icon_size),
+                                metrics.icon_size,
                                 state.scheme().of_named(scope).unwrap_or(theme.text),
                             );
                             left.x += metrics.palette_icon_width + 4.0;
@@ -267,20 +267,23 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         if let Value::Command(command) = &row.value
                             && let Some(chord) = state.keymaps.chord_for(command, &Target::None)
                         {
-                            let shown = ui.painter().text(
+                            let shown = crate::ui::ink::caption(
+                                ui.painter(),
                                 egui::pos2(end, rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
+                                egui::Align::Max,
                                 chord.text(ui.ctx()),
-                                font.clone(),
+                                &font,
                                 theme.text_dim,
                             );
                             end = shown.left() - metrics.row_padding.right;
                         }
                         job.wrap = egui::text::TextWrapping::truncate_at_width((end - left.x).max(0.0));
                         let galley = ui.painter().layout_job(job);
-                        ui.painter().galley(
-                            egui::pos2(left.x, left.y - galley.size().y * 0.5),
+                        crate::ui::ink::caption_galley(
+                            ui.painter(),
+                            left,
                             galley,
+                            &font,
                             text,
                         );
                         // Picked with the pointer, which is the same answer

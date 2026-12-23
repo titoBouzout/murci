@@ -494,7 +494,7 @@ fn scopes_menu(
                 // here. Nearly: say what is missing rather than draw an empty
                 // menu, and the next click has it.
                 if scopes.is_empty() {
-                    crate::ui::menu::note(state, ui, "asking what this text is…");
+                    crate::ui::menu::note(ui, "asking what this text is…");
                     return;
                 }
                 for (index, term) in choices(scopes).into_iter().enumerate() {
@@ -505,7 +505,7 @@ fn scopes_menu(
                         ui.separator();
                     }
                     if state.language_tool.skips_scope(&term) {
-                        crate::ui::menu::note(state, ui, &format!("{term} — already skipped"));
+                        crate::ui::menu::note(ui, &format!("{term} — already skipped"));
                         continue;
                     }
                     if crate::ui::menu::item(state, ui, crate::ui::menu::Mark::None, &term, None).clicked()

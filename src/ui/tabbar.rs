@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
+use egui::{Color32, FontId, Pos2, Rect, Sense, Vec2};
 
 use crate::keymap::command::Target;
 use crate::state::action::Action;
@@ -19,6 +19,8 @@ const NAMED: f32 = 44.0;
 /// It used to be 3 points from the name and a padding from the edge, so the
 /// dot and the cross rode against the right-hand side of every tab.
 const CLOSE_BOX: f32 = 15.0;
+/// The close cross inside it.
+const CLOSE_SIZE: f32 = 11.0;
 /// The buttons at the right-hand end: the folder list and the window's own.
 /// The settings window's title bar counts its corner in the same squares, so
 /// the three buttons are in the same place in both — a window's corner is a
@@ -708,50 +710,6 @@ fn carrying(
     }
 }
 
-/// The close glyph, centred on the mark itself.
-///
-/// `painter.text(.., CENTER_CENTER, ..)` centres a glyph's *line box* — ascent
-/// and descent, sized for letters with tails — and the cross is a small mark
-/// floating inside that box, so the two centres are not the same point. The dot
-/// that takes its place while a tab is dirty has no such box, and the pair
-/// disagreed by about a pixel. `mesh_bounds` is where the ink actually is, so
-/// the glyph is offset by the difference and the two marks share a centre.
-fn cross(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let galley = painter.layout_no_wrap(
-        super::icon::CLOSE.to_string(),
-        FontId::proportional(11.0),
-        color,
-    );
-    // A glyph with no ink — a font that has not loaded the icon — has nothing
-    // to centre on; the line box is the best guess left.
-    let ink = match galley.mesh_bounds.is_positive() {
-        true => galley.mesh_bounds.center().to_vec2(),
-        false => galley.rect.center().to_vec2(),
-    };
-    painter.galley(center - ink, galley, color);
-}
-
-/// How far a caption has to move down to be centred on its letters rather than
-/// on the line box they are laid out in.
-///
-/// The box carries the font's descent under every name, and most file names
-/// have nothing in it: centring the box leaves the letters sitting high in the
-/// tab, with a band of air below them that reads as padding somebody typed in.
-///
-/// Measured off a fixed letter and never off the title itself — the same reason
-/// `cross` centres on ink but a *name* may not: two tabs, one called `page.tsx`
-/// and one called `main.rs`, would otherwise put their names on two different
-/// lines because one has a descender in it and the other has not.
-fn cap_drop(painter: &egui::Painter, font: &FontId) -> f32 {
-    let galley = painter.layout_no_wrap("H".to_owned(), font.clone(), Color32::WHITE);
-    // A font that has not loaded has no ink to measure; the line box is then
-    // the only answer there is.
-    match galley.mesh_bounds.is_positive() {
-        true => galley.rect.center().y - galley.mesh_bounds.center().y,
-        false => 0.0,
-    }
-}
-
 /// One tab: its shape, its name, and the affordance that closes it.
 ///
 /// Split out so the tab under the pointer can be painted after its neighbours
@@ -921,19 +879,16 @@ fn paint_tab(
                 face.bottom() - metrics.tab_padding.bottom,
             ),
         );
-        painter
-            .with_clip_rect(label_rect.intersect(clip))
-            .text(
-                // The same middle the cross beside it is on, so a tab's name,
-                // its close cross and the buttons at the end of the bar all sit
-                // on one line — plus the drop that centres the letters rather
-                // than the box they are laid out in.
-                Pos2::new(label_rect.left(), close_center.y + cap_drop(painter, font)),
-                Align2::LEFT_CENTER,
-                &title,
-                font.clone(),
-                if active { state.scheme().globals().foreground } else { theme.text_dim },
-            );
+        // The same middle the cross beside it is on, so a tab's name, its close
+        // cross and the buttons at the end of the bar all sit on one line.
+        super::ink::caption(
+            &painter.with_clip_rect(label_rect.intersect(clip)),
+            Pos2::new(label_rect.left(), close_center.y),
+            egui::Align::Min,
+            &title,
+            font,
+            if active { state.scheme().globals().foreground } else { theme.text_dim },
+        );
     }
 
     // A dot while dirty, an × on hover — and the × wins, because a dirty tab
@@ -941,7 +896,7 @@ fn paint_tab(
     //
     // The two take turns in one place, so they have to land in the same place:
     // a cross that sits a pixel above the dot it replaced reads as the tab
-    // twitching under the pointer. `cross` centres the glyph on its own ink
+    // twitching under the pointer. `ink::mark` centres the glyph on its own ink
     // rather than on its line box, which is a taller thing than the mark drawn
     // in it and is what put the two a pixel apart.
     if close_hovered {
@@ -950,7 +905,7 @@ fn paint_tab(
             metrics.rounding(metrics.row_rounding),
             theme.chrome_active,
         );
-        cross(painter, close_center, theme.text);
+        super::ink::mark(painter, close_center, super::icon::CLOSE, CLOSE_SIZE, theme.text);
     } else if dirty {
         painter.circle_filled(close_center, 3.5, theme.accent);
     } else if response.hovered() && face.width() >= NAMED {
@@ -967,7 +922,7 @@ fn paint_tab(
             true => state.scheme().globals().gutter_foreground,
             false => theme.text_dim,
         };
-        cross(painter, close_center, dim);
+        super::ink::mark(painter, close_center, super::icon::CLOSE, CLOSE_SIZE, dim);
     }
 
     if let Some(hover) = tab.content.tooltip(&cx) {

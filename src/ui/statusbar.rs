@@ -138,9 +138,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     ui.style_mut().spacing.button_padding.x = pad;
                     ui.selectable_label(
                         false,
-                        egui::RichText::new(format!("{} {branch}", super::icon::BRANCH))
-                            .size(state.ui_font_size())
-                            .color(theme.text_dim),
+                        marked(state, super::icon::BRANCH, branch, theme.text_dim),
                     )
                 })
                 .inner;
@@ -713,15 +711,13 @@ fn lsp(
             // count is what says how far there is to walk. It resolves the
             // command rather than the action, so the chord, the palette and
             // this are one path.
-            let mut count = |ui: &mut egui::Ui, icon: &str, n: usize, color, severity, hint| {
+            let mut count = |ui: &mut egui::Ui, icon: &'static str, n: usize, color, severity, hint| {
                 let response = ui
                     .scope_builder(egui::UiBuilder::new(), |ui| {
                         ui.style_mut().spacing.button_padding.x = pad;
                         ui.selectable_label(
                             false,
-                            egui::RichText::new(format!("{icon} {n}"))
-                                .size(state.ui_font_size())
-                                .color(color),
+                            marked(state, icon, n, color),
                         )
                     })
                     .inner;
@@ -787,9 +783,7 @@ fn lsp(
             // marksman is, and this is the one place the user meets the name.
             let first = tried.split(',').next().unwrap_or(&tried).trim();
             let response = ui.button(
-                egui::RichText::new(format!("{} install {first} lsp", super::icon::DOWNLOAD))
-                    .size(state.ui_font_size())
-                    .color(theme.accent),
+                marked(state, super::icon::DOWNLOAD, format!("install {first} lsp"), theme.accent),
             );
             super::tooltip::on(
                 state,
@@ -841,6 +835,13 @@ fn lsp(
         LspStatus::NotConfigured => {}
     }
     actions
+}
+
+/// An icon and the words it is about, in one colour at the line's size.
+fn marked(state: &AppState, glyph: &'static str, words: impl ToString, color: egui::Color32) -> (egui::Atom<'static>, egui::RichText) {
+    let font = egui::FontId::proportional(state.ui_font_size());
+    let words = egui::RichText::new(words.to_string()).font(font.clone()).color(color);
+    (super::ink::atom(glyph, font, color), words)
 }
 
 #[cfg(test)]

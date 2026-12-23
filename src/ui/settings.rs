@@ -673,11 +673,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 if response.double_clicked() {
                     actions.push(Action::MaximizeWindow(state.win().id));
                 }
-                ui.painter().text(
+                super::ink::caption(
+                    ui.painter(),
                     egui::Pos2::new(blank.left() + metrics.tab_padding.left, blank.center().y),
-                    egui::Align2::LEFT_CENTER,
+                    egui::Align::Min,
                     "Settings",
-                    egui::FontId::proportional(state.ui_font_size()),
+                    &egui::FontId::proportional(state.ui_font_size()),
                     theme.text,
                 );
             });
@@ -1029,11 +1030,12 @@ fn entry(state: &AppState, ui: &mut egui::Ui, caption: &str, here: bool) -> egui
     // tree indents a level by, which is what that number is for. The band
     // behind it still runs the width of the list: what is indented is the
     // word, not what answers the click.
-    ui.painter().text(
+    super::ink::caption(
+        ui.painter(),
         egui::Pos2::new(rect.left() + metrics.row_indent, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+        egui::Align::Min,
         caption,
-        egui::FontId::proportional(size * 1.1),
+        &egui::FontId::proportional(size * 1.1),
         color,
     );
     response
@@ -1272,14 +1274,14 @@ fn row(
                 let restore = ui
                     .add_enabled(
                         moved,
-                        egui::Button::new(
-                            RichText::new(super::icon::RESET)
-                                .size(metrics.icon_size)
-                                .color(match moved {
-                                    true => theme.text,
-                                    false => theme.text_dim.gamma_multiply(0.5),
-                                }),
-                        )
+                        egui::Button::new(super::ink::atom(
+                            super::icon::RESET,
+                            egui::FontId::proportional(metrics.icon_size),
+                            match moved {
+                                true => theme.text,
+                                false => theme.text_dim.gamma_multiply(0.5),
+                            },
+                        ))
                         .frame(false),
                     )
                     .on_hover_text("Back to the default")

@@ -64,12 +64,9 @@ impl Mark {
 
 /// One row: the mark, then the caption, in a button the width of the two.
 ///
-/// Laid out as a `LayoutJob` rather than as two widgets, for the same reason
-/// the tick used to be glued into the caption: an entry that is a switch has to
-/// be the same shape and the same height as one that is not, and two widgets in
-/// a row are a row with its own spacing. The job also carries its own wrapping —
-/// none — so a caption is safe here even where the surrounding style was never
-/// told.
+/// One button holding both rather than two widgets: an entry that is a switch
+/// has to be the same shape and the same height as one that is not, and two
+/// widgets in a row are a row with its own spacing.
 /// `chord` is what runs the same thing from the keyboard, shown at the far end.
 pub fn item(
     state: &AppState,
@@ -78,7 +75,16 @@ pub fn item(
     caption: &str,
     chord: Option<crate::keymap::Shortcut>,
 ) -> egui::Response {
-    let mut button = egui::Button::new(label(state, ui, mark, caption));
+    let mut atoms = egui::Atoms::new(label(ui, caption));
+    if let Some((glyph, on)) = mark.glyph() {
+        // The one in force is in the accent, the rest in the dim: a menu is
+        // read by glancing down the left edge of it, and the answer has to be
+        // findable there without reading a single caption.
+        let color = if on { state.theme().accent } else { state.theme().text_dim };
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        atoms.push_left(super::ink::atom(glyph, font, color));
+    }
+    let mut button = egui::Button::new(atoms);
     if let Some(chord) = chord {
         let text = chord.text(ui.ctx());
         button = button.shortcut_text(egui::RichText::new(text).color(state.theme().text_dim));
@@ -89,8 +95,8 @@ pub fn item(
 /// The same row, greyed: something the menu has to say rather than something to
 /// pick. "No folders yet" is a sentence in the shape of an entry, not an entry
 /// that happens to be unavailable.
-pub fn note(state: &AppState, ui: &mut egui::Ui, caption: &str) {
-    let label = label(state, ui, Mark::None, caption);
+pub fn note(ui: &mut egui::Ui, caption: &str) {
+    let label = label(ui, caption);
     ui.add_enabled(false, egui::Button::new(label));
 }
 
@@ -101,7 +107,7 @@ pub fn submenu<R>(
     caption: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) {
-    let label = label(state, ui, Mark::None, caption);
+    let label = label(ui, caption);
     ui.menu_button(label, |ui| {
         scrolled(state, ui, |ui| {
             add(ui);
@@ -109,37 +115,12 @@ pub fn submenu<R>(
     });
 }
 
-/// The text of a row, as one laid-out run: the glyph in the colour that says
-/// whether it is on, then the caption in the colour text is.
-fn label(
-    state: &AppState,
-    ui: &egui::Ui,
-    mark: Mark,
-    caption: &str,
-) -> egui::text::LayoutJob {
+/// The caption of a row, in the colour text is and on one line whatever the
+/// surrounding style says about wrapping.
+fn label(ui: &egui::Ui, caption: &str) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let text = ui.visuals().widgets.inactive.fg_stroke.color;
-    let mut job = egui::text::LayoutJob::default();
-    let mut run = |text: &str, color| {
-        job.append(
-            text,
-            0.0,
-            egui::TextFormat {
-                font_id: font.clone(),
-                color,
-                ..Default::default()
-            },
-        );
-    };
-    if let Some((glyph, on)) = mark.glyph() {
-        // The one in force is in the accent, the rest in the dim: a menu is
-        // read by glancing down the left edge of it, and the answer has to be
-        // findable there without reading a single caption.
-        run(glyph, if on { state.theme().accent } else { state.theme().text_dim });
-        run(" ", text);
-    }
-    run(caption, text);
-    job
+    egui::text::LayoutJob::simple_singleline(caption.to_owned(), font, text)
 }
 
 /// A menu no taller than the window it is in, and never wrapped.

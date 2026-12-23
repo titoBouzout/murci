@@ -8,6 +8,10 @@ use crate::ui::Ctx;
 use crate::user::menus::MenuId;
 
 use super::Panel;
+use crate::ui::ink;
+
+/// The size a row's name is drawn at.
+const NAME_SIZE: f32 = 13.0;
 
 /// Where the name starts, measured from the row's indent: the icon lives to
 /// the left of it. Clicking before this expands, clicking after it selects, so
@@ -1146,19 +1150,14 @@ fn paint_row(
     if row.loading {
         painter.circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, icon));
     } else {
-        painter.text(
-            icon_at,
-            egui::Align2::CENTER_CENTER,
-            glyph(&row.entry, row.expanded),
-            egui::FontId::proportional(metrics.icon_size),
-            icon,
-        );
+        ink::mark(painter, icon_at, glyph(&row.entry, row.expanded), metrics.icon_size, icon);
     }
-    painter.text(
+    ink::caption(
+        painter,
         rect.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
-        egui::Align2::LEFT_CENTER,
+        egui::Align::Min,
         &row.entry.name,
-        egui::FontId::proportional(13.0),
+        &egui::FontId::proportional(NAME_SIZE),
         color,
     );
 }
@@ -1393,29 +1392,31 @@ fn paint_carried(
         top_left + Vec2::new(0.0, row_h * (n as f32 + 0.5))
     };
     for (n, one) in carry.held.iter().enumerate() {
-        painter.text(
+        ink::mark(
+            painter,
             line(n) + Vec2::new(indent + offset * 0.5, 0.0),
-            egui::Align2::CENTER_CENTER,
             one.glyph,
-            egui::FontId::proportional(metrics.icon_size),
+            metrics.icon_size,
             theme.text_dim,
         );
-        painter.text(
+        ink::caption(
+            painter,
             line(n) + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
-            egui::Align2::LEFT_CENTER,
+            egui::Align::Min,
             &one.name,
-            egui::FontId::proportional(13.0),
+            &egui::FontId::proportional(NAME_SIZE),
             theme.text,
         );
     }
     // The rest, as a number. On the name's own column, so it reads as one more
     // line of the stack and not as a label stuck to it.
     if extra > 0 {
-        painter.text(
+        ink::caption(
+            painter,
             line(lines - 1) + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
-            egui::Align2::LEFT_CENTER,
+            egui::Align::Min,
             format!("and {extra} more"),
-            egui::FontId::proportional(13.0),
+            &egui::FontId::proportional(NAME_SIZE),
             theme.text_dim,
         );
     }

@@ -85,17 +85,16 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         (None, 1) => String::new(),
         (None, n) => format!("{n}"),
     };
-    let mark = ui
-        .painter()
-        .layout_no_wrap(super::icon::PROGRESS.into(), font.clone(), theme.text_dim);
+    // An icon is as wide as its font is tall.
+    let mark = font.size;
     let words = ui
         .painter()
-        .layout_no_wrap(caption, font, theme.text_dim);
+        .layout_no_wrap(caption, font.clone(), theme.text_dim);
     let gap = match words.size().x {
         0.0 => 0.0,
         _ => pad,
     };
-    let width = pad * 2.0 + mark.size().x + gap + words.size().x;
+    let width = pad * 2.0 + mark + gap + words.size().x;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(width, ui.available_height()),
         egui::Sense::click(),
@@ -119,14 +118,12 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         0 => 0.0,
         _ => (ui.input(|i| i.time) as f32 / TURN).fract() * std::f32::consts::TAU,
     };
-    let centre = egui::pos2(rect.left() + pad + mark.size().x / 2.0, rect.center().y);
-    ui.painter().add(
-        egui::epaint::TextShape::new(centre - mark.size() / 2.0, mark.clone(), theme.text_dim)
-            .with_angle_and_anchor(angle, egui::Align2::CENTER_CENTER),
-    );
+    let level = rect.center().y - super::ink::cap_drop(ui.painter(), &font);
+    let centre = egui::pos2(rect.left() + pad + mark / 2.0, level);
+    super::ink::turned(ui.painter(), centre, super::icon::PROGRESS, font.size, theme.text_dim, angle);
     if words.size().x > 0.0 {
         let at = egui::pos2(
-            rect.left() + pad + mark.size().x + gap,
+            rect.left() + pad + mark + gap,
             rect.center().y - words.size().y / 2.0,
         );
         ui.painter().galley(at, words, theme.text_dim);

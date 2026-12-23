@@ -2189,6 +2189,8 @@ impl Page<'_> {
     fn gutter(&self, columns: &Columns) {
         let Page { state, theme, g, doc, layout, font, painter, carets, rect, gutter_edge, row_h, top, frac, lead, .. } = *self;
         let Columns { banding, numbers, numbers_w, results, diag_w, fold_w, diag_x, numbers_x, fold_x, fold_hover } = *columns;
+        // Down a row to the middle of its line number, which the marks sit level with.
+        let level = row_h * 0.5 - crate::ui::ink::cap_drop(painter, font);
     // Gutter, painted last so text scrolled horizontally slides under it.
         painter.rect_filled(
             Rect::from_min_size(rect.left_top(), Vec2::new(gutter_edge, rect.height())),
@@ -2286,11 +2288,11 @@ impl Page<'_> {
                 // the arrows keep. Capped by the row, so a theme asking for a
                 // wide one does not get marks that touch each other down the
                 // screen.
-                painter.text(
-                    Pos2::new(rect.left() + diag_x + diag_w * 0.5, y + row_h * 0.5),
-                    Align2::CENTER_CENTER,
+                crate::ui::ink::mark(
+                    painter,
+                    Pos2::new(rect.left() + diag_x + diag_w * 0.5, y + level),
                     glyph,
-                    FontId::proportional(diag_w.min(row_h * 0.9)),
+                    diag_w.min(row_h * 0.9),
                     // Faint until the line is in play, exactly as the fold
                     // arrow beside it is: a column of marks down the edge is
                     // there to be read as a shape, and at full strength it
@@ -2317,7 +2319,7 @@ impl Page<'_> {
                 let folded = entry.folded.is_some();
                 let arrow = folded || layout.foldable(row.line, &doc.text, state.tab_width(doc));
                 if arrow {
-                    let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + row_h * 0.5);
+                    let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + level);
                     let on_it = fold_hover == Some(entry.line);
                     let color = if folded || on_it || active {
                         g.gutter_foreground_highlight
@@ -2335,14 +2337,14 @@ impl Page<'_> {
                     // it and belongs to nothing else. Capped by the row, as the
                     // diagnostic mark is, so a wide gutter does not stack them
                     // into each other.
-                    painter.text(
+                    crate::ui::ink::mark(
+                        painter,
                         mid,
-                        Align2::CENTER_CENTER,
                         match folded {
                             true => crate::ui::icon::CHEVRON_RIGHT,
                             false => crate::ui::icon::CHEVRON_DOWN,
                         },
-                        FontId::proportional(fold_w.min(row_h * 0.9)),
+                        fold_w.min(row_h * 0.9),
                         color,
                     );
                 }

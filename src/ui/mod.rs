@@ -8,6 +8,7 @@ pub mod dialog;
 pub mod ghost_image;
 pub mod icon;
 pub mod in_order;
+pub mod ink;
 pub mod menu;
 pub mod palette;
 pub mod popup;

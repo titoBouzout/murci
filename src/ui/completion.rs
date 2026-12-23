@@ -222,11 +222,11 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                             if icons {
                                 let (glyph, scope) = crate::ui::icon::completion(item.kind);
                                 if !glyph.is_empty() {
-                                    ui.painter().text(
+                                    crate::ui::ink::mark(
+                                        ui.painter(),
                                         left + Vec2::new(m.completion_icon_width * 0.5, 0.0),
-                                        egui::Align2::CENTER_CENTER,
                                         glyph,
-                                        egui::FontId::proportional(m.icon_size),
+                                        m.icon_size,
                                         state.scheme().of_named(scope).unwrap_or(theme.text),
                                     );
                                 }
@@ -266,9 +266,11 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                             job.append(&item.suffix.replace('\n', " "), 0.0, plain);
                             cut(&mut job, room);
                             let galley = ui.painter().layout_job(job);
-                            ui.painter().galley(
-                                Pos2::new(name_x, rect.center().y - galley.size().y * 0.5),
+                            crate::ui::ink::caption_galley(
+                                ui.painter(),
+                                Pos2::new(name_x, rect.center().y),
                                 galley,
+                                &font,
                                 text,
                             );
                             // The server's one line about it — a signature, a
@@ -283,12 +285,11 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                                 );
                                 cut(&mut job, right - detail_x);
                                 let detail = ui.painter().layout_job(job);
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        detail_x,
-                                        rect.center().y - detail.size().y * 0.5,
-                                    ),
+                                crate::ui::ink::caption_galley(
+                                    ui.painter(),
+                                    Pos2::new(detail_x, rect.center().y),
                                     detail,
+                                    &mono,
                                     theme.text_dim,
                                 );
                             }

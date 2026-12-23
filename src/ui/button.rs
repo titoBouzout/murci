@@ -14,7 +14,7 @@
 //! started reaching across the whole window — and `theme.json` moves all of it
 //! at once.
 
-use egui::{Align2, FontId, Rect, Sense, Vec2};
+use egui::{Rect, Sense, Vec2};
 
 use crate::state::AppState;
 
@@ -56,11 +56,11 @@ fn paint(
             if selected { theme.chrome_active } else { theme.chrome_active.gamma_multiply(0.7) },
         );
     }
-    ui.painter().text(
+    super::ink::mark(
+        ui.painter(),
         rect.center(),
-        Align2::CENTER_CENTER,
         glyph,
-        FontId::proportional(metrics.icon_size),
+        metrics.icon_size,
         if selected { theme.text } else { theme.text_dim },
     );
 }
