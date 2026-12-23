@@ -105,6 +105,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: files
@@ -119,13 +120,7 @@ jobs:
             echo "master has moved on"
             exit 0
           fi
-          cat > notes.md <<END
-          The latest state of the code, from $GITHUB_SHA. The tests pass on the
-          three systems; nobody has tried this build by hand.
-
-          Unpack it anywhere: the folder is the whole editor, and unpacking a newer
-          one over it keeps your settings. Windows and macOS will say they do not know who made it.
-          END
+          tools/nightly-notes.sh "$GITHUB_SHA" > notes.md
           if gh release view nightly > /dev/null 2>&1; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
             gh release edit nightly --notes-file notes.md

@@ -294,7 +294,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
