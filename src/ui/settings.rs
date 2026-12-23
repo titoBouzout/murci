@@ -1776,7 +1776,7 @@ mod tests {
         let state = AppState::default();
         let ctx = egui::Context::default();
         crate::ui::icon::install(&ctx, None, &[]);
-        let mut drawn = |maximized: bool| -> Vec<String> {
+        let drawn = |maximized: bool| -> Vec<String> {
             let mut raw = egui::RawInput::default();
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
             let out = crate::testing::frame(&ctx, raw, |ui| {
