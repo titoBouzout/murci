@@ -733,9 +733,10 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         // A name `PATH` certainly has, so the local one has something to beat.
-        std::fs::write(bin.join("sh"), "").unwrap();
+        let ours = bin.join(format!("sh{}", crate::workers::program::ENDINGS[0]));
+        std::fs::write(&ours, "").unwrap();
 
-        assert_eq!(resolve("sh", &deep), Some(bin.join("sh")));
+        assert_eq!(resolve("sh", &deep), Some(ours));
         // And with no project copy above it, whatever `PATH` finds — as a
         // path, so the child's own working directory cannot change what the
         // name means.

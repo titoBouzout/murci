@@ -2133,7 +2133,7 @@ while True:
 
         // A server sitting in our own bin directory is the one that runs, not
         // whatever a bare name would have found on PATH.
-        let ours = root.join("bin").join("pretend-language-server");
+        let ours = root.join("bin").join(format!("pretend-language-server{}", crate::workers::program::ENDINGS[0]));
         std::fs::write(&ours, "#!/bin/sh\n").expect("write");
         assert_eq!(resolve("pretend-language-server"), ours.to_string_lossy());
         // Anything we did not install falls through to PATH, untouched.
