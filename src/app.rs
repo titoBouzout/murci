@@ -174,6 +174,8 @@ impl App {
             }
         } });
 
+        show_fake_tasks(&app.workers.actions);
+
         let files: Vec<_> = args.iter().filter(|p| !p.is_dir()).cloned().collect();
         let named_folder = args.iter().any(|p| p.is_dir());
 
@@ -1363,6 +1365,27 @@ fn uri_list(paths: &[std::path::PathBuf]) -> Vec<u8> {
         out.push_str("\r\n");
     }
     out.into_bytes()
+}
+
+/// Temporary: rows to judge the look of the progress list by.
+fn show_fake_tasks(actions: &crossbeam_channel::Sender<Action>) {
+    use crate::state::progress::{Ended, Work};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    Work::new("Fake: copying photos").start(actions).finish(Ended::Done);
+    Work::new("Fake: git push").start(actions).finish(Ended::Failed("could not resolve host example.com".into()));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let steps = 300;
+    let mut task = Work::new("Fake: searching").total(steps).stopped_at(&cancel).start(actions);
+    std::thread::spawn(move || {
+        for step in 0..steps {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            task.advance(1, || format!("file {step}"));
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
 }
 
 #[cfg(test)]
