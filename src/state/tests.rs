@@ -9072,6 +9072,15 @@ fn main() { pri
         state.apply(Action::AcceptCompletion { index: None }, &w);
         assert_eq!(state.docs[doc].text.to_string(), "prose\n\n```js\nimport name\nconst n = 1;\nname;\n```\n\n```js\nm\n```\n");
 
+        // A name in it is renamed in a file with work in it.
+        let was = state.docs[doc].text.to_string();
+        assert!(state.docs[doc].edited());
+        state.apply(Action::LspRenameTo { view: tab, at: after, name: "other".into() }, &w);
+        let (request, _) = sent(&state, Ask::Rename);
+        let fix = Fix::Edit { path: named.clone(), version: None, edits: vec![(replaced(4, 6), "other".into())] };
+        state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![fix]) }, &w);
+        assert_ne!(state.docs[doc].text.to_string(), was, "{}", state.win().status);
+
         // Complaints about an example are not listed as the project's.
         let by = crate::workers::lsp::key_of(Language::JavaScript, &Some("/js".into())).unwrap();
         state.diagnostics(&by, named.clone(), None, document::Channel::Pushed, vec![complaint(4, Severity::Error, "bad")]);

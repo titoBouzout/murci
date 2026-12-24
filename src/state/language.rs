@@ -1792,7 +1792,7 @@ impl AppState {
             let Fix::Edit { path, version, .. } = fix else { return false };
             let Some(id) = self.doc_by_path(path) else { return false };
             let Some(doc) = self.docs.get(id) else { return false };
-            match doc.lsp_open {
+            match doc.is_told() {
                 true => version.or(footing.version_of(id)).is_some_and(|version| version != doc.version),
                 // A server not told of it answered about what is on disk.
                 false => doc.edited(),
@@ -2926,7 +2926,7 @@ impl AppState {
         let editor = self.views.get(&view)?;
         let doc = editor.doc;
         let asked = self.asked_about(doc, editor.cursor())?;
-        let version = self.docs.get(doc).filter(|doc| doc.lsp_open || doc.embedded.is_some())?.version;
+        let version = self.docs.get(doc).filter(|doc| doc.is_told())?.version;
         let popup::Asked { path, language, root, .. } = asked.clone();
         let footing = Footing::Row { answer, index };
         let request = self.file(PendingAsk { footing, auto: true, asked: Some(asked), ..PendingAsk::new(kind, view, 0, doc, version) });

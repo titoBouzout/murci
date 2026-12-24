@@ -1508,6 +1508,11 @@ impl Document {
         crate::syntax::embed::is_host(self.language) && language != self.language
     }
 
+    /// Whether a server has the text as it is here, all of it or a block.
+    pub fn is_told(&self) -> bool {
+        self.lsp_open || self.embedded.is_some()
+    }
+
     /// What the block of code asked about is called at its server: a file beside
     /// this one, of its own language, that is nowhere on the disk.
     pub fn embedded_path(&self) -> Option<std::path::PathBuf> {
