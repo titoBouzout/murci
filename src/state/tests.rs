@@ -12349,6 +12349,38 @@ fn main(el: DOMElement)
         assert!(state.win().popups.is_empty());
     }
 
+    /// Asked out loud of a word in an answer, a question is about the word
+    /// where that is declared, and about what the answer is of where it is not.
+    #[test]
+    fn a_word_pointed_at_in_an_answer_is_what_is_asked_about() {
+        for found in [true, false] {
+            let (mut state, w, _tab, popup, at) = with_an_answer("```rust\nfn main(el: DOMElement)\n```", "DOMElement");
+            let own = state.popup_asked(popup).expect("the popup's own");
+            state.apply(Action::LspQuery { view: popup, kind: Ask::References, at: Some(at + 3), auto: false }, &w);
+            let (request, chase) = chasing(&state, Ask::Definition);
+            assert_eq!(chase.word, "DOMElement");
+            state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+            let (request, _) = chasing(&state, Ask::Named);
+            let there = crate::testing::temp_root().join("declares-it.rs");
+            let loc = crate::workers::lsp::Loc { path: there.clone(), line: 41, character: 3 };
+            let declared = crate::workers::lsp::Declared { name: "DOMElement".into(), kind: 5, container: String::new(), loc };
+            state.apply(Action::LspReply { request, reply: LspReply::Named(if found { vec![declared] } else { Vec::new() }) }, &w);
+            if found {
+                let read = *state.chases.keys().next().expect("the file is being read");
+                state.apply(Action::WordLocated { request: read, path: there.clone(), at: Some((41, 9)) }, &w);
+            } else {
+                let (request, _) = chasing(&state, Ask::Named);
+                state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+                if let Some(request) = state.asks.iter().find(|(_, ask)| ask.kind == Ask::Named).map(|(id, _)| *id) {
+                    state.apply(Action::LspReply { request, reply: LspReply::Builtins(Vec::new()) }, &w);
+                }
+            }
+            let asked = state.asks.values().find(|ask| ask.kind == Ask::References).expect("asked").asked.clone().unwrap();
+            let place = (asked.path, asked.line, asked.character);
+            assert_eq!(place, if found { (there, 41, 9) } else { (own.path, own.line, own.character) });
+        }
+    }
+
     /// An answer is text, not a file — and asking about a word in one used to
     /// be "no file: a language server has nothing to answer about". The words
     /// a server names in an answer carry where they were declared, and that is

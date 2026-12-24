@@ -321,7 +321,7 @@ impl AppState {
             Ok(askable) => askable,
             Err(why) => {
                 give_up(self, w);
-                return self.refuse(why, kind, view, doc_id, pos, auto, save, w);
+                return self.refuse(why, kind, view, doc_id, pos, at.is_some(), auto, save, w);
             }
         };
 
@@ -459,6 +459,7 @@ impl AppState {
         view: TabId,
         doc: DocId,
         pos: usize,
+        pointed: bool,
         auto: bool,
         save: bool,
         w: &Workers,
@@ -478,11 +479,12 @@ impl AppState {
                 // A word in an answer that links nowhere is not nothing to ask
                 // about: the answer was composed out of a declaration in a real
                 // file, and `chase_word` goes and finds out where.
-                if kind == Ask::Hover && self.chase_word(view, pos, auto, w) {
+                if kind == Ask::Hover && self.chase_word(kind, view, pos, auto, w) {
                     return;
                 }
-                // A question asked *of an answer* about the thing the answer is
-                // about: the row of asks under a hover. Only the questions about
+                // A question asked *of an answer*: about the word pointed at in
+                // it, else about the thing the answer is about, which is the
+                // row of asks under a hover. Only the questions about
                 // a symbol — completing or renaming in a read-only popup is not one.
                 let about_a_symbol = matches!(
                     kind,
@@ -496,6 +498,9 @@ impl AppState {
                         | Ask::Supertypes
                         | Ask::Subtypes
                 );
+                if about_a_symbol && pointed && self.chase_word(kind, view, pos, auto, w) {
+                    return;
+                }
                 if about_a_symbol && let Some(at) = self.popup_asked(view) {
                     let about = Asking { view, anchor: pos, doc, chase: None };
                     self.ask_at(kind, at, about, auto, w);
@@ -523,7 +528,7 @@ impl AppState {
     /// query has just found that the document it was asked about is composed
     /// text with no file behind it — and only for a hover, which is the one
     /// question a pointer asks.
-    pub(super) fn chase_word(&mut self, view: TabId, at: usize, auto: bool, w: &Workers) -> bool {
+    pub(super) fn chase_word(&mut self, kind: Ask, view: TabId, at: usize, auto: bool, w: &Workers) -> bool {
         // Only in a server's own answer, and only where the answer remembers
         // the question it answered. A scope name and an install report are
         // text this editor wrote: there is no declaration behind a word in one
@@ -557,6 +562,7 @@ impl AppState {
         self.call_off(|_, ask| started(ask), w);
         self.chases.retain(|_, c| c.view != view);
         let chase = Chase {
+            kind,
             word,
             view,
             anchor: start,
@@ -690,9 +696,7 @@ impl AppState {
                 let request = self.keep_chase(chase);
                 w.fs.declared(request, paths, word);
             }
-            // Nothing under that name anywhere. The pointer asked, so nothing
-            // is said about it — not on the status line, not in a box.
-            _ => {}
+            _ => self.chase_lost(chase, w),
         }
     }
 
@@ -806,7 +810,7 @@ impl AppState {
                 from: run(from, (from + crate::workers::fs::LOCATE_LINES).min(lines)),
             };
             match around.place_of(from, loc.character, &chase.word) {
-                Some((line, character)) => self.chase_hover(chase, loc.path, line, character, w),
+                Some((line, character)) => self.chase_ends(chase, loc.path, line, character, w),
                 None => self.chase_by_name(chase, w),
             }
             return;
@@ -842,7 +846,7 @@ impl AppState {
     /// TypeScript project the file belongs to.
     pub(super) fn chase_by_name(&mut self, chase: Chase, w: &Workers) {
         if chase.named {
-            return;
+            return self.chase_lost(chase, w);
         }
         let chase = Chase { named: true, ..chase };
         let word = chase.word.clone();
@@ -866,14 +870,14 @@ impl AppState {
         );
     }
 
-    /// The end of a chase: hover where the word turned out to be written, and
-    /// hang the answer off the word in the popup that was pointed at.
+    /// The end of a chase: what was asked, where the word turned out to be
+    /// written. A hover hangs off the word in the popup that was pointed at.
     ///
     /// The server is the one the answer came from unless this editor has the
     /// file open, which [`AppState::ask_at`] decides; the position is the
     /// one just found, and the popup it opens remembers it — which is what
     /// makes the popup after *that* one possible.
-    pub(super) fn chase_hover(
+    pub(super) fn chase_ends(
         &mut self,
         chase: Chase,
         path: PathBuf,
@@ -890,7 +894,16 @@ impl AppState {
         };
         // Not a step: its answer is the popup, and sending it round the chase
         // again would be an answer nothing recognises.
-        self.ask_at(Ask::Hover, at, Asking::last(&chase), chase.auto, w);
+        self.ask_at(chase.kind, at, Asking::last(&chase), chase.auto, w);
+    }
+
+    /// Nothing under that name anywhere. The pointer asked for a hover, so
+    /// nothing is said about it; what was asked out loud is asked of what the
+    /// answer is about.
+    fn chase_lost(&mut self, chase: Chase, w: &Workers) {
+        if chase.kind != Ask::Hover {
+            self.ask_at(chase.kind, chase.from.clone(), Asking::last(&chase), chase.auto, w);
+        }
     }
 
     /// Ask about a position in a file with no view at it.

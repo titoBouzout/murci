@@ -848,7 +848,7 @@ impl AppState {
                     return;
                 };
                 match at {
-                    Some((line, character)) => self.chase_hover(chase, path, line, character, w),
+                    Some((line, character)) => self.chase_ends(chase, path, line, character, w),
                     // The declaration does not mention the word after all, so
                     // it came from somewhere else in the project — which is
                     // the other question.

@@ -148,6 +148,8 @@ fn dialogs_asked() -> &'static std::sync::atomic::AtomicUsize {
 /// like any other.
 #[derive(Clone)]
 struct Chase {
+    /// What is asked of the word once it is found.
+    kind: Ask,
     /// The word under the pointer, as the answer spells it.
     word: String,
     /// The view showing the answer and the character in it: where the popup
@@ -165,8 +167,7 @@ struct Chase {
     /// too — there is nothing under it to work a position out from.
     from: popup::Asked,
     /// The pointer asked, so nothing is said on the status line and the answer
-    /// takes no keyboard. Always true today; carried rather than assumed,
-    /// because a chord asking the same question would want it false.
+    /// takes no keyboard.
     auto: bool,
     /// It has been looked for by name, which is the last way there is.
     named: bool,
