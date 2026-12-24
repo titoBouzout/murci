@@ -431,7 +431,7 @@ impl AppState {
             false => {
                 let count = runs.len();
                 self.replace_runs(doc, runs, w);
-                self.set_status(format!("reverted {count} change(s) to what git has"));
+                self.set_status(format!("reverted {} to what git has", found::plural(count, "change", "changes")));
             }
         }
     }

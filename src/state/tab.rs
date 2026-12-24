@@ -2,7 +2,10 @@
 //! independent cursors, and an edit in either shows instantly in the other
 //! because there is only one rope.
 
+use std::collections::HashMap;
+
 use crate::tabs::TabContent;
+use crate::workers::lsp::Ask;
 
 use super::derived::Derived;
 use super::document::DocId;
@@ -146,11 +149,13 @@ impl Matches {
 
 /// A view's standing with a server that puts off what it would draw: asked
 /// again, but not for ever.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Decorated {
     /// Grows with each time it is worth asking again.
     pub round: u64,
-    refused: u32,
+    /// How often in a row, of each question: they are all put again together,
+    /// and one that is answered says nothing for the others.
+    refused: HashMap<Ask, u32>,
 }
 
 impl Decorated {
@@ -158,15 +163,16 @@ impl Decorated {
     /// change.
     const PATIENCE: u32 = 10;
 
-    pub fn turned_away(&mut self) {
-        self.refused += 1;
-        if self.refused <= Self::PATIENCE {
+    pub fn turned_away(&mut self, kind: Ask) {
+        let refused = self.refused.entry(kind).or_default();
+        *refused += 1;
+        if *refused <= Self::PATIENCE {
             self.round += 1;
         }
     }
 
-    pub fn answered(&mut self) {
-        self.refused = 0;
+    pub fn answered(&mut self, kind: Ask) {
+        self.refused.remove(&kind);
     }
 }
 

@@ -702,7 +702,7 @@ impl AppState {
         // loud, because the swatch is right there and doing nothing would look
         // like a bug.
         if !swatch.pickable() {
-            self.set_status("that colour is written in terms of another one");
+            self.set_status("that color is written in terms of another one");
             return;
         }
         if let Some(window) = self.window_of_view(view) {

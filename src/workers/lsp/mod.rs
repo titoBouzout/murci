@@ -108,7 +108,7 @@ pub enum ServerOp {
 /// this enum is `Copy`, is the key of every map a question passes through, and
 /// is compared to decide which question supersedes which, none of which
 /// survives a `String` in one of the variants.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Ask {
     Hover,
     Definition,

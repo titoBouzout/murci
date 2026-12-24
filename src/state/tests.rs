@@ -17201,6 +17201,15 @@ fn main(el: DOMElement)
             asked += usize::from(state.views[&tab].decorated.round != round);
         }
         assert!((1..30).contains(&asked), "{asked}");
+        // Asked along with it, and answered every time.
+        let (mut state, w, tab) = with_a_file();
+        for _ in 0..30 {
+            for (kind, reply) in [(Ask::Tokens, LspReply::AskAgain), (Ask::Hints, LspReply::Hints(Vec::new()))] {
+                let request = ask(&mut state, tab, kind);
+                state.apply(Action::LspReply { request, reply }, &w);
+            }
+        }
+        assert!(state.views[&tab].decorated.round < 30);
         let request = ask(&mut state, tab, Ask::Hints);
         state.apply(Action::LspReply { request, reply: LspReply::Hints(Vec::new()) }, &w);
         let round = state.views[&tab].decorated.round;

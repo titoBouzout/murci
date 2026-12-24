@@ -1,6 +1,7 @@
 //! Asking the language server, and what its answers do.
 
 use super::*;
+use super::found::plural;
 use crate::workers::lsp::Key;
 
 /// Whether an answer is TypeScript not saying what a type is. It does so for
@@ -854,7 +855,7 @@ impl AppState {
         if matches!(reply, LspReply::Hints(_) | LspReply::Tokens(_) | LspReply::Blocks(_) | LspReply::Colors(_))
             && let Some(view) = self.views.get_mut(&ask.view)
         {
-            view.decorated.answered();
+            view.decorated.answered(ask.kind);
         }
         match reply {
             LspReply::Hover(markdown) => self.look_for_comment(ask, markdown, w),
@@ -998,7 +999,7 @@ impl AppState {
             LspReply::Hints(hints) => self.keep_hints(&ask, hints),
             LspReply::AskAgain => {
                 if let Some(view) = self.views.get_mut(&ask.view) {
-                    view.decorated.turned_away();
+                    view.decorated.turned_away(ask.kind);
                 }
             }
             LspReply::Tokens(tokens) => self.keep_tokens(&ask, tokens),
@@ -1538,21 +1539,22 @@ impl AppState {
         }
         let mut said = Vec::new();
         if buffers > 0 {
-            said.push(format!("{buffers} buffer(s)"));
+            said.push(plural(buffers, "buffer", "buffers"));
         }
         if files > 0 {
-            said.push(format!("{files} file(s) on disk"));
+            said.push(format!("{} on disk", plural(files, "file", "files")));
         }
         if moved > 0 {
-            said.push(format!("{moved} file(s) moved"));
+            said.push(format!("{} moved", plural(moved, "file", "files")));
         }
         match (said.is_empty(), refused) {
             (true, 0) => {}
             (true, _) => self.set_status("that would create or delete files, which is not done here"),
             (false, 0) => self.set_status(format!("changed {}", said.join(", "))),
             (false, _) => self.set_status(format!(
-                "changed {}; {refused} file(s) it asked to create or delete were left alone",
-                said.join(", ")
+                "changed {}; left alone {} it asked to create or delete",
+                said.join(", "),
+                plural(refused, "file", "files")
             )),
         }
         !said.is_empty() || refused == 0
@@ -1709,12 +1711,11 @@ impl AppState {
         let said = match &ended {
             Ended::Whole { missed } => {
                 let (errors, warnings) = self.problems_of(&by);
-                let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
                 let missed = match missed {
                     0 => String::new(),
-                    n => format!(", {} could not be checked", some(*n, "file")),
+                    n => format!(", {} could not be checked", plural(*n, "file", "files")),
                 };
-                format!("checked the whole project: {}, {}{missed}", some(errors, "error"), some(warnings, "warning"))
+                format!("checked the whole project: {}, {}{missed}", plural(errors, "error", "errors"), plural(warnings, "warning", "warnings"))
             }
             Ended::Stopped => "stopped checking the project".to_string(),
             Ended::Failed(why) => format!("could not check the project: {why}"),
