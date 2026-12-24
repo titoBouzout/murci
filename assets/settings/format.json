@@ -5,7 +5,16 @@
   // Let the language server format files that no formatter matches. Off by default, because its style may not be the project's.
   "language_server": false,
 
-  // How long a formatter may run before it is stopped, in milliseconds. The file is then saved unformatted.
+  // Let the language server lay out lines as you type them, where it does. Applies with one cursor.
+  "while_typing": false,
+
+  // Apply the language server's automatic fixes when saving.
+  "fix_on_save": false,
+
+  // Put the imports in order when saving, with the language server.
+  "organize_imports_on_save": false,
+
+  // How long a formatter, or anything else a save waits for, may take before it is given up on, in milliseconds. The file is then saved without it.
   "timeout_ms": 5000,
 
   // Files never formatted, by name rather than path. `*` matches anything.

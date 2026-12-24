@@ -269,6 +269,10 @@ pub struct Settings {
     /// Void elements (`<br>`, `<img>`, `<input>`…) are left alone, and so is a
     /// `>` inside a quoted attribute value.
     pub auto_close_tags: bool,
+    /// Rename the other half of a tag along with the half being typed in. Read
+    /// off the text like the closing of one, so it needs no language server and
+    /// works in every file with tags in it, from the first character on.
+    pub rename_tags: bool,
     /// Which of the two pastes Ctrl+V is: the one that lays the text out for
     /// where it lands, or the one that puts back exactly what was copied.
     ///
@@ -586,6 +590,7 @@ impl Default for Settings {
             browser: String::new(),
             tools: Vec::new(),
             auto_close_tags: true,
+            rename_tags: true,
             paste_indents: false,
             auto_indent: true,
             auto_dedent: true,
@@ -1179,6 +1184,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("popup_current_line", "Highlight the caret's line in popups too."),
     ("completion_icons", "Show an icon for the kind of each completion, such as a function, field or module, in the color that kind has in the code."),
     ("auto_close_tags", "Write the closing tag when you type the > of an opening one. Works in every language by reading the text alone, so it can mistake a < b && c > for a tag."),
+    ("rename_tags", "Rename the closing tag as you edit the name of an opening one, and the other way round."),
     ("paste_indents", "Make Ctrl+V adjust pasted text to the indentation of the line it lands on. Off, it pastes exactly what was copied. Paste And Indent and Paste Plain are always available as commands."),
     ("auto_indent", "Indent new lines by the language's rules when you press Return. Off, a new line starts where the one above does."),
     ("auto_dedent", "Move a line back to its block's column when you type what closes the block, such as }, case or else."),

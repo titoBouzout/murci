@@ -23,8 +23,11 @@
 //!   filtered for, so a caret moved by an arrow key or a click takes the list
 //!   down on the same frame rather than a frame later.
 
+use std::collections::HashMap;
+
 use crate::state::document::DocId;
 use crate::state::tab::TabId;
+use crate::syntax::markdown::Rendered;
 use crate::workers::lsp::Completion;
 
 /// The list a view has up, and where it is being typed.
@@ -56,6 +59,9 @@ pub struct Session {
     /// and it is dropped rather than drawn.
     pub version: u64,
     pub at: usize,
+    /// What the rows rested on so far are, by their place in `items`: nothing
+    /// until it is known, and for one there is nothing to say about.
+    pub described: HashMap<usize, Option<Rendered>>,
 }
 
 impl Session {
@@ -99,7 +105,12 @@ impl Session {
 
     /// The row in force, if there is one.
     pub fn item(&self) -> Option<&Completion> {
-        self.items.get(*self.shown.get(self.selected)? as usize)
+        self.items.get(self.picked()?)
+    }
+
+    /// Its place in `items`.
+    pub fn picked(&self) -> Option<usize> {
+        self.shown.get(self.selected).map(|index| *index as usize)
     }
 
     /// Walk the list, wrapping — a list you can fall off the end of is one you

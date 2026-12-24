@@ -901,6 +901,7 @@ mod tests {
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
         let items = vec![at(Severity::Error), at(Severity::Info), at(Severity::Hint)];
         state.docs[doc].diagnostics.accept(version, items.into());

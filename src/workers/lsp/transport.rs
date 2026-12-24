@@ -165,7 +165,7 @@ impl Progress {
 // Any reader, so the loop can be tested with a pipe of bytes.
 pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
     let mut stdout = BufReader::new(stdout);
-    let mut listener = Listener { ears, legend: Legend::default(), runs: Vec::new(), progress: Progress::default() };
+    let mut listener = Listener { ears, said: Value::Null, since: Vec::new(), legend: Legend::default(), progress: Progress::default() };
     // One buffer for every message this server ever sends, rather than one
     // allocation per message: a server publishing diagnostics as a project
     // builds sends thousands of them.
@@ -241,10 +241,11 @@ fn read_message(stdout: &mut impl BufRead, body: &mut Vec<u8>) -> Result<bool, L
 
 struct Listener {
     ears: Ears,
-    /// What the numbers of a semantic token mean, from `initialize`.
+    /// What it said it can do when it started, and has announced since.
+    said: Value,
+    since: Vec<Registration>,
+    /// What the numbers of a semantic token mean, out of the two.
     legend: Legend,
-    /// The commands it says it can be told to run.
-    runs: Vec<String>,
     progress: Progress,
 }
 
@@ -285,11 +286,16 @@ impl Listener {
         if let Some(error) = &message.error {
             return self.tell(Said::Initialized(Err(error_text(error))));
         }
-        let caps = tree(message.result).get_mut("capabilities").map(Value::take).unwrap_or(Value::Null);
-        self.legend = parse_legend(&caps);
-        let runs = caps.pointer("/executeCommandProvider/commands").and_then(Value::as_array);
-        self.runs = runs.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        self.said = tree(message.result).get_mut("capabilities").map(Value::take).unwrap_or(Value::Null);
+        let caps = self.capable();
         self.tell(Said::Initialized(Ok(caps)));
+    }
+
+    /// What it can do now, with everything here that is read off that.
+    fn capable(&mut self) -> Value {
+        let caps = capable_of(&self.said, &self.since);
+        self.legend = parse_legend(&caps);
+        caps
     }
 
     /// A response to a query of ours. Anything we did not ask for is not ours
@@ -304,12 +310,17 @@ impl Listener {
             };
             return self.tell(Said::Pulled { path: about, version, outcome });
         }
+        // One lens that will not say what it is for is a lens left out.
+        if let (Ask::Fill, Detail::Offer { answer, index }) = (kind, &detail) {
+            let item = message.error.is_none().then(|| tree(message.result));
+            return self.tell(Said::Filled { request: *answer, index: *index, item });
+        }
         let reply = match &message.error {
             // Dropped because the server has moved on, and it is drawn rather
             // than read: the view asks again once it has rested.
-            Some(error) if matches!(kind, Ask::Hints | Ask::Tokens) && worth_asking_again(error) => LspReply::AskAgain,
+            Some(error) if matches!(kind, Ask::Hints | Ask::Tokens | Ask::Blocks | Ask::Colors) && worth_asking_again(error) => LspReply::AskAgain,
             Some(error) => LspReply::Failed(error_text(error)),
-            None => match self.read_reply(request, kind, about, detail, message.result) {
+            None => match self.read_reply(request, kind, about, version, detail, message.result) {
                 Some(reply) => reply,
                 None => return,
             },
@@ -318,7 +329,7 @@ impl Listener {
     }
 
     /// Nothing where it is half of one, whose other half is still to be asked.
-    fn read_reply(&self, request: u64, kind: Ask, about: PathBuf, detail: Detail, raw: Option<&RawValue>) -> Option<LspReply> {
+    fn read_reply(&self, request: u64, kind: Ask, about: PathBuf, version: u64, detail: Detail, raw: Option<&RawValue>) -> Option<LspReply> {
         fn some<T>(items: Vec<T>, reply: impl FnOnce(Vec<T>) -> LspReply) -> LspReply {
             match items.is_empty() {
                 true => LspReply::Empty,
@@ -329,7 +340,7 @@ impl Listener {
         if kind == Ask::Complete {
             let Some(raw) = raw else { return Some(LspReply::Empty) };
             let (items, incomplete) = parse_completions(raw.get());
-            if items.iter().any(|item| item.resolvable) {
+            if items.iter().any(|item| item.resolvable || item.documented) {
                 self.tell(Said::Completed(request, raw.get().to_string()));
             }
             return Some(some(items, |items| LspReply::Completions { items, incomplete }));
@@ -384,11 +395,14 @@ impl Listener {
                 some(rows, LspReply::Actions)
             }
             Ask::Lenses => {
-                let (rows, raw) = parse_lenses(result, &self.runs);
-                self.tell(Said::Offered(request, raw));
-                some(rows, LspReply::Actions)
+                self.tell(Said::Lenses { request, about, items: result.as_array().cloned().unwrap_or_default() });
+                return None;
             }
-            Ask::Format => some(parse_edits(result), |edits| {
+            Ask::Describe => parse_described(result).map_or(LspReply::Empty, LspReply::Described),
+            Ask::Widen => some(parse_holding(result), LspReply::Holding),
+            Ask::Blocks => LspReply::Blocks(parse_blocks(result)),
+            Ask::Colors => LspReply::Colors(parse_colors(result)),
+            Ask::Format | Ask::Typed | Ask::BeforeSave => some(parse_edits(result), |edits| {
                 LspReply::Edits(vec![Fix::Edit { path: about, version: None, edits }])
             }),
             // What else a completion turned out to need.
@@ -398,17 +412,21 @@ impl Listener {
             ),
             Ask::Hints => LspReply::Hints(parse_hints(result)),
             Ask::Tokens => {
-                let mut tokens = parse_tokens(result, &self.legend);
-                if let Detail::Within(lines) = detail {
-                    tokens.retain(|token| (lines.line..=lines.end_line).contains(&token.line));
+                let tokens = parse_tokens(result, &self.legend);
+                match detail {
+                    Detail::Within(lines) => {
+                        let shown = tokens_on(&tokens, &lines);
+                        self.tell(Said::Painted { path: about, version, tokens });
+                        LspReply::Tokens(shown)
+                    }
+                    _ => LspReply::Tokens(tokens),
                 }
-                LspReply::Tokens(tokens)
             }
             // A command run on the server's side answers with nothing worth
             // showing; what it *changed* arrives separately, as a request to
             // apply an edit.
             Ask::Execute => LspReply::Done,
-            Ask::Complete | Ask::Pull => LspReply::Empty,
+            Ask::Complete | Ask::Pull | Ask::Fill => LspReply::Empty,
             Ask::Definition | Ask::TypeDefinition | Ask::Implementation | Ask::Declaration | Ask::References => {
                 some(parse_locations(result), LspReply::Locations)
             }
@@ -523,13 +541,20 @@ impl Listener {
                 self.answer(id, Value::Null);
                 self.tell(Said::Repull);
             }
-            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" => {
+            "workspace/inlayHint/refresh" | "workspace/semanticTokens/refresh" | "workspace/foldingRange/refresh" => {
                 self.answer(id, Value::Null);
-                self.act(Action::LspDecorationsStale);
+                self.tell(Said::Repaint);
             }
-            "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability" => {
+            "client/registerCapability" | "client/unregisterCapability" => {
                 self.answer(id, Value::Null);
+                let params = tree(params);
+                let (new, gone) = (parse_registrations(&params), parse_unregistrations(&params));
+                self.since.retain(|had| !gone.contains(&had.id) && !new.iter().any(|new| new.id == had.id));
+                self.since.extend(new);
+                let caps = self.capable();
+                self.tell(Said::Capable(caps));
             }
+            "window/workDoneProgress/create" => self.answer(id, Value::Null),
             _ => self.ears.writer.send(json!({
                 "jsonrpc": "2.0",
                 "id": id,

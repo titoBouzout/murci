@@ -73,6 +73,15 @@ pub struct Format {
     /// runs, and it is reached without anybody having installed it on purpose
     /// — which is the opposite of every entry below.
     pub language_server: bool,
+    /// Whether the language server lays lines out as they are typed: after a
+    /// `;`, a `}`, a line break, or whatever it asks to be told of. Off,
+    /// because it is a second hand on the indentation the editor already does.
+    pub while_typing: bool,
+    /// Whether a save first has the language server make the fixes it is sure
+    /// of, and put the imports in order. Both change what a file says rather
+    /// than how it is laid out, so both are off until asked for.
+    pub fix_on_save: bool,
+    pub organize_imports_on_save: bool,
     /// How long a formatter may take before it is killed.
     pub timeout_ms: u64,
     /// Names never laid out, whatever would match them. Matched against the
@@ -173,6 +182,9 @@ impl Default for Format {
         Format {
             on_save: true,
             language_server: false,
+            while_typing: false,
+            fix_on_save: false,
+            organize_imports_on_save: false,
             timeout_ms: 5_000,
             ignore: vec!["*.min.js".into(), "*.min.css".into()],
             not_on_save: Vec::new(),
@@ -370,7 +382,10 @@ impl Format {
 pub const DOCS: &[(&str, &str)] = &[
     ("on_save", "Format files when saving, with the first formatter in format.json that matches, or with the language server if language_server is on. Save without formatting with save_without_formatting."),
     ("language_server", "Let the language server format files that no formatter matches. Off by default, because its style may not be the project's."),
-    ("timeout_ms", "How long a formatter may run before it is stopped, in milliseconds. The file is then saved unformatted."),
+    ("while_typing", "Let the language server lay out lines as you type them, where it does. Applies with one cursor."),
+    ("fix_on_save", "Apply the language server's automatic fixes when saving."),
+    ("organize_imports_on_save", "Put the imports in order when saving, with the language server."),
+    ("timeout_ms", "How long a formatter, or anything else a save waits for, may take before it is given up on, in milliseconds. The file is then saved without it."),
     ("ignore", "Files never formatted, by name rather than path. `*` matches anything."),
     ("not_on_save", "Languages not formatted when saving, by the syntax name in the status bar. Format still works on them."),
     ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: an entry that wraps markdown at some width can decline where there is a .prettierrc saying what the project wants instead. `unless_run` asks the tool itself the same question — an argv that means stand aside when it succeeds, which is how `prettier --find-config-path` finds the config a name cannot see, at the price of a subprocess before the one that formats. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}`, `{tab_width}` and `{edition}` (the Rust edition the file's Cargo.toml names) are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),

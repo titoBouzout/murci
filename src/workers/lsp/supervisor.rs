@@ -176,6 +176,11 @@ pub(super) struct Server {
     /// answered: resolving a row is giving the row back. One list, for the
     /// reason there is one of the offers.
     completed: Option<(u64, String)>,
+    /// The lenses last asked for, until all of them have said what they run.
+    lenses: Option<Lenses>,
+    /// What the names in one whole file are, and the version of it: the last
+    /// asked about, of a server that answers about no less.
+    painted: Option<(PathBuf, u64, Vec<Token>)>,
     /// Questions not yet answered. A handful: the state calls off its older
     /// ones.
     waiting: Vec<Waiting>,
@@ -664,6 +669,16 @@ pub(super) fn run(
                             Detail::Run(run) if kind == Ask::Tokens && !provides(&server.caps, kind, &detail) => Detail::Within(run),
                             detail => detail,
                         };
+                        // One file's are kept, of a server that answers about
+                        // no less: scrolling through it is not another question.
+                        if let (Detail::Within(lines), Some((of, version, tokens))) = (&detail, &server.painted)
+                            && *of == path
+                            && server.open.get(&path) == Some(version)
+                        {
+                            let reply = LspReply::Tokens(tokens_on(tokens, lines));
+                            let _ = actions.send(Action::LspReply { request, reply });
+                            continue;
+                        }
                         if server.initialized && !provides(&server.caps, kind, &detail) {
                             let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(server.refusal(kind)) });
                             continue;
@@ -676,20 +691,29 @@ pub(super) fn run(
                     // The rest of a row just accepted. Nothing is flushed
                     // first, which is the point: the row is about the text
                     // before the name went in.
-                    LspMessage::Resolve { request, answer, index, path, language, root } => {
+                    LspMessage::Resolve { request, kind, answer, index, path, language, root } => {
                         let server = registry.key(language, root).and_then(|key| servers.get_mut(&key));
                         let row = server.and_then(|server| {
                             let (_, raw) = server.completed.as_ref().filter(|(from, _)| *from == answer)?;
                             let row = completion_row(raw, index)?.to_owned();
-                            provides(&server.caps, Ask::Resolve, &Detail::None).then_some((server, row))
+                            Some((server, row))
                         });
-                        match row {
-                            Some((server, row)) => {
-                                ask(server, request, Ask::Resolve, &path, Detail::None, &row, tuning.timeout, None)
+                        let nothing = |reply| {
+                            let _ = actions.send(Action::LspReply { request, reply });
+                        };
+                        let Some((server, row)) = row else {
+                            nothing(LspReply::Empty);
+                            continue;
+                        };
+                        // Said with the list, there is nothing to ask for.
+                        let whole: Option<Value> = (kind == Ask::Describe).then(|| serde_json::from_str(row.get()).ok()).flatten();
+                        let resolves = provides(&server.caps, kind, &Detail::None);
+                        match whole {
+                            Some(whole) if !resolves || whole.get("documentation").is_some() => {
+                                nothing(parse_described(&whole).map_or(LspReply::Empty, LspReply::Described));
                             }
-                            None => {
-                                let _ = actions.send(Action::LspReply { request, reply: LspReply::Empty });
-                            }
+                            _ if resolves => ask(server, request, kind, &path, Detail::None, &row, tuning.timeout, None),
+                            _ => nothing(LspReply::Empty),
                         }
                     }
 
@@ -700,7 +724,7 @@ pub(super) fn run(
                     // order: the edit first, then the command. So the edit
                     // goes back alone, and the command is asked for (`edited`)
                     // once it is made and the server has been told of it.
-                    LspMessage::Invoke { request, answer, index, edited, path, language, root } => {
+                    LspMessage::Invoke { request, answer, index, edited, path, language, root, patience } => {
                         let reply = |reply| {
                             let _ = actions.send(Action::LspReply { request, reply });
                         };
@@ -731,10 +755,10 @@ pub(super) fn run(
                         // out yet. A bare command has none to work out.
                         let bare = item.get("command").is_some_and(Value::is_string);
                         if !edited && !bare && item.get("edit").is_none() && provides(&server.caps, Ask::Unfold, &Detail::None) {
-                            ask(server, request, Ask::Unfold, &path, Detail::Offer { answer, index }, &item, tuning.timeout, None);
+                            ask(server, request, Ask::Unfold, &path, Detail::Offer { answer, index }, &item, tuning.timeout, patience);
                             continue;
                         }
-                        run_offer(server, request, &path, &item, edited, tuning.timeout, &actions);
+                        run_offer(server, request, &path, &item, edited, (tuning.timeout, patience), &actions);
                     }
 
                     LspMessage::Moving { request, files } => {
@@ -757,6 +781,13 @@ pub(super) fn run(
                             if !about.is_empty() && server.caps.pointer("/workspace/fileOperations/didRename").is_some_and(Value::is_object) {
                                 notify(server, "workspace/didRenameFiles", moved_params(&about));
                             }
+                        }
+                    }
+
+                    LspMessage::WillSave { path, language, root } => {
+                        flush_one(&mut servers, &mut pending, &path, tuning.timeout);
+                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
+                            notify(server, "textDocument/willSave", json!({ "textDocument": { "uri": file_uri(&path) }, "reason": SAVED_BY_HAND }));
                         }
                     }
 
@@ -855,41 +886,11 @@ pub(super) fn run(
                     }
 
                     LspMessage::Internal(key, _, Said::Initialized(Ok(caps))) => {
-                        // Every language this one answers for: the trigger
-                        // characters and the status below are the server's, and
-                        // the editor files both of them per language.
-                        let languages: Vec<Language> = registry.languages(&key.0).collect();
-                        // The characters this server wants to be asked at:
-                        // `.` for nearly everything, `::` for rust-analyzer,
-                        // a quote for the servers that complete a path inside
-                        // a string. Said once, when the server says what it
-                        // can do, and read by the editor to decide whether a
-                        // keystroke is worth a round trip — a list that only
-                        // ever opened on a letter would never open after the
-                        // dot, which is where completion earns its keep.
-                        //
-                        // Per language and project, like the status beside
-                        // it: two projects can run two versions of a server.
-                        let triggers: Vec<char> = caps
-                            .get("completionProvider")
-                            .and_then(|c| c.get("triggerCharacters"))
-                            .and_then(|t| t.as_array())
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(|c| c.as_str())
-                                    .filter_map(|c| c.chars().next_back())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if !triggers.is_empty() {
-                            for language in &languages {
-                                let _ = actions.send(Action::LspTriggers {
-                                    language: *language,
-                                    root: key.1.clone(),
-                                    chars: triggers.clone(),
-                                });
-                            }
-                        }
+                        // Every language this one answers for: what it can do
+                        // and the status below are the server's, and the editor
+                        // files both of them per language. And per project, two
+                        // of which can run two versions of a server.
+                        tell_abilities(&actions, &registry, &key, &caps);
                         if let Some(server) = servers.get_mut(&key) {
                             server.initialized = true;
                             server.starting = None;
@@ -932,6 +933,63 @@ pub(super) fn run(
                             pull_all(server, tuning.timeout);
                             registry.announce(&actions, &key, LspStatus::Running(server.command.clone()));
                         }
+                    }
+
+                    LspMessage::Internal(key, _, Said::Capable(caps)) => {
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        if server.caps == caps {
+                            continue;
+                        }
+                        let pulls = |caps: &Value| provides(caps, Ask::Pull, &Detail::None);
+                        let newly = !pulls(&server.caps) && pulls(&caps);
+                        tell_abilities(&actions, &registry, &key, &caps);
+                        server.caps = caps;
+                        server.painted = None;
+                        let _ = actions.send(Action::LspDecorationsStale);
+                        if newly {
+                            pull_all(server, tuning.timeout);
+                        }
+                    }
+
+                    LspMessage::Internal(key, _, Said::Painted { path, version, tokens }) => {
+                        if let Some(server) = servers.get_mut(&key) {
+                            server.painted = Some((path, version, tokens));
+                        }
+                    }
+
+                    LspMessage::Internal(key, _, Said::Repaint) => {
+                        if let Some(server) = servers.get_mut(&key) {
+                            server.painted = None;
+                            let _ = actions.send(Action::LspDecorationsStale);
+                        }
+                    }
+
+                    LspMessage::Internal(key, _, Said::Lenses { request, about, items }) => {
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        let bare: Vec<(usize, Value)> = match provides(&server.caps, Ask::Fill, &Detail::None) {
+                            true => {
+                                let bare = items.iter().enumerate().filter(|(_, lens)| lens.get("command").is_none_or(Value::is_null));
+                                bare.take(MAX_FILLED).map(|(index, lens)| (index, lens.clone())).collect()
+                            }
+                            false => Vec::new(),
+                        };
+                        server.lenses = Some(Lenses { request, items, owed: bare.len() });
+                        for (index, lens) in &bare {
+                            let detail = Detail::Offer { answer: request, index: *index };
+                            ask(server, request, Ask::Fill, &about, detail, lens, tuning.timeout, None);
+                        }
+                        list_lenses(server, &actions);
+                    }
+
+                    LspMessage::Internal(key, _, Said::Filled { request, index, item }) => {
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        // Of a list asked for again since, it is nobody's.
+                        let Some(lenses) = server.lenses.as_mut().filter(|lenses| lenses.request == request) else { continue };
+                        lenses.owed = lenses.owed.saturating_sub(1);
+                        if let (Some(item), Some(lens)) = (item, lenses.items.get_mut(index)) {
+                            *lens = item;
+                        }
+                        list_lenses(server, &actions);
                     }
 
                     LspMessage::Internal(key, _, Said::Working(what)) => {
@@ -1065,7 +1123,7 @@ pub(super) fn run(
                         {
                             *kept = item.clone();
                         }
-                        run_offer(server, request, &about, &item, false, tuning.timeout, &actions);
+                        run_offer(server, request, &about, &item, false, (tuning.timeout, None), &actions);
                     }
 
                     LspMessage::Internal(key, _, Said::Completed(request, raw)) => {
@@ -1481,6 +1539,7 @@ fn close(server: &mut Server, path: &Path) {
     server.held.remove(path);
     server.complaints.remove(path);
     server.pulls.remove(path);
+    server.painted.take_if(|(of, ..)| of == path);
     if known {
         notify(server, "textDocument/didClose", json!({ "textDocument": { "uri": file_uri(path) } }));
     }
@@ -1529,7 +1588,7 @@ fn ask(
 /// Do what an offer says: its edit goes back to be made, else its command is
 /// run. A command is the server doing it on its own side, and what it changes
 /// arrives as a `workspace/applyEdit` of its own.
-fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edited: bool, timeout: Option<Duration>, actions: &Sender<Action>) {
+fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edited: bool, (timeout, patience): (Option<Duration>, Option<Duration>), actions: &Sender<Action>) {
     let reply = |reply| {
         let _ = actions.send(Action::LspReply { request, reply });
     };
@@ -1550,12 +1609,52 @@ fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edite
     // A `Command` may itself be the whole item, in which case its `command`
     // field is the name.
     let command = if command.is_object() { command } else { item };
+    // An editor's to do, not the server's.
+    if let Some(places) = places_shown(command) {
+        return reply(match places.is_empty() {
+            true => LspReply::Empty,
+            false => LspReply::Locations(places),
+        });
+    }
     let params = json!({
         "command": command.get("command").cloned().unwrap_or(Value::Null),
         "arguments": command.get("arguments").cloned().unwrap_or(json!([])),
     });
-    ask(server, request, Ask::Execute, path, Detail::None, &params, timeout, None);
+    ask(server, request, Ask::Execute, path, Detail::None, &params, timeout, patience);
 }
+
+/// How many lenses that came without a command are asked about. A list is read
+/// from the top, and a server works each of these out by itself.
+const MAX_FILLED: usize = 100;
+
+/// The lenses of a file, some of them still being asked about.
+struct Lenses {
+    request: u64,
+    items: Vec<Value>,
+    owed: usize,
+}
+
+/// List the lenses, once nothing more is owed about them.
+fn list_lenses(server: &mut Server, actions: &Sender<Action>) {
+    let Some(lenses) = server.lenses.take_if(|lenses| lenses.owed == 0) else { return };
+    let (rows, raw) = parse_lenses(&lenses.items, &server.caps);
+    server.offered = Some((lenses.request, raw));
+    let reply = match rows.is_empty() {
+        true => LspReply::Empty,
+        false => LspReply::Actions(rows),
+    };
+    let _ = actions.send(Action::LspReply { request: lenses.request, reply });
+}
+
+fn tell_abilities(actions: &Sender<Action>, registry: &Registry, key: &Key, caps: &Value) {
+    let able = Arc::new(abilities_of(caps));
+    for language in registry.languages(&key.0) {
+        let _ = actions.send(Action::LspAble { language, root: key.1.clone(), able: Arc::clone(&able) });
+    }
+}
+
+/// `TextDocumentSaveReason.Manual`.
+const SAVED_BY_HAND: u8 = 1;
 
 /// The moves a server hears about: its own project's, of files it reads and of
 /// folders, which are the names with no extension as far as can be told here.
@@ -1704,7 +1803,7 @@ pub(super) fn query_params(
     match (kind, detail) {
         // About the file rather than a position: a `position` here would be a
         // field the protocol does not define.
-        (Ask::Symbols | Ask::Link | Ask::Lenses, _) | (Ask::Tokens, Detail::Within(_)) => json!({ "textDocument": uri }),
+        (Ask::Symbols | Ask::Link | Ask::Lenses | Ask::Blocks | Ask::Colors, _) | (Ask::Tokens, Detail::Within(_)) => json!({ "textDocument": uri }),
         // About a word rather than a file at all: the only question here that
         // names neither.
         (Ask::Named, Detail::Name(query)) => json!({ "query": query }),
@@ -1754,6 +1853,17 @@ pub(super) fn query_params(
                 Some(run) => json!({ "textDocument": uri, "range": span(run), "options": options }),
                 None => json!({ "textDocument": uri, "options": options }),
             }
+        }
+        (Ask::BeforeSave, _) => json!({ "textDocument": uri, "reason": SAVED_BY_HAND }),
+        (Ask::Typed, Detail::Typed { text, width, spaces }) => json!({
+            "textDocument": uri,
+            "position": at,
+            "ch": text,
+            "options": { "tabSize": width, "insertSpaces": spaces },
+        }),
+        (Ask::Widen, Detail::Places(places)) => {
+            let places: Vec<Value> = places.iter().map(|(line, character)| json!({ "line": line, "character": character })).collect();
+            json!({ "textDocument": uri, "positions": places })
         }
         (Ask::Hints | Ask::Tokens, Detail::Run(run)) => json!({ "textDocument": uri, "range": span(run) }),
         _ => json!({ "textDocument": uri, "position": at }),
@@ -1820,7 +1930,7 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         },
         Ask::Execute => "executeCommandProvider",
         // Asked for by nobody, so only of a server that says it has them.
-        Ask::Resolve => return caps.pointer("/completionProvider/resolveProvider") == Some(&Value::Bool(true)),
+        Ask::Resolve | Ask::Describe => return caps.pointer("/completionProvider/resolveProvider") == Some(&Value::Bool(true)),
         Ask::Hints => return says("/inlayHintProvider"),
         Ask::Tokens => {
             return says(match detail {
@@ -1835,6 +1945,12 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Lenses => return says("/codeLensProvider"),
         Ask::Unfold => return says("/codeActionProvider/resolveProvider"),
         Ask::Moving => return says("/workspace/fileOperations/willRename"),
+        Ask::Typed => return says("/documentOnTypeFormattingProvider"),
+        Ask::BeforeSave => return says("/textDocumentSync/willSaveWaitUntil"),
+        Ask::Widen => return says("/selectionRangeProvider"),
+        Ask::Blocks => return says("/foldingRangeProvider"),
+        Ask::Colors => return says("/colorProvider"),
+        Ask::Fill => return says("/codeLensProvider/resolveProvider"),
         Ask::Pull => return caps.get("diagnosticProvider").is_some_and(Value::is_object),
     };
     !matches!(caps.get(field), Some(Value::Bool(false)))
@@ -2140,6 +2256,7 @@ impl LspMessage {
         match self {
             LspMessage::DidOpen { language, root, .. }
             | LspMessage::DidChange { language, root, .. }
+            | LspMessage::WillSave { language, root, .. }
             | LspMessage::DidSave { language, root, .. }
             | LspMessage::DidClose { language, root, .. }
             | LspMessage::Query { language, root, .. }
@@ -2341,17 +2458,22 @@ fn welcome(
             "workspaceFolders": root.map(workspace_folders),
             "capabilities": {
                 "textDocument": {
-                    "synchronization": { "didSave": true, "dynamicRegistration": false },
+                    // Not dynamic: which files a server is told of is settled
+                    // by the time it could say otherwise.
+                    "synchronization": {
+                        "didSave": true, "willSave": true, "willSaveWaitUntil": true, "dynamicRegistration": false,
+                    },
                     "publishDiagnostics": {
                         "relatedInformation": true,
                         "versionSupport": true,
+                        "codeDescriptionSupport": true,
                         "tagSupport": { "valueSet": [1, 2] },
                     },
                     // Some servers publish nothing to a client that can ask.
-                    "diagnostic": { "dynamicRegistration": false, "relatedDocumentSupport": false },
-                    "inlayHint": { "dynamicRegistration": false },
+                    "diagnostic": { "dynamicRegistration": true, "relatedDocumentSupport": false },
+                    "inlayHint": { "dynamicRegistration": true },
                     "semanticTokens": {
-                        "dynamicRegistration": false,
+                        "dynamicRegistration": true,
                         // The whole file is asked for only where a range is
                         // not answered.
                         "requests": { "range": true, "full": true },
@@ -2367,25 +2489,23 @@ fn welcome(
                     },
                     // Markdown, because the popup parses it: a signature in a
                     // fenced block is what gets syntax highlighting.
-                    "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "hover": { "dynamicRegistration": true, "contentFormat": ["markdown", "plaintext"] },
                     // `linkSupport` off: a plain `Location` is all the popup
                     // needs, and it is the one shape every server can produce.
-                    "definition": { "linkSupport": false },
-                    "typeDefinition": { "linkSupport": false },
-                    "implementation": { "linkSupport": false },
-                    "declaration": { "linkSupport": false },
-                    "references": { "dynamicRegistration": false },
+                    "definition": { "dynamicRegistration": true, "linkSupport": false },
+                    "typeDefinition": { "dynamicRegistration": true, "linkSupport": false },
+                    "implementation": { "dynamicRegistration": true, "linkSupport": false },
+                    "declaration": { "dynamicRegistration": true, "linkSupport": false },
+                    "references": { "dynamicRegistration": true },
                     // What could be typed here. `snippetSupport` is on because
                     // several servers offer a bare name without it and the
                     // call with its arguments with it, and the arguments are
                     // most of the answer — `state::completion` flattens the
                     // tab stops it cannot honour and selects the first of
                     // them, which is what makes the placeholder something to
-                    // type over. No `documentationFormat`: a list of rows is
-                    // not where a paragraph is read, and the hover is one
-                    // keystroke away.
+                    // type over.
                     "completion": {
-                        "dynamicRegistration": false,
+                        "dynamicRegistration": true,
                         // No `contextSupport`, so no `context` is sent with
                         // the request. It would say which character set the
                         // list off, and every server treats a request without
@@ -2393,7 +2513,7 @@ fn welcome(
                         // is the answer that is never wrong. What the trigger
                         // characters are actually *for* here is deciding
                         // whether to ask at all, and that is this side's
-                        // question: see `Action::LspTriggers`.
+                        // question: see `Abilities`.
                         "contextSupport": false,
                         "completionItem": {
                             "snippetSupport": true,
@@ -2405,12 +2525,12 @@ fn welcome(
                             "insertReplaceSupport": true,
                             "labelDetailsSupport": true,
                             "tagSupport": { "valueSet": [1] },
-                            // The one thing worth a second question, and only
-                            // about the row accepted: without it rust-analyzer
-                            // offers nothing that needs an import. The
-                            // documentation is named so that it is left out of
-                            // the list, where nobody reads it — and without it
-                            // rust-analyzer resolves nothing.
+                            // What is worth a second question: the import of
+                            // the row accepted, without which rust-analyzer
+                            // offers nothing that needs one, and what is said
+                            // about the row rested on. Both are left out of the
+                            // list for it.
+                            "documentationFormat": ["markdown", "plaintext"],
                             "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
                         },
                     },
@@ -2418,7 +2538,7 @@ fn welcome(
                     // reason the hover asks for it: what is said about an
                     // argument arrives fenced as often as not.
                     "signatureHelp": {
-                        "dynamicRegistration": false,
+                        "dynamicRegistration": true,
                         "signatureInformation": {
                             "documentationFormat": ["markdown", "plaintext"],
                             // Which argument is active is a property of the
@@ -2434,7 +2554,7 @@ fn welcome(
                     // field would open on this editor's idea of a word, which
                     // is right for `foo` and wrong for every language where a
                     // name is not one.
-                    "rename": { "dynamicRegistration": false, "prepareSupport": true },
+                    "rename": { "dynamicRegistration": true, "prepareSupport": true },
                     // What can be done here. The literal support is what turns
                     // the answer from a list of opaque commands into a list of
                     // titles with kinds — which is what makes it a list worth
@@ -2442,7 +2562,7 @@ fn welcome(
                     // some servers offer nothing they would have to work out
                     // for a client that cannot ask again.
                     "codeAction": {
-                        "dynamicRegistration": false,
+                        "dynamicRegistration": true,
                         "isPreferredSupport": true,
                         "disabledSupport": true,
                         "dataSupport": true,
@@ -2457,12 +2577,17 @@ fn welcome(
                             },
                         },
                     },
-                    "formatting": { "dynamicRegistration": false },
-                    "rangeFormatting": { "dynamicRegistration": false },
-                    "callHierarchy": { "dynamicRegistration": false },
-                    "typeHierarchy": { "dynamicRegistration": false },
-                    "codeLens": { "dynamicRegistration": false },
-                    "documentLink": { "dynamicRegistration": false, "tooltipSupport": false },
+                    "formatting": { "dynamicRegistration": true },
+                    "rangeFormatting": { "dynamicRegistration": true },
+                    "callHierarchy": { "dynamicRegistration": true },
+                    "typeHierarchy": { "dynamicRegistration": true },
+                    "codeLens": { "dynamicRegistration": true },
+                    "documentLink": { "dynamicRegistration": true, "tooltipSupport": false },
+                    "onTypeFormatting": { "dynamicRegistration": true },
+                    "selectionRange": { "dynamicRegistration": true },
+                    // Bounded, because all of it is kept.
+                    "foldingRange": { "dynamicRegistration": true, "lineFoldingOnly": true, "rangeLimit": 5000 },
+                    "colorProvider": { "dynamicRegistration": true },
                 },
                 "workspace": {
                     "workspaceFolders": true,
@@ -2485,7 +2610,7 @@ fn welcome(
                         // undo it does not have would be worse.
                         "failureHandling": "abort",
                     },
-                    "executeCommand": { "dynamicRegistration": false },
+                    "executeCommand": { "dynamicRegistration": true },
                     "didChangeConfiguration": { "dynamicRegistration": false },
                     // We tell servers what the watcher already saw. Not
                     // dynamic: what is watched is what is on screen (the
@@ -2493,7 +2618,7 @@ fn welcome(
                     // gets to ask for — it would be asking for a recursive
                     // watch on the project, and there is not one to give.
                     "didChangeWatchedFiles": { "dynamicRegistration": false },
-                    "fileOperations": { "dynamicRegistration": false, "willRename": true, "didRename": true },
+                    "fileOperations": { "dynamicRegistration": true, "willRename": true, "didRename": true },
                     "diagnostics": { "refreshSupport": true },
                     "inlayHint": { "refreshSupport": true },
                     "semanticTokens": { "refreshSupport": true },
@@ -2507,6 +2632,8 @@ fn welcome(
                 // so is the whole point: a 3.17 server that would rather use
                 // UTF-8 now knows not to, instead of assuming.
                 "general": { "positionEncodings": ["utf-16"] },
+                // rust-analyzer lists only the lenses its client can open.
+                "experimental": { "commands": { "commands": ["rust-analyzer.showReferences"] } },
             },
         }
     }));
@@ -2532,6 +2659,8 @@ fn welcome(
             complaints: HashMap::new(),
             pulls: HashMap::new(),
             offered: None,
+            lenses: None,
+            painted: None,
             completed: None,
             waiting: Vec::new(),
             starting: tuning.timeout.map(|timeout| Instant::now() + timeout * STARTING_PATIENCE),

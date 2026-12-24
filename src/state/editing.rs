@@ -541,6 +541,14 @@ impl AppState {
         let rules = edit_rules(self.docs.get(doc_id).and_then(|doc| doc.syntax_rules.clone()), auto);
         let indent_tabs = self.docs.get(doc_id).is_some_and(|doc| self.indent_tabs(doc));
         let prefs = EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules };
+        // The other name of each tag being renamed is edited by a caret of its
+        // own, there for this one edit: one splice more, and one undo for both.
+        let names = self.tags_renamed(tab, &op);
+        let echoes = echoes(&before, &names);
+        let mut acting: Vec<(Caret, bool)> = before.iter().map(|caret| (*caret, true)).collect();
+        acting.extend(echoes.into_iter().map(|caret| (caret, false)));
+        acting.sort_by_key(|(caret, _)| caret.range());
+        let carets: Vec<Caret> = acting.iter().map(|(caret, _)| *caret).collect();
         let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -551,10 +559,20 @@ impl AppState {
             return;
         }
         let Some((edits, after)) =
-            apply_at_carets(doc, &folds, &before, &op, &prefs)
+            apply_at_carets(doc, &folds, &carets, &op, &prefs)
         else {
             return;
         };
+        let after: Vec<Caret> = match names.is_empty() {
+            true => after,
+            // An edit of names is one caret out for each one in.
+            false => after.into_iter().zip(&acting).filter(|(_, (_, own))| *own).map(|(caret, _)| caret).collect(),
+        };
+        let renaming = (!names.is_empty()).then(|| {
+            let moved = document::Moved::by(&edits);
+            let name = |start: usize| (moved.map(start), tag_name_end(&doc.text, moved.map(start)));
+            (doc.version, names.iter().map(|(here, there)| (name(here.0), name(there.0))).collect())
+        });
         if self.docs[doc_id].linked.is_some() && !edits.is_empty() {
             // Files that end their lines differently cannot share one line
             // break; nothing is passed on.
@@ -572,6 +590,7 @@ impl AppState {
         }
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.clone());
+            view.renaming = renaming;
         }
         // Carets moved and the text did not — a line slid past an identical
         // one. Nothing to record, nothing to recolour, and nothing for the
@@ -603,6 +622,51 @@ impl AppState {
         // And it may be the bracket that opened a call, or the comma that
         // moved along it.
         self.refresh_signature(tab, &op, w);
+        self.lay_out_typed(tab, &op, w);
+    }
+
+    /// The names of the tags an edit renames: the one each caret is in, and the
+    /// one that answers it.
+    ///
+    /// None where the edit is more than a name being changed, where it reaches
+    /// out of the name, or where a caret is at the other one already.
+    fn tags_renamed(&self, tab: TabId, op: &EditOp) -> Vec<tab::TagNames> {
+        let kept = |text: &str| !text.is_empty() && text.chars().all(in_tag_name);
+        let (before, after) = match op {
+            EditOp::Insert(text) if kept(text) => (false, false),
+            EditOp::DeleteSelection => (false, false),
+            EditOp::Backspace | EditOp::DeleteWord { forward: false } => (true, false),
+            EditOp::Delete | EditOp::DeleteWord { forward: true } => (false, true),
+            _ => return Vec::new(),
+        };
+        let settings = self.settings();
+        let Some(view) = self.views.get(&tab).filter(|_| settings.rename_tags) else { return Vec::new() };
+        let Some(doc) = self.docs.get(view.doc).filter(|doc| !doc.read_only && doc.linked.is_none()) else { return Vec::new() };
+        let known = view.renaming.as_ref().filter(|(version, _)| *version == doc.version).map_or(&[][..], |(_, names)| names);
+        let carets = view.carets();
+        // Each with whether every caret in it stays in it.
+        let mut names: Vec<(tab::TagNames, bool)> = Vec::new();
+        for caret in carets {
+            let (from, to) = caret.range();
+            let holds = |(start, end): (usize, usize)| start <= from && to <= end;
+            let either = known.iter().find_map(|&(here, there)| match (holds(here), holds(there)) {
+                (true, _) => Some((here, there)),
+                (_, true) => Some((there, here)),
+                _ => None,
+            });
+            let pair = either.or_else(|| tag_pair(&doc.text, caret.cursor, settings.match_scan_limit));
+            let Some((here, there)) = pair.filter(|(here, _)| holds(*here)) else { continue };
+            // With nothing selected, what goes is beside the caret.
+            let bare = from == to;
+            let outside = bare && (before && from == here.0 || after && to == here.1);
+            // Carets are sorted and disjoint, so the first to reach it decides.
+            let reached = carets.get(carets.partition_point(|c| c.range().1 < there.0)).is_some_and(|c| c.range().0 <= there.1);
+            match names.iter_mut().find(|((had, _), _)| *had == here) {
+                Some((_, stays)) => *stays &= !outside,
+                None => names.push(((here, there), !outside && !reached)),
+            }
+        }
+        names.into_iter().filter(|(_, stays)| *stays).map(|(pair, _)| pair).collect()
     }
 
     /// Open the wheel on the colour at a character.

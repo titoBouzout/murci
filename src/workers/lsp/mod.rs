@@ -205,6 +205,23 @@ pub enum Ask {
     Link,
     /// What else has to change when files move (`workspace/willRenameFiles`).
     Moving,
+    /// What the completion resting under the pick is (`completionItem/resolve`),
+    /// which is the same request as [`Ask::Resolve`] about a row not taken yet.
+    Describe,
+    /// How what was just typed moves the lines around it
+    /// (`textDocument/onTypeFormatting`).
+    Typed,
+    /// What the server changes in a file about to be written
+    /// (`textDocument/willSaveWaitUntil`).
+    BeforeSave,
+    /// What holds each caret, from the inside out (`textDocument/selectionRange`).
+    Widen,
+    /// The runs of lines that fold (`textDocument/foldingRange`).
+    Blocks,
+    /// The colours written in the file (`textDocument/documentColor`).
+    Colors,
+    /// The command of a lens that came without one (`codeLens/resolve`).
+    Fill,
 }
 
 /// What a question needs beyond the character it is asked at.
@@ -240,8 +257,13 @@ pub enum Detail {
     Within(Span),
     /// The character a link has to be written over.
     At { line: usize, character: usize },
-    /// Which offer is being unfolded: the answer it was in, and its place.
+    /// Which offer is being unfolded, or which lens is being filled in: the
+    /// answer it was in, and its place.
     Offer { answer: u64, index: usize },
+    /// What was typed, and how the file is indented.
+    Typed { text: char, width: usize, spaces: bool },
+    /// Every place asked about at once, as lines and columns.
+    Places(Vec<(usize, usize)>),
 }
 
 impl Ask {
@@ -290,6 +312,13 @@ impl Ask {
             Ask::Lenses => "textDocument/codeLens",
             Ask::Unfold => "codeAction/resolve",
             Ask::Moving => "workspace/willRenameFiles",
+            Ask::Describe => "completionItem/resolve",
+            Ask::Typed => "textDocument/onTypeFormatting",
+            Ask::BeforeSave => "textDocument/willSaveWaitUntil",
+            Ask::Widen => "textDocument/selectionRange",
+            Ask::Blocks => "textDocument/foldingRange",
+            Ask::Colors => "textDocument/documentColor",
+            Ask::Fill => "codeLens/resolve",
         }
     }
 
@@ -330,6 +359,13 @@ impl Ask {
             // the user is waiting for.
             Ask::Link => "definition",
             Ask::Moving => "moved files",
+            Ask::Describe => "documentation",
+            Ask::Typed => "formatting",
+            Ask::BeforeSave => "changes before saving",
+            Ask::Widen => "selection",
+            Ask::Blocks => "folding",
+            Ask::Colors => "colors",
+            Ask::Fill => "code lens",
         }
     }
 
@@ -475,6 +511,9 @@ pub struct Completion {
     /// The server kept something back to work the rest of this row out from
     /// (`data`), so there may be an import to ask it for.
     pub resolvable: bool,
+    /// Whether the row came with its documentation, which stays with the worker
+    /// until somebody reads it.
+    pub documented: bool,
     /// Where this was in the list the server sent, which is how it is asked
     /// about again.
     pub index: usize,
@@ -626,11 +665,42 @@ pub enum LspReply {
     /// ran on its own side. Not `Empty`, which is "asked and answered with
     /// nothing" and reads as a failure.
     Done,
+    /// What a completion is, as markdown.
+    Described(String),
+    /// The runs of text that hold the places asked about, of all of them.
+    Holding(Vec<Span>),
+    /// The first and last line of each block, by the first, one for each.
+    Blocks(Vec<(usize, usize)>),
+    /// Each colour written in the file, in order.
+    Colors(Vec<(Span, [u8; 4])>),
     /// The server dropped it because something changed under it.
     AskAgain,
     /// The server answered, and the answer was nothing.
     Empty,
     Failed(String),
+}
+
+/// What a server can be asked without anybody having asked for it by name, so
+/// that a question it does not answer is never put. Read off what it says it
+/// can do, and said again when that changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Abilities {
+    /// The characters that open the completion list: `.` nearly everywhere,
+    /// and `:` in Rust.
+    pub complete: Vec<char>,
+    /// Those after which the call being typed says something else.
+    pub signature: Vec<char>,
+    /// Those it lays lines out after.
+    pub typed: Vec<char>,
+    /// Whether it wants to hear of a save before it happens, and whether it has
+    /// changes of its own to make first.
+    pub will_save: bool,
+    pub before_save: bool,
+    pub organize_imports: bool,
+    pub fix_all: bool,
+    pub widen: bool,
+    pub blocks: bool,
+    pub colors: bool,
 }
 
 /// The project a file belongs to — the root that holds it, or `None`
@@ -691,11 +761,12 @@ pub enum LspMessage {
         /// save does not hold a file back as long as a hover may take.
         patience: Option<Duration>,
     },
-    /// Ask for the rest of a completion just accepted, by its place in the
-    /// answer it came in. Before the edit it makes is told of: what a server
-    /// kept back is about the text it was asked about.
+    /// Ask for the rest of a completion, by its place in the answer it came in:
+    /// one just accepted, or one to be read about. Before the edit it makes is
+    /// told of: what a server kept back is about the text it was asked about.
     Resolve {
         request: u64,
+        kind: Ask,
         answer: u64,
         index: usize,
         path: PathBuf,
@@ -722,6 +793,8 @@ pub enum LspMessage {
         path: PathBuf,
         language: Language,
         root: Root,
+        /// As in [`LspMessage::Query`].
+        patience: Option<Duration>,
     },
     DidOpen {
         path: PathBuf,
@@ -773,6 +846,8 @@ pub enum LspMessage {
         server_memory_percent: u8,
         servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     },
+    /// A file is about to be written, for the servers that want to know.
+    WillSave { path: PathBuf, language: Language, root: Root },
     DidSave {
         path: PathBuf,
         language: Language,
@@ -809,6 +884,9 @@ pub enum Said {
     /// It answered `initialize`: with what it can do, which is kept, or with
     /// why it will not start.
     Initialized(Result<Value, String>),
+    /// What it can do has changed since: it announced something more, or took
+    /// something back.
+    Capable(Value),
     /// It said it is working on something (`$/progress`), and what. `None`
     /// when it has finished.
     ///
@@ -823,6 +901,15 @@ pub enum Said {
     Offered(u64, Vec<Value>),
     /// The first half of a question in two: what is there, to ask about.
     Prepared { request: u64, kind: Ask, about: PathBuf, item: Value },
+    /// The lenses of a file as it wrote them, some perhaps without the command
+    /// that makes one worth listing.
+    Lenses { request: u64, about: PathBuf, items: Vec<Value> },
+    /// One of those, whole, or nothing where it would not say.
+    Filled { request: u64, index: usize, item: Option<Value> },
+    /// What the names in a whole file are, which is more than was asked for.
+    Painted { path: PathBuf, version: u64, tokens: Vec<Token> },
+    /// And that it is not so any more.
+    Repaint,
     /// An offer about to be run, whole.
     Unfolded { request: u64, about: PathBuf, answer: u64, index: usize, item: Value },
     /// The completions it just listed, as it wrote them. See
@@ -970,8 +1057,12 @@ impl LspHandle {
     }
     /// Ask for the rest of the completion at `index` of the answer to
     /// `answer`.
-    pub fn resolve(&self, request: u64, answer: u64, index: usize, path: PathBuf, language: Language, root: Root) {
-        let _ = self.tx.send(LspMessage::Resolve { request, answer, index, path, language, root });
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve(&self, request: u64, kind: Ask, answer: u64, index: usize, path: PathBuf, language: Language, root: Root) {
+        let _ = self.tx.send(LspMessage::Resolve { request, kind, answer, index, path, language, root });
+    }
+    pub fn will_save(&self, path: PathBuf, language: Language, root: Root) {
+        let _ = self.tx.send(LspMessage::WillSave { path, language, root });
     }
     /// Run the code action at `index` of the answer to `answer`.
     #[allow(clippy::too_many_arguments)]
@@ -984,6 +1075,7 @@ impl LspHandle {
         path: PathBuf,
         language: Language,
         root: Root,
+        patience: Option<Duration>,
     ) {
         let _ = self.tx.send(LspMessage::Invoke {
             request,
@@ -993,6 +1085,7 @@ impl LspHandle {
             path,
             language,
             root,
+            patience,
         });
     }
     pub fn server(&self, op: ServerOp, language: Language, root: Root) {
@@ -1848,12 +1941,12 @@ while True:
         let listed = wait(&mut |action| matches!(action, Action::LspReply { request: 1, .. }));
         let Action::LspReply { reply: LspReply::Completions { items, .. }, .. } = listed else { panic!("no list") };
         assert!(!items[0].resolvable && items[1].resolvable);
-        handle.resolve(2, 1, items[1].index, path.clone(), Language::Php, None);
+        handle.resolve(2, Ask::Resolve, 1, items[1].index, path.clone(), Language::Php, None);
         let rest = wait(&mut |action| matches!(action, Action::LspReply { request: 2, .. }));
         let Action::LspReply { reply: LspReply::Resolved(edits), .. } = rest else { panic!("no import") };
         assert_eq!(edits[0].1, "import 5\n");
         // One of a list since replaced is nothing to add, not a failure.
-        handle.resolve(3, 99, 0, path.clone(), Language::Php, None);
+        handle.resolve(3, Ask::Resolve, 99, 0, path.clone(), Language::Php, None);
         let gone = wait(&mut |action| matches!(action, Action::LspReply { request: 3, .. }));
         assert!(matches!(gone, Action::LspReply { reply: LspReply::Empty, .. }));
 
@@ -2329,7 +2422,7 @@ while True:
         let run = Span { line: 0, character: 0, end_line: 1, end_character: 0 };
         let LspReply::Actions(offers) = ask(5, Ask::OrganizeImports, Detail::Run(run)) else { panic!("no offers") };
         assert_eq!(offers[0].kind, "source.organizeImports", "asked for by kind");
-        handle.invoke(6, 5, 0, false, path.clone(), Language::Markdown, None);
+        handle.invoke(6, 5, 0, false, path.clone(), Language::Markdown, None, None);
         let LspReply::Edits(fixes) = answer(6) else { panic!("the edit was not asked for") };
         assert!(matches!(&fixes[..], [Fix::Edit { edits, .. }] if edits[0].1 == "n3"), "{fixes:?}");
 
@@ -2341,6 +2434,97 @@ while True:
         handle.moving(8, vec![(path.clone(), to.clone())]);
         let LspReply::Edits(fixes) = answer(8) else { panic!("nothing to change") };
         assert!(matches!(&fixes[..], [Fix::Edit { path, .. }] if *path == to), "{fixes:?}");
+        handle.shutdown();
+    }
+
+    /// What a server announces once it is running is asked of it from then on,
+    /// and what it takes back is not.
+    #[test]
+    fn what_a_server_announces_late_is_used() {
+        const LATE: &str = r#"
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'codeLensProvider': {'resolveProvider': True},
+            'completionProvider': {'triggerCharacters': ['.'], 'resolveProvider': True},
+            'executeCommandProvider': {'commands': ['go']},
+            'semanticTokensProvider': {'legend': {'tokenTypes': ['class'], 'tokenModifiers': []}, 'full': True}}}})
+    elif method == 'textDocument/didOpen':
+        uri = params['textDocument']['uri']
+        send({'id': 'r', 'method': 'client/registerCapability', 'params': {'registrations': [
+            {'id': '1', 'method': 'textDocument/selectionRange'},
+            {'id': '2', 'method': 'textDocument/completion', 'registerOptions': {'triggerCharacters': [':']}},
+            {'id': '3', 'method': 'workspace/didChangeWatchedFiles', 'registerOptions': {}}]}})
+    elif method == 'textDocument/selectionRange':
+        send({'id': id, 'result': [{'range': ranged(0, at['character'], 9), 'parent': {'range': ranged(0, 0, 9)}} for at in params['positions']]})
+        send({'id': 'u', 'method': 'client/unregisterCapability', 'params': {'unregisterations': [{'id': '1', 'method': 'textDocument/selectionRange'}]}})
+    elif method == 'textDocument/completion':
+        send({'id': id, 'result': [{'label': 'told', 'documentation': 'here'}, {'label': 'asked', 'data': 1}]})
+    elif method == 'completionItem/resolve':
+        send({'id': id, 'result': dict(params, detail='fn asked()', documentation={'kind': 'markdown', 'value': 'late'})})
+    elif method == 'textDocument/codeLens':
+        send({'id': id, 'result': [{'range': ranged(5, 0, 1), 'data': 1}, {'range': ranged(6, 0, 1), 'data': 2}]})
+    elif method == 'codeLens/resolve':
+        if params['data'] == 2: send({'id': id, 'error': {'code': 1, 'message': 'no'}})
+        else: send({'id': id, 'result': dict(params, command={'title': '2 references', 'command': 'editor.action.showReferences',
+            'arguments': [uri, {'line': 5, 'character': 0}, [{'uri': uri, 'range': ranged(8, 0, 1)}]]})})
+    elif method == 'textDocument/semanticTokens/full':
+        pulls += 1
+        send({'id': id, 'result': {'data': [pulls, 0, 2, 0, 0, 8, 0, 2, 0, 0]}})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
+        let body = format!("{before}{}", LATE.trim_start_matches('\n'));
+        let Some((handle, dir, wait)) = stand_in(Language::Cpp, "murci-lsp-late", &body) else { return };
+        let path = dir.with_file_name("x.cpp");
+        handle.did_open(path.clone(), Language::Cpp, None, 1, Rope::from_str("a bcdefgh\n"));
+        let able = |widen: bool| match wait(20_000, &|a| matches!(a, Action::LspAble { language: Language::Cpp, able, .. } if able.widen == widen)) {
+            Some(Action::LspAble { able, .. }) => able,
+            _ => panic!("never said: {widen}"),
+        };
+        assert_eq!(able(false).complete, ['.']);
+        assert_eq!(able(true).complete, ['.', ':'], "on top of what it said first");
+
+        let answer = |request: u64| match wait(10_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)) {
+            Some(Action::LspReply { reply, .. }) => reply,
+            _ => panic!("no answer to {request}"),
+        };
+        let ask = |request, kind, detail| {
+            handle.query(request, kind, path.clone(), Language::Cpp, None, 0, 4, detail, None);
+            answer(request)
+        };
+        let LspReply::Holding(spans) = ask(1, Ask::Widen, Detail::Places(vec![(0, 2), (0, 4)])) else { panic!("nothing holds it") };
+        assert_eq!(spans.iter().map(|span| span.character).collect::<Vec<_>>(), [0, 2, 4], "every chain, each link once");
+        able(false);
+        assert!(matches!(ask(2, Ask::Widen, Detail::Places(vec![(0, 2)])), LspReply::Failed(_)), "taken back");
+
+        let LspReply::Completions { items, .. } = ask(3, Ask::Complete, Detail::None) else { panic!("no list") };
+        assert!(items[0].documented && !items[0].resolvable && items[1].resolvable);
+        let described = |request, index| {
+            handle.resolve(request, Ask::Describe, 3, index, path.clone(), Language::Cpp, None);
+            match answer(request) {
+                LspReply::Described(said) => said,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(described(4, 0), "here");
+        assert_eq!(described(5, 1), "```\nfn asked()\n```\n\nlate");
+
+        let LspReply::Actions(lenses) = ask(6, Ask::Lenses, Detail::None) else { panic!("no lenses") };
+        assert_eq!(lenses.iter().map(|lens| lens.title.as_str()).collect::<Vec<_>>(), ["2 references"]);
+        handle.invoke(7, 6, 0, false, path.clone(), Language::Cpp, None, None);
+        let shown = answer(7);
+        assert!(matches!(&shown, LspReply::Locations(places) if places[0].line == 8), "{shown:?}");
+
+        // One file's names are asked about once, however far it is scrolled.
+        let lines = |line, end_line| Detail::Run(Span { line, character: 0, end_line, end_character: 0 });
+        let on = |request, detail| match ask(request, Ask::Tokens, detail) {
+            LspReply::Tokens(tokens) => tokens.iter().map(|token| token.line).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(on(8, lines(0, 3)), [1]);
+        assert_eq!(on(9, lines(5, 20)), [9], "of the same answer");
+        handle.did_change(path.clone(), Language::Cpp, None, 2, Rope::from_str("b\n"), None);
+        assert_eq!(on(10, lines(0, 3)), [2], "and again once the text is another");
         handle.shutdown();
     }
 

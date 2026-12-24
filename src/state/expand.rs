@@ -13,7 +13,9 @@ const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 const QUOTES: [char; 3] = ['"', '\'', '`'];
 
 /// The next selection out from `from..to`, or `None` when it is the file.
-pub fn grow(text: &Rope, from: usize, to: usize, separators: &str, tab_width: usize) -> Option<(usize, usize)> {
+///
+/// `more` are units somebody who parsed the text knows of.
+pub fn grow(text: &Rope, from: usize, to: usize, separators: &str, tab_width: usize, more: &[(usize, usize)]) -> Option<(usize, usize)> {
     let len = text.len_chars();
     let (from, to) = (from.min(len), to.min(len));
     let mut found: Vec<(usize, usize)> = Vec::new();
@@ -26,6 +28,7 @@ pub fn grow(text: &Rope, from: usize, to: usize, separators: &str, tab_width: us
     found.push((0, len));
     found
         .into_iter()
+        .chain(more.iter().copied())
         .filter(|&(start, end)| start <= from && to <= end && (start, end) != (from, to))
         .min_by_key(|&(start, end)| end - start)
 }
@@ -166,7 +169,7 @@ mod tests {
         let rope = Rope::from_str(text);
         let (mut from, mut to) = (at, at);
         let mut out = Vec::new();
-        while let Some((start, end)) = grow(&rope, from, to, " .,()[]{}\"'`;:", 4) {
+        while let Some((start, end)) = grow(&rope, from, to, " .,()[]{}\"'`;:", 4, &[]) {
             out.push(rope.slice(start..end).to_string());
             (from, to) = (start, end);
         }

@@ -103,6 +103,7 @@
                 unused: false,
                 deprecated: false,
                 related: Vec::new(),
+                page: None,
             }]
             .into(),
         );
@@ -5341,6 +5342,7 @@
                         unused: false,
                         deprecated: false,
                         related: Vec::new(),
+                        page: None,
                     },
                     Diagnostic {
                         said: Default::default(),
@@ -5354,6 +5356,7 @@
                         unused: false,
                         deprecated: false,
                         related: Vec::new(),
+                        page: None,
                     },
                 ]
                 .into(),
@@ -6348,6 +6351,7 @@
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
         let version = state.docs[doc].version;
         // Sorted by line, the way the worker sends them.
@@ -6415,6 +6419,7 @@
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
         let mut document = Document::new(None, state.docs[doc].text.clone());
         document.diagnostics.accept(0, vec![at(0), at(2), at(2), at(6)].into());
@@ -9018,6 +9023,7 @@ fn main() { pri
             deprecated: false,
             suffix: String::new(),
             resolvable: false,
+            documented: false,
             index: 0,
             start: None,
             extra: Vec::new(),
@@ -9242,6 +9248,7 @@ fn main() { pri
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
         state.docs[doc].diagnostics.accept(version, vec![complaint].into());
         state.apply(Action::SetLanguage(Language::PlainText), &w);
@@ -11717,6 +11724,7 @@ fn main(el: DOMElement)
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
 
         state.apply(
@@ -11847,6 +11855,7 @@ fn main(el: DOMElement)
                     unused: false,
                     deprecated: false,
                     related: Vec::new(),
+                    page: None,
                 }],
         );
 
@@ -16863,6 +16872,7 @@ fn main(el: DOMElement)
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         }
     }
 
@@ -17002,6 +17012,7 @@ fn main(el: DOMElement)
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
         state.apply(Action::Diagnostics { by: server(&state, doc), path: path.clone(), version: None, said: Default::default(), items: vec![late] }, &w);
         assert!(state.docs[doc].diagnostics.get().is_none_or(|items| items.is_empty()));
@@ -17059,4 +17070,199 @@ fn main(el: DOMElement)
         state.docs[two].read_only = false;
         assert!(state.apply_fixes(fixes(vec![(span(0, 3), "x".into())]), &Footing::Alone, &w));
         assert_eq!(state.docs[two].text.to_string(), "xdef\n");
+    }
+
+    /// A file its server can be asked these things about.
+    fn able_file(able: crate::workers::lsp::Abilities) -> (AppState, Workers, TabId, DocId) {
+        let (mut state, w, tab) = with_a_file();
+        let id = state.views[&tab].doc;
+        state.docs[id].lsp_open = true;
+        let (language, root) = (state.docs[id].language, state.docs[id].lsp_root.clone());
+        state.apply(Action::LspAble { language, root, able: std::sync::Arc::new(able) }, &w);
+        (state, w, tab, id)
+    }
+
+    fn asked(state: &AppState, kind: Ask) -> Option<u64> {
+        state.asks.iter().find(|(_, ask)| ask.kind == kind).map(|(id, _)| *id)
+    }
+
+    fn at(line: usize, character: usize, end_line: usize, end_character: usize) -> crate::workers::lsp::Span {
+        crate::workers::lsp::Span { line, character, end_line, end_character }
+    }
+
+    /// Everything a save asks for first is asked in its turn, and whichever way
+    /// one of them ends the next is asked, down to the write.
+    #[test]
+    fn a_save_goes_through_its_steps_and_is_written() {
+        let able = crate::workers::lsp::Abilities { fix_all: true, organize_imports: true, before_save: true, ..Default::default() };
+        let (mut state, w, _, doc) = able_file(able);
+        let path = state.docs[doc].path.clone().unwrap();
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            fix_on_save: true,
+            organize_imports_on_save: true,
+            on_save: false,
+            ..Default::default()
+        });
+        let was = state.docs[doc].text.to_string();
+        state.apply(Action::Save { format: true }, &w);
+        let request = asked(&state, Ask::FixAll).expect("the fixes first");
+        assert!(asked(&state, Ask::OrganizeImports).is_none() && !state.is_saving(&path));
+        state.apply(Action::LspReply { request, reply: LspReply::Failed("no".into()) }, &w);
+
+        let request = asked(&state, Ask::OrganizeImports).expect("then the imports");
+        let offer = crate::workers::lsp::CodeAction { title: "x".into(), kind: "source.organizeImports".into(), preferred: false, disabled: None };
+        state.apply(Action::LspReply { request, reply: LspReply::Actions(vec![offer]) }, &w);
+        let request = asked(&state, Ask::OrganizeImports).expect("the offer is run for the save");
+        assert!(state.asks[&request].save);
+        let fix = |text: &str| Fix::Edit { path: path.clone(), version: None, edits: vec![(at(0, 0, 0, 0), text.into())] };
+        // Done on its own side, the text having changed under the question.
+        assert!(state.apply_fixes(vec![fix("a")], &Footing::Alone, &w));
+        state.apply(Action::LspReply { request, reply: LspReply::Done }, &w);
+
+        let request = asked(&state, Ask::BeforeSave).expect("then its own changes");
+        assert!(!state.is_saving(&path));
+        state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![fix("b")]) }, &w);
+        assert!(state.is_saving(&path), "and then the write");
+        assert_eq!(state.docs[doc].text.to_string(), format!("ba{was}"));
+
+        // Asked for without any of it, there is none of it.
+        let (mut state, w, _, doc) = able_file(crate::workers::lsp::Abilities { before_save: true, ..Default::default() });
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::Save { format: false }, &w);
+        assert!(state.is_saving(&path) && state.asks.is_empty());
+    }
+
+    /// The other name of a tag is edited along with the one a caret is in, by
+    /// every caret and in one step, down to a name that is gone.
+    #[test]
+    fn renaming_a_tag_renames_its_partner() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Edit { tab, op: EditOp::Insert("<div a>x</div>\n<p>y</p>\n".into()) }, &w);
+        let place = |state: &mut AppState, carets: &[(usize, usize)]| {
+            let carets = carets.iter().enumerate().map(|(i, (anchor, cursor))| Caret { anchor: *anchor, cursor: *cursor, goal_col: None, primary: i == 0 });
+            state.views.get_mut(&tab).unwrap().set_carets(carets.collect());
+        };
+        let edit = |state: &mut AppState, op: EditOp| {
+            state.apply(Action::Edit { tab, op }, &w);
+            state.docs[doc].text.to_string()
+        };
+        place(&mut state, &[(4, 4), (17, 17)]);
+        assert_eq!(edit(&mut state, EditOp::Insert("s".into())), "<divs a>x</divs>\n<ps>y</ps>\n");
+        let cursors: Vec<usize> = state.views[&tab].carets().iter().map(|caret| caret.cursor).collect();
+        assert_eq!(cursors, [5, 20], "the carets are still the two there were");
+
+        // Emptied, and typed again.
+        place(&mut state, &[(5, 5)]);
+        for _ in 0..4 {
+            edit(&mut state, EditOp::Backspace);
+        }
+        assert_eq!(state.docs[doc].text.to_string(), "< a>x</>\n<ps>y</ps>\n");
+        assert_eq!(edit(&mut state, EditOp::Backspace), " a>x</>\n<ps>y</ps>\n", "past the name it is one edit");
+        state.apply(Action::Undo { tab }, &w);
+        let text = state.docs[doc].text.to_string();
+        assert!(text.starts_with("<divs a>x</divs>") || text.starts_with("< a>x</>"), "{text}");
+
+        // From the closing one, over a selection, and not where it is off.
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Edit { tab, op: EditOp::Insert("<b>x</b>".into()) }, &w);
+        let over = |state: &mut AppState, from, to, text: &str| {
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: from, cursor: to, goal_col: None, primary: true }]);
+            state.apply(Action::Edit { tab, op: EditOp::Insert(text.into()) }, &w);
+            state.docs[doc].text.to_string()
+        };
+        assert_eq!(over(&mut state, 6, 7, "em"), "<em>x</em>");
+        assert_eq!(over(&mut state, 3, 3, " "), "<em >x</em>", "an attribute is not the name");
+        // One of two carets in the name would take the bracket along.
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 1, cursor: 1, goal_col: None, primary: true }, Caret { anchor: 3, cursor: 3, goal_col: None, primary: false }]);
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "e >x</em>");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "<em >x</em>");
+        state.settings_mut().rename_tags = false;
+        assert_eq!(over(&mut state, 3, 3, "s"), "<ems >x</em>");
+    }
+
+    /// The first step outwards asks once and the rest walk what was said; a
+    /// server with nothing to say leaves the text to answer.
+    #[test]
+    fn a_selection_grows_by_what_the_server_says_holds_it() {
+        let able = crate::workers::lsp::Abilities { widen: true, ..Default::default() };
+        let (mut state, w, tab, doc) = able_file(able);
+        state.apply(Action::SelectAll { tab }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("aa + bb + cc\n".into()) }, &w);
+        state.docs[doc].lsp_open = true;
+        state.asks.clear();
+        let one = |cursor| vec![Caret { anchor: cursor, cursor, goal_col: None, primary: true }];
+        state.views.get_mut(&tab).unwrap().set_carets(one(1));
+        let selected = |state: &AppState| state.views[&tab].carets()[0].range();
+        state.apply(Action::ExpandSelection(tab), &w);
+        assert_eq!(selected(&state), (1, 1), "the server is asked first");
+        let request = asked(&state, Ask::Widen).expect("asked");
+        state.apply(Action::LspReply { request, reply: LspReply::Holding(vec![at(0, 0, 0, 2), at(0, 0, 0, 7)]) }, &w);
+        assert_eq!(selected(&state), (0, 2));
+        state.apply(Action::ExpandSelection(tab), &w);
+        assert_eq!(selected(&state), (0, 7), "no second question");
+        assert!(asked(&state, Ask::Widen).is_none());
+
+        // Pressed twice before the answer, both presses count.
+        state.views.get_mut(&tab).unwrap().set_carets(one(6));
+        state.apply(Action::ExpandSelection(tab), &w);
+        state.apply(Action::ExpandSelection(tab), &w);
+        assert_eq!(selected(&state), (0, 12), "{:?}", state.views[&tab].carets());
+        assert!(state.asks.is_empty());
+    }
+
+    /// What a server says of the whole file moves with the text until it says
+    /// otherwise.
+    #[test]
+    fn blocks_and_colors_move_with_the_text() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        state.apply(Action::SelectAll { tab }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("use a;\nuse b;\nuse c;\nred = blue\n".into()) }, &w);
+        let file = state.docs.get_mut(doc).unwrap();
+        file.blocks = vec![(0, 2)];
+        let tint = |start, end| document::Tint { start, end, rgba: [1, 2, 3, 255] };
+        file.tints = vec![tint(21, 24), tint(27, 31)];
+        let caret = |state: &mut AppState, cursor| {
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: cursor, cursor, goal_col: None, primary: true }]);
+        };
+        caret(&mut state, 0);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("//\n".into()) }, &w);
+        assert!(!state.docs[doc].heads_block(1) || state.docs[doc].blocks == [(1, 3)], "{:?}", state.docs[doc].blocks);
+        assert_eq!(state.docs[doc].tints, [tint(24, 27), tint(30, 34)]);
+        caret(&mut state, 31);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        assert_eq!(state.docs[doc].tints, [tint(24, 27)], "the one typed in is another colour now");
+
+        // Indentation says nothing folds here, and the server does.
+        state.docs[doc].blocks = vec![(1, 3)];
+        caret(&mut state, 12);
+        state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Toggle }, &w);
+        assert_eq!(state.views[&tab].folds.fold_at(1), Some(3));
+    }
+
+    /// The row rested on is asked about once, and what is said is kept with
+    /// the list it is in.
+    #[test]
+    fn a_completion_is_described_once() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        let caret = state.views[&tab].cursor();
+        let request = complete(&mut state, tab, caret);
+        let row = |index| crate::workers::lsp::Completion { index, resolvable: index == 1, ..completion("name", "name") };
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row(0), row(1)], incomplete: false } }, &w);
+        assert!(state.docs[doc].lsp_open);
+        state.apply(Action::DescribeCompletion { view: tab, index: 0 }, &w);
+        assert!(asked(&state, Ask::Describe).is_none(), "nothing more is known of it");
+        state.apply(Action::DescribeCompletion { view: tab, index: 1 }, &w);
+        let request = asked(&state, Ask::Describe).expect("asked");
+        state.apply(Action::LspReply { request, reply: LspReply::Described("```\nfn name()\n```\n\nWhat it does.".into()) }, &w);
+        let described = &state.completions().expect("still up").described;
+        assert!(described[&0].is_none());
+        assert!(described[&1].as_ref().is_some_and(|said| said.text.contains("fn name()") && said.text.contains("What it does.")));
     }

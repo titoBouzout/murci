@@ -525,6 +525,8 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
     pub source: Option<String>,
+    /// The page that explains it.
+    pub page: Option<String>,
     /// Code nothing uses, drawn faded.
     pub unused: bool,
     /// Something that should not be used any more, drawn struck through.
@@ -532,6 +534,14 @@ pub struct Diagnostic {
     /// Other places this is about, and what each has to do with it.
     pub related: Vec<(crate::workers::lsp::Loc, String)>,
     pub said: Channel,
+}
+
+/// A colour written in the text, from its first character to past its last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tint {
+    pub start: usize,
+    pub end: usize,
+    pub rgba: [u8; 4],
 }
 
 /// What the server has said about a file, and the two numbers the status bar
@@ -1015,6 +1025,11 @@ pub struct Document {
     /// The same versions as the places they moved, for what a server says
     /// about one of them after the next. Only while a server has the file.
     shifts: std::collections::VecDeque<(u64, Shift)>,
+    /// The blocks a server says fold, by their first and last line, and the
+    /// colours it says are written here. Kept in order, and moved with the text
+    /// until the next answer replaces them.
+    pub blocks: Vec<(usize, usize)>,
+    pub tints: Vec<Tint>,
     /// What this file ends its lines with — detected when it is read, changed
     /// from the status bar, and what a newline typed into it inserts.
     pub line_ending: LineEnding,
@@ -1119,6 +1134,8 @@ impl Document {
             rules: Vec::new(),
             bands: Vec::new(),
             touched: Touched::All,
+            blocks: Vec::new(),
+            tints: Vec::new(),
             changes: Default::default(),
             shifts: Default::default(),
             line_ending,
@@ -1753,6 +1770,9 @@ impl Document {
             self.changed(Change { line, start_u16, end_line, end_u16, text });
         }
         let line = was.char_to_line(from);
+        // Rewritten all over: the server is asked again soon enough.
+        self.blocks.clear();
+        self.tints.clear();
         self.version += 1;
         self.changes.push_back((self.version, line));
         if self.changes.len() > CHANGES_KEPT {
@@ -1842,6 +1862,57 @@ impl Document {
         let now = self.text.char_to_line(start + edit.inserted.chars().count()) - line;
         self.dirty.edited(line, was, now);
         self.touched.edited(line, now, now as isize - was as isize);
+        self.move_blocks(line, was, now);
+        self.move_tints(start, old_end, edit.inserted.chars().count());
+    }
+
+    /// Carry the blocks along with a splice from `line` that took `was` line
+    /// breaks away and put `now` in. Typing within a line moves none of them.
+    fn move_blocks(&mut self, line: usize, was: usize, now: usize) {
+        if was == now {
+            return;
+        }
+        let map = |at: usize| match at {
+            at if at <= line => at,
+            at if at > line + was => at - was + now,
+            _ => line,
+        };
+        self.blocks.retain_mut(|(head, end)| {
+            let kept = *head <= line || *head > line + was;
+            (*head, *end) = (map(*head), map(*end));
+            kept && end > head
+        });
+    }
+
+    /// The same for the colours, of which one that was typed in is let go of:
+    /// it is another colour now, or none.
+    fn move_tints(&mut self, start: usize, end: usize, inserted: usize) {
+        let first = self.tints.partition_point(|tint| tint.end < start);
+        let past = first + self.tints[first..].partition_point(|tint| tint.start <= end);
+        self.tints.drain(first..past);
+        for tint in &mut self.tints[first..] {
+            tint.start = tint.start - (end - start) + inserted;
+            tint.end = tint.end - (end - start) + inserted;
+        }
+    }
+
+    /// Whether a server says a block starts on a line.
+    pub fn heads_block(&self, line: usize) -> bool {
+        self.blocks.binary_search_by_key(&line, |(head, _)| *head).is_ok()
+    }
+
+    /// The innermost block a line is in or heads. Reads every block starting
+    /// above it, which is for a command and not for a frame.
+    pub fn block_around(&self, line: usize) -> Option<(usize, usize)> {
+        let past = self.blocks.partition_point(|(head, _)| *head <= line);
+        self.blocks[..past].iter().rfind(|(_, end)| *end >= line).copied()
+    }
+
+    /// The colours that reach into `from..to`.
+    pub fn tints_on(&self, from: usize, to: usize) -> &[Tint] {
+        let first = self.tints.partition_point(|tint| tint.end <= from);
+        let last = self.tints.partition_point(|tint| tint.start < to);
+        &self.tints[first..last.max(first)]
     }
 
 }
@@ -2076,6 +2147,7 @@ mod tests {
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
         let mut d = Document::new(Some("/tmp/marks.rs".into()), Rope::from_str("one\ntwo bad\nbad\n"));
         d.lsp_open = true;
@@ -2133,6 +2205,7 @@ mod tests {
                         unused: false,
                         deprecated: false,
                         related: Vec::new(),
+                        page: None,
                     }
                 })
                 .collect();
@@ -2189,6 +2262,7 @@ mod tests {
             unused: false,
             deprecated: false,
             related: Vec::new(),
+            page: None,
         };
         let items = Diagnostics::from(vec![
             at(Severity::Error),

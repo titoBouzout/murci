@@ -1235,7 +1235,8 @@ fn draw(
                 // Only where there is an arrow to hit. Elsewhere in the column
                 // the press belongs to the gutter, which selects the line.
                 let has = entry.folded.is_some()
-                    || layout.foldable(row.line, &doc.text, state.tab_width(doc));
+                    || layout.foldable(row.line, &doc.text, state.tab_width(doc))
+                    || doc.heads_block(entry.line);
                 has.then_some(entry.start)
             })
             .flatten();
@@ -1292,6 +1293,7 @@ fn draw(
     if fold_hover.is_some_and(|line| {
         folds.fold_at(line).is_some()
             || crate::state::fold::foldable(&doc.text, state.tab_width(doc), line)
+            || doc.heads_block(line)
     }) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1995,19 +1997,17 @@ impl Page<'_> {
         // is a rectangle per colour on screen and no more. Whether it is drawn
         // at all is this window's answer (`color_preview`); the runs are the
         // document's, and the other window may be showing them or not.
-        if swatches && let Some(colors) = highlights {
-            for run in colors.colors_on(line.line) {
-                let s = (run.start as usize).clamp(row_start, row_end);
-                let e = (run.end as usize).clamp(row_start, row_end);
+        if swatches {
+            let swatch = |start: usize, end: usize, [r, g, b, a]: [u8; 4]| {
+                let (s, e) = (start.clamp(row_start, row_end), end.clamp(row_start, row_end));
                 if e <= s {
-                    continue;
+                    return;
                 }
                 let h = theme.metrics.color_swatch_height;
                 let bar = Rect::from_min_max(
                     Pos2::new(x_of(s), y + row_h - h),
                     Pos2::new(x_of(e), y + row_h),
                 );
-                let [r, g, b, a] = run.value.rgba;
                 painter.rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(r, g, b, a));
                 // A hairline around it, because the two colours a swatch most
                 // needs to show are the ones that vanish into a background:
@@ -2020,6 +2020,18 @@ impl Page<'_> {
                     Stroke::new(1.0, scheme.globals().gutter_foreground),
                     egui::StrokeKind::Inside,
                 );
+            };
+            let read = highlights.map_or(&[][..], |colors| colors.colors_on(line.line));
+            for run in read {
+                swatch(run.start as usize, run.end as usize, run.value.rgba);
+            }
+            // The server's, where the text says none by itself: a variable, a
+            // colour function of some other language.
+            for tint in doc.tints_on(line.start, line.end) {
+                let (start, end) = (tint.start.saturating_sub(line.start), tint.end.min(line.end) - line.start);
+                if !read.iter().any(|run| (run.start as usize) < end && start < run.end as usize) {
+                    swatch(start, end, tint.rgba);
+                }
             }
         }
 
@@ -2315,7 +2327,9 @@ impl Page<'_> {
             // one block, not one per row it takes.
             if fold_w > 0.0 && row.range.0 == 0 {
                 let folded = entry.folded.is_some();
-                let arrow = folded || layout.foldable(row.line, &doc.text, state.tab_width(doc));
+                let arrow = folded
+                    || layout.foldable(row.line, &doc.text, state.tab_width(doc))
+                    || doc.heads_block(layout.lines[row.line].line);
                 if arrow {
                     let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + level);
                     let on_it = fold_hover == Some(entry.line);
@@ -3434,6 +3448,9 @@ fn occurrence_watch(cx: &Ctx<'_>, ui: &egui::Ui, id: egui::Id, tab: TabId) -> Ve
 /// How long the text and the lines on screen stay as they are before a server
 /// is asked what it would draw on them.
 const DECORATION_REST: f64 = 0.2;
+/// The same for what is said of the whole file, which moves with the text
+/// meanwhile: it is a bigger question, and the wait shows less.
+const WHOLE_FILE_REST: f64 = 0.6;
 
 /// Ask what a server would write and colour on the lines on screen, once they
 /// have stood still. In blocks of a screen and one either side, so scrolling
@@ -3460,12 +3477,16 @@ fn decoration_watch(
     let about: About = (doc.version, (state.decoration_epoch, view.decorated.round), first.line / block, last.line / block);
     let lines = (about.2.saturating_sub(1) * block, (about.3 + 2) * block);
     let now = ui.input(|i| i.time);
+    let whole: About = (about.0, about.1, 0, 0);
+    let able = state.able(tab);
     let wanted = [
-        (Ask::Hints, view.prefs.inlay_hints(settings, syntax)),
-        (Ask::Tokens, view.prefs.semantic_colors(settings, syntax)),
+        (Ask::Hints, view.prefs.inlay_hints(settings, syntax), about, DECORATION_REST),
+        (Ask::Tokens, view.prefs.semantic_colors(settings, syntax), about, DECORATION_REST),
+        (Ask::Blocks, able.is_some_and(|able| able.blocks) && view.prefs.folding(settings, syntax), whole, WHOLE_FILE_REST),
+        (Ask::Colors, able.is_some_and(|able| able.colors) && settings.color_preview, whole, WHOLE_FILE_REST),
     ];
     let mut actions = Vec::new();
-    for (kind, on) in wanted {
+    for (kind, on, about, rest) in wanted {
         let id = id.with(kind.method(&crate::workers::lsp::Detail::None));
         if !on {
             ui.data_mut(|d| d.remove::<(About, f64, bool)>(id));
@@ -3473,7 +3494,7 @@ fn decoration_watch(
         }
         let was = ui.data(|d| d.get_temp::<(About, f64, bool)>(id)).filter(|(was, ..)| *was == about);
         let (since, asked) = was.map_or((now, false), |(_, since, asked)| (since, asked));
-        let due = since + DECORATION_REST - now;
+        let due = since + rest - now;
         if !asked && due > 0.0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(due));
         } else if !asked {

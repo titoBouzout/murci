@@ -9,7 +9,66 @@ fn unresolved(markdown: &str) -> bool {
     markdown.contains("/*unresolved*/")
 }
 
+/// How long a selection waits to be told what holds it before it grows by what
+/// the text says: a key has to answer.
+const WIDEN_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// What a save asks for before it writes, in order: what changes the text, and
+/// then what lays the result out.
+const BEFORE_A_SAVE: [Ask; 4] = [Ask::FixAll, Ask::OrganizeImports, Ask::BeforeSave, Ask::Format];
+
 impl AppState {
+    /// What the server a document is announced to can be asked unasked.
+    pub(super) fn able_of(&self, doc: &Document) -> Option<&crate::workers::lsp::Abilities> {
+        let served = doc.lsp_open.then(|| (doc.language, doc.lsp_root.clone()))?;
+        self.able.get(&served).map(|able| &**able)
+    }
+
+    /// The same for a view's.
+    pub fn able(&self, view: TabId) -> Option<&crate::workers::lsp::Abilities> {
+        self.able_of(self.doc_of(view)?)
+    }
+
+    /// How long a question a save waits behind may take.
+    fn patience(&self, save: bool) -> Option<std::time::Duration> {
+        save.then(|| std::time::Duration::from_millis(self.format_settings.timeout_ms))
+    }
+
+    /// The next step of a save, `after` one that is over however it ended, and
+    /// the write when there is none left.
+    pub(super) fn save_on(&mut self, view: TabId, after: Option<Ask>, w: &Workers) {
+        let done = after.and_then(|kind| BEFORE_A_SAVE.iter().position(|step| *step == kind)).map_or(0, |at| at + 1);
+        if !BEFORE_A_SAVE[done..].iter().any(|step| self.before_a_save(view, *step, w)) {
+            self.write_now(view, w);
+        }
+    }
+
+    /// Start one of them, and whether there was anything to start.
+    fn before_a_save(&mut self, view: TabId, step: Ask, w: &Workers) -> bool {
+        let Some(id) = self.views.get(&view).map(|v| v.doc) else { return false };
+        let Some(doc) = self.docs.get(id).filter(|doc| !doc.read_only) else { return false };
+        let (able, settings) = (self.able_of(doc), &self.format_settings);
+        let wanted = match step {
+            Ask::FixAll => settings.fix_on_save && able.is_some_and(|able| able.fix_all),
+            Ask::OrganizeImports => settings.organize_imports_on_save && able.is_some_and(|able| able.organize_imports),
+            Ask::BeforeSave => able.is_some_and(|able| able.before_save),
+            // The project's own tool first, and the server only where nothing
+            // here matches the file: `lay_out_with` is the one place that
+            // order is decided, so a save and the Format command cannot come
+            // to different answers about the same file.
+            _ => {
+                let syntax = self.syntax_of(id);
+                let not_here = syntax.is_some_and(|s| settings.not_on_save.iter().any(|n| n == s));
+                return settings.on_save && !not_here && !self.laying_out(id) && self.lay_out_with(view, true, w);
+            }
+        };
+        if wanted {
+            let detail = self.ask_detail(view, step, None);
+            self.lsp_query(view, Question { auto: true, detail, save: true, ..Question::about(step) }, w);
+        }
+        wanted
+    }
+
     /// Ask a server about a view's caret.
     ///
     /// One caret, deliberately, and it is the primary one: a query is about a
@@ -29,7 +88,7 @@ impl AppState {
         // never comes. So every way out of here goes through this.
         let give_up = |state: &mut AppState, w: &Workers| {
             if save {
-                state.write_now(view, w);
+                state.save_on(view, Some(kind), w);
             }
         };
         let Some(editor) = self.views.get(&view) else {
@@ -68,7 +127,7 @@ impl AppState {
             && !self.project_known(path, *language, w)
         {
             if save {
-                return self.write_now(view, w);
+                return self.save_on(view, Some(kind), w);
             }
             self.unasked.retain(|unasked| unasked.view != view || unasked.question.kind != kind);
             let question = Question { kind, at: Some(pos), auto, detail, save, chase };
@@ -86,7 +145,7 @@ impl AppState {
         // Nothing to wait for: it answers no question before it has started,
         // and a save must not take as long as that.
         if save && matches!(self.lsp_status(language, &root), LspStatus::Starting(_)) {
-            return self.write_now(view, w);
+            return self.save_on(view, Some(kind), w);
         }
 
         // A question about a file the server was never told about is a
@@ -169,7 +228,10 @@ impl AppState {
             }
             w.lsp.cancel(id);
         }
-        let patience = save.then(|| std::time::Duration::from_millis(self.format_settings.timeout_ms));
+        let patience = match kind {
+            Ask::Widen => Some(WIDEN_PATIENCE),
+            _ => self.patience(save),
+        };
         w.lsp.query(request, kind, path, language, root, line, character, detail, patience);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
@@ -667,11 +729,18 @@ impl AppState {
         if ask.kind == Ask::Resolve {
             return self.complete_the_rest(&ask, reply, w);
         }
+        if ask.kind == Ask::Describe {
+            return self.completion_described(&ask, reply);
+        }
         // Lazy, never stale: an answer describing text that has since been
         // edited is dropped rather than shown against the text that is there.
         // A save waiting behind it still happens — the point of the save is
         // the text, and the formatting was the part that could be missed.
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
+            // Changed by the very command this save was waiting for.
+            if ask.save && matches!(reply, LspReply::Done) && self.views.contains_key(&ask.view) {
+                return self.save_on(ask.view, Some(ask.kind), w);
+            }
             self.save_anyway(&ask, w);
             if !ask.auto && !ask.save {
                 self.set_status(format!("the text changed while the {} was coming: ask again", ask.kind.label()));
@@ -809,7 +878,8 @@ impl AppState {
                 if let Some(only) = ask.kind.only() {
                     let wanted = |kind: &str| kind.strip_prefix(only).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
                     return match offers.iter().position(|offer| wanted(&offer.kind) && offer.disabled.is_none()) {
-                        Some(index) => self.invoke(ask.view, request, index, false, w),
+                        Some(index) => self.invoke(ask.view, request, index, false, (ask.kind, ask.save), w),
+                        None if ask.save => self.save_on(ask.view, Some(ask.kind), w),
                         None => self.set_status(format!("no {} found", ask.kind.label())),
                     };
                 }
@@ -823,6 +893,18 @@ impl AppState {
             }
             // A rename's answer, a formatter's, or a fix's: all three are a
             // list of changes to make, and there is one place that makes them.
+            // About this file and no other, and nobody asked for it by name:
+            // there is nothing to say about it.
+            LspReply::Edits(fixes) if matches!(ask.kind, Ask::Typed | Ask::BeforeSave) => {
+                for fix in &fixes {
+                    if let Fix::Edit { edits, .. } = fix {
+                        self.apply_lsp_edits(ask.doc, edits, w);
+                    }
+                }
+                if ask.save {
+                    self.save_on(ask.view, Some(ask.kind), w);
+                }
+            }
             LspReply::Edits(mut fixes) => {
                 // Saved under another name since: the buffer was asked about,
                 // and the old file is not it any more.
@@ -838,14 +920,17 @@ impl AppState {
                 }
                 self.apply_fixes(fixes, &ask.footing, w);
                 if ask.save {
-                    self.write_now(ask.view, w);
+                    self.save_on(ask.view, Some(ask.kind), w);
                 }
             }
             LspReply::EditsThen(fixes) => {
-                if self.apply_fixes(fixes, &ask.footing, w)
-                    && let Footing::Offer { answer, index, .. } = ask.footing
-                {
-                    self.invoke(ask.view, answer, index, true, w);
+                let made = self.apply_fixes(fixes, &ask.footing, w);
+                match ask.footing {
+                    Footing::Offer { answer, index, .. } if made => {
+                        self.invoke(ask.view, answer, index, true, (ask.kind, ask.save), w)
+                    }
+                    _ if ask.save => self.save_on(ask.view, Some(ask.kind), w),
+                    _ => {}
                 }
             }
             LspReply::Hints(hints) => self.keep_hints(&ask, hints),
@@ -855,8 +940,32 @@ impl AppState {
                 }
             }
             LspReply::Tokens(tokens) => self.keep_tokens(&ask, tokens),
+            LspReply::Blocks(blocks) => {
+                if let Some(doc) = self.docs.get_mut(ask.doc) {
+                    doc.blocks = blocks;
+                }
+            }
+            LspReply::Colors(colors) => {
+                if let Some(doc) = self.docs.get_mut(ask.doc) {
+                    let tint = |(span, rgba): (crate::workers::lsp::Span, [u8; 4])| document::Tint {
+                        start: doc.char_of_lsp(span.line, span.character),
+                        end: doc.char_of_lsp(span.end_line, span.end_character),
+                        rgba,
+                    };
+                    doc.tints = colors.into_iter().map(tint).collect();
+                }
+            }
+            // The caret went somewhere else while it was coming.
+            _ if ask.kind == Ask::Widen && self.views.get(&ask.view).is_none_or(|view| view.cursor() != ask.anchor) => {}
+            LspReply::Holding(spans) => self.widen(ask.view, spans),
+            // It has nothing to add, or no time to say so: the text answers.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Widen => self.widen(ask.view, Vec::new()),
+            // A step of a save that came to nothing is over all the same.
+            LspReply::Empty | LspReply::Done if ask.save => self.save_on(ask.view, Some(ask.kind), w),
+            // Nothing to lay out where a key was pressed.
+            LspReply::Empty if ask.kind == Ask::Typed => {}
             // Asked by an accepted completion, and answered above.
-            LspReply::Resolved(_) => {}
+            LspReply::Resolved(_) | LspReply::Described(_) => {}
             // The server did it on its own side. What it changed, if anything,
             // arrives separately as an edit to apply.
             LspReply::Done => self.set_status("done"),
@@ -889,10 +998,7 @@ impl AppState {
             // A file with nothing to lay out differently is a file already
             // laid out, and saying so on every save would be the status line
             // reporting on Ctrl+S.
-            LspReply::Empty if ask.kind == Ask::Format => match ask.save {
-                true => self.write_now(ask.view, w),
-                false => self.set_status("already laid out that way"),
-            },
+            LspReply::Empty if ask.kind == Ask::Format => self.set_status("already laid out that way"),
             // The one question nobody asked out loud that opens a box: there
             // is nothing to say about the call the caret is in, so nothing is
             // said — never the status line, which would report on typing.
@@ -916,7 +1022,7 @@ impl AppState {
                     return;
                 }
                 if ask.save {
-                    self.write_now(ask.view, w);
+                    self.save_on(ask.view, Some(ask.kind), w);
                 }
                 // The pointer asked, so nobody is waiting to be told it failed:
                 // a server restarted under a resting pointer must not leave
@@ -998,11 +1104,12 @@ impl AppState {
     /// is dropped rather than applied, which is what the version in there is
     /// for.
     pub(super) fn lsp_invoke(&mut self, view: TabId, answer: u64, index: usize, w: &Workers) {
-        self.invoke(view, answer, index, false, w);
+        self.invoke(view, answer, index, false, (Ask::Actions, false), w);
     }
 
-    /// The offer, or with `edited` only the command that follows its edit.
-    fn invoke(&mut self, view: TabId, answer: u64, index: usize, edited: bool, w: &Workers) {
+    /// The offer, or with `edited` only the command that follows its edit. On
+    /// behalf of the question it answers, whose save may be waiting for it.
+    fn invoke(&mut self, view: TabId, answer: u64, index: usize, edited: bool, (kind, save): (Ask, bool), w: &Workers) {
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -1024,21 +1131,21 @@ impl AppState {
             request,
             PendingAsk {
                 footing: Footing::Offer { answer, index, texts },
-                kind: Ask::Actions,
+                kind,
                 view,
                 anchor: anchor.min(doc.len_chars()),
                 doc: doc_id,
                 version,
-                auto: false,
+                auto: save,
                 argument: None,
-                save: false,
+                save,
                 chase: None,
                 asked: None,
                 hovered: None,
             },
         );
         let root = self.query_root(doc_id, &path, language);
-        w.lsp.invoke(request, answer, index, edited, path, language, root);
+        w.lsp.invoke(request, answer, index, edited, path, language, root, self.patience(save));
     }
 
     /// Ask what call the caret is in, if the typing is the kind that changes
@@ -1064,6 +1171,7 @@ impl AppState {
             _ => None,
         };
         let Some(typed) = typed else { return };
+        let asks = matches!(typed, '(' | ',') || self.able(view).is_some_and(|able| able.signature.contains(&typed));
         // A signature box that is up is one this typing opened: it is
         // transient, so it belongs to the pointer or to the typing and is
         // nobody's to keep.
@@ -1073,14 +1181,37 @@ impl AppState {
             .last()
             .is_some_and(|popup| popup.origin == view && popup.transient);
         match typed {
-            '(' | ',' => self.lsp_query(
-                view,
-                Question { auto: true, ..Question::about(Ask::Signature) },
-                w,
-            ),
             ')' if showing => self.close_popup(w),
+            _ if asks => self.ask_signature(view, w),
             _ => {}
         }
+    }
+
+    fn ask_signature(&mut self, view: TabId, w: &Workers) {
+        self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Signature) }, w);
+    }
+
+    /// Have the server lay out what was just typed, where it wants to know of
+    /// that character.
+    ///
+    /// One caret only: each answer is about the text before any of the others,
+    /// so of a column of carets all but the first would be laid out wrong.
+    pub(super) fn lay_out_typed(&mut self, view: TabId, op: &EditOp, w: &Workers) {
+        if !self.format_settings.while_typing {
+            return;
+        }
+        let typed = match op {
+            EditOp::Insert(text) => single_char(text),
+            EditOp::Newline => Some('\n'),
+            _ => None,
+        };
+        let Some(text) = typed.filter(|typed| self.able(view).is_some_and(|able| able.typed.contains(typed))) else { return };
+        if self.views.get(&view).is_none_or(|view| view.carets().len() != 1) {
+            return;
+        }
+        let Some(doc) = self.doc_of(view) else { return };
+        let detail = Detail::Typed { text, width: self.tab_width(doc), spaces: !self.indent_tabs(doc) };
+        self.lsp_query(view, Question { auto: true, detail, ..Question::about(Ask::Typed) }, w);
     }
 
     /// What a question needs beyond the position, worked out from the view.
@@ -1160,6 +1291,11 @@ impl AppState {
         // the file holds when it lands. Between the two, a notification about
         // this path is about a file we are in the middle of writing.
         let state = doc.history.state();
+        if let Some(able) = self.able_of(doc)
+            && able.will_save
+        {
+            w.lsp.will_save(path.clone(), doc.language, doc.lsp_root.clone());
+        }
         self.next_save += 1;
         self.saving.insert(self.next_save, Saving { path: path.clone(), state });
         w.fs.write_file(self.next_save, path, doc.text.clone(), doc.encoding);
@@ -1815,6 +1951,7 @@ impl AppState {
             incomplete,
             version: doc.version,
             at: caret,
+            described: HashMap::new(),
         };
         session.refilter(&prefix);
         // A list with nothing in it is not a list. It is also not a message:
@@ -1907,7 +2044,7 @@ impl AppState {
         let text = doc.text.clone();
         let word = |c: char| is_word_char(c, &separators);
         let trigger = typed.is_some_and(|c| {
-            self.lsp_triggers.get(&served).is_some_and(|chars| chars.contains(&c))
+            self.able.get(&served).is_some_and(|able| able.complete.contains(&c))
         });
         // The list that is up, if it is still about this view and this word.
         // Deleting back past where it started is leaving the word it is about.
@@ -2134,7 +2271,7 @@ impl AppState {
         }
         // Asked before the server hears of the edit, which is the text the row
         // is about; what it says is put in when it comes.
-        let asked = rest.and_then(|(answer, index)| self.ask_the_rest(view, doc_id, answer, index, w));
+        let asked = rest.and_then(|(answer, index)| self.ask_the_rest(view, answer, index, w));
         let Some(document) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -2150,6 +2287,11 @@ impl AppState {
                 Caret { anchor, cursor, goal_col: None, primary: caret.primary }
             })
             .collect();
+        // Where the primary caret is, which is the one a signature is about.
+        let inside_a_call = after.iter().find(|caret| caret.primary).is_some_and(|caret| {
+            let (start, _) = caret.range();
+            start > 0 && document.text.get_char(start - 1) == Some('(')
+        });
         if let Some(editor) = self.views.get_mut(&view) {
             editor.set_carets(after.clone());
         }
@@ -2165,11 +2307,21 @@ impl AppState {
         }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+        // A name that came with its brackets left the caret inside a call.
+        if self.lsp_settings.signature_while_typing && inside_a_call {
+            self.ask_signature(view, w);
+        }
     }
 
     /// Ask for what accepting a row does elsewhere in the file, which is its
     /// import: most servers work that out for one row and not for the list.
-    fn ask_the_rest(&mut self, view: TabId, doc: DocId, answer: u64, index: usize, w: &Workers) -> Option<u64> {
+    fn ask_the_rest(&mut self, view: TabId, answer: u64, index: usize, w: &Workers) -> Option<u64> {
+        self.ask_of_row(view, Ask::Resolve, answer, index, w)
+    }
+
+    /// Ask more about one row of the list `answer` was.
+    fn ask_of_row(&mut self, view: TabId, kind: Ask, answer: u64, index: usize, w: &Workers) -> Option<u64> {
+        let doc = self.views.get(&view)?.doc;
         let document = self.docs.get(doc).filter(|doc| doc.lsp_open)?;
         let (path, language, root) = (document.path.clone()?, document.language, document.lsp_root.clone());
         let version = document.version;
@@ -2178,7 +2330,7 @@ impl AppState {
         self.asks.insert(
             request,
             PendingAsk {
-                kind: Ask::Resolve,
+                kind,
                 view,
                 anchor: 0,
                 doc,
@@ -2189,11 +2341,51 @@ impl AppState {
                 chase: None,
                 asked: None,
                 hovered: None,
-                footing: Footing::Alone,
+                footing: Footing::Row { answer, index },
             },
         );
-        w.lsp.resolve(request, answer, index, path, language, root);
+        w.lsp.resolve(request, kind, answer, index, path, language, root);
         Some(request)
+    }
+
+    /// Find out what the row the pick rests on is. One question at a time: the
+    /// pick has left the row before.
+    pub(super) fn describe_completion(&mut self, view: TabId, index: usize, w: &Workers) {
+        let Some(session) = self.completions().filter(|session| session.view == view) else { return };
+        let Some(row) = session.items.get(index).filter(|_| !session.described.contains_key(&index)) else { return };
+        let (answer, sent) = (session.answer, row.index);
+        // What the list says of it already is all there is.
+        if !row.documented && !row.resolvable {
+            return self.keep_description(answer, sent, None);
+        }
+        let before: Vec<u64> = self.asks.iter().filter(|(_, ask)| ask.kind == Ask::Describe && ask.view == view).map(|(id, _)| *id).collect();
+        for id in before {
+            self.asks.remove(&id);
+            w.lsp.cancel(id);
+        }
+        self.ask_of_row(view, Ask::Describe, answer, sent, w);
+    }
+
+    fn completion_described(&mut self, ask: &PendingAsk, reply: LspReply) {
+        let Footing::Row { answer, index } = ask.footing else { return };
+        let markdown = match reply {
+            LspReply::Described(markdown) => Some(markdown),
+            _ => None,
+        };
+        let language = self.docs.get(ask.doc).map(|doc| doc.language).unwrap_or_default();
+        let width = self.lsp_settings.popup_code_width;
+        let rendered = markdown.map(|markdown| crate::syntax::markdown::render(&markdown, language, Some(width)));
+        self.keep_description(answer, index, rendered.filter(|rendered| !rendered.text.trim().is_empty()));
+    }
+
+    /// File what a row is, under the list it is in, if that is still up.
+    /// `sent` is its place in what the server sent.
+    fn keep_description(&mut self, answer: u64, sent: usize, said: Option<crate::syntax::markdown::Rendered>) {
+        let mut lists = self.windows.iter_mut().filter_map(|window| window.completion.as_mut());
+        let Some(list) = lists.find(|list| list.answer == answer) else { return };
+        if let Some(at) = list.items.iter().position(|item| item.index == sent) {
+            list.described.insert(at, said);
+        }
     }
 
     /// The import of a completion accepted a moment ago.
@@ -2562,6 +2754,12 @@ impl AppState {
     /// go to next asked.
     pub(super) fn undecorate(&mut self, docs: &[DocId]) {
         self.decoration_epoch += 1;
+        for id in docs {
+            if let Some(doc) = self.docs.get_mut(*id) {
+                doc.blocks.clear();
+                doc.tints.clear();
+            }
+        }
         for view in self.views.values_mut().filter(|view| docs.contains(&view.doc)) {
             view.hints.clear();
             view.meant.clear();

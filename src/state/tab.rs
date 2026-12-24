@@ -271,7 +271,16 @@ pub struct EditorView {
     /// Each expand of the selection: the carets before it and after it, so a
     /// shrink retraces the steps while the carets are still what they left.
     pub grown: Vec<(Vec<Caret>, Vec<Caret>)>,
+    /// What a server says holds the carets such a walk started from, in the
+    /// version it was asked about.
+    pub holding: Option<(u64, Vec<(usize, usize)>)>,
+    /// The two names of each tag the last edit renamed, in the version it made:
+    /// a name deleted whole has nothing left in the text to be found by.
+    pub renaming: Option<(u64, Vec<TagNames>)>,
 }
+
+/// The name a caret is in, and the one that answers it.
+pub type TagNames = ((usize, usize), (usize, usize));
 
 impl EditorView {
     pub fn new(doc: DocId) -> Self {
@@ -294,6 +303,8 @@ impl EditorView {
             matches: Derived::default(),
             folds: super::fold::Folds::default(),
             grown: Vec::new(),
+            holding: None,
+            renaming: None,
         }
     }
 

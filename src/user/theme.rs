@@ -338,6 +338,8 @@ pub struct Metrics {
     /// The column an item's icon occupies, left of its name — the same on
     /// every row, so the names line up whatever they are marked with.
     pub completion_icon_width: f32,
+    /// How wide what is said about the row picked may be, beside the list.
+    pub completion_about_width: f32,
     pub menu_item_padding: Edges,
     /// Its own, not `popup_rounding`: a menu is a list to run the eye down,
     /// and a big curve on every hovered row is noise in it.
@@ -493,6 +495,7 @@ impl Default for Metrics {
             completion_row_height: 20.0,
             completion_padding: Edges::all(4.0),
             completion_icon_width: 16.0,
+            completion_about_width: 420.0,
             menu_item_padding: Edges::symmetric(3.0, 6.0),
             menu_rounding: 4.0,
             menu_font_scale: 1.0,
@@ -692,6 +695,7 @@ impl Metrics {
         self.completion_rows = self.completion_rows.clamp(3, 30);
         self.completion_max_width = self.completion_max_width.clamp(160.0, 1600.0);
         self.completion_row_height = self.completion_row_height.clamp(12.0, 60.0);
+        self.completion_about_width = self.completion_about_width.clamp(160.0, 1600.0);
         self.palette_padding = edges(self.palette_padding);
         self.palette_row_rounding = self.palette_row_rounding.clamp(0.0, 20.0);
         self.menu_item_padding = edges(self.menu_item_padding);
@@ -796,6 +800,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("completion_row_height", "Height of a completion row."),
     ("completion_padding", "Space inside the list, around its rows."),
     ("completion_icon_width", "Width of the icon column, left of the names."),
+    ("completion_about_width", "Largest width of the documentation beside the list."),
     ("menu_item_padding", "Space inside a menu entry."),
     ("menu_rounding", "Corner radius of a menu and of the highlight on its entries."),
     ("menu_font_scale", "Size of a menu's text, as a fraction of ui_font_size."),

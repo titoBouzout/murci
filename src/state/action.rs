@@ -683,6 +683,9 @@ pub enum Action {
     /// Take the list down without typing anything — Escape, a click in the
     /// text, a caret that walked out of the word it was filtering.
     CloseCompletion,
+    /// Find out what the row under the pick is, `index` counting the rows as
+    /// the server sent them.
+    DescribeCompletion { view: TabId, index: usize },
     /// Take down the popup on top — what Escape means while one is up.
     ClosePopup,
     CloseAllPopups,
@@ -1253,12 +1256,10 @@ pub enum Action {
     LspStatusChanged { language: Language, root: Root, status: LspStatus },
     /// A server nobody was using has been let go of: nothing runs there now.
     LspRetired(crate::workers::lsp::Key),
-    /// The characters a server wants to be asked about completions at, from
-    /// what it said it can do. Per language and project, like the status, and
-    /// read only to decide whether a keystroke is worth a round trip — a `.`
-    /// is where completion earns its keep, and nothing else here would know
-    /// that Rust also means it by `::`.
-    LspTriggers { language: Language, root: Root, chars: Vec<char> },
+    /// What a server can be asked unasked, from what it said it can do. Per
+    /// language and project, like the status, and read to decide whether a
+    /// keystroke, a save or a rest is worth a round trip.
+    LspAble { language: Language, root: Root, able: std::sync::Arc<crate::workers::lsp::Abilities> },
     /// A server died with documents announced to it — tsserver runs out of
     /// heap on a big enough project and node aborts. Nothing on our side
     /// noticed before: the documents stayed marked as announced, so every
@@ -1306,7 +1307,8 @@ pub enum Action {
     /// What a server would draw between and over the names may have changed
     /// everywhere: every view of a file of this project asks again.
     LspDecorationsStale,
-    /// Ask for the hints or the colours of the lines a view has on screen.
+    /// Ask for what a server would draw on the lines a view has on screen, or
+    /// for what it says of the whole file.
     LspDecorate { view: TabId, kind: Ask, lines: (usize, usize) },
     Error(String),
 }

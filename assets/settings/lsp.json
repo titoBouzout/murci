@@ -17,6 +17,9 @@
   // More characters that open the list at once, each where its scope selector matches: [{"selector": "text.html", "characters": "<"}]. For what a language wants that its server does not ask for.
   "complete_triggers": [],
 
+  // Show the documentation of the selected completion beside the list.
+  "complete_documentation": true,
+
   // Column at which code in a popup is broken into several lines. Prose wraps at the popup's width instead.
   "popup_code_width": 60,
 

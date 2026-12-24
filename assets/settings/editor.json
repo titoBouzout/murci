@@ -98,6 +98,9 @@
   // Write the closing tag when you type the > of an opening one. Works in every language by reading the text alone, so it can mistake a < b && c > for a tag.
   "auto_close_tags": true,
 
+  // Rename the closing tag as you edit the name of an opening one, and the other way round.
+  "rename_tags": true,
+
   // Make Ctrl+V adjust pasted text to the indentation of the line it lands on. Off, it pastes exactly what was copied. Paste And Indent and Paste Plain are always available as commands.
   "paste_indents": false,
 

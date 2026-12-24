@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use serde_json::Value;
+use serde_json::{json, Value};
 use crate::state::document::{Diagnostic, Severity};
 
 /// A row as the protocol writes it. What it says that is not here is dropped,
@@ -27,6 +27,7 @@ struct Row {
     tags: Option<Vec<u32>>,
     preselect: Option<bool>,
     data: Option<IgnoredAny>,
+    documentation: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +149,7 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool) {
                     .collect(),
                 preselect: row.preselect == Some(true),
                 resolvable: row.data.is_some(),
+                documented: row.documentation.is_some(),
                 index,
                 label,
             })
@@ -220,6 +222,13 @@ pub(super) fn parse_legend(caps: &Value) -> Legend {
         types: names("tokenTypes").map(scope).collect(),
         readonly: names("tokenModifiers").position(|name| name == "readonly").map_or(0, |bit| 1 << bit.min(63)),
     }
+}
+
+/// Those on some of the lines, which are in order.
+pub(super) fn tokens_on(tokens: &[Token], lines: &Span) -> Vec<Token> {
+    let first = tokens.partition_point(|token| token.line < lines.line);
+    let last = tokens.partition_point(|token| token.line <= lines.end_line);
+    tokens[first..last.max(first)].to_vec()
 }
 
 /// `SemanticTokens`: five numbers each, the first two counted from the token
@@ -547,15 +556,18 @@ pub(super) fn parse_code_actions(result: &Value) -> (Vec<CodeAction>, Vec<Value>
 }
 
 /// The lenses a pick can do something about, as offers. One naming a command of
-/// some other editor's, or none yet, is a row that would do nothing.
-pub(super) fn parse_lenses(result: &Value, runs: &[String]) -> (Vec<CodeAction>, Vec<Value>) {
+/// some other editor's is a row that would do nothing.
+pub(super) fn parse_lenses(lenses: &[Value], caps: &Value) -> (Vec<CodeAction>, Vec<Value>) {
+    let runs = caps.pointer("/executeCommandProvider/commands").and_then(Value::as_array);
+    let runs: std::collections::HashSet<&str> = runs.into_iter().flatten().filter_map(Value::as_str).collect();
     let mut rows = Vec::new();
     let mut raw = Vec::new();
-    for lens in result.as_array().into_iter().flatten() {
+    for lens in lenses {
         let Some(command) = lens.get("command") else { continue };
         let Some(title) = command.get("title").and_then(Value::as_str) else { continue };
         let Some(span) = lens.get("range").and_then(parse_span) else { continue };
-        if !command.get("command").and_then(Value::as_str).is_some_and(|name| runs.iter().any(|run| run == name)) {
+        let runs = command.get("command").and_then(Value::as_str).is_some_and(|name| runs.contains(name));
+        if !runs && places_shown(command).is_none_or(|places| places.is_empty()) {
             continue;
         }
         rows.push(CodeAction {
@@ -567,6 +579,204 @@ pub(super) fn parse_lenses(result: &Value, runs: &[String]) -> (Vec<CodeAction>,
         raw.push(command.clone());
     }
     (rows, raw)
+}
+
+/// The places a command would have an editor list. Every server spells it after
+/// its own editor, `editor.action.showReferences` or `rust-analyzer.showReferences`,
+/// and all of them hand over the same: a file, a place in it, and the list.
+pub(super) fn places_shown(command: &Value) -> Option<Vec<Loc>> {
+    let name = command.get("command")?.as_str()?;
+    name.ends_with("howReferences").then(|| command.pointer("/arguments/2").map(parse_locations).unwrap_or_default())
+}
+
+/// What a completion is: its signature, then what is said about it.
+pub(super) fn parse_described(row: &Value) -> Option<String> {
+    let detail = row.get("detail").and_then(Value::as_str).map(str::trim).filter(|detail| !detail.is_empty());
+    let prose = match row.get("documentation") {
+        Some(Value::String(prose)) => prose.clone(),
+        Some(markup) => markup_text(markup),
+        None => String::new(),
+    };
+    let detail = detail.map(|detail| format!("```\n{detail}\n```"));
+    let said: Vec<String> = detail.into_iter().chain(Some(prose.trim().to_string()).filter(|prose| !prose.is_empty())).collect();
+    (!said.is_empty()).then(|| said.join("\n\n"))
+}
+
+/// `SelectionRange[]`: every link of every chain, once.
+pub(super) fn parse_holding(result: &Value) -> Vec<Span> {
+    let mut out = Vec::new();
+    for first in result.as_array().into_iter().flatten() {
+        let mut at = Some(first);
+        while let Some(link) = at {
+            out.extend(link.get("range").and_then(parse_span));
+            at = link.get("parent").filter(|parent| parent.is_object());
+        }
+    }
+    out.sort_by_key(|span| (span.line, span.character, span.end_line, span.end_character));
+    out.dedup();
+    out
+}
+
+/// `FoldingRange[]`, of which only the lines are read.
+pub(super) fn parse_blocks(result: &Value) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some((item.get("startLine")?.as_u64()? as usize, item.get("endLine")?.as_u64()? as usize)))
+        .filter(|(head, end)| end > head)
+        .collect();
+    out.sort_by_key(|&(head, end)| (head, std::cmp::Reverse(end)));
+    // One arrow a line: the widest of those starting together.
+    out.dedup_by_key(|&mut (head, _)| head);
+    out
+}
+
+/// `ColorInformation[]`, whose channels run from nothing to one.
+pub(super) fn parse_colors(result: &Value) -> Vec<(Span, [u8; 4])> {
+    let mut out: Vec<(Span, [u8; 4])> = result
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let color = item.get("color")?;
+            let channel = |name: &str| Some((color.get(name)?.as_f64()?.clamp(0.0, 1.0) * 255.0).round() as u8);
+            let rgba = [channel("red")?, channel("green")?, channel("blue")?, channel("alpha")?];
+            Some((parse_span(item.get("range")?)?, rgba))
+        })
+        .collect();
+    out.sort_by_key(|(span, _)| (span.line, span.character));
+    out
+}
+
+/// Where in what a server can do each method it may announce late is said, for
+/// the ones this client asks. Anything else it registers is not ours to use.
+fn provider_of(method: &str) -> Option<&'static [&'static str]> {
+    Some(match method {
+        "textDocument/hover" => &["hoverProvider"],
+        "textDocument/definition" => &["definitionProvider"],
+        "textDocument/typeDefinition" => &["typeDefinitionProvider"],
+        "textDocument/implementation" => &["implementationProvider"],
+        "textDocument/declaration" => &["declarationProvider"],
+        "textDocument/references" => &["referencesProvider"],
+        "textDocument/documentSymbol" => &["documentSymbolProvider"],
+        "workspace/symbol" => &["workspaceSymbolProvider"],
+        "textDocument/documentHighlight" => &["documentHighlightProvider"],
+        "textDocument/completion" => &["completionProvider"],
+        "textDocument/signatureHelp" => &["signatureHelpProvider"],
+        "textDocument/rename" => &["renameProvider"],
+        "textDocument/codeAction" => &["codeActionProvider"],
+        "textDocument/formatting" => &["documentFormattingProvider"],
+        "textDocument/rangeFormatting" => &["documentRangeFormattingProvider"],
+        "textDocument/onTypeFormatting" => &["documentOnTypeFormattingProvider"],
+        "workspace/executeCommand" => &["executeCommandProvider"],
+        "textDocument/inlayHint" => &["inlayHintProvider"],
+        "textDocument/semanticTokens" => &["semanticTokensProvider"],
+        "textDocument/diagnostic" => &["diagnosticProvider"],
+        "textDocument/prepareCallHierarchy" => &["callHierarchyProvider"],
+        "textDocument/prepareTypeHierarchy" => &["typeHierarchyProvider"],
+        "textDocument/codeLens" => &["codeLensProvider"],
+        "textDocument/documentLink" => &["documentLinkProvider"],
+        "textDocument/selectionRange" => &["selectionRangeProvider"],
+        "textDocument/foldingRange" => &["foldingRangeProvider"],
+        "textDocument/documentColor" => &["colorProvider"],
+        "workspace/willRenameFiles" => &["workspace", "fileOperations", "willRename"],
+        "workspace/didRenameFiles" => &["workspace", "fileOperations", "didRename"],
+        _ => return None,
+    })
+}
+
+/// Something a server announced after it had started.
+pub(super) struct Registration {
+    pub(super) id: String,
+    method: String,
+    options: Value,
+}
+
+/// A `client/registerCapability`'s, all of them.
+pub(super) fn parse_registrations(params: &Value) -> Vec<Registration> {
+    let word = |item: &Value, field: &str| item.get(field).and_then(Value::as_str).map(str::to_string);
+    let items = params.get("registrations").and_then(Value::as_array);
+    items
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let options = item.get("registerOptions").cloned().unwrap_or(Value::Null);
+            Some(Registration { id: word(item, "id")?, method: word(item, "method")?, options })
+        })
+        .collect()
+}
+
+/// The ids a `client/unregisterCapability` takes back. The misspelling is the
+/// protocol's.
+pub(super) fn parse_unregistrations(params: &Value) -> Vec<String> {
+    let items = params.get("unregisterations").and_then(Value::as_array);
+    items.into_iter().flatten().filter_map(|item| Some(item.get("id")?.as_str()?.to_string())).collect()
+}
+
+/// What a server can do: what it said when it started, and what it has
+/// announced since on top.
+pub(super) fn capable_of(said: &Value, since: &[Registration]) -> Value {
+    let mut caps = said.clone();
+    for registration in since {
+        let Some(place) = provider_of(&registration.method) else { continue };
+        let mut at = &mut caps;
+        for field in place {
+            if !at.is_object() {
+                *at = json!({});
+            }
+            at = &mut at[*field];
+        }
+        match (at.as_object_mut(), &registration.options) {
+            // Registered once for each language, it is all of them together.
+            (Some(known), Value::Object(more)) => {
+                for (field, value) in more {
+                    match (known.get_mut(field), value) {
+                        (Some(Value::Array(had)), Value::Array(more)) => {
+                            let new: Vec<Value> = more.iter().filter(|item| !had.contains(item)).cloned().collect();
+                            had.extend(new);
+                        }
+                        _ => {
+                            known.insert(field.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+            (Some(_), _) => {}
+            (None, Value::Object(options)) => *at = Value::Object(options.clone()),
+            (None, _) => *at = Value::Bool(true),
+        }
+    }
+    caps
+}
+
+/// The part of that somebody typing or saving is served by.
+pub(super) fn abilities_of(caps: &Value) -> Abilities {
+    let says = |at: &str| caps.pointer(at).is_some_and(|said| *said != Value::Bool(false) && !said.is_null());
+    let characters = |at: &str| -> Vec<char> {
+        let list = caps.pointer(at).and_then(Value::as_array);
+        list.into_iter().flatten().filter_map(|text| text.as_str()?.chars().next_back()).collect()
+    };
+    let typing = "/documentOnTypeFormattingProvider";
+    let first = caps.pointer(&format!("{typing}/firstTriggerCharacter")).and_then(|text| text.as_str()?.chars().next_back());
+    // One that lists the kinds it offers has said which it does not.
+    let offers = |kind: Ask| {
+        let kinds = caps.pointer("/codeActionProvider/codeActionKinds").and_then(Value::as_array);
+        let related = |listed: &str| kind.only().is_some_and(|only| only.starts_with(listed) || listed.starts_with(only));
+        says("/codeActionProvider") && kinds.is_none_or(|kinds| kinds.iter().filter_map(Value::as_str).any(related))
+    };
+    Abilities {
+        complete: characters("/completionProvider/triggerCharacters"),
+        signature: characters("/signatureHelpProvider/triggerCharacters"),
+        typed: first.into_iter().chain(characters(&format!("{typing}/moreTriggerCharacter"))).collect(),
+        will_save: says("/textDocumentSync/willSave"),
+        before_save: says("/textDocumentSync/willSaveWaitUntil"),
+        organize_imports: offers(Ask::OrganizeImports),
+        fix_all: offers(Ask::FixAll),
+        widen: says("/selectionRangeProvider"),
+        blocks: says("/foldingRangeProvider"),
+        colors: says("/colorProvider"),
+    }
 }
 
 /// The call the caret is inside, and which argument it is at.
@@ -843,6 +1053,7 @@ pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
                 // protocol.
                 message: item.get("message").and_then(written).unwrap_or_default().to_string(),
                 source: said_by(item),
+                page: item.pointer("/codeDescription/href").and_then(Value::as_str).filter(|page| is_page(page)).map(str::to_string),
                 unused: tagged(1),
                 deprecated: tagged(2),
                 related: item

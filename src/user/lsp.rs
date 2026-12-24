@@ -70,6 +70,9 @@ pub struct Lsp {
     /// More characters that open the list at once, each where its selector
     /// matches: what a server does not call a trigger but a language wants.
     pub complete_triggers: Vec<CompleteTrigger>,
+    /// Whether what the server says about the row picked is read beside the
+    /// list. It is asked about one row, once the pick has rested on it.
+    pub complete_documentation: bool,
     /// Columns code in an answer is broken to.
     pub popup_code_width: usize,
     /// How long a question may go unanswered before the editor says so, in
@@ -213,6 +216,7 @@ impl Default for Lsp {
             complete_after_chars: 2,
             complete_selector: String::new(),
             complete_triggers: Vec::new(),
+            complete_documentation: true,
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
@@ -358,6 +362,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("complete_after_chars", "How many characters to type before the list opens. A server's trigger characters, such as a dot, open it at once."),
     ("complete_selector", "Where typing opens the list, as a scope selector: \"source - comment - string\". Empty is everywhere. A server's trigger characters work regardless."),
     ("complete_triggers", "More characters that open the list at once, each where its scope selector matches: [{\"selector\": \"text.html\", \"characters\": \"<\"}]. For what a language wants that its server does not ask for."),
+    ("complete_documentation", "Show the documentation of the selected completion beside the list."),
     ("popup_code_width", "Column at which code in a popup is broken into several lines. Prose wraps at the popup's width instead."),
     ("answer_timeout_ms", "How long to wait for an answer from a server, in milliseconds. After three unanswered in a row it is restarted. 0 waits forever."),
     ("signature_while_typing", "Show a function's parameters as you type a call. Off, they are shown only when asked for."),

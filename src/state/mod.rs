@@ -306,6 +306,9 @@ enum Footing {
     /// The versions of every open document when it was asked: a rename or a
     /// fix may touch any of them.
     Texts(Vec<(DocId, u64)>),
+    /// A row of a list of completions, by the answer that was and its place in
+    /// it.
+    Row { answer: u64, index: usize },
     /// The same for the command half of an offer, which is asked for once its
     /// edit is made: the answer it was in, and its place there.
     Offer { answer: u64, index: usize, texts: Vec<(DocId, u64)> },
@@ -324,7 +327,7 @@ impl Footing {
             Footing::Texts(texts) | Footing::Offer { texts, .. } => {
                 texts.iter().find(|(id, _)| *id == doc).map(|(_, version)| *version)
             }
-            Footing::Alone | Footing::Since(_) | Footing::Accepted(_) => None,
+            Footing::Alone | Footing::Since(_) | Footing::Accepted(_) | Footing::Row { .. } => None,
         }
     }
 }
@@ -665,7 +668,7 @@ pub struct AppState {
     /// The characters each server wants to be asked for completions at, from
     /// what it said when it started, keyed like `lsp`. Read on exactly one
     /// thing: whether the character just typed is worth a round trip.
-    pub lsp_triggers: HashMap<(Language, Root), Vec<char>>,
+    pub able: HashMap<(Language, Root), std::sync::Arc<crate::workers::lsp::Abilities>>,
     /// Which project the open files are in, as the disk says it: by path and
     /// language, so a file with another name or read as another language is one
     /// not asked about yet.
@@ -1330,7 +1333,7 @@ impl Default for AppState {
             pending_drop: None,
             carrying: None,
             close_after_save: HashMap::new(),
-            lsp_triggers: HashMap::new(),
+            able: HashMap::new(),
             server_questions: std::collections::VecDeque::new(),
             asks: HashMap::new(),
             chases: HashMap::new(),
@@ -1699,18 +1702,64 @@ impl AppState {
         document.version += 1;
     }
 
-    /// Grow every caret's selection to the next unit that holds it.
-    fn expand_selection(&mut self, view: TabId) {
+    /// Grow every caret's selection to the next unit that holds it, of the ones
+    /// read off the text and the ones the server parsed.
+    ///
+    /// The server is asked once for a whole walk outwards, at its first step,
+    /// and every step after that is worked out here.
+    fn expand_selection(&mut self, view: TabId, w: &Workers) {
+        /// Past this many carets the answer is more than it is worth.
+        const ASKED: usize = 64;
+        let Some(v) = self.views.get(&view) else { return };
+        let Some(doc) = self.docs.get(v.doc) else { return };
+        let walking = v.grown.last().is_some_and(|(_, left)| left == v.carets())
+            && v.holding.as_ref().is_some_and(|(version, _)| *version == doc.version);
+        if !walking && v.carets().len() <= ASKED && self.able_of(doc).is_some_and(|able| able.widen) {
+            // Pressed again before it answered: this one does not wait, and the
+            // press that did is made good.
+            let waiting = self.asks.iter().find(|(_, ask)| ask.kind == Ask::Widen && ask.view == view).map(|(id, _)| *id);
+            let Some(waiting) = waiting else {
+                let places = v.carets().iter().map(|caret| doc.lsp_position(caret.cursor.min(doc.len_chars()))).collect();
+                let detail = Detail::Places(places);
+                self.lsp_query(view, Question { auto: true, detail, ..Question::about(Ask::Widen) }, w);
+                // Nobody took the question, so nobody will answer it.
+                if !self.asks.values().any(|ask| ask.kind == Ask::Widen && ask.view == view) {
+                    self.grow_selection(view);
+                }
+                return;
+            };
+            self.asks.remove(&waiting);
+            w.lsp.cancel(waiting);
+            self.widen(view, Vec::new());
+        }
+        self.grow_selection(view);
+    }
+
+    /// The first step of a walk outwards, now that the server has answered, or
+    /// has not.
+    fn widen(&mut self, view: TabId, spans: Vec<crate::workers::lsp::Span>) {
+        let Some(v) = self.views.get_mut(&view) else { return };
+        let Some(doc) = self.docs.get(v.doc) else { return };
+        let place = |span: &crate::workers::lsp::Span| {
+            (doc.char_of_lsp(span.line, span.character), doc.char_of_lsp(span.end_line, span.end_character))
+        };
+        v.holding = Some((doc.version, spans.iter().map(place).collect()));
+        self.grow_selection(view);
+    }
+
+    fn grow_selection(&mut self, view: TabId) {
         let separators = self.settings().word_separators.clone();
         let Some(v) = self.views.get(&view) else { return };
         let Some(doc) = self.docs.get(v.doc) else { return };
         let tab_width = self.tab_width(doc);
+        let holding = v.holding.as_ref().filter(|(version, _)| *version == doc.version);
+        let holding = holding.map_or(&[][..], |(_, holding)| holding);
         let before = v.carets().to_vec();
         let after: Vec<Caret> = before
             .iter()
             .map(|caret| {
                 let (from, to) = caret.range();
-                match expand::grow(&doc.text, from, to, &separators, tab_width) {
+                match expand::grow(&doc.text, from, to, &separators, tab_width, holding) {
                     Some((start, end)) => Caret { anchor: start, cursor: end, goal_col: None, primary: caret.primary },
                     None => *caret,
                 }
@@ -2906,7 +2955,7 @@ impl AppState {
                 self.walk_anything(w);
             }
             Action::GoAnywhere { path, rest } => self.go_anywhere(path, rest, w),
-            Action::ExpandSelection(view) => self.expand_selection(view),
+            Action::ExpandSelection(view) => self.expand_selection(view, w),
             Action::ShrinkSelection(view) => self.shrink_selection(view),
             Action::Acknowledgements => self.acknowledgements(w),
             Action::ShowText { label, text, syntax } => self.show_text(label, text, syntax, w),
@@ -3533,9 +3582,10 @@ impl AppState {
                 self.lsp.retain(|(language, of), _| *of != root || crate::workers::lsp::server_of(*language).as_ref() != Some(&server));
             }
             Action::ProjectFound { path, language, root } => self.project_found(path, language, root, w),
-            Action::LspTriggers { language, root, chars } => {
-                self.lsp_triggers.insert((language, root), chars);
+            Action::LspAble { language, root, able } => {
+                self.able.insert((language, root), able);
             }
+            Action::DescribeCompletion { view, index } => self.describe_completion(view, index, w),
             Action::MoveCompletion { by } => {
                 if let Some(session) = self.win_mut().completion.as_mut() {
                     session.move_by(by);
@@ -4672,7 +4722,7 @@ impl AppState {
             kept.binary_search(root).is_ok() || root.as_deref().is_some_and(|root| crate::workers::lsp::on_sidebar(root, &on_show))
         };
         self.lsp.retain(|(_, root), _| keeps(root));
-        self.lsp_triggers.retain(|(_, root), _| keeps(root));
+        self.able.retain(|(_, root), _| keeps(root));
         let open: HashSet<&Path> = self.docs.values().filter_map(|doc| doc.path.as_deref()).collect();
         self.projects.retain(|(path, _), found| found.asking || open.contains(path.as_path()));
         w.lsp.roots(roots, on_show);
@@ -6079,8 +6129,13 @@ impl AppState {
         if lines.is_empty() {
             return;
         }
+        // What a server knows folds beside what the indentation says: a run of
+        // imports, a comment.
+        let doc = self.views.get(&tab).and_then(|view| self.docs.get(view.doc));
+        let lines: Vec<(usize, Option<(usize, usize)>)> =
+            lines.into_iter().map(|line| (line, doc.and_then(|doc| doc.block_around(line)))).collect();
         self.refold(tab, |folds, text, version, tab_width| {
-            for line in lines {
+            for (line, block) in lines {
                 // A line already folded, or hidden inside a fold, names that
                 // fold: the arrow in the gutter and a caret parked on a head
                 // both mean "this one".
@@ -6104,9 +6159,13 @@ impl AppState {
                     true => Some(line),
                     false => fold::enclosing(text, tab_width, line),
                 };
-                if let Some((head, end)) =
-                    head.and_then(|h| Some((h, fold::extent(text, tab_width, h)?)))
-                {
+                let read = head.and_then(|h| Some((h, fold::extent(text, tab_width, h)?)));
+                // Whichever starts nearer, which is the inner of the two.
+                let inner = match (read, block) {
+                    (Some((head, _)), Some((other, _))) if other > head => block,
+                    _ => read.or(block),
+                };
+                if let Some((head, end)) = inner {
                     folds.fold(text, version, head, end);
                 }
             }
@@ -6786,7 +6845,7 @@ fn tag_at(text: &Rope, open: usize) -> Option<Tag> {
     }
     let name_start = index;
     let mut name = String::new();
-    while c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.') {
+    while in_tag_name(c) {
         name.push(c);
         index += 1;
         if index - open > MAX_TAG {
@@ -6901,6 +6960,31 @@ fn opening_tag_before(text: &Rope, from: usize, name: &str, budget: usize) -> Op
         }
     }
     None
+}
+
+fn in_tag_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.')
+}
+
+/// Where the name starting at `start` ends, which is there when it is empty.
+fn tag_name_end(text: &Rope, start: usize) -> usize {
+    start + text.chars_at(start.min(text.len_chars())).take(MAX_TAG).take_while(|c| in_tag_name(*c)).count()
+}
+
+/// A caret in the other name of each of these for every one in the first, as
+/// far along it.
+fn echoes(carets: &[Caret], names: &[tab::TagNames]) -> Vec<Caret> {
+    let echo = |&(here, there): &tab::TagNames| {
+        let inside = move |caret: &&Caret| here.0 <= caret.range().0 && caret.range().1 <= here.1;
+        let along = move |caret: &Caret| Caret {
+            anchor: there.0 + (caret.anchor - here.0),
+            cursor: there.0 + (caret.cursor - here.0),
+            goal_col: None,
+            primary: false,
+        };
+        carets.iter().filter(inside).map(along).collect::<Vec<_>>()
+    };
+    names.iter().flat_map(echo).collect()
 }
 
 /// The two names to mark for a caret at `at`: the tag name it is standing in,
@@ -8145,9 +8229,11 @@ fn diagnostics_markdown(doc: &Document, at: usize) -> (String, Vec<Severity>) {
         out.push_str("**");
         out.push_str(item.severity.label());
         if let Some(source) = &item.source {
-            out.push_str(" (");
-            out.push_str(source);
-            out.push(')');
+            // The name of the complaint is what its page is found by.
+            match &item.page {
+                Some(page) => out.push_str(&format!(" ([{}](<{}>))", source.replace(['[', ']'], ""), page.replace(['<', '>'], ""))),
+                None => out.push_str(&format!(" ({source})")),
+            }
         }
         out.push_str(":** ");
         // A message is prose, and a server is free to write several lines of

@@ -598,32 +598,15 @@ impl AppState {
             return;
         }
 
-        // The formatter first, when the user asked for that: the file is laid
-        // out and *then* written, so what is on disk is what was formatted
-        // rather than the text a moment before it. A round trip stands between
-        // the two, and `save` on the question is what carries the save across
-        // it — every way that question can end writes the file.
-        //
-        // The whole file, never the selection: laying out only the lines that
-        // happen to be selected is a thing to ask for by name, and it would be
-        // a surprising thing for Ctrl+S to do.
-        let syntax = self.syntax_of(doc_id);
-        let not_here = syntax.is_some_and(|s| self.format_settings.not_on_save.iter().any(|n| n == s));
-        if format
-            && self.format_settings.on_save
-            && !not_here
-            && !self.formatting_to_save(tab)
-            && !self.laying_out(doc_id)
-        {
-            // The project's own tool first, and the server only where nothing
-            // here matches the file — `lay_out_with` is the one place that
-            // order is decided, so a save and the Format command cannot come
-            // to different answers about the same file.
-            if self.lay_out_with(tab, true, w) {
-                return;
-            }
+        // What changes the file goes first, and the write is what is left: so
+        // what is on disk is what was fixed and laid out rather than the text a
+        // moment before it. A round trip stands between any two of them, and
+        // `save` on the question is what carries the save across it — every
+        // way one of those can end goes on to the next.
+        match format && !self.formatting_to_save(tab) {
+            true => self.save_on(tab, None, w),
+            false => self.write_now(tab, w),
         }
-        self.write_now(tab, w);
     }
 
     /// Whether this view already has a save waiting on the formatter.
