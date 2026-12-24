@@ -12804,7 +12804,7 @@ fn main(el: DOMElement)
         state.apply(Action::LspReply { request: first[0], reply: LspReply::Named(vec![found]) }, &w);
         let palette = state.win().palette.as_ref().expect("the palette stays up");
         assert_eq!(palette.rows().len(), 1);
-        assert_eq!(palette.rows()[0].symbol, Some(12));
+        assert_eq!(palette.rows()[0].mark, Some(palette::Mark::Symbol(12)));
         let again = out(&state);
         assert_eq!(again.len(), 1, "what was typed meanwhile is asked");
         assert_ne!(again, first);
@@ -16848,6 +16848,115 @@ fn main(el: DOMElement)
         state.apply(Action::LspReply { request, reply: LspReply::Locations(Vec::new()) }, &w);
         assert!(state.win_by(here).unwrap().palette.is_some());
         assert_eq!(state.window, here);
+    }
+
+    fn complaint(line: usize, severity: Severity, message: &str) -> document::Diagnostic {
+        document::Diagnostic {
+            said: Default::default(),
+            line,
+            start_u16: 0,
+            end_line: line,
+            end_u16: 1,
+            severity,
+            message: message.into(),
+            source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
+        }
+    }
+
+    /// What is wrong is listed worst first, in the files open and in those a
+    /// server speaks of without having been told of them, until it goes.
+    #[test]
+    fn the_problems_of_every_file_are_listed_while_their_server_runs() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let here = state.docs[doc].path.clone().unwrap();
+        let there = here.with_file_name("never-opened.rs");
+        state.docs[doc].language = Language::Rust;
+        state.docs[doc].lsp_open = true;
+        let by = server(&state, doc);
+        let say = |state: &mut AppState, path: &Path, items| {
+            state.apply(Action::Diagnostics { by: by.clone(), path: path.to_path_buf(), version: None, said: Default::default(), items }, &w);
+        };
+        say(&mut state, &here, vec![complaint(0, Severity::Warning, "mild\nand more")]);
+        say(&mut state, &there, vec![complaint(4, Severity::Error, "bad")]);
+        let listed = |state: &mut AppState| -> Vec<String> {
+            state.win_mut().palette = None;
+            state.apply(Action::ShowProblems, &w);
+            state.win().palette.iter().flat_map(|palette| palette.rows()).map(|row| row.caption.clone()).collect()
+        };
+        let rows = listed(&mut state);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].starts_with("bad  ") && rows[0].ends_with("never-opened.rs:5"), "{rows:?}");
+        assert!(rows[1].starts_with("mild  "), "{rows:?}");
+        assert_eq!(state.docs.len(), 1, "listing opens nothing");
+
+        // Taken back by the server, and forgotten when the server is gone.
+        say(&mut state, &there, Vec::new());
+        assert_eq!(listed(&mut state).len(), 1);
+        say(&mut state, &there, vec![complaint(4, Severity::Error, "bad")]);
+        state.apply(Action::LspStatusChanged { language: Language::Rust, root: by.1.clone(), status: LspStatus::Stopped }, &w);
+        assert!(state.elsewhere.is_empty());
+    }
+
+    /// A move is followed by what refers to the file only once it has happened
+    /// and the user has said so, and not over text typed meanwhile.
+    #[test]
+    fn what_refers_to_a_moved_file_follows_it_when_the_user_says() {
+        for typed in [false, true] {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].lsp_open = true;
+            let from = state.docs[doc].path.clone().unwrap();
+            let to = from.with_file_name("moved-by-a-test.rs");
+            let request = state.next_ask;
+            state.move_files(vec![(from.clone(), to.clone())], &w);
+            let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 0 };
+            let fix = Fix::Edit { path: from.clone(), version: None, edits: vec![(span, "// ".into())] };
+            state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![fix]) }, &w);
+            assert!(state.win().dialog.is_none(), "asked before the file has moved");
+            if typed {
+                typed_into(&mut state, &w, tab);
+            }
+            state.apply(Action::PathMoved { from, to: to.clone() }, &w);
+            state.docs[doc].lsp_open = true;
+            let text = state.docs[doc].text.to_string();
+            let dialog = state.win().dialog.as_ref().expect("the user is asked");
+            assert_eq!(dialog.paths, [to.display().to_string()], "named by where it is now");
+            assert!(dialog.buttons[dialog.default].action.is_none() && dialog.default == dialog.cancel);
+            state.apply(Action::AnswerDialog(0), &w);
+            let now = state.docs[doc].text.to_string();
+            assert_eq!(now, if typed { text } else { format!("// {text}") });
+        }
+    }
+
+    /// Asked for one kind of offer, the first of that kind is run without a
+    /// list, and one of another kind is not.
+    #[test]
+    fn imports_are_organized_by_the_offer_that_does_it() {
+        let (mut state, w, tab) = with_a_file();
+        let offer = |kind: &str| crate::workers::lsp::CodeAction { title: "x".into(), kind: kind.into(), preferred: false, disabled: None };
+        let request = ask(&mut state, tab, Ask::OrganizeImports);
+        state.apply(Action::LspReply { request, reply: LspReply::Actions(vec![offer("quickfix"), offer("source.organizeImportsNot")]) }, &w);
+        assert_eq!(state.win().status, "no imports to organize found");
+        let request = ask(&mut state, tab, Ask::OrganizeImports);
+        state.apply(Action::LspReply { request, reply: LspReply::Actions(vec![offer("quickfix"), offer("source.organizeImports.ruff")]) }, &w);
+        assert!(state.win().palette.is_none());
+        assert!(state.asks.values().any(|ask| matches!(ask.footing, Footing::Offer { answer, index: 1, .. } if answer == request)));
+    }
+
+    /// Where there is no definition there may be a link, and no more is said
+    /// than that there was none where there is neither.
+    #[test]
+    fn a_place_with_no_definition_is_asked_for_its_link() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Definition);
+        state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+        let link = state.asks.iter().find(|(_, ask)| ask.kind == Ask::Link).map(|(id, _)| *id).expect("asked for a link");
+        state.apply(Action::LspReply { request: link, reply: LspReply::Failed("does not".into()) }, &w);
+        assert_eq!(state.win().status, "no definition found");
     }
 
     /// A server let go of is not one to ask: asking would start it again.

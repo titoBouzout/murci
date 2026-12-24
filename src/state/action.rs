@@ -624,6 +624,7 @@ pub enum Action {
     /// `severity` narrows it to the one those counts are each about; `None`
     /// takes whatever comes next.
     NextDiagnostic { tab: TabId, severity: Option<Severity>, back: bool },
+    ShowProblems,
     /// The same walk over the prose checker's misspellings.
     NextMisspelling { tab: TabId, back: bool },
     /// Open the file that goes with this view's: header and source, a test
@@ -1299,6 +1300,9 @@ pub enum Action {
     /// The last of those is why this is an `Action` rather than a reply to a
     /// question: it arrives unasked, at whatever moment the server finished.
     LspApplyEdit { asked: crate::workers::lsp::ServerQuestion, fixes: Vec<crate::workers::lsp::Fix> },
+    /// Make the changes a file having moved asks for, worked out at
+    /// `asked` and held while the user was asked.
+    FollowMove { fixes: Vec<crate::workers::lsp::Fix>, asked: std::time::SystemTime },
     /// What a server would draw between and over the names may have changed
     /// everywhere: every view of a file of this project asks again.
     LspDecorationsStale,

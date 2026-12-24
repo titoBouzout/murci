@@ -2276,11 +2276,7 @@ impl Page<'_> {
             if let Some(severity) = marks.get(row.line).copied().flatten()
                 && row.range.0 == 0
             {
-                let glyph = match severity {
-                    Severity::Error => crate::ui::icon::ERROR,
-                    Severity::Warning => crate::ui::icon::WARNING,
-                    _ => crate::ui::icon::INFO,
-                };
+                let glyph = crate::ui::icon::severity(severity);
                 // Sized to the row rather than to the code: the mark is read as
                 // a shape down the edge, and a font-size icon beside a
                 // line-spaced row would sit in a puddle of air.

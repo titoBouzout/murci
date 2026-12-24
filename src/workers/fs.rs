@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{SystemTime, Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -207,6 +207,9 @@ pub enum FsRequest {
     Splice {
         path: PathBuf,
         edits: Vec<(crate::workers::lsp::Span, String)>,
+        /// When the runs were worked out, where they were held since: a file
+        /// written after that is left alone.
+        since: Option<SystemTime>,
     },
     /// Read the file and diff it against `ours`, a buffer of it.
     DiffDisk { path: PathBuf, ours: Rope, encoding: Option<crate::state::encoding::Enc> },
@@ -433,8 +436,8 @@ impl FsHandle {
     /// edited in the editor and never here. A file nobody has open has no
     /// undo to go into and no view to follow it — and opening thirty tabs to
     /// rename a symbol is not a rename.
-    pub fn splice(&self, path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)>) {
-        let _ = self.io.send(FsRequest::Splice { path, edits });
+    pub fn splice(&self, path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)>, since: Option<SystemTime>) {
+        let _ = self.io.send(FsRequest::Splice { path, edits, since });
     }
 }
 
@@ -1264,7 +1267,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
 /// A save, a new file or folder, or edits to a file that is not open.
 fn put(req: FsRequest, actions: &Sender<Action>) {
     match req {
-        FsRequest::Splice { path, edits } => splice(&path, &edits, actions),
+        FsRequest::Splice { path, edits, since } => splice(&path, &edits, since, actions),
                 FsRequest::WriteFile { save, path, text, encoding } => {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -2654,11 +2657,18 @@ impl Matcher {
 /// The whole file is read and written, which is what editing a file that is
 /// not open means: there is nothing in memory to splice. It is bounded by the
 /// files a rename actually touches, and each of them once.
-fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Sender<Action>) {
+fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Option<SystemTime>, actions: &Sender<Action>) {
     use crate::state::document::{placed, LineEnding};
     let failed = |why: String| {
         let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
     };
+    if let Some(since) = since {
+        match std::fs::metadata(path).and_then(|meta| meta.modified()) {
+            Ok(written) if written > since => return failed("changed since the server read it: left alone".into()),
+            Ok(_) => {}
+            Err(e) => return failed(e.to_string()),
+        }
+    }
     let mut text = match std::fs::read_to_string(path) {
         Ok(text) => Rope::from_str(&text),
         Err(e) => return failed(e.to_string()),
@@ -3020,11 +3030,16 @@ mod tests {
             (span(1, 0, 1, 99), "2".to_string()),
             (span(2, 0, 3, 0), "end\n".to_string()),
         ];
-        splice(&path, &edits, &actions);
+        splice(&path, &edits, None, &actions);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\nand\r\n2\r\nend\r\n");
         assert!(!rx.try_iter().any(|action| matches!(action, Action::Error(_))));
         let twice = [(span(0, 0, 0, 2), String::new()), (span(0, 1, 0, 3), String::new())];
-        splice(&path, &twice, &actions);
+        splice(&path, &twice, None, &actions);
+        assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
+        // Written since the runs were worked out, it is left alone.
+        let was = std::fs::read(&path).unwrap();
+        splice(&path, &edits, Some(SystemTime::UNIX_EPOCH), &actions);
+        assert_eq!(std::fs::read(&path).unwrap(), was);
         assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
         let _ = delete::file(&path);
     }

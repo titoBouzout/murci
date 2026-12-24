@@ -457,9 +457,11 @@ pub enum Command {
     UnfoldAll,
     /// Go to the next thing the language server complained about — the one
     /// before it when `back` — wrapping at the end of the file. `severity`
-    /// picks the errors alone or the warnings alone, which is what the two
-    /// counts on the status line are each about; `None` takes them all.
+    /// picks the errors, the warnings or the notices alone, which is what each
+    /// count on the status line is about; `None` takes them all.
     NextDiagnostic { severity: Option<Severity>, back: bool },
+    /// List what the servers complain about, in the files open and the rest.
+    ShowProblems,
     /// Go to the next misspelling the prose checker marked, or the one before.
     NextMisspelling { back: bool },
     /// Whether this window folds at all — the arrows, the commands and the
@@ -642,6 +644,9 @@ pub enum Command {
     /// import that is missing, the refactor for what is selected. Answered
     /// with a list in the palette, and picking a row is that thing happening.
     CodeActions,
+    /// Something the server offers for the whole file rather than a place in
+    /// it: its imports put in order, every automatic fix, its code lenses.
+    AskOfFile { kind: Ask },
     /// Lay this file out as the project itself lays it out: the formatter
     /// named in `format.json` that matches this file, and the language server
     /// where none does. A command line formatter is handed the whole document;
@@ -892,6 +897,9 @@ impl Command {
                 "Previous Warning".into(),
                 Command::NextDiagnostic { severity: Some(Severity::Warning), back: true },
             ),
+            ("Next Notice".into(), Command::NextDiagnostic { severity: Some(Severity::Info), back: false }),
+            ("Previous Notice".into(), Command::NextDiagnostic { severity: Some(Severity::Info), back: true }),
+            ("Show Problems…".into(), Command::ShowProblems),
             ("Next Misspelling".into(), Command::NextMisspelling { back: false }),
             ("Previous Misspelling".into(), Command::NextMisspelling { back: true }),
             ("Toggle Word Wrap for This Syntax".into(), Command::ToggleSyntaxWrap { syntax: None }),
@@ -1133,6 +1141,13 @@ impl Command {
                 "Find References".into(),
                 Command::Goto { kind: Ask::References },
             ),
+            ("Find Callers".into(), Command::Goto { kind: Ask::Callers }),
+            ("Find Calls Made Here".into(), Command::Goto { kind: Ask::Callees }),
+            ("Find Supertypes".into(), Command::Goto { kind: Ask::Supertypes }),
+            ("Find Subtypes".into(), Command::Goto { kind: Ask::Subtypes }),
+            ("Organize Imports".into(), Command::AskOfFile { kind: Ask::OrganizeImports }),
+            ("Fix All".into(), Command::AskOfFile { kind: Ask::FixAll }),
+            ("Code Lenses…".into(), Command::AskOfFile { kind: Ask::Lenses }),
             (
                 "Install Language Server…".into(),
                 Command::InstallLanguageServer,
@@ -1750,6 +1765,9 @@ impl Command {
             "prev_warning" => {
                 Command::NextDiagnostic { severity: Some(Severity::Warning), back: true }
             }
+            "next_notice" => Command::NextDiagnostic { severity: Some(Severity::Info), back: false },
+            "prev_notice" => Command::NextDiagnostic { severity: Some(Severity::Info), back: true },
+            "show_problems" | "problems" => Command::ShowProblems,
             "next_misspelling" => Command::NextMisspelling { back: false },
             "prev_misspelling" => Command::NextMisspelling { back: true },
             "toggle_folding" | "folding" => Command::ToggleFolding,
@@ -1865,6 +1883,13 @@ impl Command {
             "goto_implementation" | "go_to_implementation" => Command::Goto { kind: Ask::Implementation },
             "goto_declaration" | "go_to_declaration" => Command::Goto { kind: Ask::Declaration },
             "find_references" | "goto_references" | "references" => Command::Goto { kind: Ask::References },
+            "find_callers" | "incoming_calls" => Command::Goto { kind: Ask::Callers },
+            "find_callees" | "outgoing_calls" => Command::Goto { kind: Ask::Callees },
+            "find_supertypes" | "supertypes" => Command::Goto { kind: Ask::Supertypes },
+            "find_subtypes" | "subtypes" => Command::Goto { kind: Ask::Subtypes },
+            "organize_imports" => Command::AskOfFile { kind: Ask::OrganizeImports },
+            "fix_all" => Command::AskOfFile { kind: Ask::FixAll },
+            "code_lenses" => Command::AskOfFile { kind: Ask::Lenses },
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
             "pick_server" | "pick_language_server" => Command::PickServer(
                 usize::try_from(integer("index", 0)?).map_err(|_| "`index` must not be negative".to_string())?,
@@ -2583,6 +2608,7 @@ impl Command {
                 severity: *severity,
                 back: *back,
             },
+            Command::ShowProblems => Action::ShowProblems,
             Command::NextMisspelling { back } => Action::NextMisspelling { tab: view?, back: *back },
             Command::ToggleFolding => Action::ToggleFolding,
             Command::ToggleStickyHeaders => Action::ToggleStickyHeaders,
@@ -2877,6 +2903,12 @@ impl Command {
                 view: view.filter(|v| state.could_ask_server(*v))?,
                 kind: Ask::Naming,
                 at: at(),
+                auto: false,
+            },
+            Command::AskOfFile { kind } => Action::LspQuery {
+                view: view.filter(|v| state.could_ask_server(*v))?,
+                kind: *kind,
+                at: None,
                 auto: false,
             },
             Command::CodeActions => Action::LspQuery {

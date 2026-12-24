@@ -165,7 +165,7 @@ impl Progress {
 // Any reader, so the loop can be tested with a pipe of bytes.
 pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
     let mut stdout = BufReader::new(stdout);
-    let mut listener = Listener { ears, legend: Legend::default(), progress: Progress::default() };
+    let mut listener = Listener { ears, legend: Legend::default(), runs: Vec::new(), progress: Progress::default() };
     // One buffer for every message this server ever sends, rather than one
     // allocation per message: a server publishing diagnostics as a project
     // builds sends thousands of them.
@@ -243,6 +243,8 @@ struct Listener {
     ears: Ears,
     /// What the numbers of a semantic token mean, from `initialize`.
     legend: Legend,
+    /// The commands it says it can be told to run.
+    runs: Vec<String>,
     progress: Progress,
 }
 
@@ -285,6 +287,8 @@ impl Listener {
         }
         let caps = tree(message.result).get_mut("capabilities").map(Value::take).unwrap_or(Value::Null);
         self.legend = parse_legend(&caps);
+        let runs = caps.pointer("/executeCommandProvider/commands").and_then(Value::as_array);
+        self.runs = runs.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         self.tell(Said::Initialized(Ok(caps)));
     }
 
@@ -292,7 +296,7 @@ impl Listener {
     /// to answer, and the map is what tells the two apart.
     fn replied(&self, id: &Value, message: &Envelope) {
         let owed = id.as_i64().and_then(|id| self.ears.pending.lock().ok()?.remove(&id));
-        let Some(Owed { request, kind, about, version }) = owed else { return };
+        let Some(Owed { request, kind, about, version, detail }) = owed else { return };
         if kind == Ask::Pull {
             let outcome = match &message.error {
                 Some(error) => Pulled::Refused { again: worth_asking_again(error) },
@@ -305,12 +309,16 @@ impl Listener {
             // than read: the view asks again once it has rested.
             Some(error) if matches!(kind, Ask::Hints | Ask::Tokens) && worth_asking_again(error) => LspReply::AskAgain,
             Some(error) => LspReply::Failed(error_text(error)),
-            None => self.read_reply(request, kind, about, message.result),
+            None => match self.read_reply(request, kind, about, detail, message.result) {
+                Some(reply) => reply,
+                None => return,
+            },
         };
         self.act(Action::LspReply { request, reply });
     }
 
-    fn read_reply(&self, request: u64, kind: Ask, about: PathBuf, raw: Option<&RawValue>) -> LspReply {
+    /// Nothing where it is half of one, whose other half is still to be asked.
+    fn read_reply(&self, request: u64, kind: Ask, about: PathBuf, detail: Detail, raw: Option<&RawValue>) -> Option<LspReply> {
         fn some<T>(items: Vec<T>, reply: impl FnOnce(Vec<T>) -> LspReply) -> LspReply {
             match items.is_empty() {
                 true => LspReply::Empty,
@@ -319,15 +327,18 @@ impl Listener {
         }
         // The one answer with thousands of things in it, read without a tree.
         if kind == Ask::Complete {
-            let Some(raw) = raw else { return LspReply::Empty };
+            let Some(raw) = raw else { return Some(LspReply::Empty) };
             let (items, incomplete) = parse_completions(raw.get());
             if items.iter().any(|item| item.resolvable) {
                 self.tell(Said::Completed(request, raw.get().to_string()));
             }
-            return some(items, |items| LspReply::Completions { items, incomplete });
+            return Some(some(items, |items| LspReply::Completions { items, incomplete }));
         }
         let result = &tree(raw);
-        match kind {
+        let prepared = |item: &Value| {
+            self.tell(Said::Prepared { request, kind, about: about.clone(), item: item.clone() });
+        };
+        Some(match kind {
             Ask::Hover => parse_hover(result).map_or(LspReply::Empty, LspReply::Hover),
             Ask::Named => some(parse_named(result), LspReply::Named),
             Ask::Symbols => some(parse_symbols(result), LspReply::Symbols),
@@ -337,11 +348,43 @@ impl Listener {
                 .map_or(LspReply::Empty, |(span, placeholder)| LspReply::Naming { span, placeholder }),
             // A rename and a code action carrying an edit are the same
             // answer: a `WorkspaceEdit`.
-            Ask::Rename => some(parse_workspace_edit(result), LspReply::Edits),
-            Ask::Actions => {
+            Ask::Rename | Ask::Moving => some(parse_workspace_edit(result), LspReply::Edits),
+            // A name with several things under it is asked about by the first,
+            // which is the one the server thinks is meant.
+            Ask::Callers | Ask::Callees | Ask::Supertypes | Ask::Subtypes if detail != Detail::Prepared => {
+                let Some(item) = result.get(0) else { return Some(LspReply::Empty) };
+                prepared(item);
+                return None;
+            }
+            Ask::Callers | Ask::Callees | Ask::Supertypes | Ask::Subtypes => some(parse_related(result, kind), LspReply::Related),
+            Ask::Link => {
+                let link = match detail {
+                    Detail::At { line, character } => link_at(result, line, character),
+                    _ => Some(result),
+                };
+                match link.map(|link| (link, link.get("target").and_then(Value::as_str))) {
+                    Some((_, Some(target))) => LspReply::Link(target.to_string()),
+                    Some((link, None)) if detail != Detail::Prepared => {
+                        prepared(link);
+                        return None;
+                    }
+                    _ => LspReply::Empty,
+                }
+            }
+            Ask::Unfold => {
+                let Detail::Offer { answer, index } = detail else { return Some(LspReply::Empty) };
+                self.tell(Said::Unfolded { request, about, answer, index, item: result.clone() });
+                return None;
+            }
+            Ask::Actions | Ask::OrganizeImports | Ask::FixAll => {
                 let (rows, raw) = parse_code_actions(result);
                 // The offers themselves stay with the worker: running one is
                 // handing it back untouched.
+                self.tell(Said::Offered(request, raw));
+                some(rows, LspReply::Actions)
+            }
+            Ask::Lenses => {
+                let (rows, raw) = parse_lenses(result, &self.runs);
                 self.tell(Said::Offered(request, raw));
                 some(rows, LspReply::Actions)
             }
@@ -354,7 +397,13 @@ impl Listener {
                 LspReply::Resolved,
             ),
             Ask::Hints => LspReply::Hints(parse_hints(result)),
-            Ask::Tokens => LspReply::Tokens(parse_tokens(result, &self.legend)),
+            Ask::Tokens => {
+                let mut tokens = parse_tokens(result, &self.legend);
+                if let Detail::Within(lines) = detail {
+                    tokens.retain(|token| (lines.line..=lines.end_line).contains(&token.line));
+                }
+                LspReply::Tokens(tokens)
+            }
             // A command run on the server's side answers with nothing worth
             // showing; what it *changed* arrives separately, as a request to
             // apply an edit.
@@ -363,7 +412,7 @@ impl Listener {
             Ask::Definition | Ask::TypeDefinition | Ask::Implementation | Ask::Declaration | Ask::References => {
                 some(parse_locations(result), LspReply::Locations)
             }
-        }
+        })
     }
 
     fn notified(&mut self, method: &str, params: Option<&RawValue>) {
@@ -445,6 +494,30 @@ impl Listener {
             "workspace/workspaceFolders" => {
                 let folders = self.ears.key.1.as_deref().map_or(Value::Null, workspace_folders);
                 self.answer(id, folders);
+            }
+            // A file is gone to and a page is the browser's. Nothing else: what
+            // another program is started on is not a server's to say.
+            "window/showDocument" => {
+                let params = tree(params);
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or_default();
+                let start = params.pointer("/selection/start");
+                let number = |field: &str| start.and_then(|at| at.get(field)).and_then(Value::as_u64).unwrap_or(0) as usize;
+                let external = params.get("external") == Some(&Value::Bool(true));
+                let shown = match uri_to_path(uri).filter(|_| !external) {
+                    Some(path) if start.is_none() => Some(Action::OpenPath(path)),
+                    Some(path) => Some(Action::RevealLocation {
+                        path,
+                        line: number("line"),
+                        col: number("character"),
+                        utf16: true,
+                        from: self.ears.key.1.clone(),
+                    }),
+                    None => is_page(uri).then(|| Action::OsOpenUrl(uri.to_string())),
+                };
+                self.answer(id, json!({ "success": shown.is_some() }));
+                if let Some(shown) = shown {
+                    self.act(shown);
+                }
             }
             "workspace/diagnostic/refresh" => {
                 self.answer(id, Value::Null);

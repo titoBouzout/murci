@@ -177,6 +177,16 @@ pub const BRANCH: &str = "\u{e0b6}"; // call_split
 pub const RADIO_ON: &str = "\u{e837}"; // radio_button_checked
 pub const RADIO_OFF: &str = "\u{e836}"; // radio_button_unchecked
 
+/// The mark a problem wears wherever one is drawn.
+pub fn severity(severity: crate::state::document::Severity) -> &'static str {
+    use crate::state::document::Severity;
+    match severity {
+        Severity::Error => ERROR,
+        Severity::Warning => WARNING,
+        Severity::Info | Severity::Hint => INFO,
+    }
+}
+
 /// What to draw beside a symbol in the list of what a file declares, and what
 /// colour to draw it in.
 ///

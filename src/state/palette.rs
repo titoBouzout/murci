@@ -58,6 +58,8 @@ pub enum Kind {
     /// which is what a fuzzy filter over `path:line` is *for*: a popup holding
     /// them is a document you scroll looking for the file you meant.
     Locations,
+    /// Everything the servers complain about, wherever it is.
+    Problems,
     /// A git operation waiting on something to be typed: the commit message,
     /// the branch to check out, the URL to clone. The same field as the line
     /// number — what is typed *is* the answer — with the half-finished
@@ -119,6 +121,7 @@ impl Kind {
             Kind::Line => "go to line".to_string(),
             Kind::Symbol => "go to a symbol in this file".to_string(),
             Kind::Locations => "go to one of these".to_string(),
+            Kind::Problems => "go to a problem".to_string(),
             // The operation says what it is waiting for, so a field asking for
             // a commit message and one asking for a URL are the same widget
             // with the operation's own words in it.
@@ -187,18 +190,22 @@ impl Kind {
     }
 }
 
+/// What a row wears in front of its caption. What it is, not how it looks:
+/// which glyph and colour stand for it is the interface's to say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+    /// The protocol's `SymbolKind`.
+    Symbol(u32),
+    Problem(crate::state::document::Severity),
+}
+
 /// One offer: what it is called, and what picking it does.
 pub struct Row {
     pub caption: String,
     pub value: Value,
-    /// The protocol's `SymbolKind`, for the rows that are symbols: what to
-    /// draw beside the name and what colour to draw it in. `None` for every
-    /// other kind of row, which is most of them — a command has no icon,
-    /// because a list of forty identical icons is forty pixels of nothing.
-    ///
-    /// The number rather than a glyph: which mark stands for a function is a
-    /// question for the layer that owns the icon font, and this is not it.
-    pub symbol: Option<u32>,
+    /// `None` for most rows: a command has no icon, because a list of forty
+    /// identical icons is forty pixels of nothing.
+    pub mark: Option<Mark>,
     /// How deeply nested the symbol was — a method inside a class is one in.
     /// Zero for everything else.
     pub depth: usize,
@@ -216,7 +223,7 @@ impl Row {
         Row {
             caption,
             value,
-            symbol: None,
+            mark: None,
             depth: 0,
             prefix: 0,
         }
@@ -586,7 +593,7 @@ impl Palette {
             // The caption is what is read; the *name* is what is chosen. A pin
             // carrying "ST: JavaScript" would answer to nothing in the set.
             value: Value::Command(command(Some(syntax.name.to_string()))),
-            symbol: None,
+            mark: None,
             depth: 0,
             prefix: syntax.source.prefix().chars().count(),
         }));
@@ -685,7 +692,7 @@ impl Palette {
                         // there is nothing here to inherit.
                         from: None,
                     },
-                    symbol: Some(symbol.kind),
+                    mark: Some(Mark::Symbol(symbol.kind)),
                     depth: symbol.depth,
                     prefix: 0,
                 }
@@ -727,6 +734,41 @@ impl Palette {
             })
             .collect();
         Palette::new(Kind::Locations, rows, String::new(), 0, None)
+    }
+
+    /// Places with a name to each: what calls a function, what a type is made
+    /// from.
+    pub fn related(declared: &[crate::workers::lsp::Declared], folders: &[std::path::PathBuf], from: Option<&std::path::Path>) -> Palette {
+        Palette::new(Kind::Locations, Palette::declared_rows(declared, folders, from), String::new(), 0, None)
+    }
+
+    /// What is wrong and where, in the order given: the first line of what the
+    /// server said, who said it, and the place.
+    pub fn problems<'a>(
+        problems: impl Iterator<Item = (&'a std::path::Path, &'a crate::state::document::Diagnostic, Option<&'a std::path::Path>)>,
+        folders: &[std::path::PathBuf],
+    ) -> Palette {
+        let rows = problems
+            .map(|(path, item, from)| {
+                let said = item.message.lines().next().unwrap_or_default();
+                let source = item.source.as_ref().map(|source| format!("  {source}")).unwrap_or_default();
+                Row {
+                    mark: Some(Mark::Problem(item.severity)),
+                    ..Row::plain(
+                        format!("{said}{source}  {}:{}", shown(path, folders).display(), item.line + 1),
+                        Value::Place {
+                            path: path.to_path_buf(),
+                            line: item.line,
+                            character: item.start_u16,
+                            end_line: item.end_line,
+                            end_character: item.end_u16,
+                            from: from.map(|root| root.to_path_buf()),
+                        },
+                    )
+                }
+            })
+            .collect();
+        Palette::new(Kind::Problems, rows, String::new(), 0, None)
     }
 
     /// The encodings there are, opened on the one in force.
@@ -802,7 +844,7 @@ impl Palette {
                         end_character: item.loc.character,
                         from: from.map(|root| root.to_path_buf()),
                     },
-                    symbol: Some(item.kind),
+                    mark: Some(Mark::Symbol(item.kind)),
                     depth: 0,
                     prefix: 0,
                 }
@@ -840,7 +882,7 @@ impl Palette {
                 Row {
                     caption: format!("{prefix}{}{why}", offer.title),
                     value: Value::Offer { view, answer, index },
-                    symbol: None,
+                    mark: None,
                     depth: 0,
                     prefix: prefix.chars().count(),
                 }
@@ -1072,6 +1114,6 @@ mod tests {
         let palette = Palette::symbols(path, &symbols, (0, 0));
         assert_eq!(palette.rows[1].caption, "area");
         assert_eq!(palette.rows[1].depth, 1);
-        assert_eq!(palette.rows[1].symbol, Some(6));
+        assert_eq!(palette.rows[1].mark, Some(Mark::Symbol(6)));
     }
 }

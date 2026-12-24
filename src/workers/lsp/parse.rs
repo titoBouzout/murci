@@ -546,6 +546,29 @@ pub(super) fn parse_code_actions(result: &Value) -> (Vec<CodeAction>, Vec<Value>
     (rows, raw)
 }
 
+/// The lenses a pick can do something about, as offers. One naming a command of
+/// some other editor's, or none yet, is a row that would do nothing.
+pub(super) fn parse_lenses(result: &Value, runs: &[String]) -> (Vec<CodeAction>, Vec<Value>) {
+    let mut rows = Vec::new();
+    let mut raw = Vec::new();
+    for lens in result.as_array().into_iter().flatten() {
+        let Some(command) = lens.get("command") else { continue };
+        let Some(title) = command.get("title").and_then(Value::as_str) else { continue };
+        let Some(span) = lens.get("range").and_then(parse_span) else { continue };
+        if !command.get("command").and_then(Value::as_str).is_some_and(|name| runs.iter().any(|run| run == name)) {
+            continue;
+        }
+        rows.push(CodeAction {
+            title: title.trim().to_string(),
+            kind: format!("line {}", span.line + 1),
+            preferred: false,
+            disabled: None,
+        });
+        raw.push(command.clone());
+    }
+    (rows, raw)
+}
+
 /// The call the caret is inside, and which argument it is at.
 ///
 /// The active parameter is a run of the signature's own label, which the
@@ -693,6 +716,46 @@ pub(super) fn parse_named(result: &Value) -> Vec<super::Declared> {
         });
     }
     out
+}
+
+/// The second answer of a call or type hierarchy: a row per place something
+/// calls from, else per thing called or type, where that is declared.
+pub(super) fn parse_related(result: &Value, kind: Ask) -> Vec<super::Declared> {
+    let mut out = Vec::new();
+    for entry in result.as_array().into_iter().flatten() {
+        let item = match kind {
+            Ask::Callers => entry.get("from"),
+            Ask::Callees => entry.get("to"),
+            _ => Some(entry),
+        };
+        let Some(item) = item else { continue };
+        let Some(name) = item.get("name").and_then(Value::as_str) else { continue };
+        let Some(path) = item.get("uri").and_then(Value::as_str).and_then(uri_to_path) else { continue };
+        // `fromRanges` are places in the caller, whichever way round was asked.
+        let calls = entry.get("fromRanges").filter(|_| kind == Ask::Callers).map(parse_ranges).unwrap_or_default();
+        let places = match calls.is_empty() {
+            true => item.get("selectionRange").or_else(|| item.get("range")).and_then(parse_span).into_iter().collect(),
+            false => calls,
+        };
+        out.extend(places.into_iter().map(|span| super::Declared {
+            name: name.to_string(),
+            kind: item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u32,
+            container: item.get("detail").and_then(Value::as_str).unwrap_or_default().to_string(),
+            loc: Loc { path: path.clone(), line: span.line, character: span.character },
+        }));
+    }
+    out
+}
+
+/// The link written over a character, of a file's links.
+pub(super) fn link_at(links: &Value, line: usize, character: usize) -> Option<&Value> {
+    let at = Span { line, character, end_line: line, end_character: character };
+    links.as_array()?.iter().find(|link| link.get("range").is_some_and(|range| overlaps(range, &at)))
+}
+
+/// Whether a uri is one for the browser.
+pub(super) fn is_page(uri: &str) -> bool {
+    uri.starts_with("https://") || uri.starts_with("http://")
 }
 
 /// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.

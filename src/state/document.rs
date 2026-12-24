@@ -268,6 +268,15 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// The severity it is counted and walked under: a hint is a notice, as
+    /// information is.
+    pub fn reads_as(self) -> Severity {
+        match self {
+            Severity::Hint => Severity::Info,
+            other => other,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Severity::Error => "error",
@@ -529,15 +538,14 @@ pub struct Diagnostic {
 /// puts on the screen.
 ///
 /// The counts are here rather than worked out where they are drawn because the
-/// status bar drew them every frame: two passes over every complaint in the
-/// file, sixty times a second, for two numbers that change only when the
-/// server says something new. Built together with the list, from the list, so
+/// status bar draws them every frame, and they change only when the server says
+/// something new. Built together with the list, from the list, so
 /// there is no arrangement in which they disagree with it.
 #[derive(Debug, Default)]
 pub struct Diagnostics {
     items: Vec<Diagnostic>,
-    pub errors: usize,
-    pub warnings: usize,
+    /// How many of each severity, in the order `Severity` is written.
+    counts: [usize; 4],
     ends: Ends,
 }
 
@@ -616,9 +624,12 @@ impl From<Vec<Diagnostic>> for Diagnostics {
         for item in &mut items {
             (item.end_line, item.end_u16) = (item.end_line, item.end_u16).max((item.line, item.start_u16));
         }
+        let mut counts = [0; 4];
+        for item in &items {
+            counts[item.severity as usize] += 1;
+        }
         Diagnostics {
-            errors: items.iter().filter(|d| d.severity == Severity::Error).count(),
-            warnings: items.iter().filter(|d| d.severity == Severity::Warning).count(),
+            counts,
             ends: Ends::of(&items),
             items,
         }
@@ -626,6 +637,12 @@ impl From<Vec<Diagnostic>> for Diagnostics {
 }
 
 impl Diagnostics {
+    /// How many read as `severity` (`Severity::reads_as`).
+    pub fn count(&self, severity: Severity) -> usize {
+        let all = [Severity::Error, Severity::Warning, Severity::Info, Severity::Hint];
+        all.into_iter().filter(|each| each.reads_as() == severity).map(|each| self.counts[each as usize]).sum()
+    }
+
     /// Follow a change to the text. Only what reaches past where it starts,
     /// and, where no line was added or taken, only what is on its lines.
     fn shift(&mut self, shift: &Shift) {
@@ -1363,7 +1380,7 @@ impl Document {
         next_along(at, back, || {
             items
                 .iter()
-                .filter(|d| want.is_none_or(|s| d.severity == s))
+                .filter(|d| want.is_none_or(|s| d.severity.reads_as() == s))
                 .map(|d| (self.char_of_lsp(d.line, d.start_u16), d))
         })
     }
@@ -2179,12 +2196,13 @@ mod tests {
             at(Severity::Error),
             at(Severity::Hint),
         ]);
-        assert_eq!(items.errors, 2);
-        assert_eq!(items.warnings, 1);
+        assert_eq!(items.count(Severity::Error), 2);
+        assert_eq!(items.count(Severity::Warning), 1);
+        assert_eq!(items.count(Severity::Info), 1, "a hint is a notice");
         // And it is still the list, for everything that reads it as one.
         assert_eq!(items.len(), 4);
         assert_eq!(items[3].severity, Severity::Hint);
-        assert_eq!(Diagnostics::default().errors, 0);
+        assert_eq!(Diagnostics::default().count(Severity::Error), 0);
     }
     use super::*;
 

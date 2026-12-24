@@ -287,7 +287,11 @@ impl AppState {
             // Said plainly rather than passed over in silence: the counts on
             // the status line are clickable, and a click that does nothing has
             // to say why.
-            let what = severity.map(|s| s.label()).unwrap_or("problem");
+            let what = match severity {
+                Some(document::Severity::Info) => "notice",
+                Some(severity) => severity.label(),
+                None => "problem",
+            };
             self.set_status(format!("no {what} in this file"));
             return;
         };
@@ -303,6 +307,28 @@ impl AppState {
             v.center_cursor = true;
         }
         self.set_status(message);
+    }
+
+    /// List what the servers complain about, worst first: in the files they
+    /// were told of what is marked there, in the others what they last said.
+    pub(super) fn show_problems(&mut self) {
+        let mut found: Vec<(&Path, &document::Diagnostic, Option<&Path>)> = Vec::new();
+        for doc in self.docs.values() {
+            let (Some(path), Some(items)) = (doc.path.as_deref(), doc.diagnostics.get()) else { continue };
+            found.extend(items.iter().map(|item| (path, item, doc.lsp_root.as_deref())));
+        }
+        for (path, ((_, root), items)) in &self.elsewhere {
+            if self.doc_by_path(path).and_then(|id| self.docs.get(id)).is_none_or(|doc| !doc.lsp_open) {
+                found.extend(items.iter().map(|item| (&**path, item, root.as_deref())));
+            }
+        }
+        if found.is_empty() {
+            self.set_status("no problems reported");
+            return;
+        }
+        found.sort_by_key(|(path, item, _)| (item.severity, *path, item.line, item.start_u16));
+        let palette = palette::Palette::problems(found.into_iter(), &self.folders());
+        self.win_mut().palette = Some(palette);
     }
 
     /// Go to the next misspelling in this view's document, as
@@ -728,6 +754,7 @@ impl AppState {
                     // A server's answer too, and opened by it for the same
                     // reason: there is nothing to list until one arrives.
                     palette::Kind::Locations => palette::Palette::locations(&[], &[], None),
+                    palette::Kind::Problems => return self.show_problems(),
                     // The git kinds are the middle of an operation rather than
                     // a question anyone opens: `git_run` puts the field up with
                     // what it is waiting for, and the branch list is a worker's

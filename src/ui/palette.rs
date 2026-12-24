@@ -209,7 +209,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         }
                         // A symbol row wears the mark of what it is, in the
                         // colour that kind of thing is drawn in the file it
-                        // came from. Every other kind of row is a name and
+                        // came from, and a problem its severity's. Every other kind of row is a name and
                         // nothing else — a column of forty identical icons is
                         // a column of nothing.
                         let row = &palette.rows()[*index];
@@ -220,14 +220,20 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                                     + row.depth.min(8) as f32 * metrics.row_indent,
                                 0.0,
                             );
-                        if let Some(kind) = row.symbol {
-                            let (glyph, scope) = crate::ui::icon::symbol(kind);
+                        if let Some(mark) = row.mark {
+                            let (glyph, color) = match mark {
+                                crate::state::palette::Mark::Symbol(kind) => {
+                                    let (glyph, scope) = crate::ui::icon::symbol(kind);
+                                    (glyph, state.scheme().of_named(scope).unwrap_or(theme.text))
+                                }
+                                crate::state::palette::Mark::Problem(severity) => (crate::ui::icon::severity(severity), theme.severity(severity)),
+                            };
                             crate::ui::ink::mark(
                                 ui.painter(),
                                 left + Vec2::new(metrics.palette_icon_width * 0.5, 0.0),
                                 glyph,
                                 metrics.icon_size,
-                                state.scheme().of_named(scope).unwrap_or(theme.text),
+                                color,
                             );
                             left.x += metrics.palette_icon_width + 4.0;
                         }

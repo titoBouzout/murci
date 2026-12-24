@@ -458,12 +458,9 @@ impl AppState {
                 if let Some(dir) = items.first().and_then(|(_, to)| to.parent()) {
                     self.set_status(format!("pasted {} into {}", items.len(), dir.display()));
                 }
-                for (from, to) in items {
-                    if cut {
-                        w.fs.rename(from, to);
-                    } else {
-                        w.fs.copy(from, to);
-                    }
+                match cut {
+                    true => self.move_files(items, w),
+                    false => items.into_iter().for_each(|(from, to)| w.fs.copy(from, to)),
                 }
                 if !conflicts.is_empty() {
                     self.ask_paste_conflict(cut, conflicts);

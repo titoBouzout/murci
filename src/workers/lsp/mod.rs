@@ -184,6 +184,27 @@ pub enum Ask {
     /// (`textDocument/diagnostic`). The worker's own question: nobody outside
     /// it sends one, and its answer goes where a published one does.
     Pull,
+    /// What calls the function here, and what it calls. These and the two
+    /// after them are two round trips: what is here, then the question about
+    /// it ([`Detail::Prepared`]).
+    Callers,
+    Callees,
+    /// What the type here is made from, and what is made from it.
+    Supertypes,
+    Subtypes,
+    /// The offers of one kind for the whole file, of which the first is run
+    /// without a list being shown.
+    OrganizeImports,
+    FixAll,
+    /// What a server would have run from places in the file: a test, a
+    /// generator (`textDocument/codeLens`).
+    Lenses,
+    /// The rest of an offer that is about to be run (`codeAction/resolve`).
+    Unfold,
+    /// Where the link written here goes (`textDocument/documentLink`).
+    Link,
+    /// What else has to change when files move (`workspace/willRenameFiles`).
+    Moving,
 }
 
 /// What a question needs beyond the character it is asked at.
@@ -212,6 +233,15 @@ pub enum Detail {
         spaces: bool,
         run: Option<Span>,
     },
+    /// The second round trip of a question about what the first one found.
+    Prepared,
+    /// The whole file is asked about and these lines are wanted, of a server
+    /// that answers about no less.
+    Within(Span),
+    /// The character a link has to be written over.
+    At { line: usize, character: usize },
+    /// Which offer is being unfolded: the answer it was in, and its place.
+    Offer { answer: u64, index: usize },
 }
 
 impl Ask {
@@ -230,7 +260,7 @@ impl Ask {
             Ask::Signature => "textDocument/signatureHelp",
             Ask::Naming => "textDocument/prepareRename",
             Ask::Rename => "textDocument/rename",
-            Ask::Actions => "textDocument/codeAction",
+            Ask::Actions | Ask::OrganizeImports | Ask::FixAll => "textDocument/codeAction",
             // The one question with two methods, and the run is what picks:
             // the whole file, or the lines that are selected. A server may
             // answer one and not the other, which is why the capability check
@@ -242,8 +272,24 @@ impl Ask {
             Ask::Execute => "workspace/executeCommand",
             Ask::Resolve => "completionItem/resolve",
             Ask::Hints => "textDocument/inlayHint",
-            Ask::Tokens => "textDocument/semanticTokens/range",
+            Ask::Tokens => match detail {
+                Detail::Within(_) => "textDocument/semanticTokens/full",
+                _ => "textDocument/semanticTokens/range",
+            },
             Ask::Pull => "textDocument/diagnostic",
+            Ask::Callers | Ask::Callees | Ask::Supertypes | Ask::Subtypes | Ask::Link => match (self, detail) {
+                (Ask::Callers, Detail::Prepared) => "callHierarchy/incomingCalls",
+                (Ask::Callees, Detail::Prepared) => "callHierarchy/outgoingCalls",
+                (Ask::Supertypes, Detail::Prepared) => "typeHierarchy/supertypes",
+                (Ask::Subtypes, Detail::Prepared) => "typeHierarchy/subtypes",
+                (Ask::Link, Detail::Prepared) => "documentLink/resolve",
+                (Ask::Link, _) => "textDocument/documentLink",
+                (Ask::Callers | Ask::Callees, _) => "textDocument/prepareCallHierarchy",
+                _ => "textDocument/prepareTypeHierarchy",
+            },
+            Ask::Lenses => "textDocument/codeLens",
+            Ask::Unfold => "codeAction/resolve",
+            Ask::Moving => "workspace/willRenameFiles",
         }
     }
 
@@ -272,6 +318,27 @@ impl Ask {
             Ask::Hints => "inlay hints",
             Ask::Tokens => "semantic colours",
             Ask::Pull => "diagnostics",
+            Ask::Callers => "callers",
+            Ask::Callees => "calls",
+            Ask::Supertypes => "supertypes",
+            Ask::Subtypes => "subtypes",
+            Ask::OrganizeImports => "imports to organize",
+            Ask::FixAll => "automatic fixes",
+            Ask::Lenses => "code lenses",
+            Ask::Unfold => "code action",
+            // Only asked where there was no definition, which is still what
+            // the user is waiting for.
+            Ask::Link => "definition",
+            Ask::Moving => "moved files",
+        }
+    }
+
+    /// The one kind of offer a question is about, as the protocol names it.
+    pub fn only(self) -> Option<&'static str> {
+        match self {
+            Ask::OrganizeImports => Some("source.organizeImports"),
+            Ask::FixAll => Some("source.fixAll"),
+            _ => None,
         }
     }
 }
@@ -519,6 +586,11 @@ pub enum LspReply {
     /// loosely — `Element` answers for `DOMElement` too — and the caller is
     /// looking for the word it asked about, not the server's best guess.
     Named(Vec<Declared>),
+    /// What calls, is called by, makes up or is made from what was asked
+    /// about, each where it does so.
+    Related(Vec<Declared>),
+    /// Where the link at the place asked about goes, as a uri.
+    Link(String),
     /// What a file declares, in the order the server listed it — which is the
     /// order they appear in the file for every server worth using.
     Symbols(Vec<Symbol>),
@@ -719,6 +791,11 @@ pub enum LspMessage {
     /// What the user picked in answer to a server's `showMessageRequest`, by
     /// title, or `None` when they dismissed it.
     Answer { asked: ServerQuestion, choice: Option<String> },
+    /// Files about to move, each from and to: the servers whose project they
+    /// are in are asked what else has to change, under `request`.
+    Moving { request: u64, files: Vec<(PathBuf, PathBuf)> },
+    /// And that they have.
+    Moved(Vec<(PathBuf, PathBuf)>),
     /// Whether the edits a server asked for (`workspace/applyEdit`) were made.
     Applied { asked: ServerQuestion, applied: bool },
     Shutdown,
@@ -744,6 +821,10 @@ pub enum Said {
     /// The code actions it just offered, exactly as it wrote them. See
     /// [`Server::offered`].
     Offered(u64, Vec<Value>),
+    /// The first half of a question in two: what is there, to ask about.
+    Prepared { request: u64, kind: Ask, about: PathBuf, item: Value },
+    /// An offer about to be run, whole.
+    Unfolded { request: u64, about: PathBuf, answer: u64, index: usize, item: Value },
     /// The completions it just listed, as it wrote them. See
     /// [`Server::completed`].
     Completed(u64, String),
@@ -920,6 +1001,14 @@ impl LspHandle {
     pub fn answer(&self, asked: ServerQuestion, choice: Option<String>) {
         let _ = self.tx.send(LspMessage::Answer { asked, choice });
     }
+    /// Files are about to move; what a server wants changed comes back as a
+    /// reply to `request`, one from each that has something to say.
+    pub fn moving(&self, request: u64, files: Vec<(PathBuf, PathBuf)>) {
+        let _ = self.tx.send(LspMessage::Moving { request, files });
+    }
+    pub fn moved(&self, files: Vec<(PathBuf, PathBuf)>) {
+        let _ = self.tx.send(LspMessage::Moved(files));
+    }
     pub fn applied(&self, asked: ServerQuestion, applied: bool) {
         let _ = self.tx.send(LspMessage::Applied { asked, applied });
     }
@@ -999,7 +1088,7 @@ mod tests {
         // And a message of an ordinary size is read and handed on: the reply
         // to a request that is in the map comes back as that request's answer.
         let (ears, heard, actions_rx, _w) = plumbing(0);
-        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0 };
+        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0, detail: Detail::None };
         ears.pending.lock().unwrap().insert(7, owed);
         let body = json!({ "jsonrpc": "2.0", "id": 7, "result": { "contents": "the word" } })
             .to_string();
@@ -2171,6 +2260,88 @@ while True:
             std::iter::from_fn(|| rx.recv_deadline(until).ok()).find(|action| want(action))
         };
         Some((spawn(tx), dir.join("x"), wait))
+    }
+
+    /// The questions in two halves, the ones about a kind, and what a server
+    /// says of files it was never told of.
+    const THOROUGH: &str = r#"
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'callHierarchyProvider': True,
+            'documentLinkProvider': {'resolveProvider': True}, 'codeLensProvider': {},
+            'executeCommandProvider': {'commands': ['go']}, 'codeActionProvider': {'resolveProvider': True},
+            'semanticTokensProvider': {'legend': {'tokenTypes': ['class'], 'tokenModifiers': []}, 'full': True},
+            'workspace': {'fileOperations': {'willRename': {'filters': []}}}}}})
+    elif method == 'textDocument/didOpen':
+        uri = params['textDocument']['uri']
+        send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri + 'other', 'diagnostics': [
+            {'range': ranged(0, 0, 1), 'message': 'elsewhere'}]}})
+    elif method == 'textDocument/prepareCallHierarchy':
+        send({'id': id, 'result': [{'name': 'f', 'kind': 12, 'uri': uri, 'data': 7}]})
+    elif method == 'callHierarchy/incomingCalls':
+        caller = {'name': 'g%d' % params['item']['data'], 'kind': 12, 'uri': uri, 'selectionRange': ranged(0, 0, 1)}
+        send({'id': id, 'result': [{'from': caller, 'fromRanges': [ranged(3, 1, 2), ranged(4, 1, 2)]}]})
+    elif method == 'textDocument/documentLink':
+        send({'id': id, 'result': [{'range': ranged(0, 0, 2), 'data': 'near'}, {'range': ranged(0, 3, 9), 'data': 'far'}]})
+    elif method == 'documentLink/resolve':
+        send({'id': id, 'result': dict(params, target='https://' + params['data'])})
+    elif method == 'textDocument/codeLens':
+        send({'id': id, 'result': [{'range': ranged(5, 0, 1), 'command': {'title': 'run', 'command': 'go'}},
+            {'range': ranged(6, 0, 1), 'command': {'title': 'peek', 'command': 'editor.peek'}}, {'range': ranged(7, 0, 1)}]})
+    elif method == 'textDocument/codeAction':
+        send({'id': id, 'result': [{'title': 'late', 'kind': params['context']['only'][0], 'data': 3}]})
+    elif method == 'codeAction/resolve':
+        send({'id': id, 'result': dict(params, edit={'changes': {uri: [{'range': ranged(0, 0, 0), 'newText': 'n%d' % params['data']}]}})})
+    elif method == 'textDocument/semanticTokens/full':
+        send({'id': id, 'result': {'data': [1, 0, 2, 0, 0, 8, 0, 2, 0, 0]}})
+    elif method == 'workspace/willRenameFiles':
+        send({'id': id, 'result': {'changes': {params['files'][0]['newUri']: [{'range': ranged(0, 0, 0), 'newText': 'm'}]}}})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+
+    #[test]
+    fn a_question_in_two_halves_has_one_answer() {
+        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
+        let body = format!("{before}{}", THOROUGH.trim_start_matches('\n'));
+        let Some((handle, dir, wait)) = stand_in(Language::Markdown, "murci-lsp-thorough", &body) else { return };
+        let path = dir.with_file_name("x.md");
+        handle.did_open(path.clone(), Language::Markdown, None, 1, Rope::from_str("a bcdefgh\n"));
+        let elsewhere = wait(20_000, &|a| matches!(a, Action::Diagnostics { items, .. } if !items.is_empty()));
+        assert!(matches!(elsewhere, Some(Action::Diagnostics { path: at, .. }) if at != path));
+
+        let answer = |request: u64| match wait(10_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)) {
+            Some(Action::LspReply { reply, .. }) => reply,
+            _ => panic!("no answer to {request}"),
+        };
+        let ask = |request, kind, detail| {
+            handle.query(request, kind, path.clone(), Language::Markdown, None, 0, 4, detail, None);
+            answer(request)
+        };
+        let LspReply::Related(callers) = ask(1, Ask::Callers, Detail::None) else { panic!("no callers") };
+        let lines: Vec<_> = callers.iter().map(|caller| (caller.name.as_str(), caller.loc.line)).collect();
+        assert_eq!(lines, [("g7", 3), ("g7", 4)], "a row for each call");
+        assert!(matches!(ask(2, Ask::Supertypes, Detail::None), LspReply::Failed(_)), "it never said it could");
+        let link = ask(3, Ask::Link, Detail::At { line: 0, character: 4 });
+        assert!(matches!(&link, LspReply::Link(target) if target == "https://far"), "{link:?}");
+        let LspReply::Actions(lenses) = ask(4, Ask::Lenses, Detail::None) else { panic!("no lenses") };
+        assert_eq!(lenses.iter().map(|lens| lens.title.as_str()).collect::<Vec<_>>(), ["run"], "only what can be run");
+
+        let run = Span { line: 0, character: 0, end_line: 1, end_character: 0 };
+        let LspReply::Actions(offers) = ask(5, Ask::OrganizeImports, Detail::Run(run)) else { panic!("no offers") };
+        assert_eq!(offers[0].kind, "source.organizeImports", "asked for by kind");
+        handle.invoke(6, 5, 0, false, path.clone(), Language::Markdown, None);
+        let LspReply::Edits(fixes) = answer(6) else { panic!("the edit was not asked for") };
+        assert!(matches!(&fixes[..], [Fix::Edit { edits, .. }] if edits[0].1 == "n3"), "{fixes:?}");
+
+        let shown = Span { line: 5, character: 0, end_line: 20, end_character: 0 };
+        let LspReply::Tokens(tokens) = ask(7, Ask::Tokens, Detail::Run(shown)) else { panic!("no colours") };
+        assert_eq!(tokens.iter().map(|token| token.line).collect::<Vec<_>>(), [9], "the lines asked about, of all of them");
+
+        let to = path.with_file_name("y.md");
+        handle.moving(8, vec![(path.clone(), to.clone())]);
+        let LspReply::Edits(fixes) = answer(8) else { panic!("nothing to change") };
+        assert!(matches!(&fixes[..], [Fix::Edit { path, .. }] if *path == to), "{fixes:?}");
+        handle.shutdown();
     }
 
     /// A server is started off the worker, and what is said to it meanwhile is

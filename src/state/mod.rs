@@ -309,6 +309,9 @@ enum Footing {
     /// The same for the command half of an offer, which is asked for once its
     /// edit is made: the answer it was in, and its place there.
     Offer { answer: u64, index: usize, texts: Vec<(DocId, u64)> },
+    /// The edits say their own versions, and were worked out then: a file on
+    /// the disk written since is left alone.
+    Since(std::time::SystemTime),
     /// The state of the history an accepted completion left, for its import to
     /// be part of the same step.
     Accepted(u64),
@@ -321,9 +324,20 @@ impl Footing {
             Footing::Texts(texts) | Footing::Offer { texts, .. } => {
                 texts.iter().find(|(id, _)| *id == doc).map(|(_, version)| *version)
             }
-            Footing::Alone | Footing::Accepted(_) => None,
+            Footing::Alone | Footing::Since(_) | Footing::Accepted(_) => None,
         }
     }
+}
+
+/// Files moved together, and what came of asking the servers about it.
+struct Moves {
+    request: u64,
+    files: Vec<(PathBuf, PathBuf)>,
+    /// Those not there yet: nothing is changed for a move that did not happen.
+    left: Vec<(PathBuf, PathBuf)>,
+    asked: std::time::SystemTime,
+    texts: Vec<(DocId, u64)>,
+    fixes: Vec<Fix>,
 }
 
 /// How many servers' questions may wait for the dialog at once.
@@ -922,6 +936,11 @@ pub struct AppState {
     /// The code actions last listed: the request they answered, and the texts
     /// they were worked out from. The server keeps one list as well.
     offered: Option<(u64, Footing)>,
+    /// What servers complain about in files they were not told of, whose the
+    /// complaint is and all of it. Bounded by what they say.
+    elsewhere: HashMap<PathBuf, (crate::workers::lsp::Key, Vec<document::Diagnostic>)>,
+    /// Files the user moved, and what the servers want changed because of it.
+    moves: Vec<Moves>,
     /// Counts the times a server's hints and colours may have changed with no
     /// edit here: a view asks again when it moves.
     pub decoration_epoch: u64,
@@ -1298,6 +1317,8 @@ impl Default for AppState {
             projects: HashMap::new(),
             unasked: Vec::new(),
             offered: None,
+            elsewhere: HashMap::new(),
+            moves: Vec::new(),
             decoration_epoch: 0,
             saving: HashMap::new(),
             next_save: 0,
@@ -2832,7 +2853,10 @@ impl AppState {
                 Some(_) => self.set_status("no recently closed file"),
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
-            Action::PathMoved { from, to } => self.retarget(&from, &to, w),
+            Action::PathMoved { from, to } => {
+                self.retarget(&from, &to, w);
+                self.arrived(&from, &to, w);
+            }
             Action::SavedAs { doc, path, close } => self.saved_as(doc, path, close, w),
             Action::FileGone { path } => {
                 // Our own write is about to put it back, and says so itself.
@@ -3031,6 +3055,7 @@ impl AppState {
             Action::NextDiagnostic { tab, severity, back } => {
                 self.go_to_diagnostic(tab, severity, back)
             }
+            Action::ShowProblems => self.show_problems(),
             Action::NextMisspelling { tab, back } => self.go_to_misspelling(tab, back),
             Action::SwitchCompanion(view) => self.switch_companion(view, w),
             Action::CompanionFound { from, found } => match found {
@@ -3150,7 +3175,7 @@ impl AppState {
             Action::DeletePathsPermanently(paths) => w.fs.remove(paths, true),
             Action::PathsDeleted(paths) => self.close_deleted(&paths, w),
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
-            Action::MovePath { from, to } => w.fs.rename(from, to),
+            Action::MovePath { from, to } => self.move_files(vec![(from, to)], w),
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
             Action::PastePaths { cut, items, conflicts, confirmed: false } => {
                 self.ask_paste(cut, items, conflicts)
@@ -3493,12 +3518,18 @@ impl AppState {
                 // One that has just come up has been asked nothing, or was
                 // given up on while it did.
                 let ready = matches!(status, LspStatus::Running(_));
+                if !matches!(status, LspStatus::Running(_) | LspStatus::Working(_))
+                    && let Some(server) = crate::workers::lsp::server_of(language)
+                {
+                    self.forget_elsewhere(&(server, root.clone()));
+                }
                 let was = self.lsp.insert((language, root), status);
                 if ready && matches!(was, Some(LspStatus::Starting(_))) {
                     self.decoration_epoch += 1;
                 }
             }
             Action::LspRetired((server, root)) => {
+                self.forget_elsewhere(&(server.clone(), root.clone()));
                 self.lsp.retain(|(language, of), _| *of != root || crate::workers::lsp::server_of(*language).as_ref() != Some(&server));
             }
             Action::ProjectFound { path, language, root } => self.project_found(path, language, root, w),
@@ -3540,6 +3571,9 @@ impl AppState {
             Action::LspApplyEdit { asked, fixes } => {
                 let applied = self.apply_fixes(fixes, &Footing::Alone, w);
                 w.lsp.applied(asked, applied);
+            }
+            Action::FollowMove { fixes, asked } => {
+                self.apply_fixes(fixes, &Footing::Since(asked), w);
             }
             Action::LspDecorationsStale => self.decoration_epoch += 1,
             Action::LspDecorate { view, kind, lines } => self.decorate(view, kind, lines, w),
@@ -5143,6 +5177,9 @@ impl AppState {
                 Some((id, old, new))
             })
             .collect();
+        // Said of files at names they no longer have: the server says it again
+        // about the new ones.
+        self.elsewhere.retain(|path, _| moved_path(path).is_none());
         // The tabs of results showing lines under it, open or not.
         self.links_moved(&moved_path);
         if moved.is_empty() {

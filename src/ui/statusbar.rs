@@ -680,47 +680,28 @@ fn lsp(
     // it is about is on screen, coloured, the whole time. A signal nobody can
     // read is not an honest one.
 
+    // Counted when the server answered, not here. Nothing until it has said
+    // something about this file, and then the zeroes too: "no errors" is news.
     if let Some(items) = doc.diagnostics.get() {
-        // Counted when the server answered, not here: this is drawn every
-        // frame and the numbers only move when the list does.
-        let (errors, warnings) = (items.errors, items.warnings);
-        if errors + warnings > 0 {
-            // Each count is the way to the thing it counts: a click puts the
-            // caret on the next one of that severity and wraps at the end of
-            // the file, so pressing it repeatedly walks the file's errors —
-            // or its warnings — round and round.
-            //
-            // A link in the severity's own colour, like the
-            // branch at the other end: it reads as the fact it was, and the
-            // count is what says how far there is to walk. It resolves the
-            // command rather than the action, so the chord, the palette and
-            // this are one path.
-            let mut count = |ui: &mut egui::Ui, icon: &'static str, n: usize, color, severity, hint| {
-                let response = item(state, ui, Look::Link, Some(icon), &n.to_string(), color);
-                super::tooltip::on(state, &response, hint);
-                if response.clicked() {
-                    actions.push(Action::RunCommand(Command::NextDiagnostic {
-                        severity: Some(severity),
-                        back: false,
-                    }));
-                }
-            };
-            count(
-                ui,
-                super::icon::WARNING,
-                warnings,
-                theme.warning,
-                Severity::Warning,
-                "warnings in this file: click to go to the next one",
-            );
-            count(
-                ui,
-                super::icon::ERROR,
-                errors,
-                theme.error,
-                Severity::Error,
-                "errors in this file: click to go to the next one",
-            );
+        // Each count is the way to the thing it counts: a click goes to the
+        // next one, round and round. It resolves the command rather than the
+        // action, so the chord, the palette and this are one path.
+        for (severity, hint) in [
+            (Severity::Info, "notices in this file: click to go to the next one"),
+            (Severity::Warning, "warnings in this file: click to go to the next one"),
+            (Severity::Error, "errors in this file: click to go to the next one"),
+        ] {
+            let n = items.count(severity);
+            // Most files have no notices for want of a server that gives any.
+            if n == 0 && severity == Severity::Info {
+                continue;
+            }
+            let color = if n == 0 { theme.text_dim } else { theme.severity(severity) };
+            let response = item(state, ui, Look::Link, Some(super::icon::severity(severity)), &n.to_string(), color);
+            super::tooltip::on(state, &response, hint);
+            if response.clicked() {
+                actions.push(Action::RunCommand(Command::NextDiagnostic { severity: Some(severity), back: false }));
+            }
         }
     }
 
@@ -867,6 +848,63 @@ mod tests {
             let (left, right) = (edges.min - bar.left(), bar.right() - edges.max);
             assert!((left - right).abs() * scale < 1.01, "at {scale}: {left} before, {right} after");
         }
+    }
+
+    /// A file its server has spoken about says how many errors and warnings it
+    /// has, none included, and its notices where there are any.
+    #[test]
+    fn the_problems_are_counted_on_the_line() {
+        use crate::state::action::Action;
+        use crate::state::document::{Diagnostic, Severity};
+        use crate::ui::icon::{ERROR, INFO, WARNING};
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &w);
+        let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        let said = |state: &crate::state::AppState| -> Vec<String> {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let out = crate::testing::frame(&ctx, raw, |ui| {
+                super::ui(state, ui);
+            });
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let counts = |said: &[String]| -> Vec<(String, String)> {
+            said.windows(2)
+                .filter(|pair| [ERROR, WARNING, INFO].contains(&pair[0].as_str()))
+                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .collect()
+        };
+        let pair = |icon: &str, n: &str| (icon.to_string(), n.to_string());
+        let _ = said(&state);
+        assert!(counts(&said(&state)).is_empty(), "nothing before a server has spoken");
+        let version = state.docs[doc].version;
+        state.docs[doc].diagnostics.accept(version, Vec::new().into());
+        assert_eq!(counts(&said(&state)), [pair(WARNING, "0"), pair(ERROR, "0")]);
+        let at = |severity| Diagnostic {
+            said: Default::default(),
+            line: 0,
+            start_u16: 0,
+            end_line: 0,
+            end_u16: 0,
+            severity,
+            message: String::new(),
+            source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
+        };
+        let items = vec![at(Severity::Error), at(Severity::Info), at(Severity::Hint)];
+        state.docs[doc].diagnostics.accept(version, items.into());
+        assert_eq!(counts(&said(&state)), [pair(INFO, "2"), pair(WARNING, "0"), pair(ERROR, "1")]);
     }
 
     /// A size is read at a glance or it is not read at all.

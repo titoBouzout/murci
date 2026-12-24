@@ -132,7 +132,7 @@ impl AppState {
             root: root.clone(),
         };
         let footing = match kind {
-            Ask::Rename | Ask::Actions => Footing::Texts(self.docs.iter().map(|(id, doc)| (id, doc.version)).collect()),
+            Ask::Rename | Ask::Actions | Ask::OrganizeImports | Ask::FixAll | Ask::Lenses => Footing::Texts(self.texts()),
             _ => Footing::Alone,
         };
         self.asks.insert(
@@ -243,6 +243,10 @@ impl AppState {
                         | Ask::Implementation
                         | Ask::Declaration
                         | Ask::References
+                        | Ask::Callers
+                        | Ask::Callees
+                        | Ask::Supertypes
+                        | Ask::Subtypes
                 );
                 if about_a_symbol && let Some(at) = self.popup_asked(view) {
                     let about = Asking { view, anchor: pos, doc, chase: None };
@@ -649,6 +653,13 @@ impl AppState {
 
     /// What a server said, if it is still about the text that was asked about.
     pub(super) fn lsp_reply(&mut self, request: u64, reply: LspReply, w: &Workers) {
+        if let Some(at) = self.moves.iter().position(|moves| moves.request == request) {
+            if let LspReply::Edits(fixes) = reply {
+                self.moves[at].fixes.extend(fixes);
+                self.offer_to_follow(at);
+            }
+            return;
+        }
         let Some(mut ask) = self.asks.remove(&request) else {
             return;
         };
@@ -709,7 +720,7 @@ impl AppState {
             return;
         }
         // A list opens where it was asked for, whichever window is in front.
-        if matches!(reply, LspReply::Locations(_) | LspReply::Symbols(_) | LspReply::Actions(_))
+        if matches!(reply, LspReply::Locations(_) | LspReply::Related(_) | LspReply::Symbols(_) | LspReply::Actions(_))
             && let Some(window) = self.window_of_view(ask.view)
         {
             self.window = window;
@@ -749,6 +760,20 @@ impl AppState {
                         Some(palette::Palette::locations(&locations, &folders, from.as_deref()));
                 }
             },
+            // The same, each with the name of what is there.
+            LspReply::Related(related) => {
+                let folders = self.folders();
+                let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
+                self.win_mut().palette = Some(palette::Palette::related(&related, &folders, from.as_deref()));
+            }
+            LspReply::Link(target) => match (crate::state::paths::file_uri(&target), crate::state::paths::is_url(&target)) {
+                (Some(spec), _) => {
+                    let bases = self.link_bases(ask.view);
+                    w.fs.resolve(vec![vec![spec]], bases, self.import_extensions(ask.view));
+                }
+                (None, true) => crate::workers::os::open_url(&w.actions, target),
+                (None, false) => self.set_status(format!("nothing here opens {target}")),
+            },
             // The list of what this file declares, which is a list to pick from
             // and therefore the palette — never a second widget that looks like
             // it. It opens on the symbol the caret is inside, so the chord
@@ -780,6 +805,14 @@ impl AppState {
             LspReply::Naming { span, placeholder } => self.open_rename(&ask, span, placeholder),
             LspReply::Actions(offers) => {
                 self.offered = Some((request, ask.footing.clone()));
+                // Asked for one kind, which some servers answer with others.
+                if let Some(only) = ask.kind.only() {
+                    let wanted = |kind: &str| kind.strip_prefix(only).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+                    return match offers.iter().position(|offer| wanted(&offer.kind) && offer.disabled.is_none()) {
+                        Some(index) => self.invoke(ask.view, request, index, false, w),
+                        None => self.set_status(format!("no {} found", ask.kind.label())),
+                    };
+                }
                 let palette = palette::Palette::actions(ask.view, request, &offers);
                 self.win_mut().palette = Some(palette);
             }
@@ -869,7 +902,15 @@ impl AppState {
             // answer. `open_hover` falls back to the status line when there is
             // no complaint either, which is what this used to do always.
             LspReply::Empty if ask.kind == Ask::Hover => self.open_hover(ask, String::new(), None, w),
+            // No name here, but there may be a link: an include, a `$ref`.
+            LspReply::Empty if ask.kind == Ask::Definition && !ask.auto && self.docs.get(ask.doc).is_some_and(|doc| doc.path.is_some()) => {
+                let Some((line, character)) = self.docs.get(ask.doc).map(|doc| doc.lsp_position(ask.anchor)) else { return };
+                let detail = Detail::At { line, character };
+                self.lsp_query(ask.view, Question { at: Some(ask.anchor), detail, ..Question::about(Ask::Link) }, w);
+            }
             LspReply::Empty => self.set_status(format!("no {} found", ask.kind.label())),
+            // The definition is what was asked for, and there was none.
+            LspReply::Failed(_) if ask.kind == Ask::Link => self.set_status(format!("no {} found", ask.kind.label())),
             LspReply::Failed(err) => {
                 if ask.kind == Ask::Hover && self.complain_at(ask.view, ask.anchor, ask.auto, w) {
                     return;
@@ -1050,7 +1091,7 @@ impl AppState {
     /// lay it out with whatever it prefers. Everything else is the position
     /// and nothing more.
     pub(super) fn ask_detail(&self, view: TabId, kind: Ask, at: Option<usize>) -> Detail {
-        if !matches!(kind, Ask::Actions | Ask::Format) {
+        if !matches!(kind, Ask::Actions | Ask::Format | Ask::OrganizeImports | Ask::FixAll) {
             return Detail::None;
         }
         let Some(editor) = self.views.get(&view) else {
@@ -1065,6 +1106,7 @@ impl AppState {
         // caret over the top of each other.
         let caret = editor.primary();
         let (start, end) = match at {
+            _ if kind.only().is_some() => (0, doc.len_chars()),
             Some(at) => (at.min(doc.len_chars()), at.min(doc.len_chars())),
             None => caret.range(),
         };
@@ -1074,7 +1116,7 @@ impl AppState {
             crate::workers::lsp::Span { line, character, end_line, end_character }
         };
         match kind {
-            Ask::Actions => Detail::Run(run()),
+            Ask::Actions | Ask::OrganizeImports | Ask::FixAll => Detail::Run(run()),
             _ => Detail::Layout {
                 width: self.tab_width(doc),
                 spaces: !self.indent_tabs(doc),
@@ -1288,7 +1330,11 @@ impl AppState {
                         }
                     }
                     None => {
-                        w.fs.splice(path, edits);
+                        let since = match footing {
+                            Footing::Since(asked) => Some(*asked),
+                            _ => None,
+                        };
+                        w.fs.splice(path, edits, since);
                         files += 1;
                     }
                 },
@@ -1321,6 +1367,93 @@ impl AppState {
             )),
         }
         !said.is_empty()
+    }
+
+    /// The version of every open document.
+    fn texts(&self) -> Vec<(DocId, u64)> {
+        self.docs.iter().map(|(id, doc)| (id, doc.version)).collect()
+    }
+
+    /// Move files because the user said so, asking the servers what else has to
+    /// change. The move does not wait: what they say is held until it is made.
+    pub(super) fn move_files(&mut self, files: Vec<(PathBuf, PathBuf)>, w: &Workers) {
+        if files.is_empty() {
+            return;
+        }
+        let request = self.next_ask;
+        self.next_ask += 1;
+        w.lsp.moving(request, files.clone());
+        // Whether anything comes of one is never said, so the oldest go.
+        if self.moves.len() == SERVER_QUESTIONS {
+            self.moves.remove(0);
+        }
+        self.moves.push(Moves {
+            request,
+            left: files.clone(),
+            asked: std::time::SystemTime::now(),
+            texts: self.texts(),
+            fixes: Vec::new(),
+            files: files.clone(),
+        });
+        for (from, to) in files {
+            w.fs.rename(from, to);
+        }
+    }
+
+    /// A path is where it was going.
+    pub(super) fn arrived(&mut self, from: &Path, to: &Path, w: &Workers) {
+        let is_it = |moved: &(PathBuf, PathBuf)| moved.0 == from && moved.1 == to;
+        let Some(at) = self.moves.iter().position(|moves| moves.left.iter().any(is_it)) else { return };
+        self.moves[at].left.retain(|moved| !is_it(moved));
+        if self.moves[at].left.is_empty() {
+            w.lsp.moved(self.moves[at].files.clone());
+            self.offer_to_follow(at);
+        }
+    }
+
+    /// Ask whether to make what the servers want changed after a move, once it
+    /// is made. Asked, because files nobody has open have no undo.
+    fn offer_to_follow(&mut self, at: usize) {
+        let Some(moves) = self.moves.get_mut(at).filter(|moves| moves.left.is_empty() && !moves.fixes.is_empty()) else { return };
+        let mut fixes = std::mem::take(&mut moves.fixes);
+        let (asked, files) = (moves.asked, moves.files.clone());
+        let mut about = Vec::new();
+        for fix in &mut fixes {
+            let Fix::Edit { path, version, .. } = fix else { continue };
+            // Named by where it was, and it is there no longer.
+            if let Some(now) = files.iter().find_map(|(from, to)| match path.strip_prefix(from).ok()? {
+                rest if rest.as_os_str().is_empty() => Some(to.clone()),
+                rest => Some(to.join(rest)),
+            }) {
+                *path = now;
+            }
+            if let Some((id, doc)) = self.doc_by_path(path).and_then(|id| Some((id, self.docs.get(id)?))) {
+                let then = self.moves[at].texts.iter().find(|(text, _)| *text == id).map(|(_, version)| *version);
+                *version = version.or(then).or(Some(doc.version));
+            }
+            about.push(path.display().to_string());
+        }
+        let name = match &files[..] {
+            [(_, to)] => to.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            _ => "What was moved".to_string(),
+        };
+        let update = dialog::Button::new("Update", Action::FollowMove { fixes, asked });
+        self.ask(
+            dialog::Dialog {
+                title: "Update References".into(),
+                message: format!("{name} is somewhere else now. The language server would change these files to match:"),
+                buttons: vec![update, dialog::Button::cancel("Leave Them")],
+                paths: Vec::new(),
+                default: 1,
+                cancel: 1,
+            }
+            .about(about),
+        );
+    }
+
+    /// Forget what a server said about files it was not told of.
+    pub(super) fn forget_elsewhere(&mut self, by: &Key) {
+        self.elsewhere.retain(|_, (whose, _)| whose != by);
     }
 
     /// An edit after a move names the file by where it will be. A buffer is
@@ -2241,6 +2374,11 @@ impl AppState {
                         // doubt, as it always has: for those, the newest
                         // publish is the best answer there is.
                         doc.accept_diagnostics(version.unwrap_or(doc.version), said, items);
+                        self.elsewhere.remove(&path);
+                    } else if items.is_empty() {
+                        self.elsewhere.remove(&path);
+                    } else if said == document::Channel::Pushed {
+                        self.elsewhere.insert(path, (by.clone(), items));
                     }
     }
 

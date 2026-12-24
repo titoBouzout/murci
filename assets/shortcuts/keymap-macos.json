@@ -50,6 +50,7 @@
 
   // Option+letter types a character (∑, ø, ç), so none of those is a chord.
   { "keys": "alt+o", "command": "none" },
+  { "keys": "alt+shift+o", "command": "none" },
   { "keys": "alt+d", "command": "none" },
   { "keys": "ctrl+alt+d", "command": "open_under_cursor" },
   { "keys": "alt+.", "command": "none" },

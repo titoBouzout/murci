@@ -36,6 +36,7 @@ pub(super) struct Owed {
     pub(super) about: PathBuf,
     /// The version of it the server had been told of.
     pub(super) version: u64,
+    pub(super) detail: Detail,
 }
 
 /// When a question stops being worth waiting for.
@@ -438,6 +439,7 @@ pub(super) fn run(
                             let had_files = stop(&mut servers, &mut starting, &key, &actions);
                             pending.retain(|_, batch| batch.key != key);
                             logs.remove(&key);
+                            let _ = actions.send(Action::LspRetired(key.clone()));
                             // A root nobody is in should have no files in it
                             // either, so this is a disagreement rather than a
                             // tidy-up: something is still open on a server
@@ -658,6 +660,10 @@ pub(super) fn run(
                         // A question it said it does not answer is a round trip
                         // to be told so. Only once it has said — before that
                         // the question waits with the rest.
+                        let detail = match detail {
+                            Detail::Run(run) if kind == Ask::Tokens && !provides(&server.caps, kind, &detail) => Detail::Within(run),
+                            detail => detail,
+                        };
                         if server.initialized && !provides(&server.caps, kind, &detail) {
                             let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(server.refusal(kind)) });
                             continue;
@@ -721,38 +727,37 @@ pub(super) fn run(
                             reply(LspReply::Failed("that offer is no longer on the table".into()));
                             continue;
                         };
-                        let edit = item.get("edit").filter(|_| !edited).map(parse_workspace_edit).unwrap_or_default();
-                        if !edit.is_empty() {
-                            reply(match item.get("command").is_some() {
-                                true => LspReply::EditsThen(edit),
-                                false => LspReply::Edits(edit),
-                            });
+                        // One with no edit in it may only not have worked it
+                        // out yet. A bare command has none to work out.
+                        let bare = item.get("command").is_some_and(Value::is_string);
+                        if !edited && !bare && item.get("edit").is_none() && provides(&server.caps, Ask::Unfold, &Detail::None) {
+                            ask(server, request, Ask::Unfold, &path, Detail::Offer { answer, index }, &item, tuning.timeout, None);
                             continue;
                         }
-                        // A command is the server doing it on its own side,
-                        // and what comes back from one is nothing: the changes
-                        // it makes arrive as a `workspace/applyEdit` of its
-                        // own, which is a request to us and is answered where
-                        // the rest of them are.
-                        let Some(command) = item.get("command") else {
-                            reply(match item.get("edit") {
-                                Some(_) => LspReply::Done,
-                                None => LspReply::Failed("that offer does nothing".into()),
-                            });
-                            continue;
-                        };
-                        // A `Command` may itself be the whole item — some
-                        // servers answer `codeAction` with bare commands — in
-                        // which case its `command` field is the name.
-                        let command = match command.get("command") {
-                            Some(_) => command.clone(),
-                            None => item.clone(),
-                        };
-                        let params = json!({
-                            "command": command.get("command").cloned().unwrap_or(Value::Null),
-                            "arguments": command.get("arguments").cloned().unwrap_or(json!([])),
-                        });
-                        ask(server, request, Ask::Execute, &path, Detail::None, &params, tuning.timeout, None);
+                        run_offer(server, request, &path, &item, edited, tuning.timeout, &actions);
+                    }
+
+                    LspMessage::Moving { request, files } => {
+                        let keys: Vec<Key> = servers.keys().cloned().collect();
+                        for key in keys {
+                            let about = moved_in(&key, &files, &registry);
+                            let Some((first, _)) = about.first() else { continue };
+                            // Answered about the text on screen, not the disk's.
+                            flush_server(&mut servers, &mut pending, &key, tuning.timeout);
+                            let Some(server) = servers.get_mut(&key) else { continue };
+                            if provides(&server.caps, Ask::Moving, &Detail::None) {
+                                ask(server, request, Ask::Moving, first, Detail::None, &moved_params(&about), tuning.timeout, None);
+                            }
+                        }
+                    }
+
+                    LspMessage::Moved(files) => {
+                        for (key, server) in servers.iter_mut() {
+                            let about = moved_in(key, &files, &registry);
+                            if !about.is_empty() && server.caps.pointer("/workspace/fileOperations/didRename").is_some_and(Value::is_object) {
+                                notify(server, "workspace/didRenameFiles", moved_params(&about));
+                            }
+                        }
                     }
 
                     LspMessage::DidSave { path, language, root, text } => {
@@ -821,6 +826,14 @@ pub(super) fn run(
                         for key in keys {
                             catch_up(&mut servers, &key, &registry, &self_tx, &tuning);
                         }
+                    }
+
+                    // Half a question, whose other half has nobody to go to.
+                    LspMessage::Internal(key, pid, Said::Prepared { request, .. } | Said::Unfolded { request, .. })
+                        if servers.get(&key).is_none_or(|server| server.child.id() != pid) =>
+                    {
+                        let why = "the language server was stopped".to_string();
+                        let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(why) });
                     }
 
                     // A process killed on purpose may still be talking: its
@@ -1035,18 +1048,41 @@ pub(super) fn run(
                         }
                     }
 
+                    LspMessage::Internal(key, _, Said::Prepared { request, kind, about, item }) => {
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        let params = match kind {
+                            Ask::Link => item,
+                            _ => json!({ "item": item }),
+                        };
+                        ask(server, request, kind, &about, Detail::Prepared, &params, tuning.timeout, None);
+                    }
+
+                    LspMessage::Internal(key, _, Said::Unfolded { request, about, answer, index, item }) => {
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        // Kept whole: its command is asked for by the same number.
+                        if let Some((_, items)) = server.offered.as_mut().filter(|(from, _)| *from == answer)
+                            && let Some(kept) = items.get_mut(index)
+                        {
+                            *kept = item.clone();
+                        }
+                        run_offer(server, request, &about, &item, false, tuning.timeout, &actions);
+                    }
+
                     LspMessage::Internal(key, _, Said::Completed(request, raw)) => {
                         if let Some(server) = servers.get_mut(&key) {
                             server.completed = Some((request, raw));
                         }
                     }
 
-                    // Only for a file it still has open: a publish that crosses
-                    // a close would otherwise leave a file's worth of JSON
-                    // behind nothing ever asks about again. And not one it was
-                    // lent, which is another server's to speak of.
+                    // Its own words are kept only for a file it still has
+                    // open: nothing asks about the others again. And nothing of
+                    // one it was lent, which is another server's to speak of.
                     LspMessage::Internal(key, _, Said::Published { path, version, raw, items }) => {
-                        let Some(server) = servers.get_mut(&key).filter(|s| s.open.contains_key(&path) && !s.borrowed.contains(&path)) else { continue };
+                        let Some(server) = servers.get_mut(&key).filter(|s| !s.borrowed.contains(&path)) else { continue };
+                        if !server.open.contains_key(&path) {
+                            let _ = actions.send(Action::Diagnostics { by: key, path, version: None, said: Channel::Pushed, items });
+                            continue;
+                        }
                         // One that does not say is about what it was last told.
                         let version = version.or(server.open.get(&path).copied());
                         server.complaints.entry(path.clone()).or_default().published = raw;
@@ -1479,7 +1515,7 @@ fn ask(
     let Some(body) = written(&message) else { return };
     let version = server.open.get(about).copied().unwrap_or(0);
     if let Ok(mut map) = server.pending.lock() {
-        map.insert(id, Owed { request, kind, about: about.to_path_buf(), version });
+        map.insert(id, Owed { request, kind, about: about.to_path_buf(), version, detail: detail.clone() });
     }
     if let Some(wait) = patience.or(timeout) {
         server.waiting.push(Waiting { at: Instant::now() + wait, id, patience: wait, extends: patience.is_none() });
@@ -1488,6 +1524,49 @@ fn ask(
         true => server.writer.send_text(body),
         false => server.queued_queries.push(HeldQuery { id, about: about.to_path_buf(), kind, detail, body }),
     }
+}
+
+/// Do what an offer says: its edit goes back to be made, else its command is
+/// run. A command is the server doing it on its own side, and what it changes
+/// arrives as a `workspace/applyEdit` of its own.
+fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edited: bool, timeout: Option<Duration>, actions: &Sender<Action>) {
+    let reply = |reply| {
+        let _ = actions.send(Action::LspReply { request, reply });
+    };
+    let edit = item.get("edit").filter(|_| !edited).map(parse_workspace_edit).unwrap_or_default();
+    let command = item.get("command");
+    if !edit.is_empty() {
+        return reply(match command.is_some() {
+            true => LspReply::EditsThen(edit),
+            false => LspReply::Edits(edit),
+        });
+    }
+    let Some(command) = command else {
+        return reply(match item.get("edit") {
+            Some(_) => LspReply::Done,
+            None => LspReply::Failed("that offer does nothing".into()),
+        });
+    };
+    // A `Command` may itself be the whole item, in which case its `command`
+    // field is the name.
+    let command = if command.is_object() { command } else { item };
+    let params = json!({
+        "command": command.get("command").cloned().unwrap_or(Value::Null),
+        "arguments": command.get("arguments").cloned().unwrap_or(json!([])),
+    });
+    ask(server, request, Ask::Execute, path, Detail::None, &params, timeout, None);
+}
+
+/// The moves a server hears about: its own project's, of files it reads and of
+/// folders, which are the names with no extension as far as can be told here.
+fn moved_in(key: &Key, files: &[(PathBuf, PathBuf)], registry: &Registry) -> Vec<(PathBuf, PathBuf)> {
+    let reads = |path: &Path| path.extension().is_none() || registry.languages(&key.0).any(|language| language == Language::from_path(path));
+    files.iter().filter(|(from, _)| watches(key.1.as_deref(), from) && reads(from)).cloned().collect()
+}
+
+fn moved_params(files: &[(PathBuf, PathBuf)]) -> Value {
+    let files: Vec<Value> = files.iter().map(|(from, to)| json!({ "oldUri": file_uri(from), "newUri": file_uri(to) })).collect();
+    json!({ "files": files })
 }
 
 /// Send the questions there is nothing left to hold for, but those it turns out
@@ -1625,7 +1704,7 @@ pub(super) fn query_params(
     match (kind, detail) {
         // About the file rather than a position: a `position` here would be a
         // field the protocol does not define.
-        (Ask::Symbols, _) => json!({ "textDocument": uri }),
+        (Ask::Symbols | Ask::Link | Ask::Lenses, _) | (Ask::Tokens, Detail::Within(_)) => json!({ "textDocument": uri }),
         // About a word rather than a file at all: the only question here that
         // names neither.
         (Ask::Named, Detail::Name(query)) => json!({ "query": query }),
@@ -1639,11 +1718,11 @@ pub(super) fn query_params(
             "position": at,
             "newName": name,
         }),
-        // The run, and what the server already said about it. `only` is left
-        // out on purpose: a list of every kind of thing that can be done here
-        // is the question, and narrowing it to quick fixes would hide the
-        // refactor that is the reason somebody selected three lines.
-        (Ask::Actions, Detail::Run(run)) => {
+        // The run, and what the server already said about it. `only` is for
+        // the questions about one kind: a list of what can be done here is of
+        // every kind, and narrowing it to quick fixes would hide the refactor
+        // that is the reason somebody selected three lines.
+        (Ask::Actions | Ask::OrganizeImports | Ask::FixAll, Detail::Run(run)) => {
             // Only the complaints that overlap what was asked about. A file
             // with two hundred squiggles would otherwise send all of them to
             // ask about one line.
@@ -1653,11 +1732,11 @@ pub(super) fn query_params(
                 .filter(|item| item.get("range").is_some_and(|r| overlaps(r, run)))
                 .cloned()
                 .collect();
-            json!({
-                "textDocument": uri,
-                "range": span(run),
-                "context": { "diagnostics": touching },
-            })
+            let mut context = json!({ "diagnostics": touching });
+            if let Some(only) = kind.only() {
+                context["only"] = json!([only]);
+            }
+            json!({ "textDocument": uri, "range": span(run), "context": context })
         }
         (Ask::Format, Detail::Layout { width, spaces, run }) => {
             let options = json!({
@@ -1710,6 +1789,7 @@ pub(super) fn overlaps(range: &Value, span: &Span) -> bool {
 /// server that has said it does not do this, and that is the one this skips;
 /// anything else comes back empty or as an error, which is answered already.
 pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
+    let says = |at: &str| caps.pointer(at).is_some_and(|p| *p != Value::Bool(false) && !p.is_null());
     let field = match kind {
         Ask::Hover => "hoverProvider",
         Ask::Definition => "definitionProvider",
@@ -1733,7 +1813,7 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
                 .unwrap_or(false)
         }
         Ask::Rename => "renameProvider",
-        Ask::Actions => "codeActionProvider",
+        Ask::Actions | Ask::OrganizeImports | Ask::FixAll => "codeActionProvider",
         Ask::Format => match detail {
             Detail::Layout { run: Some(_), .. } => "documentRangeFormattingProvider",
             _ => "documentFormattingProvider",
@@ -1741,12 +1821,20 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Execute => "executeCommandProvider",
         // Asked for by nobody, so only of a server that says it has them.
         Ask::Resolve => return caps.pointer("/completionProvider/resolveProvider") == Some(&Value::Bool(true)),
-        Ask::Hints => return caps.get("inlayHintProvider").is_some_and(|p| *p != Value::Bool(false) && !p.is_null()),
+        Ask::Hints => return says("/inlayHintProvider"),
         Ask::Tokens => {
-            return caps
-                .pointer("/semanticTokensProvider/range")
-                .is_some_and(|p| *p != Value::Bool(false) && !p.is_null())
+            return says(match detail {
+                Detail::Within(_) => "/semanticTokensProvider/full",
+                _ => "/semanticTokensProvider/range",
+            })
         }
+        // Too few answer these for silence to be worth a question.
+        Ask::Callers | Ask::Callees => return says("/callHierarchyProvider"),
+        Ask::Supertypes | Ask::Subtypes => return says("/typeHierarchyProvider"),
+        Ask::Link => return says("/documentLinkProvider"),
+        Ask::Lenses => return says("/codeLensProvider"),
+        Ask::Unfold => return says("/codeActionProvider/resolveProvider"),
+        Ask::Moving => return says("/workspace/fileOperations/willRename"),
         Ask::Pull => return caps.get("diagnosticProvider").is_some_and(Value::is_object),
     };
     !matches!(caps.get(field), Some(Value::Bool(false)))
@@ -2264,7 +2352,9 @@ fn welcome(
                     "inlayHint": { "dynamicRegistration": false },
                     "semanticTokens": {
                         "dynamicRegistration": false,
-                        "requests": { "range": true, "full": false },
+                        // The whole file is asked for only where a range is
+                        // not answered.
+                        "requests": { "range": true, "full": true },
                         "tokenTypes": [
                             "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
                             "parameter", "variable", "property", "enumMember", "function", "method", "macro",
@@ -2348,14 +2438,15 @@ fn welcome(
                     // What can be done here. The literal support is what turns
                     // the answer from a list of opaque commands into a list of
                     // titles with kinds — which is what makes it a list worth
-                    // reading. No `resolveSupport`: a client that does not ask
-                    // for lazy resolution is one every server answers
-                    // completely the first time, and the alternative is a
-                    // round trip between picking a fix and it happening.
+                    // reading. The edit may come later, for the one picked:
+                    // some servers offer nothing they would have to work out
+                    // for a client that cannot ask again.
                     "codeAction": {
                         "dynamicRegistration": false,
                         "isPreferredSupport": true,
                         "disabledSupport": true,
+                        "dataSupport": true,
+                        "resolveSupport": { "properties": ["edit", "command"] },
                         "codeActionLiteralSupport": {
                             "codeActionKind": {
                                 "valueSet": [
@@ -2368,6 +2459,10 @@ fn welcome(
                     },
                     "formatting": { "dynamicRegistration": false },
                     "rangeFormatting": { "dynamicRegistration": false },
+                    "callHierarchy": { "dynamicRegistration": false },
+                    "typeHierarchy": { "dynamicRegistration": false },
+                    "codeLens": { "dynamicRegistration": false },
+                    "documentLink": { "dynamicRegistration": false, "tooltipSupport": false },
                 },
                 "workspace": {
                     "workspaceFolders": true,
@@ -2398,13 +2493,14 @@ fn welcome(
                     // gets to ask for — it would be asking for a recursive
                     // watch on the project, and there is not one to give.
                     "didChangeWatchedFiles": { "dynamicRegistration": false },
+                    "fileOperations": { "dynamicRegistration": false, "willRename": true, "didRename": true },
                     "diagnostics": { "refreshSupport": true },
                     "inlayHint": { "refreshSupport": true },
                     "semanticTokens": { "refreshSupport": true },
                 },
                 // Without it a server says nothing of being busy, and one
                 // indexing a project looks exactly like one that is wedged.
-                "window": { "workDoneProgress": true },
+                "window": { "workDoneProgress": true, "showDocument": { "support": true } },
                 // Every position in every message here — a caret, a splice, a
                 // squiggle — is counted in UTF-16 code units, because that is
                 // what the protocol counted before it offered a choice. Saying
