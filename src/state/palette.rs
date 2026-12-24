@@ -370,6 +370,11 @@ pub struct Palette {
     pub preview: Option<String>,
 }
 
+/// A place as a row says it, down to the column: two on one line are two rows.
+fn written_at(path: &std::path::Path, (line, column): (usize, usize), folders: &[std::path::PathBuf]) -> String {
+    format!("{}:{}:{}", shown(path, folders).display(), line + 1, column + 1)
+}
+
 /// A path as it reads under the deepest of `folders` that holds it.
 fn shown<'a>(path: &'a std::path::Path, folders: &[std::path::PathBuf]) -> &'a std::path::Path {
     folders
@@ -730,7 +735,7 @@ impl Palette {
             .iter()
             .map(|loc| {
                 Row::plain(
-                    format!("{}:{}", shown(&loc.path, folders).display(), loc.line + 1),
+                    written_at(&loc.path, (loc.line, loc.character), folders),
                     Value::at(loc, from),
                 )
             })
@@ -757,7 +762,7 @@ impl Palette {
                 Row {
                     mark: Some(Mark::Problem(item.severity)),
                     ..Row::plain(
-                        format!("{said}{source}  {}:{}", shown(path, folders).display(), item.line + 1),
+                        format!("{said}{source}  {}", written_at(path, (item.line, item.start_u16), folders)),
                         Value::Place {
                             path: path.to_path_buf(),
                             line: item.line,
@@ -833,9 +838,8 @@ impl Palette {
                     caption.push_str("  ");
                     caption.push_str(&item.container);
                 }
-                let place = format!("{}:{}", shown(&item.loc.path, folders).display(), item.loc.line + 1);
                 caption.push_str("  ");
-                caption.push_str(&place);
+                caption.push_str(&written_at(&item.loc.path, (item.loc.line, item.loc.character), folders));
                 Row {
                     caption,
                     value: Value::at(&item.loc, from),

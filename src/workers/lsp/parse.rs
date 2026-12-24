@@ -1,6 +1,7 @@
 //! Replies, as the protocol writes them, into the shapes the state reads.
 
 use super::*;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
@@ -991,6 +992,18 @@ pub(super) fn link_at(links: &Value, line: usize, character: usize) -> Option<&V
 /// Whether a uri is one for the browser.
 pub(super) fn is_page(uri: &str) -> bool {
     uri.starts_with("https://") || uri.starts_with("http://")
+}
+
+/// Places a file at a time, the files in the order the server came to them, and
+/// down each: TypeScript goes back to a file by way of another.
+pub(super) fn by_file(mut places: Vec<Loc>) -> Vec<Loc> {
+    let mut files: HashMap<PathBuf, usize> = HashMap::new();
+    for place in &places {
+        let next = files.len();
+        files.entry(place.path.clone()).or_insert(next);
+    }
+    places.sort_by_key(|place| (files.get(&place.path).copied(), place.line, place.character));
+    places
 }
 
 /// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.

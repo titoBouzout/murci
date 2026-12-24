@@ -1476,6 +1476,14 @@ mod tests {
         handle.shutdown();
     }
 
+    /// Uses are read a file at a time, as they come down it.
+    #[test]
+    fn uses_are_listed_a_file_at_a_time() {
+        let at = |path: &str, line| Loc { path: PathBuf::from(path), line, character: 4 };
+        let places = by_file(vec![at("/b", 2), at("/b", 1), at("/a", 9), at("/a", 3), at("/b", 0)]);
+        assert_eq!(places, [at("/b", 0), at("/b", 1), at("/b", 2), at("/a", 3), at("/a", 9)]);
+    }
+
     /// What a rename opens on is the server's to refuse, and the editor's to
     /// decide only where the server cannot be asked or says so.
     #[test]

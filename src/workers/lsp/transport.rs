@@ -465,7 +465,8 @@ impl Listener {
             // apply an edit.
             Ask::Execute => LspReply::Done,
             Ask::Complete | Ask::Pull | Ask::Check | Ask::Fill => LspReply::Empty,
-            Ask::Definition | Ask::TypeDefinition | Ask::Implementation | Ask::Declaration | Ask::References => {
+            Ask::References => some(by_file(parse_locations(result)), LspReply::Locations),
+            Ask::Definition | Ask::TypeDefinition | Ask::Implementation | Ask::Declaration => {
                 some(parse_locations(result), LspReply::Locations)
             }
         })

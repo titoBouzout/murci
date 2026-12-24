@@ -17217,7 +17217,7 @@ fn main(el: DOMElement)
         };
         let rows = listed(&mut state);
         assert_eq!(rows.len(), 2, "{rows:?}");
-        assert!(rows[0].starts_with("bad  ") && rows[0].ends_with("never-opened.rs:5"), "{rows:?}");
+        assert!(rows[0].starts_with("bad  ") && rows[0].ends_with("never-opened.rs:5:1"), "{rows:?}");
         assert!(rows[1].starts_with("mild  "), "{rows:?}");
         assert_eq!(state.docs.len(), 1, "listing opens nothing");
 
