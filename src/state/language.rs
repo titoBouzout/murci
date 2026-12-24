@@ -1148,6 +1148,18 @@ impl AppState {
                     self.save_on(ask.view, Some(ask.kind), w);
                 }
             }
+            LspReply::EditsTo(fixes, stop) => {
+                let run = self.run_of_stop(&ask, &fixes, &stop);
+                if self.apply_fixes(fixes, &ask.footing, w)
+                    && let Some((start, end)) = run
+                    && let Some(view) = self.views.get_mut(&ask.view)
+                {
+                    view.set_carets(vec![Caret { anchor: start, cursor: end, goal_col: None, primary: true }]);
+                    if stop.named {
+                        self.lsp_query(ask.view, Question { at: Some(start), ..Question::about(Ask::Naming) }, w);
+                    }
+                }
+            }
             LspReply::EditsThen(fixes) => {
                 let made = self.apply_fixes(fixes, &ask.footing, w);
                 match ask.footing {
@@ -1587,6 +1599,36 @@ impl AppState {
             self.window = window;
         }
         self.win_mut().palette = Some(palette::Palette::rename(view, at, name));
+    }
+
+    /// Where a stop in one of these edits is once they are made, where they are
+    /// about the file that was asked about.
+    fn run_of_stop(&self, ask: &PendingAsk, fixes: &[Fix], stop: &crate::workers::lsp::Stop) -> Option<(usize, usize)> {
+        let doc = self.docs.get(ask.doc).filter(|doc| doc.path.as_ref() == Some(&stop.path))?;
+        let edits: Vec<_> = fixes
+            .iter()
+            .filter_map(|fix| match fix {
+                Fix::Edit { path, edits, .. } if *path == stop.path => Some(edits),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect();
+        let (own, text) = (doc.char_of_lsp(stop.span.line, stop.span.character), doc.line_ending.applied(&stop.text));
+        let (mut added, mut removed) = (0, 0);
+        for (start, end, new) in document::placed(&doc.text, doc.line_ending, &edits)? {
+            if start == own && new == text {
+                // Its lines end as the file's do by then.
+                let along = |chars: usize| {
+                    let before: String = stop.text.chars().take(chars).collect();
+                    start + added - removed + doc.line_ending.applied(&before).chars().count()
+                };
+                return Some((along(stop.run.0), along(stop.run.1)));
+            }
+            added += new.chars().count();
+            removed += end - start;
+        }
+        None
     }
 
     /// Start renaming what is at a place a server wrote, where that is the file

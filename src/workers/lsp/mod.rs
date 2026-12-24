@@ -597,6 +597,19 @@ pub enum Fix {
     Delete(PathBuf),
 }
 
+/// Where an offer leaves the caret, in what one of its edits writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stop {
+    pub path: PathBuf,
+    /// The edit, by where it goes and what it writes.
+    pub span: Span,
+    pub text: String,
+    /// The run of that to have selected, in characters.
+    pub run: (usize, usize),
+    /// It is a name nobody chose, to be given one.
+    pub named: bool,
+}
+
 /// One thing that could be done about the text here, as `textDocument/
 /// codeAction` offers it.
 ///
@@ -702,6 +715,8 @@ pub enum LspReply {
     /// The same from a code action that has a command to run after them, which
     /// must not start before the server has been told of the edits.
     EditsThen(Vec<Fix>),
+    /// Edits after which there is a place to go on typing.
+    EditsTo(Vec<Fix>, Stop),
     /// What else accepting a completion does to the file: its import.
     Resolved(Vec<(Span, String)>),
     /// What the server would write on the lines asked about, in order. Empty
@@ -1921,6 +1936,31 @@ mod tests {
         assert_eq!(signature(1), Some((8, 9)));
         let empty = json!({ "activeParameter": 1, "signatures": [{ "label": "f(a, b)", "activeParameter": null, "parameters": [{ "label": "a" }, { "label": "b" }] }] });
         assert_eq!(parse_signature(&empty).and_then(|said| said.all[said.shown].active), Some((5, 6)), "left empty is not said");
+    }
+
+    /// An offer's edit may be a snippet, in the protocol's shape or in
+    /// rust-analyzer's: its text goes in, and where to type is told apart.
+    #[test]
+    fn an_offer_says_where_to_go_on_typing() {
+        let range = json!({ "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } });
+        let offer = |edit: Value| json!({
+            "command": { "title": "rename", "command": NAME_IT },
+            "edit": { "documentChanges": [{ "textDocument": { "uri": "file:///x.rs", "version": 1 }, "edits": [edit] }] },
+        });
+        for edit in [
+            json!({ "range": range, "newText": "let $0name = {\\};", "insertTextFormat": 2 }),
+            json!({ "range": range, "snippet": { "kind": "snippet", "value": "let $0name = {\\};" } }),
+        ] {
+            let offer = offer(edit);
+            let stop = parse_stop(&offer).expect("a place");
+            assert_eq!((stop.text.as_str(), stop.run, stop.named), ("let name = {};", (4, 4), true));
+            let [Fix::Edit { edits, .. }] = &parse_workspace_edit(&offer["edit"])[..] else { panic!("one file") };
+            assert_eq!(edits[0].1, stop.text);
+        }
+        let plain = offer(json!({ "range": range, "newText": "cost: $0" }));
+        assert_eq!(parse_stop(&plain), None);
+        let [Fix::Edit { edits, .. }] = &parse_workspace_edit(&plain["edit"])[..] else { panic!("one file") };
+        assert_eq!(edits[0].1, "cost: $0");
     }
 
     /// Every overload is kept, each with its own argument, and the one the

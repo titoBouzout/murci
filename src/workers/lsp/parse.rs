@@ -7,6 +7,7 @@ use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use crate::state::completion::flatten;
 use crate::state::document::{Diagnostic, Severity};
 
 /// A row as the protocol writes it. What it says that is not here is dropped,
@@ -486,12 +487,35 @@ pub(super) fn parse_edits(value: &Value) -> Vec<(Span, String)> {
         .iter()
         .filter_map(|item| {
             let span = parse_span(item.get("range")?)?;
-            let text = item.get("newText").and_then(|t| t.as_str()).unwrap_or_default();
-            Some((span, text.to_string()))
+            Some((span, written_by(item).0))
         })
         .collect();
     out.sort_by_key(|(span, _)| (span.line, span.character));
     out
+}
+
+/// What an edit writes, and the places to type it names, where it is a snippet:
+/// the protocol's own, or rust-analyzer's from before there was one.
+fn written_by(edit: &Value) -> (String, Vec<(usize, usize)>) {
+    let text = |at: &str| edit.pointer(at).and_then(Value::as_str);
+    match (text("/snippet/value"), text("/newText")) {
+        (Some(snippet), _) => flatten(snippet),
+        (_, Some(snippet)) if edit.get("insertTextFormat").and_then(Value::as_u64) == Some(2) => flatten(snippet),
+        (_, plain) => (plain.unwrap_or_default().to_string(), Vec::new()),
+    }
+}
+
+/// The first place to type an offer names, of those in its edits.
+pub(super) fn parse_stop(offer: &Value) -> Option<Stop> {
+    let changes = offer.pointer("/edit/documentChanges")?.as_array()?;
+    let named = command_of(offer).and_then(|command| command.get("command")) == Some(&json!(NAME_IT));
+    changes.iter().find_map(|change| {
+        let path = change.pointer("/textDocument/uri").and_then(Value::as_str).and_then(uri_to_path)?;
+        change.get("edits")?.as_array()?.iter().find_map(|edit| {
+            let (text, stops) = written_by(edit);
+            Some(Stop { path: path.clone(), span: parse_span(edit.get("range")?)?, text, run: *stops.first()?, named })
+        })
+    })
 }
 
 /// A `WorkspaceEdit`, in either of the two shapes the protocol has for one.

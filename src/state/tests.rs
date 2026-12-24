@@ -9129,6 +9129,29 @@ fn main() { pri
         assert_eq!(state.views[&tab].cursor(), 3);
     }
 
+    /// Where an offer says to go on typing is found in the text as it is after
+    /// all of its edits, in a file whose lines end in two characters too.
+    #[test]
+    fn an_offer_leaves_the_caret_where_it_says() {
+        for ending in ["\n", "\r\n"] {
+            let (mut state, w, tab, doc) = able_file(Default::default());
+            state.docs[doc].text = Rope::from_str(&format!("a{ending}b(1 + 2);{ending}"));
+            state.docs[doc].line_ending = document::LineEnding::detect(&state.docs[doc].text);
+            let path = state.docs[doc].path.clone().unwrap();
+            let place = |line, from, to| crate::workers::lsp::Span { line, character: from, end_line: line, end_character: to };
+            let text = "let x =\n1 + 2;\n".to_string();
+            let edits = vec![(place(1, 2, 7), "x".to_string()), (place(0, 0, 0), "// b\n".to_string()), (place(1, 0, 0), text.clone())];
+            let stop = crate::workers::lsp::Stop { path: path.clone(), span: place(1, 0, 0), text, run: (8, 13), named: true };
+            let request = ask(&mut state, tab, Ask::Actions);
+            let fixes = vec![Fix::Edit { path, version: None, edits }];
+            state.apply(Action::LspReply { request, reply: LspReply::EditsTo(fixes, stop) }, &w);
+            assert_eq!(state.docs[doc].text.to_string(), "// b\na\nlet x =\n1 + 2;\nb(x);\n".replace('\n', ending));
+            let (start, end) = state.views[&tab].primary().range();
+            assert_eq!(state.docs[doc].text.slice(start..end).to_string(), "1 + 2");
+            assert!(asked(&state, Ask::Naming).is_some());
+        }
+    }
+
     /// What a row on the first line says it replaces.
     fn replaced(character: usize, end_character: usize) -> crate::workers::lsp::Span {
         crate::workers::lsp::Span { line: 0, character, end_line: 0, end_character }

@@ -1576,7 +1576,10 @@ fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edite
     if !edit.is_empty() {
         return reply(match command.is_some() {
             true => LspReply::EditsThen(edit),
-            false => LspReply::Edits(edit),
+            false => match parse_stop(item) {
+                Some(stop) => LspReply::EditsTo(edit, stop),
+                None => LspReply::Edits(edit),
+            },
         });
     }
     let Some(command) = command else {
@@ -1595,6 +1598,9 @@ fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edite
     });
     ask(server, request, Ask::Execute, path, Detail::None, &params, timeout, patience);
 }
+
+/// What rust-analyzer would have done next about a name it made up.
+pub(super) const NAME_IT: &str = "rust-analyzer.rename";
 
 /// How many lenses that came without a command are asked about. A list is read
 /// from the top, and a server works each of these out by itself.
@@ -2588,6 +2594,7 @@ fn client_capabilities() -> Value {
                         // move a file — and renaming a Rust module moves one.
                         "documentChanges": true,
                         "resourceOperations": ["create", "rename"],
+                        "snippetEditSupport": true,
                         // What to do when part of an edit cannot be applied.
                         // `abort` is the honest answer here: this client
                         // applies what it can to the buffers it holds and says
@@ -2625,8 +2632,9 @@ fn client_capabilities() -> Value {
                         "retryOnContentModified": DRAWN.map(|kind| kind.method(&Detail::None)),
                     },
                 },
-                // rust-analyzer lists only the lenses its client can open.
-                "experimental": { "commands": { "commands": ["rust-analyzer.showReferences"] } },
+                // rust-analyzer lists only the lenses its client can open, and
+                // says where the caret goes only to one that asked.
+                "experimental": { "snippetTextEdit": true, "commands": { "commands": ["rust-analyzer.showReferences", NAME_IT] } },
             })
 }
 
