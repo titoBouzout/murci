@@ -22,12 +22,15 @@
 //! that makes the editor worse, which is the one thing this command must not do.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crossbeam_channel::Sender;
 
 use syntect::parsing::SyntaxDefinition;
 
 use crate::state::action::Action;
+use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
 
 /// Where the definitions come from unless `syntax_source` says otherwise:
@@ -51,7 +54,11 @@ pub fn run(actions: &Sender<Action>, dir: PathBuf, source: String) {
     std::thread::Builder::new()
         .name("syntaxes".into())
         .spawn(move || {
-            let (ok, detail) = match update(&actions, &dir, &source) {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let task = Work::new("Fetching syntax definitions").stopped_at(&cancel).start(&actions);
+            let updated = update(&actions, &dir, &source, &cancel);
+            task.finish(Ended::of(&updated, &cancel));
+            let (ok, detail) = match updated {
                 Ok(count) => (true, format!("{count} definitions")),
                 Err(err) => (false, err),
             };
@@ -71,7 +78,7 @@ fn say(actions: &Sender<Action>, line: impl Into<String>) {
     });
 }
 
-fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, String> {
+fn update(actions: &Sender<Action>, dir: &Path, source: &str, cancel: &AtomicBool) -> Result<usize, String> {
     // Unpacked beside the destination rather than in the system temp folder,
     // so a half-finished update is visible, is on the same filesystem as what
     // it will become, and is cleaned up by the same line that makes it.
@@ -82,11 +89,13 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
     let archive = staging.join("Packages.tar.gz");
     step(
         actions,
+        cancel,
         &["curl", "-fsSL", "-o", &archive.to_string_lossy(), source],
     )?;
 
     step(
         actions,
+        cancel,
         &[
             "tar",
             "-xzf",
@@ -270,8 +279,8 @@ fn collect(root: &Path, from: &Path, files: &mut Vec<(PathBuf, String)>, depth: 
 }
 
 /// One subprocess, its output streamed as it arrives.
-fn step(actions: &Sender<Action>, argv: &[&str]) -> Result<(), String> {
-    crate::workers::program::run(argv, &[], |line| say(actions, line))
+fn step(actions: &Sender<Action>, cancel: &AtomicBool, argv: &[&str]) -> Result<(), String> {
+    crate::workers::program::run(argv, &[], cancel, |line| say(actions, line))
 }
 
 #[cfg(test)]
@@ -295,7 +304,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let copied = update(&tx, &dir, DEFAULT_SOURCE).expect("update");
+        let copied = update(&tx, &dir, DEFAULT_SOURCE, &AtomicBool::new(false)).expect("update");
         drop(tx);
         assert!(copied > 0);
         let said: Vec<String> = rx

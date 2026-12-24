@@ -26,6 +26,7 @@ use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
 
 use crate::state::action::Action;
+use crate::state::progress::Work;
 use crate::state::shelf::Asked;
 use crate::state::tab::{Matches, TabId};
 
@@ -99,7 +100,11 @@ impl Waiting {
 fn run(rx: Receiver<Request>, actions: Sender<Action>) {
     let waiting = Waiting { rx, taken: RefCell::default() };
     while let Some(Request { view, text, asked: Asked { version, query, separators, from } }) = waiting.next() {
-        let go = || !waiting.superseded(view);
+        let task = RefCell::new(Work::new("Finding matches").passing().once_slow(&actions));
+        let go = || {
+            task.borrow_mut().advance(0, String::new);
+            !waiting.superseded(view)
+        };
         // A pattern that does not compile finds nothing; the row says why.
         let search = query.search(&separators).ok();
         if let Some(from) = from {

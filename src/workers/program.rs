@@ -2,7 +2,9 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// What an executable's name may end in here, best first.
 pub const ENDINGS: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
@@ -30,8 +32,40 @@ pub fn on_path(program: &str) -> Option<PathBuf> {
 /// into a document the size of the package being downloaded.
 const MAX_LINES: usize = 400;
 
-/// Run a program to its end, the command itself being the first thing said.
-pub fn run(argv: &[&str], env: &[(String, String)], say: impl Fn(String) + Sync) -> Result<(), String> {
+/// How often a child is looked in on: often enough that Cancel feels like a
+/// button, rarely enough to be nothing at all on a run that takes a minute.
+const TICK: Duration = Duration::from_millis(30);
+
+/// How long a program has to go once it is asked to.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Wait for a child, or for `cancel` and then for it to go.
+///
+/// Asked to go before it is killed, as Ctrl+C in a terminal asks: git takes a
+/// half-made clone and its lock files with it when it is let.
+pub fn wait(child: &mut Child, cancel: &AtomicBool) -> std::io::Result<ExitStatus> {
+    let mut asked: Option<Instant> = None;
+    loop {
+        match asked {
+            None if cancel.load(Ordering::Relaxed) => {
+                stop_all(child.id());
+                asked = Some(Instant::now());
+            }
+            Some(at) if at.elapsed() > GRACE => {
+                let _ = child.kill();
+            }
+            _ => {}
+        }
+        match child.try_wait()? {
+            Some(status) => return Ok(status),
+            None => std::thread::sleep(TICK),
+        }
+    }
+}
+
+/// Run a program to its end or until `cancel`, the command itself being the
+/// first thing said.
+pub fn run(argv: &[&str], env: &[(String, String)], cancel: &AtomicBool, say: impl Fn(String) + Sync) -> Result<(), String> {
     let (name, args) = argv.split_first().ok_or("nothing to run")?;
     say(format!("$ {}", argv.join(" ")));
     let mut child = Command::new(on_path(name).unwrap_or_else(|| name.into()))
@@ -50,12 +84,14 @@ pub fn run(argv: &[&str], env: &[(String, String)], say: impl Fn(String) + Sync)
         child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
     ];
     // Both read, and to their end: a full pipe blocks the child, a closed one kills it.
-    std::thread::scope(|scope| {
+    let ended = std::thread::scope(|scope| {
         for stream in streams.into_iter().flatten() {
             scope.spawn(|| lines(stream, &say));
         }
+        wait(&mut child, cancel)
     });
-    match child.wait() {
+    match ended {
+        _ if cancel.load(Ordering::Relaxed) => Err("stopped".to_string()),
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("{name} {status}")),
         Err(err) => Err(err.to_string()),
@@ -167,11 +203,17 @@ mod tests {
     fn a_program_is_heard_to_its_end_whatever_it_says() {
         let said = std::sync::Mutex::new(Vec::new());
         let script = "printf 'caf\\351\\n'; i=0; while [ $i -lt 20000 ]; do echo \"line $i\"; i=$((i+1)); done; exit 0";
-        run(&["sh", "-c", script], &[], |line| said.lock().unwrap().push(line)).unwrap();
+        let going = AtomicBool::new(false);
+        run(&["sh", "-c", script], &[], &going, |line| said.lock().unwrap().push(line)).unwrap();
         let said = said.into_inner().unwrap();
         assert_eq!(&said[1..3], ["caf\u{fffd}", "line 0"]);
         assert_eq!(said.len(), 1 + MAX_LINES);
-        assert!(run(&["sh", "-c", "exit 3"], &[], |_| {}).unwrap_err().contains('3'));
-        assert_eq!(run(&["murci-no-such-program"], &[], |_| {}).unwrap_err(), "murci-no-such-program is not installed");
+        assert!(run(&["sh", "-c", "exit 3"], &[], &going, |_| {}).unwrap_err().contains('3'));
+        assert_eq!(run(&["murci-no-such-program"], &[], &going, |_| {}).unwrap_err(), "murci-no-such-program is not installed");
+        // Called off, with something it started still holding its output.
+        let begun = Instant::now();
+        let stopped = run(&["sh", "-c", "echo up; sleep 60; true"], &[], &going, |line| going.store(line == "up", Ordering::Relaxed));
+        assert_eq!(stopped.unwrap_err(), "stopped");
+        assert!(begun.elapsed() < Duration::from_secs(30));
     }
 }

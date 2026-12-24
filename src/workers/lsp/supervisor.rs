@@ -13,6 +13,7 @@ use ropey::Rope;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use crate::state::action::Action;
+use crate::state::progress::Reporter;
 use crate::state::document::{Change, Channel};
 use crate::syntax::Language;
 use crate::user::lsp::NativeTypescript;
@@ -37,6 +38,9 @@ pub(super) struct Owed {
     /// The version of it the server had been told of.
     pub(super) version: u64,
     pub(super) detail: Detail,
+    /// Its row, for as long as it is owed. None for a step of a look through
+    /// the project, which has one of its own.
+    pub(super) _task: Option<Reporter>,
 }
 
 /// When a question stops being worth waiting for.
@@ -61,6 +65,7 @@ struct HeldQuery {
 #[derive(Default)]
 struct Starting {
     attempt: u64,
+    task: Option<Reporter>,
     held: Vec<(Instant, LspMessage)>,
 }
 
@@ -125,6 +130,12 @@ pub(super) struct Server {
     /// is to be done once more after.
     looking: Option<bool>,
     initialized: bool,
+    /// Its row until it is.
+    on_its_way: Option<Reporter>,
+    /// Where its questions are listed, and as whose.
+    actions: Sender<Action>,
+    language: Option<Language>,
+    root: Root,
     /// Notifications held back until `initialized` has been sent.
     queued: Vec<String>,
     /// Edits held back the same way — as edits, not as the message they would
@@ -445,7 +456,8 @@ pub(super) fn run(
                         let attempt = numbers.next().unwrap_or_default();
                         let specs = registry.specs(language).to_vec();
                         registry.announce(&actions, &key, LspStatus::Starting(specs[0].name().to_string()));
-                        starting.insert(key.clone(), Starting { attempt, ..Default::default() });
+                        let task = work(specs[0].name(), "starting", Some(language), &key.1).start(&actions);
+                        starting.insert(key.clone(), Starting { attempt, task: Some(task), ..Default::default() });
                         begin(key.clone(), attempt, specs, on_show.clone(), tuning.clone(), &self_tx);
                     }
                     if let Some(waits) = starting.get_mut(&key) {
@@ -819,7 +831,7 @@ pub(super) fn run(
                     }
 
                     LspMessage::Launched { key, outcome, .. } => {
-                        let held = starting.remove(&key).map(|waits| waits.held).unwrap_or_default();
+                        let Starting { held, task, .. } = starting.remove(&key).unwrap_or_default();
                         let started = outcome.and_then(|started| {
                             // `lsp.json` changed meanwhile: looked at like any
                             // other change to it.
@@ -830,7 +842,8 @@ pub(super) fn run(
                             welcome(*started, &key, &mut logs, &registry, &self_tx, &actions, &tuning)
                         });
                         match started {
-                            Ok(server) => {
+                            Ok(mut server) => {
+                                server.on_its_way = task;
                                 servers.insert(key, server);
                                 for (_, message) in held {
                                     let _ = again_tx.send(message);
@@ -881,6 +894,7 @@ pub(super) fn run(
                             tell_abilities(&actions, &registry, &key, &server.command, &caps);
                             server.initialized = true;
                             server.starting = None;
+                            server.on_its_way = None;
                             server.caps = caps;
                             notify(server, "initialized", json!({}));
                             // What `lsp.json` says this one is to be
@@ -995,7 +1009,7 @@ pub(super) fn run(
                         list_lenses(server, &actions);
                     }
 
-                    LspMessage::Internal(key, _, Said::Working(what)) => {
+                    LspMessage::Internal(key, _, Said::Busy) => {
                         let Some(server) = servers.get_mut(&key) else { continue };
                         // A server that is talking is not a server that has
                         // stopped: every question in flight gets its wait back.
@@ -1003,13 +1017,6 @@ pub(super) fn run(
                         // that are being honest about taking a while.
                         server.extend_waits();
                         server.silent = 0;
-                        let status = match what {
-                            Some(what) => LspStatus::Working(what),
-                            // Some report on getting ready to answer at all.
-                            None if !server.initialized => LspStatus::Starting(server.command.clone()),
-                            None => LspStatus::Running(server.command.clone()),
-                        };
-                        registry.announce(&actions, &key, status);
                     }
 
                     // What changed on disk, for the servers that care: a branch
@@ -1580,8 +1587,19 @@ pub(super) fn ask(
     let message = Question { jsonrpc: "2.0", id, method: kind.method(&detail), params };
     let Some(body) = written(&message) else { return };
     let version = server.open.get(about).copied().unwrap_or(0);
+    let task = (kind != Ask::Check).then(|| {
+        let mut work = work(&server.command, kind.label(), server.language, &server.root);
+        if !kind.is_own() {
+            let calls_off = server.actions.clone();
+            work = work.stopped_by(move || {
+                // Nobody left to tell: the editor is going.
+                let _ = calls_off.send(Action::CallOff { request });
+            });
+        }
+        work.start(&server.actions)
+    });
     if let Ok(mut map) = server.pending.lock() {
-        map.insert(id, Owed { request, kind, about: about.to_path_buf(), version, detail });
+        map.insert(id, Owed { request, kind, about: about.to_path_buf(), version, detail, _task: task });
     }
     if let Some(wait) = patience.or(timeout) {
         server.waiting.push(Waiting { at: Instant::now() + wait, id, patience: wait, extends: patience.is_none() });
@@ -2738,6 +2756,7 @@ fn welcome(
     let ears = Ears {
         key: key.clone(),
         command: spec_command.clone(),
+        language: registry.languages(&key.0).next(),
         pid,
         supervisor: self_tx.clone(),
         actions: actions.clone(),
@@ -2785,6 +2804,10 @@ fn welcome(
             memory_percent: memory,
             looking: None,
             initialized: false,
+            on_its_way: None,
+            actions: actions.clone(),
+            language: registry.languages(&key.0).next(),
+            root: key.1.clone(),
             queued: Vec::new(),
             held: HashMap::new(),
             queued_queries: Vec::new(),

@@ -10,7 +10,11 @@
 
 use crossbeam_channel::Sender;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use crate::state::action::Action;
+use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
 use crate::syntax::Language;
 use crate::workers::lsp::Plan;
@@ -25,7 +29,10 @@ pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
     std::thread::Builder::new()
         .name("install".into())
         .spawn(move || {
-            let done = steps(&actions, language, &plan);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let task = Work::new(format!("Installing {}", plan.command)).stopped_at(&cancel).start(&actions);
+            let done = steps(&actions, language, &plan, &cancel);
+            task.finish(Ended::of(&done, &cancel));
             let _ = actions.send(Action::InstallFinished {
                 job: Job::Server(language),
                 ok: done.is_ok(),
@@ -36,12 +43,12 @@ pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
 }
 
 /// A plan stops at the first of its steps that fails.
-fn steps(actions: &Sender<Action>, language: Language, plan: &Plan) -> Result<(), String> {
+fn steps(actions: &Sender<Action>, language: Language, plan: &Plan, cancel: &AtomicBool) -> Result<(), String> {
     // A package manager will not write into a prefix that does not exist.
     std::fs::create_dir_all(plan.root.join("bin")).map_err(|err| format!("{}: {err}", plan.root.display()))?;
     for step in &plan.steps {
         let argv: Vec<&str> = step.argv.iter().map(String::as_str).collect();
-        program::run(&argv, &step.env, |line| {
+        program::run(&argv, &step.env, cancel, |line| {
             let _ = actions.send(Action::InstallOutput { job: Job::Server(language), line });
         })?;
     }

@@ -16546,7 +16546,7 @@ fn main(el: DOMElement)
         // is going on either way.
         assert_eq!(state.git_jobs.len(), 1, "both writes went at once");
         assert_eq!(state.git_queue.len(), 1);
-        assert_eq!(state.git_running().map(|(_, n)| n), Some(2));
+        assert_eq!((state.git_running(), state.git_jobs.len() + state.git_queue.len()), (true, 2));
 
         // A read does not wait for either of them.
         run_git(
@@ -16570,7 +16570,7 @@ fn main(el: DOMElement)
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "Fix the thing");
-        assert!(state.git_running().is_none());
+        assert!(!state.git_running());
 
         let _ = crate::workers::delete::dir_all(&root);
     }
@@ -16603,14 +16603,12 @@ fn main(el: DOMElement)
             state.docs[doc].text.to_string(),
             "git log -n 1000 --pretty=format:%h %<(12,trunc)%an %ad %s --date=short --graph --no-color\n\n"
         );
-        let (what, count) = state.git_running().expect("something is running");
-        assert!(what.starts_with("Log:"), "{what}");
-        assert_eq!(count, 1);
+        assert!(state.git_running());
 
         // It belongs to the window that asked: the one next door has its own
         // work going on and is not doing this.
         state.apply(Action::NewWindow, &w);
-        assert!(state.git_running().is_none());
+        assert!(!state.git_running());
         state.apply(Action::CloseWindow(state.win().id), &w);
 
         // Cancel is a store into an atomic, and the worker's reply is what
@@ -16625,7 +16623,7 @@ fn main(el: DOMElement)
             }
         }
         assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
-        assert!(state.git_running().is_none());
+        assert!(!state.git_running());
         // Stopped or finished, what arrived is still there to read.
         assert!(state.docs[doc].text.to_string().starts_with("git log"));
 

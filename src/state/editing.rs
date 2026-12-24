@@ -782,7 +782,7 @@ impl AppState {
         }
         let overrides = self.scheme.custom.clone();
         let tx = w.actions.clone();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Writing the color scheme").passing().start(&tx);
             let Some(path) = crate::user::color_scheme::custom_path(&name) else {
                 let _ = tx.send(Action::Error(format!("{name}: no overrides file")));
                 return;

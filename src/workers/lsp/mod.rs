@@ -38,10 +38,6 @@ pub enum LspStatus {
     NotInstalled(String),
     Starting(String),
     Running(String),
-    /// Busy with something it is telling us about (`$/progress`): indexing a
-    /// project, loading a build graph. Says what, because the interesting part
-    /// is that an answer is late for a reason and the reason is temporary.
-    Working(String),
     Failed(String),
     /// Stopped by name, and kept so until restarted.
     Stopped,
@@ -974,13 +970,12 @@ pub enum Said {
     /// What it can do has changed since: it announced something more, or took
     /// something back.
     Capable(Value),
-    /// It said it is working on something (`$/progress`), and what. `None`
-    /// when it has finished.
+    /// It said it is working on something, or has finished (`$/progress`).
     ///
     /// Which is the difference between a server that is thinking and one that
     /// is wedged: a cold rust-analyzer indexing looks exactly like one that
     /// has stopped answering, but for this.
-    Working(Option<String>),
+    Busy,
     /// Its process ended, and why.
     Exited(String),
     /// The code actions it just offered, exactly as it wrote them. See
@@ -1283,6 +1278,7 @@ mod tests {
             let (writer, writer_rx) = crossbeam_channel::unbounded::<String>();
             let ears = Ears {
                 command: "server".into(),
+                language: None,
                 key: key.clone(),
                 pid,
                 supervisor,
@@ -1310,7 +1306,7 @@ mod tests {
         // And a message of an ordinary size is read and handed on: the reply
         // to a request that is in the map comes back as that request's answer.
         let (ears, heard, actions_rx, _w) = plumbing(0);
-        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0, detail: Detail::None };
+        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0, detail: Detail::None, _task: None };
         ears.pending.lock().unwrap().insert(7, owed);
         let body = json!({ "jsonrpc": "2.0", "id": 7, "result": { "contents": "the word" } })
             .to_string();
@@ -1658,12 +1654,28 @@ mod tests {
     #[test]
     fn a_report_leaves_what_it_does_not_say() {
         let mut progress = Progress::default();
-        let mut hear = |value: Value| progress.take(&json!({ "token": 1, "value": value })).flatten();
-        assert_eq!(hear(json!({ "kind": "begin", "title": "Indexing", "message": "core", "percentage": 5 })).as_deref(), Some("Indexing: core 5%"));
-        std::thread::sleep(PROGRESS_EVERY);
-        assert_eq!(hear(json!({ "kind": "report", "percentage": 9 })).as_deref(), Some("Indexing: core 9%"));
-        std::thread::sleep(PROGRESS_EVERY);
-        assert_eq!(hear(json!({ "kind": "report", "message": "std" })).as_deref(), Some("Indexing: std 9%"));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut tasks = crate::state::progress::Tasks::default();
+        let mut hear = |value: Value| {
+            // Past what a row says at once.
+            std::thread::sleep(PROGRESS_EVERY);
+            let open = |title: &str, stops: bool| {
+                assert!(!stops);
+                crate::state::progress::Work::new(title).start(&tx)
+            };
+            assert!(progress.take(&json!({ "token": 1, "value": value }), open));
+            for action in rx.try_iter() {
+                let Action::Task { id, step } = action else { panic!("not about a task") };
+                tasks.apply(id, step);
+            }
+            let later = std::time::Instant::now() + crate::state::progress::DELAY;
+            let row = |task: &crate::state::progress::Task| (task.work.what.clone(), task.detail.clone(), task.fraction());
+            tasks.running(later).map(row).next()
+        };
+        let row = |detail: &str, far| Some(("Indexing".to_string(), detail.to_string(), Some(far)));
+        hear(json!({ "kind": "begin", "title": "Indexing", "message": "core", "percentage": 5 }));
+        assert_eq!(hear(json!({ "kind": "report", "percentage": 9 })), row("core", 0.09));
+        assert_eq!(hear(json!({ "kind": "report", "message": "std" })), row("std", 0.09));
         assert_eq!(hear(json!({ "kind": "end" })), None);
     }
 

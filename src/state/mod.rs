@@ -1196,6 +1196,7 @@ enum GitJob {
         /// the worker notices within a tick. Never a lock — the rule about not
         /// blocking the frame has no exception for "only briefly".
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        task: progress::Reporter,
         /// The commit-message buffer this run was saved from, if it was. It
         /// goes when the commit lands, and stays — with what was written still
         /// in it — when it does not.
@@ -1210,12 +1211,15 @@ enum GitJob {
         op: crate::git::Op,
         paths: Vec<PathBuf>,
         window: WindowId,
+        task: progress::Reporter,
     },
 }
 
 /// A run that has been asked for and is waiting for the repository it is about
 /// to be free — everything `git_dispatch` was given, kept until it can go.
 struct GitPending {
+    req: u64,
+    task: progress::Reporter,
     run: crate::git::Run,
     doc: Option<DocId>,
     from: Option<DocId>,
@@ -1678,7 +1682,7 @@ impl AppState {
     }
 
     fn write_log(&mut self, said: &str) {
-        if let Some(line) = self.log.push(said, std::time::Instant::now()) {
+        if let Some(line) = self.log.push(said, jiff::Timestamp::now()) {
             self.append_to_log_tab(&line);
         }
     }
@@ -2047,19 +2051,27 @@ impl AppState {
         }
     }
 
-    /// The Log tab: the one there is, or a new one holding what is kept.
+    /// The Log tab, at what was said last: the one there is, or a new one
+    /// holding what is kept.
     fn show_log(&mut self) {
-        if let Some(id) = self.log.doc.filter(|id| self.docs.contains_key(*id)) {
-            if self.tab_of_doc(id).is_none() {
-                self.open_doc_tab(id);
+        let id = match self.log.doc.filter(|id| self.docs.contains_key(*id)) {
+            Some(id) => id,
+            None => {
+                let doc = Document::composed("Log".into(), Rope::from_str(&self.log.text()), Language::PlainText, Vec::new());
+                let id = self.docs.insert(doc);
+                self.log.doc = Some(id);
+                id
             }
-            self.focus_doc(id);
-            return;
+        };
+        if self.tab_of_doc(id).is_none() {
+            self.open_doc_tab(id);
         }
-        let doc = Document::composed("Log".into(), Rope::from_str(&self.log.text()), Language::PlainText, Vec::new());
-        let id = self.docs.insert(doc);
-        self.log.doc = Some(id);
-        self.open_doc_tab(id);
+        self.focus_doc(id);
+        let Some(end) = self.docs.get(id).map(|doc| doc.len_chars()) else { return };
+        if let Some(view) = self.active_tab_id().and_then(|tab| self.views.get_mut(&tab)).filter(|view| view.doc == id) {
+            view.set_cursor(end, false);
+            view.follow_cursor = true;
+        }
     }
 
     pub fn active_tab_id(&self) -> Option<TabId> {
@@ -2760,7 +2772,7 @@ impl AppState {
             Action::RememberFolder(folder) => self.remember_folder(folder, w),
             Action::ClearMissingFolders => {
                 let tx = w.actions.clone();
-                std::thread::spawn(move || {
+                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Looking for folders that are gone").passing().start(&tx);
                     let _ = tx.send(match crate::user::folders::clear_missing() {
                         Ok(folders) => Action::FoldersChanged(folders),
                         Err(err) => Action::Error(err),
@@ -2773,7 +2785,7 @@ impl AppState {
             Action::OpenPalette(palette::Kind::ColorScheme) => {
                 self.schemes_asked = Some(self.window);
                 let tx = w.actions.clone();
-                std::thread::spawn(move || {
+                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Listing color schemes").passing().start(&tx);
                     let _ = tx.send(Action::SchemesListed(crate::user::color_scheme::list()));
                 });
             }
@@ -2848,8 +2860,27 @@ impl AppState {
             Action::FileClipboard { op, paths } => self.file_clipboard(op, paths, w),
             Action::Status(msg) => self.set_status(msg),
             Action::Task { id, step } => self.tasks.apply(id, step),
-            Action::SweepTasks => {
-                self.tasks.sweep(std::time::Instant::now());
+            Action::StopTask(id) => self.tasks.stop(id),
+            Action::ShowTaskLog(id) => {
+                if let Some((language, root)) = self.tasks.get(id).and_then(|task| task.work.server.clone()) {
+                    w.lsp.server(ServerOp::Log, language, root);
+                }
+            }
+            Action::GitUnqueue { req } => self.git_queue.retain(|pending| pending.req != req),
+            Action::CallOff { request } => match self.asks.contains_key(&request) {
+                true => self.call_off(|id, _| id == request, w),
+                // Asked by something that keeps a book of its own.
+                false => w.lsp.cancel(request),
+            },
+            Action::StopFind { generation } => {
+                if let Some(view) = self.find_view(generation) {
+                    self.stop_shelf(view);
+                }
+            }
+            Action::StopFindFiles { generation } => {
+                if let Some(view) = self.files_view(generation) {
+                    self.stop_shelf(view);
+                }
             }
             Action::Quit => self.quit(false),
             Action::QuitNow { restart } => {
@@ -3621,7 +3652,7 @@ impl AppState {
                 self.set_status(format!("not checking {term}"));
             }
             Action::LspStatusChanged { language, root, status } => {
-                if !matches!(status, LspStatus::Running(_) | LspStatus::Working(_))
+                if !matches!(status, LspStatus::Running(_))
                     && let Some(by) = crate::workers::lsp::key_of(language, &root)
                 {
                     self.forget_elsewhere(&by);
@@ -4372,12 +4403,12 @@ impl AppState {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
         let path = crate::user::language_tool_path();
-        std::thread::spawn(move || match config.save() {
+        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save() {
             Ok(text) => wrote_user_file(&tx, path, &text),
             Err(err) => {
                 let _ = tx.send(Action::Error(format!("language-tool.json: {err}")));
             }
-        });
+        } });
     }
 
     /// The words the checker accepts, in the file that holds only them.
@@ -4389,12 +4420,12 @@ impl AppState {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
         let path = crate::user::ignored_words_path();
-        std::thread::spawn(move || match config.save_ignored_words() {
+        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_ignored_words() {
             Ok(text) => wrote_user_file(&tx, path, &text),
             Err(err) => {
                 let _ = tx.send(Action::Error(format!("language-tool-ignore.json: {err}")));
             }
-        });
+        } });
     }
 
     /// And the files it leaves alone, in `session/`: paths on this machine.
@@ -4402,12 +4433,12 @@ impl AppState {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
         let path = crate::user::skipped_files_path();
-        std::thread::spawn(move || match config.save_skipped_files() {
+        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_skipped_files() {
             Ok(text) => wrote_user_file(&tx, path, &text),
             Err(err) => {
                 let _ = tx.send(Action::Error(format!("session/language-tool.json: {err}")));
             }
-        });
+        } });
     }
 
     /// Ask the prose checker about the window the colourer just coloured.

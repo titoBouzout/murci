@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
 use crate::state::action::Action;
+use crate::state::progress::Work;
 
 /// Rows handed over. Past this nobody is reading, they are typing more.
 const ROWS: usize = 1000;
@@ -110,6 +111,7 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
     let mut best: Vec<(i32, usize)> = Vec::new();
     let mut scored = 0;
     let mut said = Instant::now();
+    let mut task = Some(Work::new("Listing files").passing().once_slow(&actions));
     loop {
         // Idle with nothing left to walk; otherwise only a look.
         let next = match walking || asked.is_some() && scored < files.len() {
@@ -137,6 +139,10 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
             files.push(root, &path);
         }
         walking = files.len() == before + 512;
+        match &mut task {
+            Some(task) if walking => task.advance(0, || format!("{} files", files.len())),
+            _ => task = None,
+        }
         let Some((generation, name)) = &asked else { continue };
         let until = files.len().min(scored + 8192);
         if scored == until && walking {

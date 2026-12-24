@@ -245,10 +245,16 @@ pub enum Action {
     /// work, through a `progress::Reporter` which throttles them — the status
     /// line's button and the list behind it are the whole of what reads them.
     Task { id: u64, step: crate::state::progress::Step },
-    /// Drop the finished tasks whose linger has run out. Sent by the button
-    /// that draws them, because it is the only thing watching the clock they
-    /// are measured against.
-    SweepTasks,
+    /// Ask a listed task to stop, or say more about the language server at it.
+    StopTask(u64),
+    ShowTaskLog(u64),
+    /// Let go of a run of git still waiting for its repository.
+    GitUnqueue { req: u64 },
+    /// Let go of a question a language server has not answered.
+    CallOff { request: u64 },
+    /// Call off the walk answering under this generation, of either search.
+    StopFind { generation: u64 },
+    StopFindFiles { generation: u64 },
     Quit,
     /// Go without asking: the answer to the question `Quit` may raise.
     QuitNow { restart: bool },

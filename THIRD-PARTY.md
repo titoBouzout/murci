@@ -91,11 +91,11 @@ Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html) [MIT](http
 
 `bytemuck 1.25.2`, `bytemuck_derive 1.12.1`, `dispatch2 0.3.1`, `objc2-app-kit 0.3.2`, `objc2-core-foundation 0.3.2`, `objc2-core-graphics 0.3.2`, `objc2-core-services 0.3.2`, `objc2-core-text 0.3.2`, `objc2-ui-kit 0.3.2`, `objc2-uniform-type-identifiers 0.3.2`
 
-### `Unlicense OR MIT` — 8
+### `Unlicense OR MIT` — 13
 
 Licence text: [MIT](https://spdx.org/licenses/MIT.html) [Unlicense](https://spdx.org/licenses/Unlicense.html)
 
-`aho-corasick 1.1.5`, `byteorder-lite 0.1.0`, `globset 0.4.22`, `ignore 0.4.35`, `memchr 2.8.4`, `same-file 1.0.6`, `walkdir 2.5.1`, `winapi-util 0.1.11`
+`aho-corasick 1.1.5`, `byteorder-lite 0.1.0`, `globset 0.4.22`, `ignore 0.4.35`, `jiff 1.1.1`, `jiff-core 1.1.1`, `jiff-static 1.1.1`, `jiff-tzdb 1.0.0`, `jiff-tzdb-platform 1.0.0`, `memchr 2.8.4`, `same-file 1.0.6`, `walkdir 2.5.1`, `winapi-util 0.1.11`
 
 ### `MIT OR Apache-2.0 OR Zlib` — 6
 

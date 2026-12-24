@@ -713,7 +713,7 @@ impl AppState {
         let mut others: Vec<(Key, Language)> = self
             .lsp
             .iter()
-            .filter(|(_, status)| matches!(status, LspStatus::Running(_) | LspStatus::Working(_)))
+            .filter(|(_, status)| matches!(status, LspStatus::Running(_)))
             .filter_map(|((language, root), _)| Some((crate::workers::lsp::key_of(*language, root)?, *language)))
             .filter(|(by, _)| Some(by) != own.as_ref())
             .collect();

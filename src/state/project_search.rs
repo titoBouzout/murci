@@ -766,6 +766,35 @@ mod tests {
         (state, w, rx, view)
     }
 
+    /// A search is listed while it runs, and stopping its row stops it.
+    #[test]
+    fn a_search_is_stopped_through_the_indicator() {
+        use crate::state::progress::{DELAY, Ended};
+        let root = crate::testing::temp_path("search-row");
+        std::fs::create_dir_all(&root).unwrap();
+        // Enough of them that the walk is still at it when it is stopped.
+        for n in 0..400 {
+            std::fs::write(root.join(format!("{n}.txt")), "needle\n".repeat(200)).unwrap();
+        }
+        let (mut state, w, rx, view) = searching(&[&root], "needle");
+        state.apply(Action::RunShelf { view }, &w);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let row = |state: &AppState| state.tasks().last_stoppable(std::time::Instant::now() + DELAY);
+        while row(&state).is_none() {
+            assert!(std::time::Instant::now() < until, "it is not listed");
+            state.apply(rx.recv_timeout(std::time::Duration::from_secs(10)).expect("something said"), &w);
+        }
+        let id = row(&state).unwrap();
+        assert_eq!(state.tasks().get(id).unwrap().work.what, "Searching for needle");
+        state.apply(Action::StopTask(id), &w);
+        while state.shelves[&view].busy || state.tasks().get(id).is_some_and(|task| task.ended.is_none()) {
+            assert!(std::time::Instant::now() < until, "it goes on");
+            state.apply(rx.recv_timeout(std::time::Duration::from_secs(10)).expect("something said"), &w);
+        }
+        assert!(state.tasks().get(id).is_none_or(|task| task.ended == Some(Ended::Stopped)));
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// The box says whether there is context and the number beside it how much,
     /// with the settings answering until a number is typed.
     #[test]

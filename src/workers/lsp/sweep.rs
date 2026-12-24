@@ -14,7 +14,7 @@ use super::supervisor::{ask, borrow, give_back, notify, pull_params, Server};
 use super::*;
 use crate::state::action::Action;
 use crate::state::document::{Channel, Diagnostic};
-use crate::state::progress::Reporter;
+use crate::state::progress::{self, Reporter, Work};
 
 /// How a server can be had to say what is wrong with files nobody has open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +189,9 @@ pub(super) struct Sweep {
     held: Vec<Diagnostic>,
     missed: usize,
     ended: Ended,
-    reporter: Reporter,
+    reporter: Option<Reporter>,
+    /// How many files there are to look at, once that is known.
+    files: Option<usize>,
     supervisor: Sender<LspMessage>,
     actions: Sender<Action>,
 }
@@ -197,6 +199,13 @@ pub(super) struct Sweep {
 impl Drop for Sweep {
     fn drop(&mut self) {
         let ended = std::mem::replace(&mut self.ended, Ended::Stopped);
+        if let Some(reporter) = self.reporter.take() {
+            reporter.finish(match &ended {
+                Ended::Whole { .. } => progress::Ended::Done,
+                Ended::Stopped => progress::Ended::Stopped,
+                Ended::Failed(why) => progress::Ended::Failed(why.clone()),
+            });
+        }
         let _ = self.actions.send(Action::ProjectChecked { by: self.key.clone(), checking: Checking::Over(ended) });
     }
 }
@@ -222,6 +231,14 @@ pub(super) fn begin(server: &mut Server, key: &Key, wanted: Wanted, supervisor: 
         return say(Checking::Handed);
     }
     say(Checking::Began);
+    let mut work = Work::new(format!("Checking all of {}", root.file_name().unwrap_or_default().to_string_lossy()));
+    if let Some(&language) = languages.first() {
+        let (supervisor, root) = (supervisor.clone(), key.1.clone());
+        work = work.stopped_by(move || {
+            // Nobody left to tell: the editor is going.
+            let _ = supervisor.send(LspMessage::Uncheck { language, root: root.clone() });
+        });
+    }
     server.sweep = Some(Sweep {
         run,
         key: key.clone(),
@@ -232,7 +249,8 @@ pub(super) fn begin(server: &mut Server, key: &Key, wanted: Wanted, supervisor: 
         held: Vec::new(),
         missed: 0,
         ended: Ended::Stopped,
-        reporter: Reporter::after(actions, "Checking the project", 0),
+        reporter: Some(work.start(actions)),
+        files: None,
         supervisor: supervisor.clone(),
         actions: actions.clone(),
     });
@@ -271,7 +289,7 @@ fn end(server: &mut Server, how: Ended) {
 pub(super) fn heard(server: &mut Server, run: u64, about: &Path, found: Found, numbers: &mut impl Iterator<Item = u64>) {
     server.used = Instant::now();
     let Some(sweep) = server.sweep.as_mut().filter(|sweep| sweep.run == run) else { return };
-    let whole = sweep.left.is_empty() && sweep.reporter.total() == 0;
+    let whole = sweep.files.is_none();
     match found {
         Found::Whole(files) => {
             for (path, items) in files {
@@ -286,7 +304,10 @@ pub(super) fn heard(server: &mut Server, run: u64, about: &Path, found: Found, n
                 path.starts_with(&root) && !installed(path) && sweep.languages.contains(&Language::from_path(path))
             };
             sweep.left = names.into_iter().filter(ours).collect();
-            sweep.reporter.resize(sweep.left.len() as u64);
+            sweep.files = Some(sweep.left.len());
+            if let Some(reporter) = &mut sweep.reporter {
+                reporter.resize(sweep.left.len() as u64);
+            }
         }
         Found::Nothing(why) if whole => return end(server, Ended::Failed(why)),
         Found::Syntax(items) => {
@@ -319,7 +340,9 @@ fn report(server: &Server, path: &Path, items: Vec<Diagnostic>) {
 
 fn done_with(server: &mut Server, path: &Path) {
     let Some(sweep) = server.sweep.as_mut() else { return };
-    sweep.reporter.advance(1, || path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    if let Some(reporter) = &mut sweep.reporter {
+        reporter.advance(1, || path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    }
     if std::mem::take(&mut sweep.lent) {
         give_back(server, path);
     }

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -17,7 +18,7 @@ use ropey::Rope;
 use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 
 use crate::state::action::Action;
-use crate::state::progress::Reporter;
+use crate::state::progress::{Ended, Reporter, Work};
 use crate::state::filetree::{DirListing, FsEntry};
 use crate::state::found::{self, FileHits, LeftOut};
 use crate::user::find::Limits;
@@ -459,11 +460,11 @@ pub fn spawn(actions: Sender<Action>) -> FsHandle {
     let tree_actions = actions.clone();
     std::thread::Builder::new()
         .name("fs-tree".into())
-        .spawn(move || route_tree(tree_rx, Lanes::new("fs-tree", tree_actions, run_tree), Disks::now))
+        .spawn(move || route_tree(tree_rx, Lanes::new("fs-tree", "Listing folders", tree_actions, run_tree), Disks::now))
         .expect("spawn fs tree router");
     std::thread::Builder::new()
         .name("fs-io".into())
-        .spawn(move || route_io(io_rx, Lanes::new("fs-io", actions, run_io), Disks::now))
+        .spawn(move || route_io(io_rx, Lanes::new("fs-io", "Reading and saving files", actions, run_io), Disks::now))
         .expect("spawn fs io router");
     FsHandle { tree, io }
 }
@@ -471,25 +472,33 @@ pub fn spawn(actions: Sender<Action>) -> FsHandle {
 /// How long a disk has before the status line says it is being waited for.
 const SLOW: Duration = Duration::from_secs(3);
 
-/// How many requests a lane has not finished, and since when the one it is at.
+/// How many requests a lane has not finished, since when the one it is at, and
+/// the row that says so for as long as there is one.
 #[derive(Clone, Default)]
-struct Load(Arc<Mutex<(usize, Option<Instant>)>>);
+struct Load(Arc<Mutex<Queued>>);
+
+type Queued = (usize, Option<Instant>, Option<Reporter>);
 
 impl Load {
-    fn add(&self) {
+    fn add(&self, open: impl FnOnce() -> Reporter) {
         let mut load = self.0.lock().unwrap_or_else(|e| e.into_inner());
         load.0 += 1;
         load.1.get_or_insert_with(Instant::now);
+        load.2.get_or_insert_with(open);
     }
 
     fn done(&self, requests: usize) {
         let mut load = self.0.lock().unwrap_or_else(|e| e.into_inner());
         load.0 = load.0.saturating_sub(requests);
         load.1 = (load.0 > 0).then(Instant::now);
+        if load.0 == 0 {
+            load.2 = None;
+        }
     }
 
     fn get(&self) -> (usize, Option<Instant>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let load = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (load.0, load.1)
     }
 }
 
@@ -507,6 +516,8 @@ type Run = fn(Receiver<FsRequest>, Sender<Action>, Load);
 /// The queue of each disk something was about.
 struct Lanes {
     name: &'static str,
+    /// What is said of a disk while it is at it.
+    doing: &'static str,
     actions: Sender<Action>,
     run: Run,
     lanes: HashMap<PathBuf, Lane>,
@@ -522,12 +533,13 @@ struct Lane {
 }
 
 impl Lanes {
-    fn new(name: &'static str, actions: Sender<Action>, run: Run) -> Lanes {
-        Lanes { name, actions, run, lanes: HashMap::new(), patience: SLOW }
+    fn new(name: &'static str, doing: &'static str, actions: Sender<Action>, run: Run) -> Lanes {
+        Lanes { name, doing, actions, run, lanes: HashMap::new(), patience: SLOW }
     }
 
     fn send(&mut self, disk: PathBuf, req: FsRequest) {
         let (name, run, actions) = (self.name, self.run, &self.actions);
+        let work = Work::new(format!("{} at {}", self.doing, disk.display())).passing();
         let lane = self.lanes.entry(disk).or_insert_with(|| {
             let (tx, rx) = crossbeam_channel::unbounded();
             let load = Load::default();
@@ -538,7 +550,7 @@ impl Lanes {
                 .expect("spawn a disk's worker");
             Lane { tx, load, told: false }
         });
-        lane.load.add();
+        lane.load.add(|| work.start(actions));
         let _ = lane.tx.send(req);
     }
 
@@ -1386,7 +1398,8 @@ fn renamed(actions: &Sender<Action>, from: &Path, to: &Path) {
 
 /// The slow thread, and what it still has to do.
 pub struct Bulk {
-    tx: Sender<FsRequest>,
+    tx: Sender<Bulky>,
+    actions: Sender<Action>,
     /// The paths of each request it has not finished, in their order.
     pending: Arc<Mutex<VecDeque<Vec<PathBuf>>>>,
 }
@@ -1395,7 +1408,8 @@ impl Bulk {
     /// `arrivals` is for what is about several disks: it starts when as many
     /// have said that all they were asked before it is done.
     fn spawn(actions: Sender<Action>, arrivals: Option<(Receiver<()>, usize)>) -> Bulk {
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (tx, rx) = crossbeam_channel::unbounded::<Bulky>();
+        let rows = actions.clone();
         let pending: Arc<Mutex<VecDeque<Vec<PathBuf>>>> = Default::default();
         let done = pending.clone();
         std::thread::Builder::new()
@@ -1406,18 +1420,27 @@ impl Bulk {
                     for () in arrivals.iter().take(disks) {}
                 }
                 for req in rx {
-                    bulk(req, &actions);
+                    let Bulky { req, task, cancel } = req;
+                    bulk(req, task, cancel, &actions);
                     done.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 }
             })
             .expect("spawn fs bulk worker");
-        Bulk { tx, pending }
+        Bulk { tx, pending, actions: rows }
     }
 
     fn send(&self, req: FsRequest) {
         let paths = req.changes().into_iter().map(Path::to_path_buf).collect();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).push_back(paths);
-        let _ = self.tx.send(req);
+        // Listed from here, so what waits its turn is seen and can be called off.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let work = match &req {
+            // One item goes in one call, which nothing can stop half way.
+            FsRequest::Remove { paths, .. } if paths.len() < 2 => work_of(&req),
+            _ => work_of(&req).stopped_at(&cancel),
+        };
+        let task = work.start(&self.actions);
+        let _ = self.tx.send(Bulky { req, task, cancel });
     }
 
     fn is_idle(&self) -> bool {
@@ -1432,54 +1455,68 @@ impl Bulk {
     }
 }
 
+/// A bulk request, with its row and what stops it.
+struct Bulky {
+    req: FsRequest,
+    task: Reporter,
+    cancel: Arc<AtomicBool>,
+}
+
+/// What a bulk request is called on the list.
+fn work_of(req: &FsRequest) -> Work {
+    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    match req {
+        FsRequest::Rename { from, .. } => Work::new(format!("Moving {}", name(from))),
+        FsRequest::Copy { from, .. } => Work::new(format!("Copying {}", name(from))),
+        FsRequest::Remove { paths, permanent } => {
+            let what = match paths.as_slice() {
+                [one] => name(one),
+                many => format!("{} items", many.len()),
+            };
+            match permanent {
+                true => Work::new(format!("Deleting {what}")),
+                false => Work::new(format!("Moving {what} to the trash")),
+            }
+            .total(paths.len() as u64)
+        }
+        _ => Work::new("Saving").passing(),
+    }
+}
+
+/// What went wrong, or that it was only stopped, which needs no box.
+fn failed(cancel: &AtomicBool, message: String) -> Action {
+    match cancel.load(Ordering::Relaxed) {
+        true => Action::Status(message),
+        false => Action::Error(message),
+    }
+}
+
 /// What is bounded by the user's disk rather than by one file: copies, moves
 /// between disks, and deletions. One at a time, in the order they were asked.
-fn bulk(req: FsRequest, actions: &Sender<Action>) {
+fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &Sender<Action>) {
         match req {
             FsRequest::Rename { from, to } => {
-                // A rename is instant and says nothing. The move it falls
-                // back to when the two ends are on different disks — a cut
-                // pasted from a stick — is a copy of every byte, and that
-                // is what the reporter is here for: it is quiet until the
-                // work outlives `Reporter::DELAY`, so the ordinary rename
-                // never reaches the list.
-                let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let mut task = Reporter::after(actions, format!("Moving {name}"), 0);
-                let moved = move_path(&from, &to, &mut task);
+                // Instant, unless the two ends are on different disks: a copy
+                // of every byte, and then a deletion.
+                let moved = move_path(&from, &to, &mut Copying::new(&mut task, &cancel));
+                task.finish(Ended::of(&moved, &cancel));
                 match moved {
-                Ok(()) => {
-                    task.finish(None);
-                    renamed(actions, &from, &to);
-                }
-                Err(e) => {
-                    let message = format!("rename {}: {e}", from.display());
-                    task.finish(Some(message.clone()));
-                    let _ = actions.send(Action::Error(message));
-                }
+                    Ok(()) => renamed(actions, &from, &to),
+                    Err(e) => {
+                        let _ = actions.send(failed(&cancel, format!("rename {}: {e}", from.display())));
+                        notify_parent(actions, &to, Touch::Changed);
+                    }
                 }
             }
             FsRequest::Copy { from, to } => {
-                // The one thing this worker does that is bounded by the
-                // *user's* disk rather than by what is on screen: a folder
-                // of ten thousand files is ten thousand reads and writes,
-                // and until it is over the only sign the editor is working
-                // is that nothing has appeared in the tree yet. So it says
-                // so — through a reporter that stays quiet unless the copy
-                // outlives `Reporter::DELAY`, which nearly every copy of a
-                // single file does not.
-                //
                 // Bytes rather than files, because that is what the time is
-                // proportional to, and the total is a walk of `metadata`
-                // over the same tree the copy is about to walk anyway. It
-                // is not a recursive walk of anything on screen: it is the
-                // thing the user asked to be copied, and copying it means
-                // visiting all of it.
-                let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let mut task = Reporter::after(actions, format!("Copying {name}"), 0);
-                task.resize(weigh(&from));
-                match copy_path(&from, &to, &mut task) {
+                // proportional to. Weighing walks what was asked to be copied,
+                // and copying it means visiting all of it anyway.
+                task.resize(weigh(&from, &cancel));
+                let copied = copy_path(&from, &to, &mut Copying::new(&mut task, &cancel));
+                task.finish(Ended::of(&copied, &cancel));
+                match copied {
                     Ok(()) => {
-                        task.finish(None);
                         notify_parent(actions, &to, Touch::Created);
                         let _ = actions.send(Action::PathsCreated(vec![to.clone()]));
                         let _ = actions.send(Action::Status(format!(
@@ -1488,9 +1525,8 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
                         )));
                     }
                     Err(e) => {
-                        let message = format!("copy {}: {e}", from.display());
-                        task.finish(Some(message.clone()));
-                        let _ = actions.send(Action::Error(message));
+                        let _ = actions.send(failed(&cancel, format!("copy {}: {e}", from.display())));
+                        notify_parent(actions, &to, Touch::Changed);
                     }
                 }
             }
@@ -1508,21 +1544,17 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
                 let mut removed: Vec<PathBuf> = Vec::new();
                 let mut refused: Vec<PathBuf> = Vec::new();
                 let mut reason = String::new();
+                let mut ended = Ended::Done;
                 // Counted in paths, not in bytes: what a trash takes is a
                 // rename, and what a permanent delete of a folder takes is
                 // its entries — neither is proportional to how big the
-                // files are. Quiet unless the whole thing outlives
-                // `Reporter::DELAY`, which emptying a handful of files
-                // does not.
-                let mut task = Reporter::after(
-                    actions,
-                    match permanent {
-                        true => "Deleting",
-                        false => "Moving to the trash",
-                    },
-                    paths.len() as u64,
-                );
+                // files are.
                 for path in paths {
+                    // Between one and the next. What has gone has gone.
+                    if cancel.load(Ordering::Relaxed) {
+                        ended = Ended::Stopped;
+                        break;
+                    }
                     task.advance(1, || {
                         path.file_name().unwrap_or_default().to_string_lossy().into_owned()
                     });
@@ -1561,6 +1593,7 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
                         }
                     }
                 }
+                task.finish(ended);
                 // The views onto what has just gone: sent before the
                 // status line says so, so the tab is already away when the
                 // message about it appears.
@@ -2027,7 +2060,8 @@ const BINARY_SNIFF: usize = 8192;
 /// file manager does — and a destination directory that already exists, which
 /// is a merge. Both are a copy followed by removing the source, and the source
 /// only goes once the copy is there.
-fn move_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
+fn move_path(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
+    copying.go_on()?;
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(refused) => {
@@ -2042,8 +2076,8 @@ fn move_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
             // Only now is there anything to weigh: the rename that did not
             // work cost one syscall, and a stat walk before it would have been
             // paid by every rename in the editor to say nothing.
-            task.resize(weigh(from));
-            copy_path(from, to, task)?;
+            copying.task.resize(weigh(from, copying.cancel));
+            copy_path(from, to, copying)?;
             // This arm deletes the source, so it answers to the filter like
             // every other deletion — and it is reached after the copy, which
             // is what makes refusing safe here: nothing is lost, the move
@@ -2053,13 +2087,61 @@ fn move_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
     }
 }
 
-fn copy_path(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
-    copy_through(from, to, task, &mut Vec::new())
+/// A copy being made: where it says how far it is, and what stops it.
+struct Copying<'a> {
+    task: &'a mut Reporter,
+    cancel: &'a AtomicBool,
+    /// The folders links led to that are being copied in place of the link.
+    led: Vec<PathBuf>,
+    /// What was not there before, in the order it was made: what a copy that
+    /// is stopped takes away again.
+    made: Vec<PathBuf>,
 }
 
-/// [`copy_path`], inside the folders of `led`: those links led to that are
-/// being copied in place of the link.
-fn copy_through(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathBuf>) -> std::io::Result<()> {
+impl Copying<'_> {
+    fn new<'a>(task: &'a mut Reporter, cancel: &'a AtomicBool) -> Copying<'a> {
+        Copying { task, cancel, led: Vec::new(), made: Vec::new() }
+    }
+
+    fn go_on(&self) -> std::io::Result<()> {
+        match self.cancel.load(Ordering::Relaxed) {
+            true => Err(std::io::Error::other("stopped")),
+            false => Ok(()),
+        }
+    }
+
+    /// About to write at `to`, which is ours to take away only if it is new.
+    fn making(&mut self, to: &Path) {
+        if to.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            self.made.push(to.to_path_buf());
+        }
+    }
+
+    /// Take back what was made. Never a folder with anything else in it.
+    fn undo(&mut self) -> std::io::Result<()> {
+        for path in self.made.drain(..).rev() {
+            match path.symlink_metadata() {
+                Ok(there) if there.is_dir() => delete::empty_dir(&path)?,
+                Ok(_) => delete::file(&path)?,
+                Err(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Copy a file or a folder. One that is stopped leaves nothing it made behind;
+/// one that fails leaves what it got to.
+fn copy_path(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
+    let copied = copy_through(from, to, copying).and_then(|()| copying.go_on());
+    if copied.is_err() && copying.go_on().is_err() {
+        copying.undo().map_err(|e| std::io::Error::new(e.kind(), format!("stopped, but part of the copy is still there: {e}")))?;
+    }
+    copied
+}
+
+fn copy_through(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
+    copying.go_on()?;
     // What is at this name, not what it leads to: a link is copied as a link,
     // or one pointing up its own folder would be copied until the path is full.
     let kind = std::fs::symlink_metadata(from)?.file_type();
@@ -2068,31 +2150,33 @@ fn copy_through(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathB
             std::fs::create_dir_all(parent)?;
         }
         if kind.is_symlink() {
-            return copy_link(from, to, task, led);
+            return copy_link(from, to, copying);
         }
-        return copy_file(from, to, task);
+        return copy_file(from, to, copying);
     }
+    copying.making(to);
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
-        copy_through(&entry.path(), &to.join(entry.file_name()), task, led)?;
+        copy_through(&entry.path(), &to.join(entry.file_name()), copying)?;
     }
     Ok(())
 }
 
 /// A link is copied as one where the system lets us make it; Windows asks a
 /// privilege for that, and without it what the link leads to is copied.
-fn copy_link(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn copy_link(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
+    copying.making(to);
     // Over whatever is there, as the copy of a file is.
     if to.symlink_metadata().is_ok_and(|there| !there.is_dir()) {
         delete::file(to)?;
     }
     match make_link(from, to) {
         Ok(()) => {
-            task.advance(0, || from.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            copying.task.advance(0, || from.file_name().unwrap_or_default().to_string_lossy().into_owned());
             Ok(())
         }
-        Err(_) if cfg!(windows) => copy_led_to(from, to, task, led),
+        Err(_) if cfg!(windows) => copy_led_to(from, to, copying),
         Err(refused) => Err(refused),
     }
 }
@@ -2111,18 +2195,18 @@ fn make_link(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// What a link leads to, copied in its place. One that leads back to a folder
 /// it is in, or that is being copied, would be copied for ever.
-fn copy_led_to(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn copy_led_to(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
     let real = dunce::canonicalize(from).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", from.display())))?;
     if !real.is_dir() {
-        return copy_file(&real, to, task);
+        return copy_file(&real, to, copying);
     }
     let under = |path: &Path| path.parent().and_then(|dir| dunce::canonicalize(dir).ok()).is_some_and(|dir| dir.starts_with(&real));
-    if led.contains(&real) || under(from) || under(to) {
+    if copying.led.contains(&real) || under(from) || under(to) {
         return Err(std::io::Error::other(format!("{}: a link to a folder it is in", from.display())));
     }
-    led.push(real.clone());
-    let copied = copy_through(&real, to, task, led);
-    led.pop();
+    copying.led.push(real.clone());
+    let copied = copy_through(&real, to, copying);
+    copying.led.pop();
     copied
 }
 
@@ -2135,7 +2219,7 @@ fn copy_led_to(from: &Path, to: &Path, task: &mut Reporter, led: &mut Vec<PathBu
 /// file-to-file path (`copy_file_range`, `sendfile`) rather than pulling the
 /// bytes through this thread — so that a single enormous file is a bar that
 /// moves rather than a window that has stopped.
-fn copy_file(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()> {
+fn copy_file(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
     /// Eight megabytes: a couple of frames' worth of disk on anything modern,
     /// so a chunk is neither a stutter nor a bar that crawls.
     const CHUNK: u64 = 8 * 1024 * 1024;
@@ -2146,9 +2230,10 @@ fn copy_file(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
     }
     let size = meta.len();
     let name = || from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    copying.making(to);
     if size <= CHUNK {
         std::fs::copy(from, to)?;
-        task.advance(size, name);
+        copying.task.advance(size, name);
         return Ok(());
     }
     let mut reader = std::fs::File::open(from)?;
@@ -2158,7 +2243,11 @@ fn copy_file(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
         if moved == 0 {
             break;
         }
-        task.advance(moved, name);
+        copying.task.advance(moved, name);
+        // One being written over is finished first: its old text is gone.
+        if copying.made.last().is_some_and(|made| made == to) {
+            copying.go_on()?;
+        }
     }
     // `std::fs::copy` carries the permissions over and the chunked path has to
     // as well, or a script copied because it was big would arrive unrunnable.
@@ -2174,7 +2263,10 @@ fn copy_file(from: &Path, to: &Path, task: &mut Reporter) -> std::io::Result<()>
 /// nothing rather than failing the copy: a total that is a little short is a
 /// bar that finishes early, and a copy that refused to start because one entry
 /// could not be stat'd would be worse than either.
-fn weigh(path: &Path) -> u64 {
+fn weigh(path: &Path, cancel: &AtomicBool) -> u64 {
+    if cancel.load(Ordering::Relaxed) {
+        return 0;
+    }
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
     };
@@ -2184,7 +2276,7 @@ fn weigh(path: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(path) else {
         return 0;
     };
-    entries.flatten().map(|entry| weigh(&entry.path())).sum()
+    entries.flatten().map(|entry| weigh(&entry.path(), cancel)).sum()
 }
 
 /// Past this a file is data rather than source, and is left out of a search.
@@ -2249,6 +2341,14 @@ fn search(search: Search, actions: Sender<Action>) {
     let send = |files: Vec<FileHits>, left_out: LeftOut, done: bool| {
         actions.send(Action::SearchResults { generation, files, left_out, done }).is_ok()
     };
+    let listed = || {
+        let calls_off = actions.clone();
+        let work = Work::new(format!("Searching for {query}")).stopped_by(move || {
+            // Nobody left to tell: the editor is going.
+            let _ = calls_off.send(Action::StopFind { generation });
+        });
+        work.start(&actions)
+    };
     if query.is_empty() {
         send(Vec::new(), LeftOut::default(), true);
         return;
@@ -2309,6 +2409,7 @@ fn search(search: Search, actions: Sender<Action>) {
         // Only the threads hold their ends now, so each stops with the next.
         drop((names, told));
 
+        let mut task = listed();
         let mut early: std::collections::HashMap<usize, Looked> = Default::default();
         let mut turn = 0;
         let mut said = Instant::now();
@@ -2334,6 +2435,7 @@ fn search(search: Search, actions: Sender<Action>) {
             };
             turn += 1;
             left_out += looked.left_out;
+            task.advance(1, || format!("{turn} files, {total} matches"));
             let Some(hits) = looked.hits else { continue };
             total += hits.matches;
             batched += hits.lines.len();
@@ -2345,8 +2447,13 @@ fn search(search: Search, actions: Sender<Action>) {
                 {
                     return;
                 }
+                // Waiting for an answer is not work.
+                task.withdraw();
                 match resume.recv() {
-                    Ok(true) => pause_at = total + PAUSE_EVERY,
+                    Ok(true) => {
+                        pause_at = total + PAUSE_EVERY;
+                        task = listed();
+                    }
                     // Stopped, asked again, or the tab closed: nobody is
                     // waiting for the rest, and Stop has already said so.
                     _ => return,
@@ -2577,6 +2684,13 @@ fn find_files(
             return;
         }
     };
+    let calls_off = actions.clone();
+    let mut task = Work::new(format!("Finding files named {query}"))
+        .stopped_by(move || {
+            // Nobody left to tell: the editor is going.
+            let _ = calls_off.send(Action::StopFindFiles { generation });
+        })
+        .start(&actions);
     let mut batch: Vec<String> = Vec::new();
     let mut said = Instant::now();
 
@@ -2589,6 +2703,7 @@ fn find_files(
             if !still_asked(asked, generation) {
                 return;
             }
+            task.advance(0, || path.parent().unwrap_or(&path).to_string_lossy().into_owned());
             if batch.len() >= 200 || !batch.is_empty() && said.elapsed() >= SAY_EVERY {
                 said = Instant::now();
                 let paths = std::mem::take(&mut batch);
@@ -2807,8 +2922,8 @@ mod tests {
             let (actions, rx) = crossbeam_channel::unbounded();
             let (tree, tree_rx) = crossbeam_channel::unbounded();
             let (io, io_rx) = crossbeam_channel::unbounded();
-            let mut trees = Lanes::new("fs-tree", actions.clone(), run_tree);
-            let mut ios = Lanes::new("fs-io", actions, run_io);
+            let mut trees = Lanes::new("fs-tree", "Listing folders", actions.clone(), run_tree);
+            let mut ios = Lanes::new("fs-io", "Reading and saving files", actions, run_io);
             trees.patience = Duration::from_millis(50);
             ios.patience = Duration::from_millis(50);
             let mounts = table.clone();
@@ -2930,7 +3045,7 @@ mod tests {
         let roots = [root.clone()];
         find_files(&roots, "rs", Match::Plain, false, &[], 7, &Arc::downgrade(&asked), tx.clone());
         let mut found: Vec<String> = Vec::new();
-        while let Ok(Action::FilesNamed { paths, done, .. }) = rx.try_recv() {
+        while let Some(Action::FilesNamed { paths, done, .. }) = said(&rx, Duration::ZERO) {
             found.extend(paths);
             if done {
                 break;
@@ -2944,7 +3059,7 @@ mod tests {
         // that would tell the shelf a walk had finished.
         asked.store(9, std::sync::atomic::Ordering::Relaxed);
         find_files(&roots, "rs", Match::Plain, false, &[], 7, &Arc::downgrade(&asked), tx.clone());
-        assert!(rx.try_recv().is_err(), "a superseded walk answered anyway");
+        assert!(said(&rx, Duration::ZERO).is_none(), "a superseded walk answered anyway");
 
         // And a name the user said to walk past is walked past — the folder
         // with it, so nothing inside is read either.
@@ -2959,7 +3074,7 @@ mod tests {
             tx,
         );
         let mut left: Vec<String> = Vec::new();
-        while let Ok(Action::FilesNamed { paths, done, .. }) = rx.try_recv() {
+        while let Some(Action::FilesNamed { paths, done, .. }) = said(&rx, Duration::ZERO) {
             left.extend(paths);
             if done {
                 break;
@@ -3571,8 +3686,12 @@ mod tests {
             return;
         }
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let mut task = Reporter::after(&tx, "Copying", 0);
-        let mut copy = |from: &str, to: &str, led: &mut Vec<PathBuf>| copy_led_to(&root.join("work").join(from), &root.join(to), &mut task, led);
+        let mut task = Work::new("Copying").start(&tx);
+        let going = AtomicBool::new(false);
+        let mut copy = |from: &str, to: &str, led: &mut Vec<PathBuf>| {
+            let mut copying = Copying { led: led.clone(), ..Copying::new(&mut task, &going) };
+            copy_led_to(&root.join("work").join(from), &root.join(to), &mut copying)
+        };
         copy("folder", "copied", &mut Vec::new()).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("copied/deep/a.txt")).unwrap(), "a");
         copy("file", "copied.txt", &mut Vec::new()).unwrap();
@@ -3584,9 +3703,37 @@ mod tests {
         // Copied whole, with links wherever they can be made.
         std::fs::create_dir_all(root.join("pair")).unwrap();
         link_dir(root.join("real"), root.join("pair/folder")).unwrap();
-        copy_path(&root.join("pair"), &root.join("pair-copy"), &mut task).unwrap();
+        copy_path(&root.join("pair"), &root.join("pair-copy"), &mut Copying::new(&mut task, &going)).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("pair-copy/folder/deep/a.txt")).unwrap(), "a");
         assert!(root.join("pair-copy/folder").is_symlink());
+    }
+
+    /// A copy that is stopped takes back what it made and nothing else: what
+    /// was there, and what somebody put there since, stays.
+    #[test]
+    fn a_stopped_copy_leaves_nothing_of_its_own() {
+        let root = crate::testing::temp_path("stopped-copy");
+        for dir in ["from/new", "to/kept"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in ["from/new/a", "from/b", "to/kept/c"] {
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut task = Work::new("Copying").start(&tx);
+        let cancel = AtomicBool::new(false);
+        let mut copying = Copying::new(&mut task, &cancel);
+        copy_through(&root.join("from"), &root.join("to"), &mut copying).unwrap();
+        copy_through(&root.join("from"), &root.join("whole"), &mut copying).unwrap();
+        std::fs::write(root.join("whole/new/theirs"), "").unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(copy_path(&root.join("from"), &root.join("late"), &mut copying).unwrap_err().to_string(), "stopped");
+        assert!(root.join("to/kept/c").exists() && root.join("from/new/a").exists());
+        assert!(!root.join("to/b").exists() && !root.join("to/new").exists() && !root.join("late").exists());
+        assert!(root.join("whole/new/theirs").exists() && !root.join("whole/new/a").exists() && !root.join("whole/b").exists());
+        // A move is a copy and then a deletion, and is stopped before either.
+        assert!(move_path(&root.join("from"), &root.join("late"), &mut Copying::new(&mut task, &cancel)).is_err());
+        assert!(root.join("from/b").exists());
     }
 
     /// A link to a folder opens like a folder, and says it is a link.
@@ -3716,10 +3863,20 @@ mod tests {
         (search, resume_tx, asked)
     }
 
+    /// The next thing said other than how far along it is.
+    fn said(rx: &Receiver<Action>, patience: Duration) -> Option<Action> {
+        loop {
+            match rx.recv_timeout(patience).ok()? {
+                Action::Task { .. } => {}
+                action => return Some(action),
+            }
+        }
+    }
+
     fn answers(rx: &Receiver<Action>) -> Vec<FileHits> {
         let mut files = Vec::new();
         loop {
-            match rx.recv_timeout(Duration::from_secs(10)).expect("no reply") {
+            match said(rx, Duration::from_secs(10)).expect("no reply") {
                 Action::SearchResults { files: batch, done, .. } => {
                     files.extend(batch);
                     if done {
@@ -3782,7 +3939,7 @@ mod tests {
                 let (tx, rx) = crossbeam_channel::unbounded();
                 search(request, tx);
                 let (mut files, mut left_out) = (Vec::new(), LeftOut::default());
-                while let Ok(Action::SearchResults { files: batch, left_out: more, .. }) = rx.try_recv() {
+                while let Some(Action::SearchResults { files: batch, left_out: more, .. }) = said(&rx, Duration::ZERO) {
                     files.extend(batch);
                     left_out += more;
                 }
@@ -3836,9 +3993,9 @@ mod tests {
         let (request, resume, asked) = asking(vec![root.clone()], "a", HashMap::new());
         let (tx, rx) = crossbeam_channel::unbounded();
         let walk = std::thread::spawn(move || search(request, tx));
-        let first = rx.recv_timeout(Duration::from_secs(10)).expect("no reply");
+        let first = said(&rx, Duration::from_secs(10)).expect("no reply");
         assert!(matches!(first, Action::SearchResults { done: false, ref files, .. } if files.len() == 1));
-        let paused = rx.recv_timeout(Duration::from_secs(10)).expect("no reply");
+        let paused = said(&rx, Duration::from_secs(10)).expect("no reply");
         assert!(matches!(paused, Action::SearchPaused { matches, .. } if matches == PAUSE_EVERY + 1));
         resume.send(true).unwrap();
         assert!(answers(&rx).is_empty());
@@ -3849,7 +4006,7 @@ mod tests {
         drop((asked, closed));
         let (tx, rx) = crossbeam_channel::unbounded();
         search(request, tx);
-        assert!(rx.try_recv().is_err(), "a search nobody has was answered");
+        assert!(said(&rx, Duration::ZERO).is_none(), "a search nobody has was answered");
         let _ = delete::dir_all(&root);
     }
 

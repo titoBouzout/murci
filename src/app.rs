@@ -156,7 +156,7 @@ impl App {
         // frame or the reads of those files for, and whichever arrives second
         // is where they meet (`AppState::adopt_saved_highlights`).
         let tx = app.workers.actions.clone();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Reading the colors of the last session").passing().start(&tx);
             let store = crate::user::highlights::Store::load();
             let _ = tx.send(Action::RestoreHighlights(Box::new(store)));
         });
@@ -164,7 +164,7 @@ impl App {
         // Then the folders of the user folder, on a thread of its own, so the
         // watches on them hold. No file is written: the answers are built in.
         let tx = app.workers.actions.clone();
-        std::thread::spawn(move || match crate::user::create_missing() {
+        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Making the user folder").passing().start(&tx); match crate::user::create_missing() {
             Ok(true) => {
                 let _ = tx.send(Action::UserFoldersMade);
             }
@@ -172,7 +172,7 @@ impl App {
             Err(err) => {
                 let _ = tx.send(Action::Error(err));
             }
-        });
+        } });
 
         let files: Vec<_> = args.iter().filter(|p| !p.is_dir()).cloned().collect();
         let named_folder = args.iter().any(|p| p.is_dir());
@@ -924,7 +924,7 @@ impl eframe::App for App {
             Ok(session) => {
                 let tx = workers.actions.clone();
                 let session = named(*session);
-                std::thread::spawn(move || {
+                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
                     if let Err(err) = session.journal() {
                         let _ = tx.send(Action::Error(format!("session: {err}")));
                     }

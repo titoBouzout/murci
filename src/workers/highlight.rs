@@ -21,13 +21,14 @@
 //! frame or two: exactly the staleness the derived layer exists to absorb.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
 use syntect::parsing::{LineOps, PackedLineOutput, ParseState, ScopeStack, ScopeStackOp};
 
 use crate::state::action::Action;
+use crate::state::progress::{Reporter, Work};
 use crate::state::document::DocId;
 use crate::syntax::embed::{self, Carry, Embeds, Read, Reader, Role};
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
@@ -660,7 +661,9 @@ fn listed(syntaxes: &Syntaxes) -> Action {
 fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // Built once, here, and never mutated: the UI thread neither waits for it
     // nor shares it.
+    let loading = Work::new("Loading syntax definitions").passing().start(&actions);
     let mut syntaxes = Syntaxes::load();
+    drop(loading);
     let mut docs: HashMap<DocId, DocCache> = HashMap::new();
     // Languages no open document uses, most recently closed first; see `forget_unused`.
     let mut recently_closed: Vec<usize> = Vec::new();
@@ -702,7 +705,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             },
         };
         let Some(msg) = msg else {
-            let Some(Job { req, walk }) = next_job(&mut jobs, &shown) else {
+            let Some(Job { req, walk, task }) = next_job(&mut jobs, &shown) else {
                 // Nothing on screen waiting: the time to warm what is kept.
                 if let Some(index) = kept.cold.pop() {
                     syntaxes.warm(&[index]);
@@ -713,13 +716,17 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             let deadline = std::time::Instant::now() + SLICE;
             let mut out_of_time = || std::time::Instant::now() >= deadline;
             match highlight(&syntaxes, &mut docs, req, walk, &mut out_of_time) {
-                Pass::More(req, walk) => queue(&mut jobs, Job { req, walk: Some(walk) }),
+                Pass::More(req, walk) => {
+                    let task = coloring(&actions, task, &req, Some(&walk));
+                    queue(&mut jobs, Job { req, walk: Some(walk), task: Some(task) });
+                }
                 Pass::Preview { map, syntax, rules, req, walk } => {
                     let preview = Action::Highlights { doc, version, syntax: Some(syntax), rules: Some(rules), map, done: false };
                     if actions.send(preview).is_err() {
                         return;
                     }
-                    queue(&mut jobs, Job { req, walk });
+                    let task = coloring(&actions, task, &req, walk.as_deref());
+                    queue(&mut jobs, Job { req, walk, task: Some(task) });
                 }
                 Pass::Done(map, syntax, rules) => {
                     if actions
@@ -755,6 +762,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 forget_unused(&mut syntaxes, &docs, &closed, &mut recently_closed, KEPT_CLOSED, &kept.indices);
             }
             Message::Reload => {
+                let _task = Work::new("Loading syntax definitions").passing().start(&actions);
                 syntaxes = Syntaxes::load();
                 docs.clear();
                 recently_closed.clear();
@@ -780,7 +788,13 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 // did not have a moment ago.
                 let _ = actions.send(listed(&syntaxes));
             }
-            Message::Showing(now) => shown = now,
+            Message::Showing(now) => {
+                shown = now;
+                // Not worked on until it is shown again.
+                for job in jobs.iter_mut().filter(|job| !shown.contains_key(&job.req.doc)) {
+                    job.task = None;
+                }
+            }
             Message::Keep(names) => {
                 kept.names = names;
                 kept.resolve(&syntaxes);
@@ -828,7 +842,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                         continue;
                     }
                 }
-                queue(&mut jobs, Job { req, walk: None });
+                queue(&mut jobs, Job { req, walk: None, task: None });
             }
         }
     }
@@ -839,6 +853,19 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
 struct Job {
     req: Box<HighlightRequest>,
     walk: Option<Box<Walk>>,
+    /// Listed once it has gone past its first slice.
+    task: Option<Reporter>,
+}
+
+/// The row of a pass that is not over: lines read, of the lines it reads to.
+fn coloring(actions: &Sender<Action>, task: Option<Reporter>, req: &HighlightRequest, walk: Option<&Walk>) -> Reporter {
+    let mut task = task.unwrap_or_else(|| {
+        let name = req.path.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy());
+        Work::new(format!("Coloring {}", name.as_deref().unwrap_or("text"))).passing().once_slow(actions)
+    });
+    let (done, total) = walk.map_or((0, 0), |walk| (walk.line as u64, walk.last as u64));
+    task.reach(done, total, String::new);
+    task
 }
 
 /// How many languages no open document uses stay unpacked, so closing a file
@@ -2601,6 +2628,7 @@ mod queue_tests {
                 segments: Vec::new(),
             }),
             walk: None,
+            task: None,
         }
     }
 

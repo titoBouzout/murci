@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use crate::state::action::Action;
+use crate::state::progress::{Reporter, Work};
 
 /// The way to a server's stdin, which its own thread writes.
 ///
@@ -71,7 +72,7 @@ pub(super) const MAX_HEADER: u64 = 64 * 1024;
 /// buffer is let go rather than held for the rest of the session.
 pub(super) const KEEP_BUFFER: usize = 1024 * 1024;
 
-/// How often a server's progress reaches the status line: one indexing a
+/// How often a server's progress reaches the supervisor: one indexing a
 /// project reports far faster than anybody reads.
 pub(super) const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
@@ -80,6 +81,8 @@ pub(super) struct Ears {
     pub(super) key: Key,
     /// What is running, by the name it was started under.
     pub(super) command: String,
+    /// One it answers for, to ask for its log by.
+    pub(super) language: Option<Language>,
     /// The process this reads, so nothing it says is taken for a
     /// replacement's.
     pub(super) pid: u32,
@@ -93,6 +96,21 @@ pub(super) struct Ears {
     /// Told once where the server runs is settled, and nothing where it is
     /// not held to any memory.
     pub(super) starved: Receiver<Starved>,
+}
+
+impl Ears {
+    fn work(&self, what: &str) -> Work {
+        work(&self.command, what, self.language, &self.key.1)
+    }
+}
+
+/// What a server is at, as its row says it.
+pub(super) fn work(command: &str, what: &str, language: Option<Language>, root: &Root) -> Work {
+    let work = Work::new(format!("{command}: {what}")).passing();
+    match language {
+        Some(language) => work.of_server(language, root.clone()),
+        None => work,
+    }
 }
 
 /// Whether a server that is gone was ended for want of memory. Waits.
@@ -120,14 +138,26 @@ fn tree(raw: Option<&RawValue>) -> Value {
 
 struct Job {
     token: Value,
-    title: String,
     /// Each as it was last said: a report leaves out what has not changed.
-    message: Option<String>,
+    message: String,
     percent: Option<u64>,
+    /// Closes its row when the job ends, or the server does.
+    task: Reporter,
 }
 
-/// The jobs a server says it is in the middle of (`$/progress`), oldest
-/// first: several run at once, and the end of one is not the end of all.
+impl Job {
+    fn report(&mut self, value: &Value) {
+        if let Some(message) = value.get("message").and_then(Value::as_str) {
+            self.message = message.trim().to_string();
+        }
+        self.percent = value.get("percentage").and_then(Value::as_u64).or(self.percent);
+        let total = if self.percent.is_some() { 100 } else { 0 };
+        self.task.reach(self.percent.unwrap_or(0), total, || self.message.clone());
+    }
+}
+
+/// The jobs a server says it is in the middle of (`$/progress`): several run
+/// at once, and the end of one is not the end of all.
 #[derive(Default)]
 pub(super) struct Progress {
     running: Vec<Job>,
@@ -135,45 +165,35 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    /// Take one report in, and what the status line should say if it is due.
-    pub(super) fn take(&mut self, params: &Value) -> Option<Option<String>> {
-        let token = params.get("token")?;
-        let value = params.get("value")?;
-        let word = |field: &str| {
-            value.get(field).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
-        };
-        let percent = value.get("percentage").and_then(Value::as_u64);
+    /// Take one report in, listing a job that begins as `open` says to: by its
+    /// title, and whether it can be stopped. Answers whether to pass on that
+    /// the server is busy.
+    pub(super) fn take(&mut self, params: &Value, open: impl FnOnce(&str, bool) -> Reporter) -> bool {
+        let (Some(token), Some(value)) = (params.get("token"), params.get("value")) else { return false };
         let at = self.running.iter().position(|job| job.token == *token);
-        match value.get("kind").and_then(Value::as_str)? {
-            "begin" => {
+        match (value.get("kind").and_then(Value::as_str), at) {
+            (Some("begin"), _) => {
                 self.running.retain(|job| job.token != *token);
-                let title = word("title").unwrap_or_default();
-                self.running.push(Job { token: token.clone(), title, message: word("message"), percent });
+                let title = value.get("title").and_then(Value::as_str).unwrap_or_default().trim();
+                let cancellable = value.get("cancellable") == Some(&Value::Bool(true));
+                let task = open(title, cancellable);
+                let mut job = Job { token: token.clone(), message: String::new(), percent: None, task };
+                job.report(value);
+                self.running.push(job);
             }
-            "report" => {
-                let job = &mut self.running[at?];
-                if value.get("message").is_some() {
-                    job.message = word("message");
-                }
-                job.percent = percent.or(job.percent);
+            (Some("report"), Some(at)) => {
+                self.running[at].report(value);
                 if self.said.is_some_and(|at| at.elapsed() < PROGRESS_EVERY) {
-                    return None;
+                    return false;
                 }
             }
-            "end" => {
-                self.running.remove(at?);
+            (Some("end"), Some(at)) => {
+                self.running.remove(at);
             }
-            _ => return None,
+            _ => return false,
         }
         self.said = Some(Instant::now());
-        Some(self.running.last().map(|job| {
-            let far = job.message.iter().cloned().chain(job.percent.map(|n| format!("{n}%"))).collect::<Vec<_>>().join(" ");
-            match (job.title.as_str(), far.as_str()) {
-                ("", "") => "working".to_string(),
-                ("", said) | (said, "") => said.to_string(),
-                (title, far) => format!("{title}: {far}"),
-            }
-        }))
+        true
     }
 }
 
@@ -318,7 +338,7 @@ impl Listener {
     /// to answer, and the map is what tells the two apart.
     fn replied(&self, id: &Value, message: &Envelope) {
         let owed = id.as_i64().and_then(|id| self.ears.pending.lock().ok()?.remove(&id));
-        let Some(Owed { request, kind, about, version, detail }) = owed else { return };
+        let Some(Owed { request, kind, about, version, detail, .. }) = owed else { return };
         if kind == Ask::Pull {
             let outcome = match &message.error {
                 Some(error) => Pulled::Refused { again: worth_asking_again(error) },
@@ -492,8 +512,20 @@ impl Listener {
                 }
             }
             "$/progress" => {
-                if let Some(what) = self.progress.take(&tree(params)) {
-                    self.tell(Said::Working(what));
+                let params = tree(params);
+                let ears = &self.ears;
+                let busy = self.progress.take(&params, |title, cancellable| {
+                    let mut work = ears.work(if title.is_empty() { "working" } else { title });
+                    if cancellable {
+                        let (writer, token) = (ears.writer.clone(), params.get("token").cloned());
+                        work = work.stopped_by(move || {
+                            writer.send(json!({ "jsonrpc": "2.0", "method": "window/workDoneProgress/cancel", "params": { "token": token } }));
+                        });
+                    }
+                    work.start(&ears.actions)
+                });
+                if busy {
+                    self.tell(Said::Busy);
                 }
             }
             // Errors and warnings are the user's business — a project that

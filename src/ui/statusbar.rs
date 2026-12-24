@@ -65,6 +65,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view()))
         else {
             fact(state, ui, "no document");
+            divider(ui, pad);
+            actions.extend(news(state, ui));
             return;
         };
 
@@ -137,29 +139,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
         }
 
-        // What git is doing, and the way to stop it.
-        //
-        // A subprocess is the one thing the editor does that can take minutes
-        // and cannot be undone by waiting: a `pull` against a host that is not
-        // answering, a `clone` of something enormous. So while one is running
-        // the line says which, and offers the button — not a dim fact you may
-        // click, but a word saying what pressing it does, in the colour the
-        // rest of the line uses for "there is something here". It is gone the
-        // moment nothing is running, which is nearly always.
-        if let Some((what, count)) = state.git_running() {
-            divider(ui, pad);
-            let what = match count {
-                1 => what,
-                n => format!("{what}, and {} more", n - 1),
-            };
-            fact(state, ui, &format!("{what}…"));
-            let response = item(state, ui, Look::Button, None, "cancel", theme.accent);
-            super::tooltip::on(state, &response, "stop what git is doing in this window");
-            if response.clicked() {
-                actions.push(Action::CancelGit);
-            }
-        }
-
         // The right end, and then whatever the editor last had to say in the
         // room the two ends leave between them.
         //
@@ -189,53 +168,41 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         );
         actions.extend(right.inner);
 
-        // One line, cropped, with the whole of it in a tooltip: a compiler's
-        // complaint is a paragraph, and a paragraph laid out here is a status
-        // line three rows tall that shoves the editor up the window every time
-        // something is said. So the message never decides how tall the bar
-        // is — nor how wide: when the two ends have already met there is no
-        // room for it at all, and it is left out rather than drawn on top of
-        // the file's identity.
-        //
-        // What is *taking* time goes in the same room, to the left of it: the
-        // two are one subject read together — what the editor is doing now,
-        // and what it last did — and both are things you glance at rather than
-        // aim for. The button is there only while something is on the list,
-        // which is nearly never (`ui::progress`).
-        let busy = !state.tasks().is_empty();
-        // A key sequence under way is what the next key will be read as, so it
-        // stands in for the message until it ends.
-        let waiting = &state.win().pending_keys;
-        if busy || !state.win().status.is_empty() || !waiting.is_empty() {
-            let left = egui::Rect::from_min_max(
-                room.min,
-                egui::pos2(
-                    right.response.rect.left() - theme.metrics.statusbar_gap,
-                    room.max.y,
-                ),
-            );
-            if left.width() > 0.0 {
-                let full = match waiting.is_empty() {
-                    true => state.win().status.clone(),
-                    false => format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())),
-                };
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(left)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| {
-                        divider(ui, pad);
-                        actions.extend(super::progress::button(state, ui));
-                        if full.is_empty() {
-                            return;
-                        }
-                        fact(state, ui, &one_line(&full));
-                    },
-                );
-            }
+        let left = egui::Rect::from_min_max(
+            room.min,
+            egui::pos2(right.response.rect.left() - theme.metrics.statusbar_gap, room.max.y),
+        );
+        if left.width() > 0.0 {
+            let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
+            ui.scope_builder(builder, |ui| {
+                divider(ui, pad);
+                actions.extend(news(state, ui));
+            });
         }
     });
 
+    actions
+}
+
+/// What is taking time, then what the editor last said: read together, as what
+/// it is doing and what it did.
+///
+/// One line, cropped, with the whole of it in a tooltip: a compiler's complaint
+/// is a paragraph, and laid out here it would shove the editor up the window.
+/// Clicking it opens the log, where everything said before it is.
+fn news(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    let mut actions = super::progress::button(state, ui);
+    // A key sequence under way is what the next key will be read as, so it
+    // stands in for the message until it ends.
+    let waiting = &state.win().pending_keys;
+    if !waiting.is_empty() {
+        fact(state, ui, &format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())));
+    } else if !state.win().status.is_empty() {
+        let said = one_line(&state.win().status);
+        if item(state, ui, Look::Link, None, &said, state.theme().text_dim).clicked() {
+            actions.push(Action::RunCommand(Command::ShowLog));
+        }
+    }
     actions
 }
 
@@ -353,7 +320,10 @@ fn item(
     }
     if let Some(glyph) = glyph {
         let at = egui::pos2(rect.left() + pad + font.size * 0.5, rect.center().y);
-        super::ink::mark(ui.painter(), at, glyph, font.size, color);
+        match glyph {
+            super::icon::PROGRESS => super::progress::turning(ui.painter(), at, font.size, color),
+            _ => super::ink::mark(ui.painter(), at, glyph, font.size, color),
+        }
     }
     let at = super::ink::seat(ui.painter(), egui::pos2(rect.left() + lead, rect.center().y), &galley, &font);
     super::words::whole(state, &response, &galley);
@@ -369,7 +339,7 @@ fn item(
 /// off a file. Cropping alone would not do it: the first line of a paragraph
 /// tells you nothing about the second, and the second is what a wrapped
 /// message would have grown the bar to show.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     if !text.contains(['\n', '\r']) {
         return text.to_string();
     }
@@ -775,22 +745,10 @@ fn lsp(
         // sits where the file's own identity is read. Silence here means it
         // works — the same way nothing is said about the file being readable.
         LspStatus::Running(_) => {}
-        // The rest say what is happening, not who: a server on its way up or
-        // busy is why an ask has not answered yet, and one that fell over is
-        // why nothing will. Each is a click away from the thing to do about
-        // it — what the server has been saying, or starting it again.
-        LspStatus::Starting(_) => actions.extend(link(
-            "LSP: starting…".into(),
-            "the language server is starting: click to read what it has said",
-            Command::ShowLanguageServerLog,
-        )),
-        // What it is busy with, in its own words. Same reason as starting: it
-        // is why an answer has not come yet, and it will stop being true.
-        LspStatus::Working(what) => actions.extend(link(
-            one_line(&format!("LSP: {what}")),
-            "what the language server is busy with: click to read what it has said",
-            Command::ShowLanguageServerLog,
-        )),
+        // On its way: the indicator lists it, like anything that takes time.
+        LspStatus::Starting(_) => {}
+        // One that fell over is why nothing will answer, and is a click away
+        // from starting again.
         LspStatus::Failed(error) => actions.extend(link(
             one_line(&format!("LSP: failed: {error}")),
             "the language server stopped: click to start it again (its log says why)",
@@ -851,7 +809,7 @@ mod tests {
             let mut said = Vec::new();
             for shape in out.unwrap().shapes {
                 let egui::Shape::Text(text) = shape.shape else { continue };
-                let icon = text.galley.text() == crate::ui::icon::BRANCH;
+                let icon = [crate::ui::icon::BRANCH, crate::ui::icon::PROGRESS].contains(&text.galley.text());
                 let middle = match icon {
                     true => text.pos.y + text.galley.mesh_bounds.center().y,
                     false => text.pos.y + text.galley.size().y * 0.5 - drop,

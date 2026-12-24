@@ -264,7 +264,7 @@ impl AppState {
         let plans = crate::workers::lsp::install_plans(language);
 
         // Asked for by name, it may be another one that is wanted.
-        let served = self.served(view).is_some_and(|(language, root)| matches!(self.lsp_status(language, &root), LspStatus::Running(_) | LspStatus::Working(_)));
+        let served = self.served(view).is_some_and(|(language, root)| matches!(self.lsp_status(language, &root), LspStatus::Running(_)));
         let title = match served {
             true => format!("Language servers for {}", language.name()),
             false => format!("No language server for {}", language.name()),

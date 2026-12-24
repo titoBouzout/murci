@@ -157,6 +157,15 @@ pub fn file(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 
+/// Delete a directory with nothing in it. One with something is left alone.
+pub fn empty_dir(path: &Path) -> std::io::Result<()> {
+    guard(path)?;
+    match std::fs::remove_dir(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        removed => removed,
+    }
+}
+
 /// Delete a directory and everything under it.
 pub fn dir_all(path: &Path) -> std::io::Result<()> {
     guard(path)?;

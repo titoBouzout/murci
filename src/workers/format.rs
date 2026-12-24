@@ -21,10 +21,13 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
+use crate::state::progress::{Ended, Work};
 use crate::workers::program::{executable_in, on_path, ENDINGS};
 
 /// One replacement, in character offsets into the text the worker was given.
@@ -86,7 +89,15 @@ pub struct Job {
 pub fn lay_out(actions: &Sender<Action>, request: u64, job: Job) {
     let actions = actions.clone();
     std::thread::spawn(move || {
-        let laid = perform(&job);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let name = job.path.file_name().unwrap_or_default().to_string_lossy();
+        let task = Work::new(format!("Formatting {name}")).stopped_at(&cancel).start(&actions);
+        let laid = perform(&job, &cancel);
+        task.finish(match &laid {
+            Laid::Failed(_) if cancel.load(Ordering::Relaxed) => Ended::Stopped,
+            Laid::Failed(why) => Ended::Failed(why.clone()),
+            _ => Ended::Done,
+        });
         let _ = actions.send(Action::LaidOut { request, laid });
     });
 }
@@ -97,6 +108,7 @@ pub fn lay_out(actions: &Sender<Action>, request: u64, job: Job) {
 pub fn narrow(actions: &Sender<Action>, request: u64, text: ropey::Rope, runs: Vec<(usize, usize, String)>) {
     let actions = actions.clone();
     std::thread::spawn(move || {
+        let _task = Work::new("Comparing the formatted text").passing().start(&actions);
         let _ = actions.send(Action::LaidOut { request, laid: narrowed(&text, &runs) });
     });
 }
@@ -115,7 +127,7 @@ fn narrowed(text: &ropey::Rope, runs: &[(usize, usize, String)]) -> Laid {
     }
 }
 
-fn perform(job: &Job) -> Laid {
+fn perform(job: &Job, cancel: &AtomicBool) -> Laid {
     let dir = job.path.parent().unwrap_or(std::path::Path::new("."));
     // The first entry whose condition holds *and* whose program is there. A
     // configured formatter that is not installed is not a reason to stop
@@ -130,7 +142,7 @@ fn perform(job: &Job) -> Laid {
         // own answer to whether this project has already said how it wants to
         // be laid out. Asked here, after everything free has agreed the entry
         // applies, so nothing pays for it that was not about to run anyway.
-        if stands_aside(formatter, job, dir) {
+        if stands_aside(formatter, job, dir, cancel) {
             continue;
         }
         let words: Vec<String> = formatter.command.iter().map(|w| expand(w, job)).collect();
@@ -140,7 +152,7 @@ fn perform(job: &Job) -> Laid {
             continue;
         };
         let before = job.text.to_string();
-        return match pipe(&program, args, dir, &before, job.timeout_ms) {
+        return match pipe(&program, args, dir, &before, job.timeout_ms, cancel) {
             Err(why) => Laid::Failed(format!("{}: {why}", formatter.name)),
             Ok(after) => {
                 // A formatter that says nothing at all has not laid the file
@@ -184,6 +196,7 @@ fn stands_aside(
     formatter: &crate::user::format::Formatter,
     job: &Job,
     dir: &std::path::Path,
+    cancel: &AtomicBool,
 ) -> bool {
     if formatter.unless_run.is_empty() {
         return false;
@@ -195,7 +208,7 @@ fn stands_aside(
     let Some(program) = resolve(program, dir) else {
         return false;
     };
-    pipe(&program, args, dir, "", job.timeout_ms).is_ok()
+    pipe(&program, args, dir, "", job.timeout_ms, cancel).is_ok()
 }
 
 /// Whether one of these names exists in this folder or above it.
@@ -332,7 +345,11 @@ fn pipe(
     cwd: &std::path::Path,
     input: &str,
     budget_ms: u64,
+    cancel: &AtomicBool,
 ) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("stopped".to_string());
+    }
     let mut child = Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -370,9 +387,13 @@ fn pipe(
             Ok(Some(status)) => break status,
             Err(err) => return Err(err.to_string()),
             Ok(None) => {
-                if std::time::Instant::now() >= deadline {
+                let stopped = cancel.load(Ordering::Relaxed);
+                if stopped || std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if stopped {
+                        return Err("stopped".to_string());
+                    }
                     return Err(format!("gave up after {budget_ms}ms"));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(4));
@@ -518,6 +539,25 @@ fn trimmed(start: usize, removed: String, text: String) -> Splice {
 mod tests {
     use super::*;
 
+    /// Nothing here is called off.
+    static GOING: AtomicBool = AtomicBool::new(false);
+
+    /// Called off, it is over long before its budget is.
+    #[cfg(unix)]
+    #[test]
+    fn a_formatter_is_called_off() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let begun = std::time::Instant::now();
+        let out = pipe(std::path::Path::new("/bin/sh"), &["-c".into(), "exec sleep 60".into()], std::path::Path::new("/"), "", 60_000, &cancel);
+        assert_eq!(out.unwrap_err(), "stopped");
+        assert!(begun.elapsed() < std::time::Duration::from_secs(20));
+    }
+
     /// All of a file sent back is only what changed in it.
     #[test]
     fn a_file_rewritten_whole_is_narrowed_to_what_changed() {
@@ -536,10 +576,10 @@ mod tests {
         let began = std::time::Instant::now();
         let sh = on_path("sh").unwrap();
         let args = ["-c".to_string(), "cat; sleep 20 &".to_string()];
-        assert!(pipe(&sh, &args, std::path::Path::new("/"), "x", 300).is_err());
+        assert!(pipe(&sh, &args, std::path::Path::new("/"), "x", 300, &GOING).is_err());
         assert!(began.elapsed() < std::time::Duration::from_secs(10));
         let args = ["-c".to_string(), "cat".to_string()];
-        assert_eq!(pipe(&sh, &args, std::path::Path::new("/"), "x", 10_000).as_deref(), Ok("x"));
+        assert_eq!(pipe(&sh, &args, std::path::Path::new("/"), "x", 10_000, &GOING).as_deref(), Ok("x"));
     }
 
     /// Make the changes, the way `AppState::apply_splices` does — back to
@@ -826,7 +866,7 @@ mod tests {
             config
                 .candidates(&path, Some("Markdown"))
                 .into_iter()
-                .find(|f| answers_here(f, dir) && !stands_aside(f, &job, dir))
+                .find(|f| answers_here(f, dir) && !stands_aside(f, &job, dir, &GOING))
                 .map(|f| f.name.clone())
                 .unwrap_or_default()
         };
@@ -869,7 +909,7 @@ mod tests {
                 tab_width: 4,
                 timeout_ms: 30_000,
             };
-            match perform(&job) {
+            match perform(&job, &GOING) {
                 Laid::Edits(edits) => assert_eq!(applied("async   fn a() {}\n", &edits), "async fn a() {}\n"),
                 Laid::Failed(why) => panic!("{why}"),
                 _ => panic!("nothing was laid out"),
@@ -912,7 +952,7 @@ mod tests {
             return;
         }
         let cwd = std::env::temp_dir();
-        let out = pipe(&program, &["a-z".into(), "A-Z".into()], &cwd, "hello\n", 5_000).unwrap();
+        let out = pipe(&program, &["a-z".into(), "A-Z".into()], &cwd, "hello\n", 5_000, &GOING).unwrap();
         assert_eq!(out, "HELLO\n");
     }
 
@@ -949,7 +989,7 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let Laid::Edits(edits) = perform(&job) else {
+        let Laid::Edits(edits) = perform(&job, &GOING) else {
             panic!("the formatter did not answer — the path did not arrive whole")
         };
         assert_eq!(applied("what is in the buffer\n", &edits), "what is on disk\n");
@@ -969,7 +1009,7 @@ mod tests {
         let big: String = (0..200_000).map(|n| format!("line {n}\n")).collect();
         assert!(big.len() > 1_000_000);
         let cwd = std::env::temp_dir();
-        let out = pipe(&program, &[], &cwd, &big, 30_000).unwrap();
+        let out = pipe(&program, &[], &cwd, &big, 30_000, &GOING).unwrap();
         assert_eq!(out.len(), big.len());
     }
 
@@ -984,6 +1024,7 @@ mod tests {
             &cwd,
             "x\n",
             5_000,
+            &GOING,
         );
         if std::path::Path::new("/usr/bin/false").is_file() {
             assert!(refused.is_err(), "a non-zero exit is not an answer to apply");
@@ -995,13 +1036,14 @@ mod tests {
             &[],
             &cwd,
             "x\n",
-            5_000
+            5_000,
+            &GOING,
         )
         .is_err());
         let sleep = std::path::Path::new("/usr/bin/sleep");
         if sleep.is_file() {
             let started = std::time::Instant::now();
-            let out = pipe(sleep, &["30".into()], &cwd, "", 250);
+            let out = pipe(sleep, &["30".into()], &cwd, "", 250, &GOING);
             assert!(out.is_err(), "the budget fired");
             assert!(started.elapsed() < std::time::Duration::from_secs(5), "and fired on time");
         }
@@ -1028,7 +1070,7 @@ mod tests {
                 ..Default::default()
             }],
         };
-        assert!(matches!(perform(&job), Laid::Failed(_)), "an empty answer is refused");
+        assert!(matches!(perform(&job, &GOING), Laid::Failed(_)), "an empty answer is refused");
     }
 
     /// An entry that matches but is not installed is not the end of the list:
@@ -1050,7 +1092,7 @@ mod tests {
             timeout_ms: 5_000,
             formatters: vec![entry("ghost", &["nothing-is-called-this-either"])],
         };
-        assert!(matches!(perform(&job), Laid::Declined(Some(name)) if name == "ghost"));
+        assert!(matches!(perform(&job, &GOING), Laid::Declined(Some(name)) if name == "ghost"));
 
         if !std::path::Path::new("/usr/bin/tr").is_file() {
             return;
@@ -1062,7 +1104,7 @@ mod tests {
             ],
             ..job
         };
-        let Laid::Edits(edits) = perform(&job) else {
+        let Laid::Edits(edits) = perform(&job, &GOING) else {
             panic!("the second entry should have answered")
         };
         assert_eq!(applied("hello\n", &edits), "HELLO\n");

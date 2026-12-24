@@ -125,7 +125,10 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 continue;
             };
             let version = check.version;
-            match ask(&check) {
+            let task = crate::state::progress::Work::new("Checking spelling and grammar").passing().start(&actions);
+            let answer = ask(&check);
+            drop(task);
+            match answer {
                 Ok(items) => {
                     if reported.take().is_some() {
                         let _ = actions.send(Action::Status("language tool: back".into()));

@@ -334,7 +334,7 @@ pub struct Linked {
     pub undo: Vec<Step>,
     pub redo: Vec<Step>,
     /// Replace All, asked from this view's row, is waiting for files to open.
-    pub replacing: Option<TabId>,
+    pub replacing: Option<(TabId, crate::state::progress::Reporter)>,
 }
 
 impl Linked {

@@ -129,8 +129,9 @@ impl AppState {
                     let req = self.next_git;
                     self.next_git += 1;
                     let window = self.window;
+                    let task = progress::Work::new("Listing branches").passing().start(&w.actions);
                     self.git_jobs
-                        .insert(req, GitJob::Branches { op, paths, window });
+                        .insert(req, GitJob::Branches { op, paths, window, task });
                     crate::workers::git::branches(&w.actions, req, root, remotes);
                 }
             }
@@ -280,7 +281,18 @@ impl AppState {
         // than as two things having been asked for at once.
         if run.op.writes() && self.git_busy(&run.root) {
             self.set_status(format!("{}: waiting for git…", run.title));
+            let req = self.next_git;
+            self.next_git += 1;
+            let actions = w.actions.clone();
+            let task = progress::Work::new(format!("{}: waiting for git", run.title))
+                .stopped_by(move || {
+                    // Nobody left to tell: the editor is going.
+                    let _ = actions.send(Action::GitUnqueue { req });
+                })
+                .start(&w.actions);
             self.git_queue.push(GitPending {
+                req,
+                task,
                 run,
                 doc,
                 from,
@@ -310,6 +322,7 @@ impl AppState {
                 window,
                 text: String::new(),
                 cancel: std::sync::Arc::clone(&cancel),
+                task: progress::Work::new(run.title.clone()).stopped_at(&cancel).start(&w.actions),
                 from,
                 focus,
             },
@@ -340,6 +353,7 @@ impl AppState {
             return;
         };
         let pending = self.git_queue.remove(at);
+        pending.task.withdraw();
         let window = self.window;
         // Sent from the window that asked for it, so its tab opens there and
         // its answer lands there, however long the wait was.
@@ -412,33 +426,13 @@ impl AppState {
         }
     }
 
-    /// What git is doing for this window: what to call it, and how many runs
-    /// are behind it. `None` when nothing is running, which is nearly always.
-    ///
-    /// The lowest request id rather than whichever the map hands over first,
-    /// so the status line says the same thing from one frame to the next.
-    pub fn git_running(&self) -> Option<(String, usize)> {
-        let mut count = self
-            .git_queue
-            .iter()
-            .filter(|pending| pending.window == self.window)
-            .count();
-        let mut first: Option<(u64, &str)> = None;
-        for (req, job) in self.git_jobs.iter() {
-            if let GitJob::Run { run, window, .. } = job {
-                if *window != self.window {
-                    continue;
-                }
-                count += 1;
-                if first.is_none_or(|(at, _)| *req < at) {
-                    first = Some((*req, run.title.as_str()));
-                }
-            }
-        }
-        first.map(|(_, title)| (title.to_string(), count))
+    /// Whether git has something running or waiting that this window asked for.
+    pub fn git_running(&self) -> bool {
+        self.git_queue.iter().any(|pending| pending.window == self.window)
+            || self.git_jobs.values().any(|job| matches!(job, GitJob::Run { window, .. } if *window == self.window))
     }
 
-    /// What is taking time, for the status line's button and the list behind
+    /// What is taking time, for the status line's indicator and the list behind
     /// it. Read-only: a task is opened, advanced and closed by the worker
     /// doing the work, through `Action::Task` like every other reply.
     pub fn tasks(&self) -> &progress::Tasks {
@@ -464,11 +458,17 @@ impl AppState {
             text,
             from,
             focus,
+            task,
             ..
         }) = self.git_jobs.remove(&req)
         else {
             return;
         };
+        task.finish(match outcome {
+            crate::git::Outcome::Done => progress::Ended::Done,
+            crate::git::Outcome::Cancelled => progress::Ended::Stopped,
+            crate::git::Outcome::Failed => progress::Ended::Failed(text.trim().to_string()),
+        });
         // Back where it was asked, however long it took and wherever the user
         // has moved to since. A window closed in the meantime leaves the reply
         // in the one that is current, which is the only place left to put it.
@@ -688,9 +688,10 @@ impl AppState {
         ok: bool,
         detail: &str,
     ) {
-        let Some(GitJob::Branches { op, paths, window }) = self.git_jobs.remove(&req) else {
+        let Some(GitJob::Branches { op, paths, window, task }) = self.git_jobs.remove(&req) else {
             return;
         };
+        drop(task);
         if self.win_by(window).is_some() {
             self.window = window;
         }

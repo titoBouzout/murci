@@ -73,11 +73,13 @@ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 /// Ask the disk about a path, on a thread that can be left behind: nothing can
 /// call off a lookup on a disk that does not answer. `None` when it was, and
 /// then the answer comes as a [`Request::Looked`] if it ever does.
-fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Request>) -> Option<Look> {
+fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Request>, actions: &Sender<Action>) -> Option<Look> {
     // No room in it: what is sent has been taken, or is still here to send on.
     let (tx, rx) = crossbeam_channel::bounded(0);
     let later = later.clone();
+    let task = crate::state::progress::Work::new(format!("Opening {}", asked.display())).passing().start(actions);
     std::thread::spawn(move || {
+        let _task = task;
         let real = dunce::canonicalize(&asked).unwrap_or_else(|_| asked.clone());
         let folder = real.is_dir();
         if let Err(crossbeam_channel::SendError(look)) = tx.send(Look { asked, real, folder }) {
@@ -164,7 +166,7 @@ pub fn spawn(actions: Sender<Action>) -> IpcHandle {
             let looked = match request {
                 Request::Open(asked) => {
                     let name = asked.display().to_string();
-                    let looked = look(asked, if out == 0 { LOOK } else { LOOK_AGAIN }, &later);
+                    let looked = look(asked, if out == 0 { LOOK } else { LOOK_AGAIN }, &later, &actions);
                     if looked.is_none() {
                         out += 1;
                         let _ = actions.send(Action::Status(format!("waiting for the disk: {name}")));
@@ -684,9 +686,9 @@ mod tests {
     fn a_disk_that_takes_its_time_is_not_waited_for() {
         let (tx, rx) = unbounded();
         let folder = dunce::canonicalize(crate::testing::temp_root()).unwrap();
-        assert!(look(folder.clone(), std::time::Duration::from_secs(20), &tx).is_some_and(|look| look.folder));
+        assert!(look(folder.clone(), std::time::Duration::from_secs(20), &tx, &crossbeam_channel::unbounded().0).is_some_and(|look| look.folder));
         for _ in 0..50 {
-            if look(folder.clone(), std::time::Duration::ZERO, &tx).is_none() {
+            if look(folder.clone(), std::time::Duration::ZERO, &tx, &crossbeam_channel::unbounded().0).is_none() {
                 let Ok(Request::Looked(look)) = rx.recv_timeout(std::time::Duration::from_secs(20)) else {
                     panic!("the answer was lost");
                 };

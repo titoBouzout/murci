@@ -479,12 +479,16 @@ impl AppState {
 
     /// Replace All over a tab of results, once every file it shows is open.
     pub(super) fn replace_when_ready(&mut self, w: &Workers) {
+        // The files still to come, which is what the row counts down.
+        let left = self.linking.len() + self.opening.len();
         let ready: Vec<(DocId, TabId)> = self
             .results_where(|linked| linked.replacing.is_some())
             .into_iter()
             .filter_map(|id| {
-                let linked = self.docs.get(id)?.linked.as_deref()?;
-                let view = linked.replacing?;
+                let linked = self.docs.get_mut(id)?.linked.as_deref_mut()?;
+                let (view, task) = linked.replacing.as_mut()?;
+                task.reach(task.total().saturating_sub(left as u64), task.total(), String::new);
+                let view = *view;
                 // Still being read, for this tab or for a tab of its own. Asked
                 // of what is being read, not of every excerpt: this runs on
                 // every file that lands while thousands are opened to replace.
@@ -738,8 +742,9 @@ impl AppState {
             self.set_status("the results are for another question: search again first");
             return;
         }
-        linked.replacing = Some(view);
         let closed = linked.closed();
+        let work = progress::Work::new("Opening files to replace in").total(closed.len() as u64);
+        linked.replacing = Some((view, work.start(&w.actions)));
         if !closed.is_empty() {
             self.set_status(format!("opening {} files to replace in…", closed.len()));
             self.open_for_links(doc_id, closed, w);

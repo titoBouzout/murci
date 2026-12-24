@@ -100,6 +100,7 @@ fn run(
         if !asked.insert((request.family.clone(), first)) {
             continue;
         }
+        let _task = crate::state::progress::Work::new("Looking for a font").passing().start(&actions);
         let Some(font) = find(&request, &system) else {
             continue;
         };
@@ -161,10 +162,11 @@ mod tests {
         run(rx, out, system);
         inbox
             .try_iter()
-            .map(|action| match action {
+            .filter_map(|action| match action {
                 Action::GlyphFont(font) => {
-                    (font.name, font.families.into_iter().map(|f| f.family).collect())
+                    Some((font.name, font.families.into_iter().map(|f| f.family).collect()))
                 }
+                Action::Task { .. } => None,
                 _ => panic!("the worker only ever hands over a font"),
             })
             .collect()

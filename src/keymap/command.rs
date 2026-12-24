@@ -539,6 +539,8 @@ pub enum Command {
     ShowOutline,
     /// Everything the status line has said this session, in a tab.
     ShowLog,
+    /// Stop the newest of what the indicator lists that can be.
+    StopTask,
     /// What the file on disk holds against the buffer, as a patch.
     CompareWithDisk,
     /// The file that goes with this one: header and source, test and tested.
@@ -811,6 +813,7 @@ impl Command {
             ("Compare".into(), Command::Compare),
             ("Compare With Saved".into(), Command::CompareWithDisk),
             ("Show Log".into(), Command::ShowLog),
+            ("Stop the Latest Task".into(), Command::StopTask),
             ("Reopen with Encoding…".into(), Command::ReopenWithEncoding(None)),
             ("Save with Encoding…".into(), Command::SaveWithEncoding(None)),
             ("Git: Revert Change Under Cursor".into(), Command::RevertHunk),
@@ -1824,6 +1827,7 @@ impl Command {
             "switch_file" | "switch_companion" => Command::SwitchCompanion,
             "compare_with_disk" | "compare_with_saved" => Command::CompareWithDisk,
             "show_log" | "show_console" | "console" => Command::ShowLog,
+            "stop_task" | "cancel_task" => Command::StopTask,
             "show_outline" | "outline" => Command::ShowOutline,
             "goto_anything" | "show_overlay" => Command::GotoAnything {
                 prefix: match args.get("text") {
@@ -2749,6 +2753,7 @@ impl Command {
             Command::SwitchCompanion => Action::SwitchCompanion(view?),
             Command::CompareWithDisk => Action::DiffWithDisk(path()?),
             Command::ShowLog => Action::ShowLog,
+            Command::StopTask => Action::StopTask(state.tasks().last_stoppable(std::time::Instant::now())?),
             Command::ShowOutline => Action::ShowOutline(view?),
             Command::GotoAnything { prefix } => match state.win().palette.is_some() {
                 true => Action::ClosePalette,
@@ -3089,7 +3094,7 @@ impl Command {
             // turns them into repositories. An untitled buffer has no path, so
             // there is nothing to ask git about and the entry does not appear.
             // Nothing running is nothing to stop, so the entry is not there.
-            Command::CancelGit => match state.git_running().is_some() {
+            Command::CancelGit => match state.git_running() {
                 true => Action::CancelGit,
                 false => return None,
             },

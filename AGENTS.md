@@ -242,6 +242,24 @@ Menus carry captions only, never chords. A caption of exactly `{action}` asks
 command resolves to it. Commands on something pointed at read `Target` and fall
 back to what is active.
 
+## The progress rule: whatever takes time is in the indicator
+
+The status line has one indicator, always there, and behind it the one list of
+what the editor is doing and what it last did. **Anything that can outlive
+`progress::DELAY` is on it, no matter what does it or who asked**: a worker, a
+subprocess, a language server, a walk, a disk that does not answer.
+
+- **Describe it as `progress::Work` and hold the `Reporter`** for as long as the
+  work lasts; dropping it closes the row. Hold it where the work's own state
+  is, never beside it, so neither can outlive the other.
+- **`stopped_by`/`stopped_at` wherever it can really be stopped**, and never
+  where the button would do nothing. Stopping leaves nothing half made.
+- **`passing`** for what the editor does by itself: listed while it runs, not
+  among what last finished.
+- **`once_slow`** for what is done many times a second, provided it advances.
+- **Waiting for a person is not work**: a dialog, or a program handed to them.
+- **No other spinner, "…ing" label or cancel button on the status line.**
+
 ## Out of scope: a debugger
 
 Murci is an editor and will not have a debugger, nor anything that only means
