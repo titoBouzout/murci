@@ -17533,6 +17533,35 @@ fn main(el: DOMElement)
         }
     }
 
+    /// A rename that comes back as a file moving, and no more, is asked about
+    /// again as a move, and what follows it was asked for already.
+    #[test]
+    fn a_renamed_module_takes_what_names_it_along() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].lsp_open = true;
+        let path = state.docs[doc].path.clone().unwrap();
+        let (from, to) = (path.with_file_name("gone-module.rs"), path.with_file_name("new-module.rs"));
+        let rename = ask(&mut state, tab, Ask::Rename);
+        let request = state.next_ask;
+        state.apply(Action::LspReply { request: rename, reply: LspReply::Edits(vec![Fix::Moved { from: from.clone(), to: to.clone() }]) }, &w);
+        assert_eq!(state.moves.len(), 1, "asked about as a move");
+        let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 0 };
+        let fix = Fix::Edit { path: path.clone(), version: None, edits: vec![(span, "// ".into())] };
+        let before = state.docs[doc].text.to_string();
+        state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![fix.clone()]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), before, "not before the file has moved");
+        state.apply(Action::PathMoved { from: from.clone(), to: to.clone() }, &w);
+        assert!(state.win().dialog.is_none());
+        assert_eq!(state.docs[doc].text.to_string(), format!("// {before}"));
+
+        // One that says what changes as well has said all of it.
+        let rename = ask(&mut state, tab, Ask::Rename);
+        let known = state.moves.len();
+        state.apply(Action::LspReply { request: rename, reply: LspReply::Edits(vec![fix, Fix::Moved { from: to, to: from }]) }, &w);
+        assert_eq!(state.moves.len(), known);
+    }
+
     /// Asked for one kind of offer, the first of that kind is run without a
     /// list, and one of another kind is not.
     #[test]

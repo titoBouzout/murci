@@ -3127,12 +3127,14 @@ while True:
                 { "scheme": "untitled", "pattern": { "glob": "**" } },
             ] },
             "didDelete": { "filters": [] },
+            "willRename": { "filters": [{ "pattern": { "glob": "**", "matches": "folder" } }] },
         } } });
         let hears = |operation: &str, path: &str| hears_of(&caps, operation, Path::new(path));
         assert!(hears("didCreate", "/p/src/a.ts"));
         assert!(!hears("didCreate", "/p/src/a.css"));
         assert!(hears("didCreate", "/p/lib/folder"));
         assert!(!hears("didCreate", "/p/lib/file.txt"), "not a folder");
+        assert!(hears("willRename", "/p/lib/v1.2"), "a folder with a dot in its name");
         assert!(!hears("didCreate", "/p/lib/deep/folder"), "a star stays within its folder");
         assert!(!hears("didDelete", "/p/src/a.ts") && !hears("didRename", "/p/src/a.ts"));
     }

@@ -355,6 +355,8 @@ struct Moves {
     asked: std::time::SystemTime,
     texts: Vec<(DocId, u64)>,
     fixes: Vec<Fix>,
+    /// Whether what follows was asked for along with the move, or is to be.
+    agreed: bool,
 }
 
 /// How many servers' questions may wait for the dialog at once.

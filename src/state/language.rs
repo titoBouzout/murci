@@ -930,7 +930,7 @@ impl AppState {
         if let Some(at) = self.moves.iter().position(|moves| moves.request == request) {
             if let LspReply::Edits(fixes) = reply {
                 self.moves[at].fixes.extend(fixes);
-                self.offer_to_follow(at);
+                self.offer_to_follow(at, w);
             }
             return;
         }
@@ -1808,7 +1808,12 @@ impl AppState {
                 return false;
             }
         }
-        let (mut buffers, mut files, mut made, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut buffers, mut files, mut made, mut refused) = (0usize, 0usize, 0usize, 0usize);
+        // rust-analyzer says only that a module's file moves, and what that
+        // changes when it is asked about the move. Edits said along with one
+        // are all there are, and asking would have them made twice.
+        let only_moves = fixes.iter().all(|fix| matches!(fix, Fix::Moved { .. }));
+        let mut moves = Vec::new();
         for fix in fixes {
             match fix {
                 Fix::Edit { path, edits, .. } => match self.doc_by_path(&path) {
@@ -1828,16 +1833,18 @@ impl AppState {
                 },
                 // Through the fs worker, whose reply is a `PathMoved` — the
                 // one thing allowed to retarget a buffer (the fifth rule).
-                Fix::Moved { from, to } => {
-                    w.fs.rename(from, to);
-                    moved += 1;
-                }
+                Fix::Moved { from, to } => moves.push((from, to)),
                 Fix::Create { path, edits } => {
                     w.fs.make(path, edits);
                     made += 1;
                 }
                 Fix::Delete(_) => refused += 1,
             }
+        }
+        let moved = moves.len();
+        match only_moves {
+            true if moved > 0 => self.move_with(moves, true, w),
+            _ => moves.into_iter().for_each(|(from, to)| w.fs.rename(from, to)),
         }
         let mut said = Vec::new();
         if buffers > 0 {
@@ -1876,8 +1883,13 @@ impl AppState {
         if files.is_empty() {
             return;
         }
+        self.move_with(files, false, w);
+    }
+
+    /// `agreed` is for moves whose followers go without saying.
+    fn move_with(&mut self, files: Vec<(PathBuf, PathBuf)>, agreed: bool, w: &Workers) {
         let gone = files.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect();
-        let request = self.expect(gone);
+        let request = self.expect(gone, agreed);
         w.lsp.moving(request, files.clone());
         for (from, to) in files {
             w.fs.rename(from, to);
@@ -1886,13 +1898,13 @@ impl AppState {
 
     /// The same for files going for good.
     pub(super) fn remove_files(&mut self, paths: Vec<PathBuf>, permanent: bool, w: &Workers) {
-        let request = self.expect(paths.iter().map(|path| (path.clone(), None)).collect());
+        let request = self.expect(paths.iter().map(|path| (path.clone(), None)).collect(), false);
         w.lsp.deleting(request, paths.clone());
         w.fs.remove(paths, permanent);
     }
 
     /// Hold what the servers will say about files on their way.
-    fn expect(&mut self, files: Vec<(PathBuf, Option<PathBuf>)>) -> u64 {
+    fn expect(&mut self, files: Vec<(PathBuf, Option<PathBuf>)>, agreed: bool) -> u64 {
         let request = self.next_request();
         // Whether anything comes of one is never said, so the oldest go.
         if self.moves.len() == SERVER_QUESTIONS {
@@ -1905,6 +1917,7 @@ impl AppState {
             texts: self.texts(),
             fixes: Vec::new(),
             files,
+            agreed,
         });
         request
     }
@@ -1917,7 +1930,7 @@ impl AppState {
         if self.moves[at].left.is_empty() {
             let moved = self.moves[at].files.iter().filter_map(|(from, to)| Some((from.clone(), to.clone()?)));
             w.lsp.moved(moved.collect());
-            self.offer_to_follow(at);
+            self.offer_to_follow(at, w);
         }
     }
 
@@ -1926,18 +1939,18 @@ impl AppState {
         let is_it = |gone: &(PathBuf, Option<PathBuf>)| gone.1.is_none() && paths.contains(&gone.0);
         if let Some(at) = self.moves.iter().position(|moves| moves.left.iter().any(is_it)) {
             self.moves[at].left.retain(|gone| !is_it(gone));
-            self.offer_to_follow(at);
+            self.offer_to_follow(at, w);
         }
         w.lsp.deleted(paths);
     }
 
     /// Ask whether to make what the servers want changed after a move, once it
     /// is made. Asked, because files nobody has open have no undo.
-    fn offer_to_follow(&mut self, at: usize) {
+    fn offer_to_follow(&mut self, at: usize, w: &Workers) {
         let Some(moves) = self.moves.get_mut(at).filter(|moves| moves.left.is_empty() && !moves.fixes.is_empty()) else { return };
         // Every server had its say, and two of them may be about one file.
         let mut fixes = gathered(std::mem::take(&mut moves.fixes));
-        let (asked, files) = (moves.asked, moves.files.clone());
+        let (asked, files, agreed) = (moves.asked, moves.files.clone(), moves.agreed);
         // A file that is gone has nothing to change in it.
         let gone = |path: &Path| files.iter().any(|(from, to)| to.is_none() && path.starts_with(from));
         fixes.retain(|fix| !matches!(fix, Fix::Edit { path, .. } if gone(path)));
@@ -1966,6 +1979,10 @@ impl AppState {
                 *version = version.or(then).or(Some(doc.version));
             }
             about.push(path.display().to_string());
+        }
+        if agreed {
+            self.apply_fixes(fixes, &Footing::Since(asked), w);
+            return;
         }
         let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let what = match &files[..] {

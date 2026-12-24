@@ -867,7 +867,8 @@ pub(super) fn abilities_of(caps: &Value) -> Abilities {
 }
 
 /// Whether a server asked to hear of this being done to this file. What is a
-/// folder is not known here: a name with no extension may be one.
+/// folder is not known here: a name with no extension may be one, and any may
+/// where it is only a question, which can be answered with nothing.
 pub(super) fn hears_of(caps: &Value, operation: &str, path: &Path) -> bool {
     let filters = caps.pointer("/workspace/fileOperations").and_then(|all| all.get(operation)?.get("filters")?.as_array());
     filters.into_iter().flatten().any(|filter| {
@@ -875,7 +876,7 @@ pub(super) fn hears_of(caps: &Value, operation: &str, path: &Path) -> bool {
         let Some(glob) = said("/pattern/glob") else { return false };
         let ignores_case = filter.pointer("/pattern/options/ignoreCase") == Some(&Value::Bool(true));
         said("/scheme").is_none_or(|scheme| scheme == "file")
-            && (said("/pattern/matches") != Some("folder") || path.extension().is_none())
+            && (said("/pattern/matches") != Some("folder") || path.extension().is_none() || operation.starts_with("will"))
             && globset::GlobBuilder::new(glob)
                 .literal_separator(true)
                 .case_insensitive(ignores_case)
