@@ -315,12 +315,12 @@ impl AppState {
         self.scheme_loading = true;
         let tx = w.actions.clone();
         let last = self.scheme.clone();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Reading the color scheme").passing().start(&tx);
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Reading the color scheme").passing().start(&tx);
             if let Some((was, file)) = flush {
                 match file.save(&was) {
                     Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
                     Err(err) => {
-                        let _ = tx.send(Action::Error(format!("{was}: {err}")));
+                        task.fail(format!("{was}: {err}"));
                     }
                 }
             }
@@ -728,13 +728,13 @@ impl AppState {
         let find = self.find_settings.clone();
         let format = self.format_settings.clone();
         let scheme = (self.scheme.custom_name().to_string(), self.scheme.custom.clone());
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx);
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx);
             let (name, path, written) = match file {
                 UserFile::ColorScheme => {
                     match scheme.1.save(&scheme.0) {
                         Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
                         Err(err) => {
-                            let _ = tx.send(Action::Error(format!("{}: {err}", scheme.0)));
+                            task.fail(format!("{}: {err}", scheme.0));
                         }
                     }
                     return;
@@ -761,7 +761,7 @@ impl AppState {
             match written {
                 Ok(text) => wrote_user_file(&tx, path, &text),
                 Err(err) => {
-                    let _ = tx.send(Action::Error(format!("{name}: {err}")));
+                    task.fail(format!("{name}: {err}"));
                 }
             }
         });
@@ -821,14 +821,14 @@ impl AppState {
         let settings = self.settings.clone();
         let keep = self.settings_unreadable.clone();
         let tx = w.actions.clone();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match settings.save(&keep) {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match settings.save(&keep) {
             Ok(written) => {
                 for (path, text) in written {
                     wrote_user_file(&tx, Some(path), &text);
                 }
             }
             Err(err) => {
-                let _ = tx.send(Action::Error(format!("settings: {err}")));
+                task.fail(format!("settings: {err}"));
             }
         } });
     }
@@ -842,10 +842,10 @@ impl AppState {
     pub(super) fn save_colors(&mut self, w: &Workers) {
         let colors = self.theme.colors.clone();
         let tx = w.actions.clone();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match colors.save() {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match colors.save() {
             Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
             Err(err) => {
-                let _ = tx.send(Action::Error(format!("colors.json: {err}")));
+                task.fail(format!("colors.json: {err}"));
             }
         } });
     }
@@ -854,10 +854,10 @@ impl AppState {
         let metrics = self.theme.metrics.clone();
         let tx = w.actions.clone();
         let path = crate::user::theme_path();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match metrics.save() {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match metrics.save() {
             Ok(text) => wrote_user_file(&tx, path, &text),
             Err(err) => {
-                let _ = tx.send(Action::Error(format!("theme.json: {err}")));
+                task.fail(format!("theme.json: {err}"));
             }
         } });
     }
@@ -1018,10 +1018,10 @@ impl AppState {
     pub(super) fn open_user_file(&mut self, name: &'static str, w: &Workers) {
                 // Creating the folder is filesystem work; not on this thread.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Opening the user folder").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").passing().start(&tx);
                     let _ = tx.send(match crate::user::ensure_file(name) {
                         Ok(path) => Action::OpenPath(path),
-                        Err(err) => Action::Error(err),
+                        Err(err) => return task.fail(err),
                     });
                 });
     }
@@ -1030,10 +1030,10 @@ impl AppState {
                 // Show the tree straight away; the folder arrives as an action.
                 self.show_sidebar();
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Opening the user folder").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").passing().start(&tx);
                     let _ = tx.send(match crate::user::ensure() {
                         Ok(dir) => Action::AddTreeRoot(dir),
-                        Err(err) => Action::Error(err),
+                        Err(err) => return task.fail(err),
                     });
                 });
     }
@@ -1069,7 +1069,7 @@ impl AppState {
                 //
                 // The removals touch disk, so they happen off this thread.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Restoring the default settings").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Restoring the default settings").passing().start(&tx);
                     match crate::user::restore_defaults() {
                         // Reloading is what makes it visible without a restart:
                         // the maps in memory came from the files just removed.
@@ -1077,7 +1077,7 @@ impl AppState {
                             let _ = tx.send(Action::DefaultsRestored(dir));
                         }
                         Err(err) => {
-                            let _ = tx.send(Action::Error(err));
+                            task.fail(err);
                         }
                     }
                 });

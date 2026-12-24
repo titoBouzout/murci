@@ -219,6 +219,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // Per language, each a view's own shape: edited in the file.
         "view_by_syntax" => Kind::Skip,
         "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
+        "background_tasks" => Kind::Choice(&[("never", "Never"), ("slow", "When They Take a Moment"), ("always", "Always")]),
         "caret_style" => Kind::Choice(&[
             ("thin", "Thin"),
             ("line", "Line"),

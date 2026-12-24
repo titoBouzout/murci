@@ -812,7 +812,7 @@ impl Command {
             ("Run Tool…".into(), Command::RunTool { name: None }),
             ("Compare".into(), Command::Compare),
             ("Compare With Saved".into(), Command::CompareWithDisk),
-            ("Show Log".into(), Command::ShowLog),
+            ("Open Log".into(), Command::ShowLog),
             ("Stop the Latest Task".into(), Command::StopTask),
             ("Reopen with Encoding…".into(), Command::ReopenWithEncoding(None)),
             ("Save with Encoding…".into(), Command::SaveWithEncoding(None)),
@@ -2753,7 +2753,7 @@ impl Command {
             Command::SwitchCompanion => Action::SwitchCompanion(view?),
             Command::CompareWithDisk => Action::DiffWithDisk(path()?),
             Command::ShowLog => Action::ShowLog,
-            Command::StopTask => Action::StopTask(state.tasks().last_stoppable(std::time::Instant::now())?),
+            Command::StopTask => Action::StopTask(state.tasks().last_stoppable(std::time::Instant::now(), state.settings().background_tasks)?),
             Command::ShowOutline => Action::ShowOutline(view?),
             Command::GotoAnything { prefix } => match state.win().palette.is_some() {
                 true => Action::ClosePalette,

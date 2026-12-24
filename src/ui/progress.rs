@@ -36,17 +36,22 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let tasks = state.tasks();
     let theme = state.theme();
     let now = Instant::now();
-    let running = tasks.running(now).count();
+    let background = state.settings().background_tasks;
+    let running = tasks.running(now, background).count();
     // What has only just begun is drawn once it has gone on for long enough,
     // which nothing but the clock will say.
-    if let Some(left) = tasks.next_shown(now) {
+    if let Some(left) = tasks.next_shown(now, background) {
         ui.ctx().request_repaint_after(left);
     }
 
     let pad = theme.metrics.statusbar_item_padding;
     // An icon is as wide as its font is tall.
     let mark = state.ui_font_size();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(pad * 2.0 + mark, ui.available_height()), egui::Sense::click());
+    let (_, rect) = ui.allocate_space(egui::vec2(pad * 2.0 + mark, ui.available_height()));
+    // A name of its own: one counted from what is drawn before it changes with
+    // the tab, and an open list would be another button's.
+    let window = state.win().id.0;
+    let response = ui.interact(rect, egui::Id::unique(("progress", window)), egui::Sense::click());
     let hint = match running {
         0 => "nothing is running: click for what last did",
         _ => "what the editor is doing: click for the list",
@@ -68,31 +73,38 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     }
     super::tooltip::on(state, &response, hint);
 
+    // Going from tab to tab is no reason to stop looking at it.
+    let tabs = ui.data(|d| d.get_temp::<egui::Rect>(super::tabs_id(window)));
+    let at_tabs = ui.input(|i| i.pointer.interact_pos()).zip(tabs).is_some_and(|(at, tabs)| tabs.contains(at));
+    let closing = match at_tabs {
+        true => egui::PopupCloseBehavior::IgnoreClicks,
+        // Stopping one of several leaves the rest there to be stopped.
+        false => egui::PopupCloseBehavior::CloseOnClickOutside,
+    };
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP)
-        // Stopping one of several leaves the rest there to be stopped.
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .close_behavior(closing)
         .show(|ui| {
             super::menu::scrolled(state, ui, |ui| {
                 if running == 0 {
                     super::menu::note(ui, "Nothing is running");
                 }
-                for task in tasks.running(now) {
+                for task in tasks.running(now, background) {
                     let asked = row(state, ui, task);
                     if matches!(asked, Some(Action::ShowTaskLog(_))) {
                         ui.close();
                     }
                     actions.extend(asked);
                 }
-                if tasks.finished().next().is_some() {
+                if tasks.finished(background).next().is_some() {
                     ui.separator();
-                    for task in tasks.finished() {
+                    for task in tasks.finished(background) {
                         actions.extend(row(state, ui, task));
                     }
                 }
                 ui.separator();
                 let chord = state.keymaps.chord_for(&Command::ShowLog, &Target::None);
-                if super::menu::item(state, ui, super::menu::Mark::None, "Show Log", chord).clicked() {
+                if super::menu::item(state, ui, super::menu::Mark::None, "Open Log", chord).clicked() {
                     ui.close();
                     actions.push(Action::RunCommand(Command::ShowLog));
                 }
@@ -121,9 +133,10 @@ fn row(state: &AppState, ui: &mut egui::Ui, task: &Task) -> Option<Action> {
                 action = Some(Action::ShowTaskLog(task.id));
             }
             let (note, color) = match &task.ended {
-                Some(Ended::Failed(why)) => (format!("failed: {}", super::statusbar::one_line(why)), theme.error),
-                Some(Ended::Stopped) => ("stopped".into(), theme.text_dim),
-                Some(Ended::Done) => ("done".into(), theme.text_dim),
+                Some(ended) => {
+                    let color = if matches!(ended, Ended::Failed(_)) { theme.error } else { theme.text_dim };
+                    (super::statusbar::one_line(&ended.to_string()), color)
+                }
                 None if task.stopping => ("stopping…".into(), theme.text_dim),
                 None => (going(task), theme.accent),
             };
@@ -182,7 +195,11 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
         let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
         let mut actions = Vec::new();
-        let out = crate::testing::frame(ctx, raw, |ui| actions.extend(crate::ui::statusbar::ui(state, ui)));
+        let out = crate::testing::frame(ctx, raw, |ui| {
+            let tabs = egui::Panel::top("tabs").exact_size(30.0).show(ui, |_| {});
+            ui.data_mut(|d| d.insert_temp(crate::ui::tabs_id(state.win().id.0), tabs.response.rect));
+            actions.extend(crate::ui::statusbar::ui(state, ui));
+        });
         let words = out.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Text(text) => Some((text.galley.text().to_string(), text.visual_bounding_rect())),
             _ => None,
@@ -215,7 +232,7 @@ mod tests {
         words(&state, &ctx, Vec::new());
         let has = |drawn: &[String], word: &str| drawn.iter().any(|text| text == word);
         let (idle, _) = click(&state, &ctx, PROGRESS);
-        assert!(has(&idle, "Nothing is running") && has(&idle, "Show Log"), "{idle:?}");
+        assert!(has(&idle, "Nothing is running") && has(&idle, "Open Log"), "{idle:?}");
 
         let since = Instant::now().checked_sub(DELAY).unwrap();
         let begin = |state: &mut AppState, id, work| state.apply(Action::Task { id, step: Step::Started { work, since } }, &w);
@@ -235,8 +252,37 @@ mod tests {
         let (after, asked) = click(&state, &ctx, "Cancel");
         assert!(matches!(asked[..], [Action::StopTask(1)]), "asked for {} things", asked.len());
         assert!(has(&after, "Indexing"), "it closed: {after:?}");
-        let (_, asked) = click(&state, &ctx, "Show Log");
+        let (_, asked) = click(&state, &ctx, "Open Log");
         assert!(matches!(asked[..], [Action::RunCommand(Command::ShowLog)]), "asked for {} things", asked.len());
+    }
+
+    /// Another tab, however it is gone to, leaves the list open; a click on the
+    /// page closes it.
+    #[test]
+    fn the_list_stays_open_from_tab_to_tab() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        words(&state, &ctx, Vec::new());
+        click(&state, &ctx, PROGRESS);
+        let open = |state: &AppState| {
+            words(state, &ctx, Vec::new());
+            words(state, &ctx, Vec::new()).0.iter().any(|(text, _)| text == "Open Log")
+        };
+        assert!(open(&state));
+        state.apply(Action::NewFile, &w);
+        assert!(open(&state), "a tab with more on the status line closed it");
+        let press = |state: &AppState, pos| {
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                words(state, &ctx, vec![egui::Event::PointerMoved(pos), button]);
+            }
+        };
+        press(&state, egui::pos2(600.0, 10.0));
+        assert!(open(&state), "a click on the tabs closed it");
+        press(&state, egui::pos2(1190.0, 690.0));
+        assert!(!open(&state), "a click on the page left it open");
     }
 
     /// A job is one row whatever it has to say: its name, then what of it, on

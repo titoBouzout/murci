@@ -147,6 +147,8 @@ pub struct Settings {
     /// The columns a vertical line is ruled down, in every view: `[80, 100]`.
     /// Drawn in the color scheme's `rulers` colour.
     pub rulers: Vec<usize>,
+    /// Which of the editor's own jobs the progress list and the log hold.
+    pub background_tasks: Background,
     pub sidebar_side: Side,
     pub sidebar_visible: bool,
     /// Whether a row in the sidebar's tree slides to where it now belongs
@@ -572,6 +574,7 @@ impl Default for Settings {
             embed_over_definition: false,
             font: String::new(),
             rulers: Vec::new(),
+            background_tasks: Background::Slow,
             sidebar_side: Side::Right,
             sidebar_visible: true,
             tree_animation: false,
@@ -670,6 +673,17 @@ pub enum BinaryFiles {
     Open,
     /// Say it is not text, and do nothing else.
     Refuse,
+}
+
+/// Which jobs nobody asked for are listed.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    Never,
+    /// Those that take long enough to be seen running.
+    #[default]
+    Slow,
+    Always,
 }
 
 /// Where a colour is written, unless `settings.json` says otherwise.
@@ -1133,6 +1147,7 @@ impl Tool {
 /// cannot find out the meaning of is a setting they will not touch.
 pub const APP_DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface, text and spacing together."),
+    ("background_tasks", "Which of the editor's own jobs, such as a language server indexing, are in the progress list and the log: \"never\" for none, \"slow\" for those that take a moment, \"always\" for the quickest too."),
     ("sidebar_side", "Side of the window the sidebar is on: \"left\" or \"right\"."),
     ("sidebar_visible", "Show the sidebar. A window where it was shown or hidden by hand keeps its own answer."),
     ("tree_animation", "Slide the rows of the file tree into place when a folder is expanded or collapsed. Off, they move at once."),

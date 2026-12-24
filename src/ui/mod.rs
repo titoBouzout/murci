@@ -311,7 +311,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // `tabbar::ui`, where each tab keeps that much of itself as a border on its
     // right instead, so there is nowhere along the strip that is bar rather than
     // tab.
-    egui::Panel::top(egui::Id::unique(("tabbar", win)))
+    let tabs = egui::Panel::top(egui::Id::unique(("tabbar", win)))
         .exact_size(metrics.tabbar_height)
         // egui draws a hairline of its own at a panel's edge, with the *parent*
         // painter — outside the frame, so it lands past the bar's own bottom
@@ -330,6 +330,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .show(ui, |ui| {
             actions.extend(tabbar::ui(state, ui));
         });
+    ui.data_mut(|d| d.insert_temp(tabs_id(win), tabs.response.rect));
 
     if !sidebar_first {
         actions.extend(sidebar::ui(state, ui));
@@ -775,6 +776,12 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         }
     }
     actions
+}
+
+/// Where a window's tabs were last drawn is kept under this, for what is drawn
+/// before them.
+fn tabs_id(window: u64) -> egui::Id {
+    egui::Id::unique(("where the tabs are", window))
 }
 
 #[cfg(test)]

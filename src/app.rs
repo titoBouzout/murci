@@ -164,13 +164,13 @@ impl App {
         // Then the folders of the user folder, on a thread of its own, so the
         // watches on them hold. No file is written: the answers are built in.
         let tx = app.workers.actions.clone();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Making the user folder").passing().start(&tx); match crate::user::create_missing() {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Making the user folder").passing().start(&tx); match crate::user::create_missing() {
             Ok(true) => {
                 let _ = tx.send(Action::UserFoldersMade);
             }
             Ok(false) => {}
             Err(err) => {
-                let _ = tx.send(Action::Error(err));
+                task.fail(err);
             }
         } });
 
@@ -926,9 +926,9 @@ impl eframe::App for App {
             Ok(session) => {
                 let tx = workers.actions.clone();
                 let session = named(*session);
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
                     if let Err(err) = session.journal() {
-                        let _ = tx.send(Action::Error(format!("session: {err}")));
+                        task.fail(format!("session: {err}"));
                     }
                     let _ = tx.send(Action::Journaled);
                 });

@@ -23,6 +23,7 @@ use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
 use crate::syntax::Language;
+use crate::user::settings::Background;
 use crate::workers::lsp::Root;
 
 /// The next task id. Never reused, so a late word from a finished job cannot
@@ -45,8 +46,8 @@ pub struct Work {
     pub what: String,
     /// The size of the work in whatever unit it counts, 0 while unknown.
     total: u64,
-    /// The editor's own doing rather than somebody's: kept once it is over only
-    /// if it was seen, or it would push out what the user asked for.
+    /// The editor's own doing rather than somebody's: `background_tasks` says
+    /// whether it is listed, and whether it is kept though it was never seen.
     passing: bool,
     stop: Option<Stop>,
     /// The language server doing it, whose log says more.
@@ -104,6 +105,7 @@ impl Work {
             pending: Some(self),
             since: now,
             last: None,
+            failed: None,
         }
     }
 }
@@ -123,6 +125,16 @@ impl Ended {
             Ok(_) => Ended::Done,
             Err(_) if flag.load(Ordering::Relaxed) => Ended::Stopped,
             Err(why) => Ended::Failed(why.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ended::Done => f.write_str("done"),
+            Ended::Stopped => f.write_str("stopped"),
+            Ended::Failed(why) => write!(f, "failed: {why}"),
         }
     }
 }
@@ -162,6 +174,11 @@ impl Task {
         }
     }
 
+    /// Whether it is somebody's doing, or the editor's own and those are wanted.
+    fn wanted(&self, background: Background) -> bool {
+        !self.work.passing || background != Background::Never
+    }
+
     /// Whether there is any use in offering to stop it.
     pub fn stoppable(&self) -> bool {
         self.work.stop.is_some() && !self.stopping && self.ended.is_none()
@@ -181,22 +198,22 @@ pub struct Tasks {
 
 impl Tasks {
     /// What has been running long enough to be worth a word.
-    pub fn running(&self, now: Instant) -> impl Iterator<Item = &Task> {
-        self.running.iter().filter(move |task| now.duration_since(task.since) >= DELAY)
+    pub fn running(&self, now: Instant, background: Background) -> impl Iterator<Item = &Task> {
+        self.running.iter().filter(move |task| task.wanted(background) && now.duration_since(task.since) >= DELAY)
     }
 
-    pub fn finished(&self) -> impl Iterator<Item = &Task> {
-        self.finished.iter()
+    pub fn finished(&self, background: Background) -> impl Iterator<Item = &Task> {
+        self.finished.iter().filter(move |task| task.wanted(background))
     }
 
     /// How long until [`Tasks::running`] has one more, if nothing ends first.
-    pub fn next_shown(&self, now: Instant) -> Option<Duration> {
-        self.running.iter().filter_map(|task| DELAY.checked_sub(now.duration_since(task.since))).filter(|left| !left.is_zero()).min()
+    pub fn next_shown(&self, now: Instant, background: Background) -> Option<Duration> {
+        self.running.iter().filter(|task| task.wanted(background)).filter_map(|task| DELAY.checked_sub(now.duration_since(task.since))).filter(|left| !left.is_zero()).min()
     }
 
     /// The newest that can be stopped.
-    pub fn last_stoppable(&self, now: Instant) -> Option<u64> {
-        self.running(now).filter(|task| task.stoppable()).last().map(|task| task.id)
+    pub fn last_stoppable(&self, now: Instant, background: Background) -> Option<u64> {
+        self.running(now, background).filter(|task| task.stoppable()).last().map(|task| task.id)
     }
 
     pub fn get(&self, id: u64) -> Option<&Task> {
@@ -212,12 +229,14 @@ impl Tasks {
         }
     }
 
-    /// A job saying something.
-    pub fn apply(&mut self, id: u64, step: Step) {
+    /// A job saying something. Answers the task when that was its end and it is
+    /// one to remember.
+    pub fn apply(&mut self, id: u64, step: Step, background: Background) -> Option<&Task> {
         if let Step::Started { work, since } = step {
-            return self.running.push(Task { id, work, detail: String::new(), done: 0, since, stopping: false, ended: None });
+            self.running.push(Task { id, work, detail: String::new(), done: 0, since, stopping: false, ended: None });
+            return None;
         }
-        let Some(at) = self.running.iter().position(|task| task.id == id) else { return };
+        let at = self.running.iter().position(|task| task.id == id)?;
         match step {
             Step::Started { .. } => {}
             Step::Advanced { done, total, detail } => {
@@ -232,16 +251,19 @@ impl Tasks {
             Step::Finished(ended) => {
                 let mut task = self.running.remove(at);
                 let ended = ended.unwrap_or(if task.stopping { Ended::Stopped } else { Ended::Done });
-                if task.work.passing && task.since.elapsed() < DELAY {
-                    return;
+                let seen = task.since.elapsed() >= DELAY || background == Background::Always;
+                if !task.wanted(background) || task.work.passing && !seen {
+                    return None;
                 }
                 task.ended = Some(ended);
                 task.detail = String::new();
                 self.finished.retain(|before| before.work.what != task.work.what);
                 self.finished.push_front(task);
                 self.finished.truncate(KEPT);
+                return self.finished.front();
             }
         }
+        None
     }
 }
 
@@ -259,6 +281,8 @@ pub struct Reporter {
     last: Option<Instant>,
     done: u64,
     total: u64,
+    /// What it was told went wrong.
+    failed: Option<String>,
 }
 
 impl std::fmt::Debug for Reporter {
@@ -315,6 +339,14 @@ impl Reporter {
         self.total
     }
 
+    /// Tell the user what went wrong, and end as failed of it.
+    pub fn fail(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        // Nobody left to tell: the editor is going.
+        let _ = self.actions.send(Action::Error(why.clone()));
+        self.failed = Some(why);
+    }
+
     /// It is over, and how. Dropped instead, it is done, or stopped if it was
     /// asked to: what ends any other way says so.
     pub fn finish(self, ended: Ended) {
@@ -336,7 +368,8 @@ impl Reporter {
 impl Drop for Reporter {
     fn drop(&mut self) {
         if self.pending.is_none() {
-            self.say(Step::Finished(None));
+            let failed = self.failed.take().map(Ended::Failed);
+            self.say(Step::Finished(failed));
         }
     }
 }
@@ -345,12 +378,14 @@ impl Drop for Reporter {
 mod tests {
     use super::*;
 
+    const SLOW: Background = Background::Slow;
+
     fn long_ago() -> Instant {
         Instant::now().checked_sub(DELAY * 2).unwrap()
     }
 
     fn started(tasks: &mut Tasks, id: u64, work: Work) {
-        tasks.apply(id, Step::Started { work, since: long_ago() });
+        tasks.apply(id, Step::Started { work, since: long_ago() }, SLOW);
     }
 
     /// What is over at once is never seen running, and afterwards only where
@@ -359,15 +394,15 @@ mod tests {
     fn a_quick_job_is_never_shown_and_a_stuck_one_is() {
         let mut tasks = Tasks::default();
         let now = Instant::now();
-        tasks.apply(1, Step::Started { work: Work::new("quick"), since: now });
-        assert_eq!(tasks.running(now).count(), 0);
-        assert_eq!(tasks.next_shown(now), Some(DELAY));
-        assert_eq!(tasks.running(now + DELAY).count(), 1);
-        assert_eq!(tasks.next_shown(now + DELAY), None);
-        tasks.apply(1, Step::Finished(None));
-        tasks.apply(2, Step::Started { work: Work::new("a hover").passing(), since: now });
-        tasks.apply(2, Step::Finished(None));
-        assert_eq!(tasks.finished().map(|task| task.id).collect::<Vec<_>>(), [1]);
+        tasks.apply(1, Step::Started { work: Work::new("quick"), since: now }, SLOW);
+        assert_eq!(tasks.running(now, SLOW).count(), 0);
+        assert_eq!(tasks.next_shown(now, SLOW), Some(DELAY));
+        assert_eq!(tasks.running(now + DELAY, SLOW).count(), 1);
+        assert_eq!(tasks.next_shown(now + DELAY, SLOW), None);
+        tasks.apply(1, Step::Finished(None), SLOW);
+        tasks.apply(2, Step::Started { work: Work::new("a hover").passing(), since: now }, SLOW);
+        tasks.apply(2, Step::Finished(None), SLOW);
+        assert_eq!(tasks.finished(SLOW).map(|task| task.id).collect::<Vec<_>>(), [1]);
     }
 
     /// The last few stay, newest first and each once, whoever asked.
@@ -376,17 +411,17 @@ mod tests {
         let mut tasks = Tasks::default();
         for id in 0..KEPT as u64 + 3 {
             started(&mut tasks, id, Work::new(format!("job {id}")));
-            tasks.apply(id, Step::Finished(None));
+            tasks.apply(id, Step::Finished(None), SLOW);
         }
-        assert_eq!(tasks.finished().count(), KEPT);
-        let newest = tasks.finished().next().unwrap().work.what.clone();
+        assert_eq!(tasks.finished(SLOW).count(), KEPT);
+        let newest = tasks.finished(SLOW).next().unwrap().work.what.clone();
         started(&mut tasks, 100, Work::new(newest.clone()));
-        tasks.apply(100, Step::Finished(Some(Ended::Failed("no room".into()))));
-        assert_eq!(tasks.finished().filter(|task| task.work.what == newest).count(), 1);
-        assert_eq!(tasks.finished().next().unwrap().ended, Some(Ended::Failed("no room".into())));
+        tasks.apply(100, Step::Finished(Some(Ended::Failed("no room".into()))), SLOW);
+        assert_eq!(tasks.finished(SLOW).filter(|task| task.work.what == newest).count(), 1);
+        assert_eq!(tasks.finished(SLOW).next().unwrap().ended, Some(Ended::Failed("no room".into())));
         started(&mut tasks, 101, Work::new("a hover").passing());
-        tasks.apply(101, Step::Finished(None));
-        assert_eq!(tasks.finished().next().unwrap().id, 101, "it was seen running");
+        tasks.apply(101, Step::Finished(None), SLOW);
+        assert_eq!(tasks.finished(SLOW).next().unwrap().id, 101, "it was seen running");
     }
 
     /// Stopping asks once, and the row says so when the work has gone.
@@ -396,14 +431,14 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(false));
         started(&mut tasks, 1, Work::new("copying").stopped_at(&flag));
         started(&mut tasks, 2, Work::new("indexing"));
-        assert_eq!(tasks.last_stoppable(Instant::now()), Some(1));
+        assert_eq!(tasks.last_stoppable(Instant::now(), SLOW), Some(1));
         tasks.stop(2);
         tasks.stop(1);
         assert!(flag.load(Ordering::Relaxed));
-        assert_eq!(tasks.last_stoppable(Instant::now()), None);
-        assert_eq!(tasks.running(Instant::now()).count(), 2, "it is running until it says otherwise");
-        tasks.apply(1, Step::Finished(None));
-        assert_eq!(tasks.finished().next().unwrap().ended, Some(Ended::Stopped));
+        assert_eq!(tasks.last_stoppable(Instant::now(), SLOW), None);
+        assert_eq!(tasks.running(Instant::now(), SLOW).count(), 2, "it is running until it says otherwise");
+        tasks.apply(1, Step::Finished(None), SLOW);
+        assert_eq!(tasks.finished(SLOW).next().unwrap().ended, Some(Ended::Stopped));
     }
 
     /// Work that ends without a word closes its row, and says nothing at all
@@ -423,9 +458,40 @@ mod tests {
         let mut steps = 0;
         while let Ok(Action::Task { id, step }) = rx.try_recv() {
             steps += 1;
-            tasks.apply(id, step);
+            tasks.apply(id, step, SLOW);
         }
         assert_eq!(steps, 3, "opened, heard and closed");
         assert!(tasks.running.is_empty(), "the drop closed it");
+    }
+
+    /// The editor's own are left out altogether, kept if seen, or all kept.
+    #[test]
+    fn background_tasks_are_listed_as_asked() {
+        for (background, running, kept) in [(Background::Never, 1, 1), (Background::Slow, 2, 2), (Background::Always, 2, 3)] {
+            let mut tasks = Tasks::default();
+            for (id, passing, since) in [(1, false, long_ago()), (2, true, long_ago()), (3, true, Instant::now())] {
+                let work = Work::new(format!("job {id}"));
+                let work = if passing { work.passing() } else { work };
+                tasks.apply(id, Step::Started { work, since }, background);
+            }
+            assert_eq!(tasks.running(Instant::now(), background).count(), running);
+            let told = (1..=3).filter(|id| tasks.apply(*id, Step::Finished(None), background).is_some()).count();
+            assert_eq!((told, tasks.finished(background).count()), (kept, kept));
+        }
+        // Turned off later, what was kept is left out.
+        let mut tasks = Tasks::default();
+        started(&mut tasks, 1, Work::new("indexing").passing());
+        tasks.apply(1, Step::Finished(None), SLOW);
+        assert_eq!(tasks.finished(Background::Never).count(), 0);
+    }
+
+    /// What it tells the user went wrong is what its row says.
+    #[test]
+    fn a_failure_is_told_and_kept() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        Work::new("Saving").start(&tx).fail("no room");
+        let said: Vec<Action> = rx.try_iter().collect();
+        assert!(said.iter().any(|action| matches!(action, Action::Error(why) if why == "no room")));
+        assert!(matches!(said.last(), Some(Action::Task { step: Step::Finished(Some(Ended::Failed(why))), .. }) if why == "no room"));
     }
 }

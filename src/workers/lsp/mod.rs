@@ -1331,13 +1331,15 @@ mod tests {
         for action in actions_rx.try_iter() {
             match action {
                 Action::Task { id, step: crate::state::progress::Step::Started { work, .. } } => {
-                    tasks.apply(id, crate::state::progress::Step::Started { work, since });
+                    tasks.apply(id, crate::state::progress::Step::Started { work, since }, crate::user::settings::Background::Slow);
                 }
-                Action::Task { id, step } => tasks.apply(id, step),
+                Action::Task { id, step } => {
+                    tasks.apply(id, step, crate::user::settings::Background::Slow);
+                }
                 _ => {}
             }
         }
-        let ended = tasks.finished().next().and_then(|task| task.ended.clone());
+        let ended = tasks.finished(crate::user::settings::Background::Slow).next().and_then(|task| task.ended.clone());
         assert!(matches!(&ended, Some(crate::state::progress::Ended::Failed(why)) if why.contains("no such project")), "{ended:?}");
 
         // The reader ran off the end of the pipe, which is a server that
@@ -1687,11 +1689,11 @@ mod tests {
             assert!(progress.take(&json!({ "token": 1, "value": value }), open));
             for action in rx.try_iter() {
                 let Action::Task { id, step } = action else { panic!("not about a task") };
-                tasks.apply(id, step);
+                tasks.apply(id, step, crate::user::settings::Background::Slow);
             }
             let later = std::time::Instant::now() + crate::state::progress::DELAY;
             let row = |task: &crate::state::progress::Task| (task.work.what.clone(), task.detail.clone(), task.fraction());
-            tasks.running(later).map(row).next()
+            tasks.running(later, crate::user::settings::Background::Slow).map(row).next()
         };
         let row = |detail: &str, far| Some(("Indexing".to_string(), detail.to_string(), Some(far)));
         hear(json!({ "kind": "begin", "title": "Indexing", "message": "core", "percentage": 5 }));

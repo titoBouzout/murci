@@ -1699,7 +1699,7 @@ impl AppState {
         self.set_status(match warnings.as_slice() {
             [] => "your syntaxes load without a warning".to_string(),
             [one] => one.clone(),
-            several => format!("{} warnings in your syntaxes: Show Log has them", several.len()),
+            several => format!("{} warnings in your syntaxes: Open Log has them", several.len()),
         });
         self.syntax_warnings = warnings;
     }
@@ -2772,10 +2772,10 @@ impl AppState {
             Action::RememberFolder(folder) => self.remember_folder(folder, w),
             Action::ClearMissingFolders => {
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Looking for folders that are gone").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Looking for folders that are gone").passing().start(&tx);
                     let _ = tx.send(match crate::user::folders::clear_missing() {
                         Ok(folders) => Action::FoldersChanged(folders),
-                        Err(err) => Action::Error(err),
+                        Err(err) => return task.fail(err),
                     });
                 });
             }
@@ -2859,7 +2859,13 @@ impl AppState {
             }
             Action::FileClipboard { op, paths } => self.file_clipboard(op, paths, w),
             Action::Status(msg) => self.set_status(msg),
-            Action::Task { id, step } => self.tasks.apply(id, step),
+            Action::Task { id, step } => {
+                let over = self.tasks.apply(id, step, self.settings.background_tasks);
+                let line = over.and_then(|task| Some(format!("{}: {}", task.work.what, task.ended.as_ref()?)));
+                if let Some(line) = line {
+                    self.write_log(&line);
+                }
+            }
             Action::StopTask(id) => self.tasks.stop(id),
             Action::ShowTaskLog(id) => {
                 if let Some((language, root)) = self.tasks.get(id).and_then(|task| task.work.server.clone()) {
@@ -4403,10 +4409,10 @@ impl AppState {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
         let path = crate::user::language_tool_path();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save() {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save() {
             Ok(text) => wrote_user_file(&tx, path, &text),
             Err(err) => {
-                let _ = tx.send(Action::Error(format!("language-tool.json: {err}")));
+                task.fail(format!("language-tool.json: {err}"));
             }
         } });
     }
@@ -4420,10 +4426,10 @@ impl AppState {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
         let path = crate::user::ignored_words_path();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_ignored_words() {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_ignored_words() {
             Ok(text) => wrote_user_file(&tx, path, &text),
             Err(err) => {
-                let _ = tx.send(Action::Error(format!("language-tool-ignore.json: {err}")));
+                task.fail(format!("language-tool-ignore.json: {err}"));
             }
         } });
     }
@@ -4433,10 +4439,10 @@ impl AppState {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
         let path = crate::user::skipped_files_path();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_skipped_files() {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_skipped_files() {
             Ok(text) => wrote_user_file(&tx, path, &text),
             Err(err) => {
-                let _ = tx.send(Action::Error(format!("session/language-tool.json: {err}")));
+                task.fail(format!("session/language-tool.json: {err}"));
             }
         } });
     }
@@ -4448,7 +4454,8 @@ impl AppState {
     /// which is most code — sends nothing.
     fn request_corrections(&mut self, doc: DocId, w: &Workers) {
         let config = self.language_tool.clone();
-        if !config.enabled || config.checks_nothing() {
+        // The log is written to when a check is over, and would be checked again.
+        if !config.enabled || config.checks_nothing() || self.log.doc == Some(doc) {
             return;
         }
         let Some(document) = self.docs.get_mut(doc) else {

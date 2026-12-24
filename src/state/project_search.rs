@@ -779,7 +779,7 @@ mod tests {
         let (mut state, w, rx, view) = searching(&[&root], "needle");
         state.apply(Action::RunShelf { view }, &w);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let row = |state: &AppState| state.tasks().last_stoppable(std::time::Instant::now() + DELAY);
+        let row = |state: &AppState| state.tasks().last_stoppable(std::time::Instant::now() + DELAY, Default::default());
         while row(&state).is_none() {
             assert!(std::time::Instant::now() < until, "it is not listed");
             state.apply(rx.recv_timeout(std::time::Duration::from_secs(10)).expect("something said"), &w);
