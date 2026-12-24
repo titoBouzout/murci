@@ -202,7 +202,7 @@ impl Tasks {
         self.running.iter().filter(move |task| task.wanted(background) && now.duration_since(task.since) >= DELAY)
     }
 
-    pub fn finished(&self, background: Background) -> impl Iterator<Item = &Task> {
+    pub fn finished(&self, background: Background) -> impl DoubleEndedIterator<Item = &Task> {
         self.finished.iter().filter(move |task| task.wanted(background))
     }
 

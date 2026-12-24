@@ -1,4 +1,4 @@
-//! What the editor has said: every status line, error and task that ended, newest last, and the
+//! What the editor has said: every status line, error and task that ended, and the
 //! tab showing them when one is open.
 
 use std::collections::VecDeque;
@@ -42,9 +42,9 @@ impl Log {
         Some(line)
     }
 
-    /// Every line kept, one per line, ending in a newline.
+    /// Every line kept, the newest first, each ending in a newline.
     pub fn text(&self) -> String {
-        self.lines.iter().map(|line| format!("{line}\n")).collect()
+        self.lines.iter().rev().map(|line| format!("{line}\n")).collect()
     }
 }
 

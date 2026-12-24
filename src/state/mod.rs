@@ -1683,7 +1683,7 @@ impl AppState {
 
     fn write_log(&mut self, said: &str) {
         if let Some(line) = self.log.push(said, jiff::Timestamp::now()) {
-            self.append_to_log_tab(&line);
+            self.add_to_log_tab(&line);
         }
     }
 
@@ -1704,31 +1704,32 @@ impl AppState {
         self.syntax_warnings = warnings;
     }
 
-    /// A line onto the Log tab, if one is open, and the oldest off it once it
-    /// holds as many as the log keeps. Not an edit: nobody's undo.
-    fn append_to_log_tab(&mut self, line: &str) {
-        let Some(document) = self.log.doc.and_then(|id| self.docs.get_mut(id)) else { return };
-        let at = document.len_chars();
-        let from = document.text.char_to_line(at);
-        document.text.insert(at, &format!("{line}\n"));
-        document.dirty.edited(from, 0, 1);
+    /// A line at the top of the Log tab, if one is open, and the oldest off it
+    /// once it holds as many as the log keeps. Not an edit: nobody's undo.
+    fn add_to_log_tab(&mut self, line: &str) {
+        let Some(id) = self.log.doc else { return };
+        let Some(document) = self.docs.get_mut(id) else { return };
+        let line = format!("{line}\n");
+        document.text.insert(0, &line);
+        document.dirty.edited(0, 0, 1);
         if document.text.len_lines() > log::KEPT + 1 {
-            let first = document.text.line_to_char(1);
-            document.text.remove(0..first);
-            document.dirty.everything_from(0);
+            let oldest = document.text.line_to_char(log::KEPT);
+            document.text.remove(oldest..);
+            document.dirty.edited(log::KEPT, 1, 0);
         }
         document.version += 1;
-        let end = document.len_chars();
-        let gone = (at + line.chars().count() + 1).saturating_sub(end);
-        let id = self.log.doc;
-        for view in self.views.values_mut().filter(|view| Some(view.doc) == id) {
-            // A caret at the end stays there, and what it follows is in sight.
-            view.follow_cursor |= view.cursor() == at;
-            let moved = |caret: &Caret| match caret.range() == (at, at) {
-                true => caret.shifted(end as isize - at as isize),
-                false => caret.shifted(-(gone as isize)),
+        let (added, len) = (line.chars().count() as isize, document.len_chars());
+        for view in self.views.values_mut().filter(|view| view.doc == id) {
+            // A caret at the top stays there; any other stays on its own line.
+            let moved = |caret: &Caret| match caret.range() == (0, 0) {
+                true => *caret,
+                false => caret.shifted(added).clamped(len),
             };
             view.set_carets(view.carets().iter().map(moved).collect());
+            // So does what is being read further down.
+            if view.scroll_y > 0.0 || view.scroll_row > 0 {
+                view.scroll_y += 1.0;
+            }
         }
     }
 
@@ -2063,7 +2064,7 @@ impl AppState {
         }
     }
 
-    /// The Log tab, at what was said last: the one there is, or a new one
+    /// The Log tab, at its top, where what was said last is: the one there is, or a new one
     /// holding what is kept.
     fn show_log(&mut self) {
         let id = match self.log.doc.filter(|id| self.docs.contains_key(*id)) {
@@ -2079,9 +2080,8 @@ impl AppState {
             self.open_doc_tab(id);
         }
         self.focus_doc(id);
-        let Some(end) = self.docs.get(id).map(|doc| doc.len_chars()) else { return };
         if let Some(view) = self.active_tab_id().and_then(|tab| self.views.get_mut(&tab)).filter(|view| view.doc == id) {
-            view.set_cursor(end, false);
+            view.set_cursor(0, false);
             view.follow_cursor = true;
         }
     }

@@ -138,6 +138,15 @@ fn label(ui: &egui::Ui, caption: &str) -> egui::text::LayoutJob {
 /// layout wraps by default, and a folder's path is exactly the caption that
 /// turns into three lines of a menu when it does.
 pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    scrolling(state, ui, false, add);
+}
+
+/// The same for one whose last rows are the ones to see first.
+pub fn scrolled_to_end(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    scrolling(state, ui, true, add);
+}
+
+fn scrolling(state: &AppState, ui: &mut egui::Ui, from_end: bool, add: impl FnOnce(&mut egui::Ui)) {
     // Inherited by everything drawn inside, submenus included, so a caption is
     // safe wherever it is put rather than only in the rows built by `item`.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -174,5 +183,5 @@ pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
     // scroll bar on a menu with a screenful of space beneath it came from: not
     // from the ceiling here, from the floor under it.
     ui.set_max_height(room);
-    egui::ScrollArea::vertical().max_height(room).show(ui, add);
+    egui::ScrollArea::vertical().max_height(room).stick_to_bottom(from_end).show(ui, add);
 }

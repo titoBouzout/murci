@@ -85,7 +85,14 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .align(egui::RectAlign::TOP)
         .close_behavior(closing)
         .show(|ui| {
-            super::menu::scrolled(state, ui, |ui| {
+            super::menu::scrolled_to_end(state, ui, |ui| {
+                // The newest last, next to what was clicked to see it.
+                for task in tasks.finished(background).rev() {
+                    actions.extend(row(state, ui, task));
+                }
+                if tasks.finished(background).next().is_some() {
+                    ui.separator();
+                }
                 if running == 0 {
                     super::menu::note(ui, "Nothing is running");
                 }
@@ -95,12 +102,6 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         ui.close();
                     }
                     actions.extend(asked);
-                }
-                if tasks.finished(background).next().is_some() {
-                    ui.separator();
-                    for task in tasks.finished(background) {
-                        actions.extend(row(state, ui, task));
-                    }
                 }
                 ui.separator();
                 let chord = state.keymaps.chord_for(&Command::ShowLog, &Target::None);
@@ -311,7 +312,7 @@ mod tests {
         let (drawn, _) = words(&state, &ctx, Vec::new());
         let find = |word: &str| drawn.iter().find(|(text, _)| text.starts_with(word)).unwrap_or_else(|| panic!("no {word:?} in {drawn:?}")).1;
         let mut last = f32::MIN;
-        for (name, note) in [("job 1", "50%"), ("job 3", "stopped"), ("job 2", "failed: first line second")] {
+        for (name, note) in [("job 2", "failed: first line second"), ("job 3", "stopped"), ("job 1", "50%")] {
             let (name, note) = (find(name), find(note));
             assert!((name.center().y - note.center().y).abs() < 3.0, "{name:?} and {note:?} are on one line");
             assert!(name.right() <= note.left() && name.width() > 40.0, "{name:?} runs into {note:?}");

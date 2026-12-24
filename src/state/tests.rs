@@ -13410,36 +13410,39 @@ fn main(el: DOMElement)
         state.set_status("first");
         state.apply(Action::ShowLog, &w);
         let doc = state.log.doc.unwrap();
-        assert!(state.docs[doc].text.to_string().ends_with("first\n"));
         state.set_status("second");
-        assert!(state.docs[doc].text.to_string().ends_with("second\n"));
+        let text = state.docs[doc].text.to_string();
+        let said: Vec<&str> = text.lines().filter_map(|line| line.split_whitespace().last()).collect();
+        assert_eq!(said, ["second", "first"]);
+        assert_eq!(text, state.log.text());
         assert_eq!(state.docs[doc].text.len_lines(), 3);
     }
 
-    /// The end of the log stays in sight as it grows, and a caret elsewhere on
-    /// its own line though the oldest go.
+    /// The top of the log stays in sight as it grows, and what is read further
+    /// down stays where it is, with its caret, though the oldest go.
     #[test]
-    fn the_log_tab_follows_its_end_and_leaves_other_carets_where_they_are() {
+    fn the_log_tab_stays_at_its_top_or_at_what_is_being_read() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::ShowLog, &w);
         let (doc, tab) = (state.log.doc.unwrap(), state.active_tab_id().unwrap());
-        state.views.get_mut(&tab).unwrap().follow_cursor = false;
-        state.set_status("first");
-        assert_eq!(state.views[&tab].cursor(), state.docs[doc].len_chars());
-        assert!(state.views[&tab].follow_cursor);
-        for n in 1..log::KEPT {
+        for n in 0..log::KEPT {
             state.set_status(format!("line {n}"));
         }
+        assert_eq!((state.views[&tab].cursor(), state.views[&tab].scroll_y), (0, 0.0));
         let at = state.docs[doc].text.line_to_char(9);
         let read = state.docs[doc].text.line(9).to_string();
         let end = state.docs[doc].len_chars();
-        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(at), Caret::at(end)]);
+        let view = state.views.get_mut(&tab).unwrap();
+        view.set_carets(vec![Caret::at(0), Caret::at(at), Caret::at(end)]);
+        view.scroll_y = 5.0;
         state.set_status("one more");
         let text = &state.docs[doc].text;
         let carets: Vec<usize> = state.views[&tab].carets().iter().map(|caret| caret.cursor).collect();
-        assert_eq!(text.line(text.char_to_line(carets[0])), read);
-        assert_eq!(carets[1], text.len_chars());
+        assert_eq!(carets, [0, text.line_to_char(10), text.len_chars()]);
+        assert_eq!(text.line(10), read);
+        assert_eq!(state.views[&tab].scroll_y, 6.0);
+        assert_eq!(*text, state.log.text());
     }
 
     /// What is wrong with the user's syntaxes is on the status line and in the
