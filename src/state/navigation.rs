@@ -296,17 +296,14 @@ impl AppState {
             return;
         };
         let pos = doc.char_of_lsp(item.line, item.start_u16);
-        // The whole complaint, where the eye already is while the caret moves
-        // across the file: it is the reason for going there, and the squiggle
-        // it lands on only says that something is wrong.
-        let message = format!("{}: {}", item.line + 1, item.message);
         if let Some(v) = self.views.get_mut(&view) {
             v.set_cursor(pos, false);
             // Arriving, not walking — the same as a definition or a symbol out
             // of a list, so the problem is read with the code around it.
             v.center_cursor = true;
         }
-        self.set_status(message);
+        // The mark landed on says the rest: a "no problem" from before goes.
+        self.set_status(String::new());
     }
 
     /// List what the servers complain about, worst first: in the files they
