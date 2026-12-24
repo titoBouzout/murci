@@ -189,10 +189,14 @@ pub(super) fn parse_hints(result: &Value) -> Vec<Hint> {
                 Value::Array(parts) => parts.iter().filter_map(|part| part.get("value")?.as_str()).collect(),
                 _ => return None,
             };
+            let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            // Set off from the name, but for a type after its colon, which is
+            // written against it.
+            let apart = item.get("paddingLeft") == Some(&Value::Bool(true)) && !label.is_empty() && !label.starts_with(':');
             Some(Hint {
                 line: at.get("line")?.as_u64()? as usize,
                 character: at.get("character")?.as_u64()? as usize,
-                label: label.split_whitespace().collect::<Vec<_>>().join(" "),
+                label: if apart { format!(" {label}") } else { label },
             })
         })
         .filter(|hint| !hint.label.is_empty())

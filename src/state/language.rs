@@ -2991,7 +2991,7 @@ impl AppState {
             .map(|hint| {
                 let at = doc.char_of_lsp(hint.line, hint.character);
                 let (start, _) = word_at(&doc.text, at, separators);
-                (at, format!("{}{}", doc.text.slice(start.min(at)..at), hint.label))
+                (at, format!("{}{}", doc.text.slice(start.min(at)..at), hint.label).trim_start().to_string())
             })
             .collect();
         if let Some(view) = self.views.get_mut(&ask.view) {

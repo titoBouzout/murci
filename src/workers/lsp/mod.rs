@@ -2347,6 +2347,13 @@ while True:
             [Hint { line: 2, character: 5, label: ": Vec<u8>".into() }],
             "the name of a parameter has nothing to say at the end of a line"
         );
+        let padded = |label: &str| {
+            let hints = json!([{ "position": { "line": 0, "character": 1 }, "label": label, "paddingLeft": true, "kind": 1 }]);
+            parse_hints(&hints).pop().map(|hint| hint.label)
+        };
+        assert_eq!(padded("int").as_deref(), Some(" int"), "as Go writes one");
+        assert_eq!(padded(": number").as_deref(), Some(": number"));
+        assert_eq!(padded(" "), None);
     }
 
     /// Enough of a server to answer one question, spoken over real pipes.
