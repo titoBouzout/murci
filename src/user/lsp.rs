@@ -129,6 +129,7 @@ pub struct Lsp {
     /// the settings belong to — two languages sharing a server share its
     /// settings, and a language with three possible servers has three
     /// different vocabularies to write in.
+    #[serde(deserialize_with = "over_the_defaults")]
     pub servers: BTreeMap<String, Server>,
 }
 
@@ -233,6 +234,22 @@ impl Default for Lsp {
     }
 }
 
+/// What a file says of some servers, over what is said of them all without it:
+/// one it leaves out keeps its answers, and so does a field.
+fn over_the_defaults<'de, D: serde::Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Server>, D::Error> {
+    let mut servers = default_servers();
+    for (name, mut said) in BTreeMap::<String, Server>::deserialize(from)? {
+        let kept = servers.remove(&name).unwrap_or_default();
+        for (field, kept) in [(&mut said.initialization_options, kept.initialization_options), (&mut said.settings, kept.settings)] {
+            if field.is_null() {
+                *field = kept;
+            }
+        }
+        servers.insert(name, said);
+    }
+    Ok(servers)
+}
+
 /// The servers the template ships something to say about.
 ///
 /// tsserver's memory is here because the editor has been bitten by it: left to
@@ -256,7 +273,8 @@ fn default_servers() -> BTreeMap<String, Server> {
     // What the files every project has may say. Neither server knows of any by
     // itself, and both fetch those of the files that are opened.
     let schema = |name: &str| format!("https://www.schemastore.org/{name}.json");
-    let described = |files: &[&str], name: &str| serde_json::json!({ "fileMatch": files, "url": schema(name) });
+    let at = |files: &[&str], url: String| serde_json::json!({ "fileMatch": files, "url": url });
+    let described = |files: &[&str], name: &str| at(files, schema(name));
     let schemas = [
         described(&["package.json"], "package"),
         described(&["tsconfig.json", "tsconfig.*.json"], "tsconfig"),
@@ -264,8 +282,8 @@ fn default_servers() -> BTreeMap<String, Server> {
         described(&[".eslintrc", ".eslintrc.json"], "eslintrc"),
         described(&[".prettierrc", ".prettierrc.json"], "prettierrc"),
         described(&[".babelrc", ".babelrc.json", "babel.config.json"], "babelrc"),
-        described(&[".swcrc"], "swcrc"),
-        described(&["composer.json"], "composer"),
+        at(&[".swcrc"], "https://swc.rs/schema.json".into()),
+        at(&["composer.json"], "https://getcomposer.org/schema.json".into()),
         described(&["*.webmanifest"], "web-manifest-combined"),
     ];
     BTreeMap::from([
@@ -417,7 +435,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("generated_line_length", "Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file."),
     ("native_typescript", "When to use the language server built into TypeScript from 7.1 on. It is faster and smaller, with fewer quick fixes and no refactorings yet. \"never\" always uses typescript-language-server, \"projects\" uses the built-in one where the project has such a version, \"always\" uses it everywhere, through the copy Install Language Server gets where the project has none; errors may then differ from the project's own version."),
     ("server_memory_percent", "Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd."),
-    ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
+    ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before."),
 ];
 
 /// Where the settings window puts a heading in this file: the entry a section
@@ -529,6 +547,22 @@ mod tests {
             section_of(&settings, "gopls.buildFlags"),
             serde_json::Value::Null
         );
+    }
+
+    /// A line about one server says nothing of the others.
+    #[test]
+    fn a_server_left_out_keeps_its_answers() {
+        let said: Lsp = crate::user::jsonc::from_str(r#"{ "servers": {
+            "gopls": { "settings": { "gofumpt": true } },
+            "taplo": { "args": ["lsp"], "settings": {} },
+            "vscode-html-language-server": { "env": { "A": "b" } },
+        } }"#).expect("reads");
+        let defaults = default_servers();
+        assert_eq!(said.servers["typescript-language-server"], defaults["typescript-language-server"]);
+        assert_eq!(said.servers["gopls"].settings["gofumpt"], true);
+        assert_eq!(said.servers["taplo"].settings, serde_json::json!({}));
+        let html = &said.servers["vscode-html-language-server"];
+        assert_eq!((html.env.len(), &html.settings), (1, &defaults["vscode-html-language-server"].settings));
     }
 
     #[test]

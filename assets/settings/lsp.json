@@ -41,7 +41,7 @@
   // Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd.
   "server_memory_percent": 90,
 
-  // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before.
+  // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before.
   "servers": {
     "taplo": {
       "args": [],
@@ -178,13 +178,13 @@
               "fileMatch": [
                 ".swcrc"
               ],
-              "url": "https://www.schemastore.org/swcrc.json"
+              "url": "https://swc.rs/schema.json"
             },
             {
               "fileMatch": [
                 "composer.json"
               ],
-              "url": "https://www.schemastore.org/composer.json"
+              "url": "https://getcomposer.org/schema.json"
             },
             {
               "fileMatch": [
