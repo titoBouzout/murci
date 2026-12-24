@@ -344,6 +344,10 @@ impl Listener {
             Some(error) if DRAWN.contains(&kind) && worth_asking_again(error) => LspReply::AskAgain,
             // It has forgotten what it said before: asked for all of it.
             Some(_) if matches!(detail, Detail::Changed { .. }) => self.repaint(),
+            // Asked because it never said it does not.
+            Some(error) if error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND) => {
+                LspReply::Failed(refusal(&self.ears.command, &self.said, kind, &detail))
+            }
             Some(error) => LspReply::Failed(error_text(error)),
             None => match self.read_reply(request, kind, about, version, detail, message.result) {
                 Some(reply) => reply,

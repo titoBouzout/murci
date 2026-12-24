@@ -1557,6 +1557,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_question_it_never_heard_of_is_not_answered_in_the_protocols_words() {
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let body = answering(
+            r#"
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {}}})
+    elif id is not None:
+        send({'id': id, 'error': {'code': -32601, 'message': 'Unhandled method ' + method}})
+"#,
+        );
+        let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-unheard-of", &body) else { return };
+        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("name\n"));
+        handle.query(1, Ask::Declaration, path, Language::Html, None, 0, 0, Detail::None, None);
+        let Some(Action::LspReply { reply: LspReply::Failed(why), .. }) = wait(10_000, &|a| matches!(a, Action::LspReply { request: 1, .. })) else {
+            panic!("not refused");
+        };
+        assert!(why.ends_with(&format!("does not answer {}", Ask::Declaration.label())), "{why}");
+        handle.shutdown();
+    }
+
     /// Told that nothing changed, what was said is said again: the marks have
     /// moved with the text since, and one whose words were cut has none.
     #[test]
