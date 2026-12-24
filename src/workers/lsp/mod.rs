@@ -2153,6 +2153,8 @@ mod tests {
         let bare = json!([{ "start": { "line": 0, "character": 0 },
                             "end": { "line": 0, "character": 2 } }]);
         assert_eq!(parse_ranges(&bare).len(), 1);
+        let twice: Vec<&Value> = bare.as_array().into_iter().flatten().cycle().take(2).collect();
+        assert_eq!(parse_ranges(&json!(twice)).len(), 1, "one place is one");
 
         // And nothing at all is no ranges rather than a panic.
         assert!(parse_ranges(&Value::Null).is_empty());

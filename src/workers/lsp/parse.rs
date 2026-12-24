@@ -460,6 +460,8 @@ pub(super) fn parse_ranges(result: &Value) -> Vec<Span> {
     // answered both.
     let mut out: Vec<Span> = items.iter().filter_map(|item| parse_span(item.get("range").unwrap_or(item))).collect();
     out.sort_by_key(|span| (span.line, span.character));
+    // Pyright names a call twice.
+    out.dedup();
     out
 }
 
@@ -1078,6 +1080,7 @@ pub(super) fn by_file(mut places: Vec<Loc>) -> Vec<Loc> {
         files.entry(place.path.clone()).or_insert(next);
     }
     places.sort_by_key(|place| (files.get(&place.path).copied(), place.line, place.character));
+    places.dedup();
     places
 }
 
