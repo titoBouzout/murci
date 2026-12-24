@@ -6652,13 +6652,6 @@ fn word_right(text: &Rope, mut pos: usize, separators: &str) -> usize {
 /// The word the caret sits in or beside: the run of identifier characters
 /// around it, with no trailing whitespace. Unlike `word_right`, which is a
 /// *motion* and skips the gap to the next word.
-/// Which run of keystrokes an operation belongs to, for undo.
-///
-/// Only the three that a person performs by *repeating* a key group at all.
-/// Everything else — a paste, an indent, a line duplicated, a newline — is one
-/// deliberate action already, and one action is one undo. A newline in
-/// particular ends the run rather than extending it: a line finished is the
-/// natural place for Ctrl+Z to stop.
 /// The file and position a word in a composed document points at, for asking a
 /// language server about a word inside its own answer.
 ///
@@ -6687,6 +6680,13 @@ fn linked_place(doc: &Document, at: usize) -> Option<(PathBuf, Language, usize, 
     Some((path, language, line, character))
 }
 
+/// Which run of keystrokes an operation belongs to, for undo.
+///
+/// Only the three that a person performs by *repeating* a key group at all.
+/// Everything else — a paste, an indent, a line duplicated, a newline — is one
+/// deliberate action already, and one action is one undo. A newline in
+/// particular ends the run rather than extending it: a line finished is the
+/// natural place for Ctrl+Z to stop.
 fn grouping(op: &EditOp) -> history::Grouping {
     match op {
         EditOp::Insert(text) if !text.contains('\n') => history::Grouping::Typing,
