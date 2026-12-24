@@ -73,7 +73,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let pos = view.cursor().min(doc.len_chars());
         let line = doc.text.char_to_line(pos);
         let col = pos - doc.text.line_to_char(line);
-        count(state, ui, &format!("Ln {}, Col {}", line + 1, col + 1), "Ln 000, Col 000");
+        count(state, ui, &format!("Ln {}, Col {}", line + 1, col + 1), "Ln 0000, Col 0000");
 
         // With several carets the total is what matters — one caret's own
         // range says nothing about what Cut is about to take.
@@ -82,10 +82,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // Just the count and what it counts: the line already says
             // everything on it is about where the caret is, and "selected" was
             // a word that only ever appeared beside a selection.
-            count(state, ui, &format!("{selected} chars"), "000 chars");
+            count(state, ui, &format!("{selected} chars"), "0000 chars");
         }
         if view.carets().len() > 1 {
-            count(state, ui, &format!("{} carets", view.carets().len()), "000 carets");
+            count(state, ui, &format!("{} carets", view.carets().len()), "0000 carets");
         }
 
         divider(ui, pad);
@@ -105,7 +105,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 0 | 1 => format!("{} lines", doc.len_lines()),
                 n => format!("{} lines ({n} selected)", doc.len_lines()),
             },
-            if selected_lines > 1 { "000 lines (000 selected)" } else { "000 lines" },
+            if selected_lines > 1 { "0000 lines (0000 selected)" } else { "0000 lines" },
         );
         // What the file is: how big, and what branch it is on. Both are about
         // the file rather than the caret, and both sit beside the line count
@@ -845,7 +845,7 @@ mod tests {
         }
     }
 
-    /// Going from a number of one digit to one of three moves nothing, and what
+    /// Going from a number of one digit to one of four moves nothing, and what
     /// is read, and copied, has no more characters for it. Nor does the size in
     /// another unit.
     #[test]
@@ -876,9 +876,9 @@ mod tests {
             words.collect::<Vec<_>>()
         };
         let small = shown("", 0);
-        let text = format!("{}\n", "x".repeat(150)).repeat(120);
-        let large = shown(&text, 110 * 151 + 122);
-        assert_eq!((small[0].0.as_str(), large[0].0.as_str()), ("Ln 1, Col 1", "Ln 111, Col 123"));
+        let text = format!("{}\n", "x".repeat(150)).repeat(1200);
+        let large = shown(&text, 1110 * 151 + 122);
+        assert_eq!((small[0].0.as_str(), large[0].0.as_str()), ("Ln 1, Col 1", "Ln 1111, Col 123"));
         assert_eq!(small.len(), large.len());
         for (small, large) in small.iter().zip(&large) {
             assert!((small.1 - large.1).abs() < 0.6, "{small:?} went to {large:?}");
