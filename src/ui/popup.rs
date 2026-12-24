@@ -10,7 +10,7 @@ use egui::{Id, Order, Pos2, Rect, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::document::Document;
-use crate::state::popup::{Popup, PopupKind};
+use crate::state::popup::Popup;
 use crate::state::AppState;
 use crate::workers::lsp::Ask;
 use crate::tabs::editor::digits;
@@ -321,7 +321,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
 /// Empty for every other kind of popup: a list of places, an install offer and
 /// a scope name are not things a language server has a definition of.
 fn asks_for(popup: &Popup) -> Vec<(&'static str, Ask)> {
-    if !matches!(popup.kind, PopupKind::Hover) {
+    if !popup.is_answer() {
         return Vec::new();
     }
     // Only where a server could answer. A hover popup is also how a *squiggle*

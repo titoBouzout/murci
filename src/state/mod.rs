@@ -2600,6 +2600,7 @@ impl AppState {
                 self.note_jump(before);
             }
             self.note_pane(pane);
+            self.settle_signature(w);
             // A caret that went into lines of a file not open yet opens it,
             // so typing there has a buffer to land in.
             self.link_carets(w);

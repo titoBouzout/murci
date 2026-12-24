@@ -12883,6 +12883,34 @@ fn main(el: DOMElement)
         }
     }
 
+    /// It is up for as long as the caret is in the call, wherever the pointer is.
+    #[test]
+    fn a_signature_box_stays_while_the_caret_is_in_the_call() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let said = || crate::workers::lsp::Signature { label: "f(a, b)".into(), active: None, doc: String::new(), index: 0, count: 1 };
+        for (to, stays) in [(8, true), (6, true), (10, true), (4, false), (13, false)] {
+            state.docs[doc].text = Rope::from_str("let f(a, [b]);\nx");
+            state.views.get_mut(&tab).unwrap().set_cursor(7, false);
+            state.refresh_signature(tab, &EditOp::Insert("(".into()), &w);
+            let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Signature).expect("it asks").0;
+            state.apply(Action::LspReply { request, reply: LspReply::Signature(said()) }, &w);
+            assert_eq!(state.win().popups.len(), 1);
+            state.views.get_mut(&tab).unwrap().set_cursor(to, false);
+            state.apply(Action::LspDecorationsStale, &w);
+            assert_eq!(!state.win().popups.is_empty(), stays, "{to}");
+        }
+        // Text put in above it takes it along; a comma taken out is asked about.
+        state.views.get_mut(&tab).unwrap().set_cursor(7, false);
+        state.refresh_signature(tab, &EditOp::Insert("(".into()), &w);
+        let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Signature).expect("it asks").0;
+        state.apply(Action::LspReply { request, reply: LspReply::Signature(said()) }, &w);
+        state.replace_runs(doc, vec![(0, 0, "// f(\n".into())], &w);
+        assert_eq!(state.win().popups[0].anchor, 13);
+        state.edit(tab, EditOp::Backspace, &w);
+        assert!(state.asks.values().any(|ask| ask.kind == Ask::Signature));
+    }
+
     /// JavaScript's signatures are written as TypeScript, and marked as such.
     #[test]
     fn the_argument_is_marked_in_a_signature_of_either_script() {

@@ -3107,7 +3107,7 @@ fn hover_watch(
     let state = cx.state;
     let mut actions = Vec::new();
     let popup = state.popup_for(tab);
-    let transient = popup.filter(|p| p.transient);
+    let transient = popup.filter(|p| p.transient && !p.is_of_typing());
     // The prose checker's report is not opened here — it is a click, not a
     // rest. What it still has to say about is the pointer being *inside* it:
     // a box floating over the text is a layer above, and asking the server

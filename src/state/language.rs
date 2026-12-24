@@ -424,7 +424,7 @@ impl AppState {
     pub(super) fn popup_asked(&self, view: TabId) -> Option<popup::Asked> {
         self.all_popups()
             .find(|p| p.id == view)
-            .filter(|p| matches!(p.kind, PopupKind::Hover))
+            .filter(|p| p.is_answer())
             .and_then(|p| p.asked.clone())
             .or_else(|| self.page_asked(view))
     }
@@ -1226,11 +1226,14 @@ impl AppState {
             EditOp::Insert(text) => single_char(text),
             _ => None,
         };
-        let Some(typed) = typed else { return };
+        let Some(typed) = typed else {
+            // Taken out or pasted in, there may be a comma in it, or the call.
+            if self.box_showing(view) {
+                self.ask_signature(view, w);
+            }
+            return;
+        };
         let asks = matches!(typed, '(' | ',') || self.able(view).is_some_and(|able| able.signature.contains(&typed));
-        // A signature box that is up is one this typing opened: it is
-        // transient, so it belongs to the pointer or to the typing and is
-        // nobody's to keep.
         let ended = typed == ')' && self.box_showing(view);
         if ended {
             self.close_popup_of(view, w);
@@ -1241,7 +1244,20 @@ impl AppState {
     }
 
     fn box_showing(&self, view: TabId) -> bool {
-        self.popup_at(|popup| popup.origin == view && popup.transient).is_some()
+        self.popup_at(|popup| popup.origin == view && popup.is_of_typing()).is_some()
+    }
+
+    /// Take down the box about a call the caret has left. The primary caret, as
+    /// with the question: one box, about the call it was asked for.
+    pub(super) fn settle_signature(&mut self, w: &Workers) {
+        let Some(popup) = self.all_popups().find(|popup| popup.is_of_typing()) else { return };
+        let origin = popup.origin;
+        let inside = self.views.get(&origin).is_some_and(|view| {
+            self.docs.get(view.doc).is_some_and(|doc| expand::in_same_brackets(&doc.text, popup.anchor, view.cursor()))
+        });
+        if !inside {
+            self.close_popup_of(origin, w);
+        }
     }
 
     fn ask_signature(&mut self, view: TabId, w: &Workers) {
@@ -1456,7 +1472,7 @@ impl AppState {
         let opening = Opening {
             origin: ask.view,
             anchor: ask.anchor,
-            kind: PopupKind::Hover,
+            kind: PopupKind::Signature,
             transient: ask.auto,
             asked: ask.asked.clone(),
         };

@@ -57,6 +57,32 @@ fn quoted(text: &Rope, from: usize, to: usize) -> Vec<(usize, usize)> {
     out
 }
 
+/// Whether nothing between two places closes the brackets `at` is in: `to` is
+/// in them too, or in others inside them. Too far to tell is no.
+pub fn in_same_brackets(text: &Rope, at: usize, to: usize) -> bool {
+    let len = text.len_chars();
+    let (at, to) = (at.min(len), to.min(len));
+    if at.abs_diff(to) > SCAN_CHARS {
+        return false;
+    }
+    // Walking back, what leaves them is the bracket that opened them.
+    let back = to < at;
+    let mut chars = text.chars_at(at);
+    let mut depth = 0usize;
+    for _ in 0..at.abs_diff(to) {
+        let Some(c) = (if back { chars.prev() } else { chars.next() }) else { break };
+        let (enters, leaves) = (PAIRS.iter().any(|(open, _)| *open == c), PAIRS.iter().any(|(_, close)| *close == c));
+        let (enters, leaves) = if back { (leaves, enters) } else { (enters, leaves) };
+        match (enters, leaves, depth) {
+            (true, ..) => depth += 1,
+            (_, true, 0) => return false,
+            (_, true, _) => depth -= 1,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Inside and around the nearest brackets of any kind that hold the selection.
 fn bracketed(text: &Rope, from: usize, to: usize) -> Vec<(usize, usize)> {
     let len = text.len_chars();

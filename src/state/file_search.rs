@@ -272,7 +272,8 @@ impl AppState {
     }
 
     /// The offsets into `doc` held outside its views, moved with its text: the
-    /// place each find row goes back to, the places it searches, and the colour a wheel is over.
+    /// place each find row goes back to, the places it searches, the word a popup
+    /// hangs from, and the colour a wheel is over.
     /// `edited` is the view somebody typed in: that takes its search up, since
     /// Escape must not leave what was just typed.
     pub(super) fn origins_follow(&mut self, edited: Option<TabId>, doc: DocId, map: impl Fn(usize) -> usize) {
@@ -283,6 +284,11 @@ impl AppState {
                 // Text arriving right before the colour pushes it along.
                 *start = map(*start).max(map(*start + 1).saturating_sub(1));
                 *end = map(*end).max(*start);
+            }
+        }
+        for popup in self.windows.iter_mut().flat_map(|win| win.popups.iter_mut()) {
+            if self.views.get(&popup.origin).is_some_and(|view| view.doc == doc) {
+                popup.anchor = map(popup.anchor);
             }
         }
         for (view, shelf) in self.shelves.iter_mut() {

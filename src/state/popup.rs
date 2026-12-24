@@ -143,6 +143,18 @@ pub enum PickTarget {
     Scope { scope: std::sync::Arc<str>, at: usize },
 }
 
+impl Popup {
+    /// Whether it is a server's answer, which can be asked more about.
+    pub fn is_answer(&self) -> bool {
+        matches!(self.kind, PopupKind::Hover | PopupKind::Signature)
+    }
+
+    /// Whether it follows the typing: the call the caret is in.
+    pub fn is_of_typing(&self) -> bool {
+        self.transient && self.kind == PopupKind::Signature
+    }
+}
+
 impl ColorPick {
     /// The character the box hangs under.
     pub fn anchor(&self) -> usize {
@@ -192,6 +204,7 @@ pub struct Asked {
     pub root: crate::workers::lsp::Root,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PopupKind {
     /// What a language server said about the word under the pointer, composed
     /// out of its markdown. Untitled like `Info` — the words are the answer and
@@ -199,6 +212,9 @@ pub enum PopupKind {
     /// of things you can ask *next* about that same word, which is the whole of
     /// why it is a kind of its own and not another `Info`.
     Hover,
+    /// The call being typed. It has what a hover has, but opened by the typing
+    /// it is the caret's and not the pointer's: up while the caret is in the call.
+    Signature,
     /// Composed text: a message, a scope name. Read-only.
     Info,
 }
