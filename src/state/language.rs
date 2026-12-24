@@ -1077,7 +1077,7 @@ impl AppState {
             // A box about a call the caret has left goes, though.
             LspReply::Empty if ask.kind == Ask::Signature && ask.auto => {
                 if self.box_showing(ask.view) {
-                    self.close_popup(w);
+                    self.close_popup_of(ask.view, w);
                 }
             }
             LspReply::Failed(_) if ask.kind == Ask::Signature && ask.auto => {}
@@ -1213,7 +1213,8 @@ impl AppState {
     /// argument, and nothing else: those are the two characters after which
     /// the answer is different from the one before, and asking on every letter
     /// would be a round trip per keystroke for a box that says the same thing.
-    /// The closing bracket is the call being finished, and takes the box down.
+    /// The closing bracket is the call being finished, and takes the box down:
+    /// what it asks is whether there is another call around that one.
     ///
     /// While one is up, a letter typed inside it keeps it: the popup follows
     /// the caret's line, and it is the arguments being typed that it is about.
@@ -1230,15 +1231,17 @@ impl AppState {
         // A signature box that is up is one this typing opened: it is
         // transient, so it belongs to the pointer or to the typing and is
         // nobody's to keep.
-        match typed {
-            ')' if self.box_showing(view) => self.close_popup(w),
-            _ if asks => self.ask_signature(view, w),
-            _ => {}
+        let ended = typed == ')' && self.box_showing(view);
+        if ended {
+            self.close_popup_of(view, w);
+        }
+        if asks || ended {
+            self.ask_signature(view, w);
         }
     }
 
     fn box_showing(&self, view: TabId) -> bool {
-        self.win().popups.last().is_some_and(|popup| popup.origin == view && popup.transient)
+        self.popup_at(|popup| popup.origin == view && popup.transient).is_some()
     }
 
     fn ask_signature(&mut self, view: TabId, w: &Workers) {

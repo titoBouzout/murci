@@ -599,8 +599,9 @@ impl AppState {
         // Carets moved and the text did not — a line slid past an identical
         // one. Nothing to record, nothing to recolour, and nothing for the
         // other views of this document to follow: an undo step here would be
-        // one that undoes nothing.
+        // one that undoes nothing. A bracket stepped over still ends its call.
         if edits.is_empty() {
+            self.refresh_signature(tab, &op, w);
             return;
         }
         // Converting a file's indentation *is* saying what that file indents

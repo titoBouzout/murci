@@ -12866,6 +12866,36 @@ fn main(el: DOMElement)
         assert_eq!(signature(&mut state, LspReply::Signature(said)), 1);
         assert_eq!(signature(&mut state, LspReply::Failed("busy".into())), 1);
         assert_eq!(signature(&mut state, LspReply::Empty), 0);
+
+        // A call inside another: its bracket is its end, typed or stepped over,
+        // and what is asked then is about the one around it.
+        let said = |label: &str| crate::workers::lsp::Signature { label: label.into(), active: None, doc: String::new(), index: 0, count: 1 };
+        for text in ["f(g(", "f(g()"] {
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = Rope::from_str(text);
+            state.views.get_mut(&tab).unwrap().set_cursor(4, false);
+            assert_eq!(signature(&mut state, LspReply::Signature(said("g()"))), 1);
+            state.edit(tab, EditOp::Insert(")".into()), &w);
+            assert!(state.win().popups.is_empty(), "{text}");
+            let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Signature).expect("asks about f").0;
+            state.apply(Action::LspReply { request, reply: LspReply::Signature(said("f(a)")) }, &w);
+            assert_eq!(state.win().popups.len(), 1);
+        }
+    }
+
+    /// JavaScript's signatures are written as TypeScript, and marked as such.
+    #[test]
+    fn the_argument_is_marked_in_a_signature_of_either_script() {
+        for language in [Language::JavaScript, Language::TypeScript, Language::Tsx, Language::Rust] {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].language = language;
+            let request = ask(&mut state, tab, Ask::Signature);
+            let signature = crate::workers::lsp::Signature { label: "main(a, b)".into(), active: Some((5, 6)), doc: "What a is.".into(), index: 1, count: 2 };
+            state.apply(Action::LspReply { request, reply: LspReply::Signature(signature) }, &w);
+            let shown = state.views[&state.win().popups[0].id].doc;
+            assert_eq!(state.docs[shown].emphasis.len(), 1, "{language:?}");
+        }
     }
 
     /// Go To Anything lists what a walk found for the name, and Enter goes to

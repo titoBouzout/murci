@@ -1206,7 +1206,7 @@ impl Document {
     /// Draw one argument of the signature this holds heavier than the rest.
     pub fn mark_argument(&mut self, label: &str, run: (usize, usize)) {
         // The signature is the first block of code there is.
-        let Some(code) = self.segments.iter().find(|segment| segment.language == self.language) else {
+        let Some(code) = self.segments.iter().find(|segment| segment.language != Language::PlainText) else {
             return;
         };
         let lines: Vec<String> =
