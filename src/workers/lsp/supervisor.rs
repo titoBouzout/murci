@@ -247,8 +247,33 @@ const LOOKS: u32 = 30;
 /// the last thing that went wrong, never a session's worth of chatter.
 pub(super) const LOG_KEEP: usize = 64 * 1024;
 
-/// The end of what a server wrote to stderr, as bytes.
+/// The end of what a server wrote, as bytes.
 pub(super) type Log = Arc<Mutex<Vec<u8>>>;
+
+/// What there is to read of a server. Apart, because the last words on stderr
+/// are why it died, and the last thing it noted is not.
+#[derive(Clone, Default)]
+pub(super) struct Logs {
+    pub(super) stderr: Log,
+    /// What it had to say in the protocol (`window/logMessage`).
+    pub(super) noted: Log,
+}
+
+impl Logs {
+    fn read(&self) -> String {
+        let (stderr, noted) = (read_log(&self.stderr), read_log(&self.noted));
+        match stderr.trim().is_empty() || noted.is_empty() {
+            true => noted + &stderr,
+            false => format!("{noted}\nOn stderr:\n{stderr}"),
+        }
+    }
+}
+
+pub(super) fn log_to(log: &Log, more: &[u8]) {
+    if let Ok(mut tail) = log.lock() {
+        keep_tail(&mut tail, more, LOG_KEEP);
+    }
+}
 
 /// Add what a server wrote to its log, keeping about `keep` bytes of it.
 ///
@@ -366,10 +391,10 @@ pub(super) fn run(
     // dying. One entry per language/root that has ever crashed, which is
     // bounded by the servers there are, not by the crashes.
     let mut crashes: HashMap<Key, (Instant, u32)> = HashMap::new();
-    // The end of what each server wrote to stderr, at most [`LOG_KEEP`] bytes.
+    // The end of what each server wrote, about [`LOG_KEEP`] bytes of each kind.
     // Under the command that wrote it. Outlives the process, because a server that died is the one whose log
     // is worth reading; bounded by the servers there are, like `crashes`.
-    let mut logs: HashMap<Key, (String, Log)> = HashMap::new();
+    let mut logs: HashMap<Key, (String, Logs)> = HashMap::new();
     // The roots that are folders on a sidebar, from the last `Roots`. Only
     // these are ever a server's working directory — see [`working_dir`]. Empty
     // until the first one arrives, which errs the safe way: a server started
@@ -471,7 +496,7 @@ pub(super) fn run(
                         let Some(key) = registry.key(language, root) else { continue };
                         if op == ServerOp::Log {
                             let (server, log) = match logs.get(&key) {
-                                Some((command, log)) => (command.clone(), Some(read_log(log))),
+                                Some((command, log)) => (command.clone(), Some(log.read())),
                                 None => (registry.specs(language)[0].name().to_string(), None),
                             };
                             let _ = actions.send(Action::LspLog { server, language, root: key.1.clone(), log });
@@ -2650,7 +2675,7 @@ fn client_capabilities() -> Value {
 fn welcome(
     started: Started,
     key: &Key,
-    logs: &mut HashMap<Key, (String, Log)>,
+    logs: &mut HashMap<Key, (String, Logs)>,
     registry: &Registry,
     self_tx: &Sender<LspMessage>,
     actions: &Sender<Action>,
@@ -2672,10 +2697,10 @@ fn welcome(
     // Drain stderr so a chatty server can never fill its pipe and block, but
     // keep the tail: when a server dies on startup, that text is the only thing
     // that explains why, and it is the log a person asks to see.
-    let stderr_tail: Log = Arc::new(Mutex::new(Vec::new()));
-    logs.insert(key.clone(), (spec_command.clone(), Arc::clone(&stderr_tail)));
+    let written = Logs::default();
+    logs.insert(key.clone(), (spec_command.clone(), written.clone()));
     if let Some(stderr) = child.stderr.take() {
-        let tail = Arc::clone(&stderr_tail);
+        let tail = Arc::clone(&written.stderr);
         std::thread::spawn(move || {
             let mut sink = BufReader::new(stderr);
             let mut buf = [0u8; 4096];
@@ -2683,9 +2708,7 @@ fn welcome(
                 if n == 0 {
                     break;
                 }
-                if let Ok(mut tail) = tail.lock() {
-                    keep_tail(&mut tail, &buf[..n], LOG_KEEP);
-                }
+                log_to(&tail, &buf[..n]);
             }
         });
     }
@@ -2717,7 +2740,7 @@ fn welcome(
         supervisor: self_tx.clone(),
         actions: actions.clone(),
         writer: writer.clone(),
-        stderr_tail: Arc::clone(&stderr_tail),
+        logs: written,
         pending: Arc::clone(&pending),
         heard: Arc::clone(&heard),
         starved,

@@ -86,7 +86,7 @@ pub(super) struct Ears {
     pub(super) supervisor: Sender<LspMessage>,
     pub(super) actions: Sender<Action>,
     pub(super) writer: Writer,
-    pub(super) stderr_tail: Log,
+    pub(super) logs: Logs,
     pub(super) pending: Pending,
     /// Set by every message: a server that says anything is not wedged.
     pub(super) heard: Arc<AtomicBool>,
@@ -207,7 +207,7 @@ pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
         }
         Lost::Ended(why) => {
             std::thread::sleep(Duration::from_millis(120));
-            let tail = read_log(&listener.ears.stderr_tail);
+            let tail = read_log(&listener.ears.logs.stderr);
             tail.lines().rev().map(str::trim).find(|line| !line.is_empty()).map_or(why, str::to_string)
         }
     };
@@ -494,13 +494,27 @@ impl Listener {
             }
             // Errors and warnings are the user's business — a project that
             // will not load, a toolchain that is missing; `info` and `log` are
-            // the server talking to its own developers, and go nowhere.
+            // the server talking to its own developers, and go in its log.
             "window/showMessage" => self.shown(&tree(params)),
+            "window/logMessage" => self.noted(&tree(params)),
             _ => {}
         }
     }
 
+    fn noted(&self, params: &Value) {
+        let text = params.get("message").and_then(Value::as_str).unwrap_or_default().trim_end();
+        let level = match params.get("type").and_then(Value::as_u64) {
+            Some(1) => "error: ",
+            Some(2) => "warning: ",
+            _ => "",
+        };
+        if !text.is_empty() {
+            log_to(&self.ears.logs.noted, format!("{level}{text}\n").as_bytes());
+        }
+    }
+
     fn shown(&self, params: &Value) {
+        self.noted(params);
         let level = params.get("type").and_then(Value::as_u64);
         let text = params.get("message").and_then(Value::as_str).unwrap_or_default().trim();
         if matches!(level, Some(1 | 2)) && !text.is_empty() {

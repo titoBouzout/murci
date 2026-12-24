@@ -90,7 +90,7 @@ pub enum ServerOp {
     Restart,
     /// Kill it, and keep it stopped until it is restarted.
     Stop,
-    /// What it has written to stderr lately (`Action::LspLog`).
+    /// What it has written lately (`Action::LspLog`).
     Log,
 }
 
@@ -1288,7 +1288,7 @@ mod tests {
                 supervisor,
                 actions,
                 writer: Writer(writer),
-                stderr_tail: Arc::new(Mutex::new(Vec::new())),
+                logs: Logs::default(),
                 pending: Arc::new(Mutex::new(HashMap::new())),
                 heard: Arc::default(),
                 starved: crossbeam_channel::bounded(0).1,
@@ -2588,7 +2588,7 @@ while True:
 
     /// A restart kills the server and hands its files back to be announced
     /// again, and the killed process saying it ended is not taken for its
-    /// replacement failing. The log is what the server wrote to stderr.
+    /// replacement failing. The log is what the server wrote, either way.
     #[test]
     fn a_restart_hands_the_files_back_and_the_old_process_stays_quiet() {
         if Command::new("python3").arg("-V").output().is_err() {
@@ -2599,7 +2599,7 @@ while True:
         let script = dir.join("chatty-server.py");
         let chatty = FAKE_SERVER.replacen(
             "import sys, json\n",
-            "import sys, json\nsys.stderr.write('hello from stderr\\n'); sys.stderr.flush()\n",
+            "import sys, json\nsys.stderr.write('hello from stderr\\n'); sys.stderr.flush()\nnote = json.dumps({'jsonrpc': '2.0', 'method': 'window/logMessage', 'params': {'type': 2, 'message': 'noted'}})\nsys.stdout.write('Content-Length: %d\\r\\n\\r\\n%s' % (len(note), note)); sys.stdout.flush()\n",
             1,
         );
         std::fs::write(&script, chatty).expect("write fake server");
@@ -2635,12 +2635,12 @@ while True:
             handle.server(ServerOp::Log, Language::Go, None);
             let Action::LspLog { log, .. } = wait(&|a| matches!(a, Action::LspLog { .. })) else { unreachable!() };
             let log = log.expect("a running server has a log");
-            if log.contains("hello") {
+            if log.contains("hello") && log.contains("noted") {
                 break log;
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        assert!(log.contains("hello from stderr"), "{log}");
+        assert_eq!(log, "warning: noted\n\nOn stderr:\nhello from stderr\n");
 
         // A question the server never answers — the stand-in ignores what it
         // does not know — is failed when the server goes, not left owed.

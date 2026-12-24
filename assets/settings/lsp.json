@@ -82,7 +82,8 @@
             "arrayIndex": "Disable",
             "enable": true,
             "paramName": "Disable",
-            "semicolon": "Disable"
+            "semicolon": "Disable",
+            "setType": true
           }
         }
       }

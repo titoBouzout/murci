@@ -198,7 +198,7 @@ impl AppState {
         });
     }
 
-    /// A server's stderr, in a tab of its own.
+    /// A server's log, in a tab of its own.
     /// Asking again refreshes the tab already showing it rather than opening
     /// another.
     pub(super) fn show_lsp_log(&mut self, server: String, language: Language, root: Root, log: Option<String>, w: &Workers) {
@@ -207,7 +207,7 @@ impl AppState {
             return;
         };
         let text = match log.trim().is_empty() {
-            true => Rope::from_str("It has written nothing to stderr.\n"),
+            true => Rope::from_str("It has written nothing.\n"),
             false => Rope::from_str(&log),
         };
         // Named by the server, which several languages may share, and by its

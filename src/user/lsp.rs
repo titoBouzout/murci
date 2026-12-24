@@ -273,6 +273,7 @@ fn default_servers() -> BTreeMap<String, Server> {
     let go = serde_json::json!({ "hints": { "assignVariableTypes": true, "rangeVariableTypes": true }, "semanticTokens": true });
     let lua = serde_json::json!({ "Lua": { "hint": {
         "enable": true,
+        "setType": true,
         "paramName": "Disable",
         "arrayIndex": "Disable",
         "semicolon": "Disable",

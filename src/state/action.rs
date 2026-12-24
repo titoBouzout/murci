@@ -715,7 +715,7 @@ pub enum Action {
     /// Restart, stop or read the log of the language server this view's file
     /// talks to.
     LspServer { view: TabId, op: ServerOp },
-    /// A server's recent stderr, by the name it is started under, asked for
+    /// A server's recent log, by the name it is started under, asked for
     /// by `ServerOp::Log`; `None` when it has not run in that project.
     LspLog { server: String, language: Language, root: Root, log: Option<String> },
     /// A server asks for something it wrote to be given a name.
