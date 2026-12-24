@@ -2112,9 +2112,9 @@ pub struct Embedded {
 }
 
 impl Embedded {
-    /// A run of the block. An import goes at the top of a file, which is here
-    /// the top of the block.
-    pub fn within(&self, span: crate::workers::lsp::Span) -> crate::workers::lsp::Span {
+    /// A change to the block. An import goes at the top of a file, which is
+    /// here the top of the block.
+    pub fn within(&self, (span, mut text): (crate::workers::lsp::Span, String)) -> (crate::workers::lsp::Span, String) {
         let hold = |line: usize, character: usize| match line {
             line if self.beside.iter().any(|lines| lines.contains(&line)) => (line, character),
             line if line < self.lines.start => (self.lines.start, 0),
@@ -2123,7 +2123,11 @@ impl Embedded {
         };
         let (line, character) = hold(span.line, span.character);
         let (end_line, end_character) = hold(span.end_line, span.end_character);
-        crate::workers::lsp::Span { line, character, end_line, end_character }
+        // Written over one of the blank lines above, whose end it was to have.
+        if (end_line, end_character) == (self.lines.start, 0) && end_line > span.end_line && !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        (crate::workers::lsp::Span { line, character, end_line, end_character }, text)
     }
 }
 

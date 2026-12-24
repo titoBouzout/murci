@@ -345,6 +345,14 @@ impl Footing {
     }
 }
 
+/// A list of code actions: the request it answered, the texts it was worked
+/// out from, and what was asked about.
+struct Offered {
+    answer: u64,
+    footing: Footing,
+    asked: Option<popup::Asked>,
+}
+
 /// Files moved or deleted together, and what came of asking the servers about
 /// it. Each by where it went, which is nowhere for one deleted.
 struct Moves {
@@ -942,9 +950,8 @@ pub struct AppState {
     /// one that did: see [`root_of`](Self::root_of). Kept past the tab, so that
     /// a file gone back to is still that server's.
     senders: HashMap<PathBuf, PathBuf>,
-    /// The code actions last listed: the request they answered, and the texts
-    /// they were worked out from. The server keeps one list as well.
-    offered: Option<(u64, Footing)>,
+    /// The code actions last listed. The server keeps one list as well.
+    offered: Option<Offered>,
     /// What servers complain about in files they were not told of, whose the
     /// complaint is and all of it. Bounded by what they say.
     elsewhere: HashMap<PathBuf, (crate::workers::lsp::Key, Vec<document::Diagnostic>)>,
@@ -3667,7 +3674,7 @@ impl AppState {
             // Changes a server asked for without being asked: what a code
             // action that runs a command sends back once it has run.
             Action::LspApplyEdit { asked, fixes } => {
-                let applied = self.apply_fixes(fixes, &Footing::Alone, w);
+                let applied = self.apply_fixes(self.made_in_hosts(fixes), &Footing::Alone, w);
                 w.lsp.applied(asked, applied);
             }
             Action::FollowMove { fixes, asked } => {

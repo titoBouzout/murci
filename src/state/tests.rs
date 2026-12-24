@@ -9077,9 +9077,30 @@ fn main() { pri
         assert!(state.docs[doc].edited());
         state.apply(Action::LspRenameTo { view: tab, at: after, name: "other".into() }, &w);
         let (request, _) = sent(&state, Ask::Rename);
-        let fix = Fix::Edit { path: named.clone(), version: None, edits: vec![(replaced(4, 6), "other".into())] };
+        let fix = Fix::Edit { path: named.clone(), version: None, edits: vec![(crate::workers::lsp::Span { line: 5, end_line: 5, ..replaced(0, 4) }, "other".into())] };
         state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![fix]) }, &w);
-        assert_ne!(state.docs[doc].text.to_string(), was, "{}", state.win().status);
+        assert_eq!(state.docs[doc].text.to_string(), was.replace("name;", "other;"), "{}", state.win().status);
+
+        // And so is what can be done about it, which is written there too: over
+        // the blank lines the server has for what is above.
+        state.views.get_mut(&tab).unwrap().set_cursor(after, false);
+        state.apply(Action::LspQuery { view: tab, kind: Ask::Actions, at: None, auto: false }, &w);
+        let (answer, asked) = sent(&state, Ask::Actions);
+        assert_eq!(asked.path, named);
+        let offer = crate::workers::lsp::CodeAction { title: "Extract".into(), kind: "refactor".into(), preferred: false, disabled: None };
+        state.apply(Action::LspReply { request: answer, reply: LspReply::Actions(vec![offer]) }, &w);
+        state.apply(Action::ClosePalette, &w);
+        state.apply(Action::LspInvoke { view: tab, answer, index: 0 }, &w);
+        let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Actions).expect("run").0;
+        let by = crate::workers::lsp::ServerQuestion::about("typescript-language-server");
+        let made = Fix::Edit { path: named.clone(), version: None, edits: vec![(replaced(0, 0), "const top = 1;".into())] };
+        state.apply(Action::LspApplyEdit { asked: by, fixes: vec![made] }, &w);
+        assert!(state.docs[doc].text.to_string().contains("```js\nconst top = 1;\nimport name\n"), "{}", state.docs[doc].text);
+        // The change is what was asked for, not one that came between.
+        let said = state.win().status.clone();
+        state.apply(Action::LspReply { request, reply: LspReply::Done }, &w);
+        assert_eq!(state.win().status, said);
+        state.apply(Action::Undo { tab }, &w);
 
         // Complaints about an example are not listed as the project's.
         let by = crate::workers::lsp::key_of(Language::JavaScript, &Some("/js".into())).unwrap();

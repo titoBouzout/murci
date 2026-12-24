@@ -85,6 +85,7 @@ fn asked_of_a_block(kind: Ask) -> bool {
             | Ask::Signature
             | Ask::Naming
             | Ask::Rename
+            | Ask::Actions
     )
 }
 
@@ -140,19 +141,37 @@ impl AppState {
         self.doc_by_path(path).or_else(|| self.host_of(path))
     }
 
+    /// The file a path is a block of code in, and which block.
+    fn host(&self, path: &Path) -> Option<(PathBuf, &document::Embedded)> {
+        let doc = self.docs.get(self.host_of(path)?)?;
+        Some((doc.path.clone()?, doc.embedded.as_ref()?))
+    }
+
+    /// Changes to blocks of code, as changes to the files they are in.
+    pub(super) fn made_in_hosts(&self, mut fixes: Vec<Fix>) -> Vec<Fix> {
+        for fix in &mut fixes {
+            if let Fix::Edit { path, version, edits } = fix
+                && let Some((own, block)) = self.host(path)
+            {
+                *edits = std::mem::take(edits).into_iter().map(|edit| block.within(edit)).collect();
+                (*path, *version) = (own, None);
+            }
+        }
+        fixes
+    }
+
     /// An answer about a block of code, as one about the file it is in.
     fn out_of_block(&self, ask: &PendingAsk, mut reply: LspReply) -> LspReply {
-        let host = |path: &Path| self.docs.get(self.host_of(path)?).and_then(|doc| Some((doc.path.clone()?, doc.embedded.as_ref()?)));
         // What is still being followed is asked on where it was answered.
         let followed = ask.chase.is_some() || ask.hovered.is_some();
         let named = |loc: &mut crate::workers::lsp::Loc| {
-            if let Some((path, _)) = host(&loc.path) {
+            if let Some((path, _)) = self.host(&loc.path) {
                 loc.path = path;
             }
         };
         let hold = |edits: &mut Vec<(crate::workers::lsp::Span, String)>| {
-            if let Some((_, block)) = ask.asked.as_ref().and_then(|asked| host(&asked.path)) {
-                edits.iter_mut().for_each(|(span, _)| *span = block.within(*span));
+            if let Some((_, block)) = ask.asked.as_ref().and_then(|asked| self.host(&asked.path)) {
+                *edits = std::mem::take(edits).into_iter().map(|edit| block.within(edit)).collect();
             }
         };
         match &mut reply {
@@ -160,14 +179,12 @@ impl AppState {
             LspReply::Related(related) => related.iter_mut().for_each(|declared| named(&mut declared.loc)),
             LspReply::Completions { items, .. } => items.iter_mut().for_each(|item| hold(&mut item.extra)),
             LspReply::Resolved(edits) => hold(edits),
-            LspReply::Edits(fixes) => {
-                for fix in fixes {
-                    if let Fix::Edit { path, version, edits } = fix
-                        && let Some((own, block)) = host(path)
-                    {
-                        edits.iter_mut().for_each(|(span, _)| *span = block.within(*span));
-                        (*path, *version) = (own, None);
-                    }
+            LspReply::Edits(fixes) | LspReply::EditsThen(fixes) => *fixes = self.made_in_hosts(std::mem::take(fixes)),
+            LspReply::EditsTo(fixes, stop) => {
+                *fixes = self.made_in_hosts(std::mem::take(fixes));
+                if let Some((own, block)) = self.host(&stop.path) {
+                    (stop.span, stop.text) = block.within((stop.span, std::mem::take(&mut stop.text)));
+                    stop.path = own;
                 }
             }
             _ => {}
@@ -970,7 +987,8 @@ impl AppState {
                 return self.save_on(ask.view, Some(ask.kind), w);
             }
             self.save_anyway(&ask, w);
-            if !ask.auto && !ask.save {
+            // Changed by what was asked for, where that was a command.
+            if !ask.auto && !ask.save && !matches!(reply, LspReply::Done) {
                 self.set_status(format!("the text changed while the {} was coming: ask again", ask.kind.label()));
             }
             return;
@@ -1113,7 +1131,7 @@ impl AppState {
             // idea of a word.
             LspReply::Naming { span, placeholder } => self.open_rename(&ask, span, placeholder),
             LspReply::Actions(offers) => {
-                self.offered = Some((request, ask.footing.clone()));
+                self.offered = Some(Offered { answer: request, footing: ask.footing.clone(), asked: ask.asked.clone() });
                 // Asked for one kind, which some servers answer with others.
                 if let Some(only) = ask.kind.only() {
                     let wanted = |kind: &str| kind.strip_prefix(only).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
@@ -1387,14 +1405,22 @@ impl AppState {
         let (Some(path), version, language) = (doc.path.clone(), doc.version, doc.language) else {
             return;
         };
-        let texts = match &self.offered {
-            Some((from, Footing::Texts(texts))) if *from == answer => texts.clone(),
+        let offered = self.offered.as_ref().filter(|offered| offered.answer == answer);
+        let texts = match offered.map(|offered| &offered.footing) {
+            Some(Footing::Texts(texts)) => texts.clone(),
             _ => Vec::new(),
+        };
+        let of_block = offered.and_then(|offered| offered.asked.clone()).filter(|asked| self.host_of(&asked.path) == Some(doc_id));
+        let (path, language, root) = match of_block {
+            Some(popup::Asked { path, language, root, .. }) => (path, language, root),
+            None => {
+                let root = self.query_root(doc_id, &path, language);
+                (path, language, root)
+            }
         };
         let anchor = anchor.min(doc.len_chars());
         let footing = Footing::Offer { answer, index, texts };
         let request = self.file(PendingAsk { footing, auto: save, save, ..PendingAsk::new(kind, view, anchor, doc_id, version) });
-        let root = self.query_root(doc_id, &path, language);
         w.lsp.invoke(request, answer, index, edited, path, language, root, self.patience(save));
     }
 
