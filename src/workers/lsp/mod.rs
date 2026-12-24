@@ -1655,6 +1655,17 @@ mod tests {
         assert_eq!(signature.map(|said| said.all[said.shown].doc.clone()).as_deref(), Some("What it does."));
     }
 
+    /// One that lays out files says so of a selection, rather than that it
+    /// lays out nothing.
+    #[test]
+    fn a_selection_is_refused_for_what_it_is() {
+        let run = Span { line: 0, character: 0, end_line: 1, end_character: 0 };
+        let layout = Detail::Layout { width: 4, spaces: true, run: Some(run) };
+        let said = |caps: Value| supervisor::refusal("taplo", &caps, Ask::Format, &layout);
+        assert_eq!(said(json!({ "documentFormattingProvider": true })), "taplo lays out whole files, not a selection");
+        assert_eq!(said(json!({ "documentFormattingProvider": false })), "taplo does not answer formatting");
+    }
+
     /// A question a server said it does not answer is not worth a round trip.
     /// Saying nothing is not saying no, though: capabilities can be registered
     /// after `initialize`, and a server that under-declares still answers.

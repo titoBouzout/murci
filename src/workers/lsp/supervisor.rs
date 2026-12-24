@@ -637,7 +637,7 @@ pub(super) fn run(
                             (detail, _) => detail,
                         };
                         if server.initialized && !provides(&server.caps, kind, &detail) {
-                            reply(&actions, request, server.unasked(kind));
+                            reply(&actions, request, server.unasked(kind, &detail));
                             continue;
                         }
                         // A question about a file it has never been told about
@@ -1688,7 +1688,7 @@ fn release(server: &mut Server, actions: &Sender<Action>) {
             continue;
         };
         server.waiting.retain(|waiting| waiting.id != held.id);
-        reply(actions, owed.request, server.unasked(owed.kind));
+        reply(actions, owed.request, server.unasked(owed.kind, &owed.detail));
     }
 }
 
@@ -1790,23 +1790,30 @@ impl Server {
 
     /// The answer to a question it does not take. One that renames, but cannot
     /// be asked what the name is, leaves that to the editor.
-    fn unasked(&self, kind: Ask) -> LspReply {
+    fn unasked(&self, kind: Ask, detail: &Detail) -> LspReply {
         match kind == Ask::Naming && says(&self.caps, "/renameProvider") {
             true => LspReply::Empty,
-            false => LspReply::Failed(self.refusal(kind)),
+            false => LspReply::Failed(refusal(&self.command, &self.caps, kind, detail)),
         }
-    }
-
-    fn refusal(&self, kind: Ask) -> String {
-        // Asked where there was no definition, which it was not refused.
-        let what = if kind == Ask::Link { "links" } else { kind.label() };
-        format!("{} does not answer {what}", self.command)
     }
 
     /// Ask it to go, the way the protocol does it: `exit` follows its answer
     /// (`Listener::hear`).
     fn dismiss(&self) {
         self.writer.send(json!({ "jsonrpc": "2.0", "id": SHUTDOWN, "method": "shutdown" }));
+    }
+}
+
+pub(super) fn refusal(command: &str, caps: &Value, kind: Ask, detail: &Detail) -> String {
+    match (kind, detail) {
+        (Ask::Format, Detail::Layout { width, spaces, run: Some(_) })
+            if provides(caps, kind, &Detail::Layout { width: *width, spaces: *spaces, run: None }) =>
+        {
+            format!("{command} lays out whole files, not a selection")
+        }
+        // Asked where there was no definition, which it was not refused.
+        (Ask::Link, _) => format!("{command} does not answer links"),
+        _ => format!("{command} does not answer {}", kind.label()),
     }
 }
 
@@ -1979,7 +1986,8 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Rename => "renameProvider",
         Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll => "codeActionProvider",
         Ask::Format => match detail {
-            Detail::Layout { run: Some(_), .. } => "documentRangeFormattingProvider",
+            // Many lay out a file and leave out that they do no less.
+            Detail::Layout { run: Some(_), .. } => return says("/documentRangeFormattingProvider"),
             _ => "documentFormattingProvider",
         },
         Ask::Execute => "executeCommandProvider",
