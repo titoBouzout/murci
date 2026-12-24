@@ -253,8 +253,45 @@ fn default_servers() -> BTreeMap<String, Server> {
     } });
     // Asked to format or it says that it cannot.
     let formats = serde_json::json!({ "provideFormatter": true });
+    // What the files every project has may say. Neither server knows of any by
+    // itself, and both fetch those of the files that are opened.
+    let schema = |name: &str| format!("https://www.schemastore.org/{name}.json");
+    let described = |files: &[&str], name: &str| serde_json::json!({ "fileMatch": files, "url": schema(name) });
+    let schemas = [
+        described(&["package.json"], "package"),
+        described(&["tsconfig.json", "tsconfig.*.json"], "tsconfig"),
+        described(&["jsconfig.json", "jsconfig.*.json"], "jsconfig"),
+        described(&[".eslintrc", ".eslintrc.json"], "eslintrc"),
+        described(&[".prettierrc", ".prettierrc.json"], "prettierrc"),
+        described(&[".babelrc", ".babelrc.json", "babel.config.json"], "babelrc"),
+        described(&[".swcrc"], "swcrc"),
+        described(&["composer.json"], "composer"),
+        described(&["*.webmanifest"], "web-manifest-combined"),
+    ];
     BTreeMap::from([
-        ("vscode-json-language-server".to_string(), Server { initialization_options: formats.clone(), ..Server::default() }),
+        (
+            "vscode-json-language-server".to_string(),
+            Server {
+                initialization_options: formats.clone(),
+                settings: serde_json::json!({ "json": { "validate": { "enable": true }, "schemas": schemas } }),
+                ..Server::default()
+            },
+        ),
+        (
+            "taplo".to_string(),
+            Server {
+                settings: serde_json::json!({ "evenBetterToml": { "schema": {
+                    "enabled": true,
+                    // The one it would ask is written in a way it cannot read.
+                    "catalogs": [],
+                    "associations": {
+                        ".*/Cargo\\.toml": schema("cargo"),
+                        ".*/pyproject\\.toml": schema("pyproject"),
+                    },
+                } } }),
+                ..Server::default()
+            },
+        ),
         ("vscode-css-language-server".to_string(), Server { initialization_options: formats.clone(), ..Server::default() }),
         (
             "typescript-language-server".to_string(),

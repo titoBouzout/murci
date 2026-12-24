@@ -43,6 +43,23 @@
 
   // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before.
   "servers": {
+    "taplo": {
+      "args": [],
+      "env": {},
+      "initialization_options": null,
+      "settings": {
+        "evenBetterToml": {
+          "schema": {
+            "associations": {
+              ".*/Cargo\\.toml": "https://www.schemastore.org/cargo.json",
+              ".*/pyproject\\.toml": "https://www.schemastore.org/pyproject.json"
+            },
+            "catalogs": [],
+            "enabled": true
+          }
+        }
+      }
+    },
     "tsc": {
       "args": [],
       "env": {},
@@ -112,7 +129,75 @@
       "initialization_options": {
         "provideFormatter": true
       },
-      "settings": null
+      "settings": {
+        "json": {
+          "schemas": [
+            {
+              "fileMatch": [
+                "package.json"
+              ],
+              "url": "https://www.schemastore.org/package.json"
+            },
+            {
+              "fileMatch": [
+                "tsconfig.json",
+                "tsconfig.*.json"
+              ],
+              "url": "https://www.schemastore.org/tsconfig.json"
+            },
+            {
+              "fileMatch": [
+                "jsconfig.json",
+                "jsconfig.*.json"
+              ],
+              "url": "https://www.schemastore.org/jsconfig.json"
+            },
+            {
+              "fileMatch": [
+                ".eslintrc",
+                ".eslintrc.json"
+              ],
+              "url": "https://www.schemastore.org/eslintrc.json"
+            },
+            {
+              "fileMatch": [
+                ".prettierrc",
+                ".prettierrc.json"
+              ],
+              "url": "https://www.schemastore.org/prettierrc.json"
+            },
+            {
+              "fileMatch": [
+                ".babelrc",
+                ".babelrc.json",
+                "babel.config.json"
+              ],
+              "url": "https://www.schemastore.org/babelrc.json"
+            },
+            {
+              "fileMatch": [
+                ".swcrc"
+              ],
+              "url": "https://www.schemastore.org/swcrc.json"
+            },
+            {
+              "fileMatch": [
+                "composer.json"
+              ],
+              "url": "https://www.schemastore.org/composer.json"
+            },
+            {
+              "fileMatch": [
+                "*.webmanifest"
+              ],
+              "url": "https://www.schemastore.org/web-manifest-combined.json"
+            }
+          ],
+          "validate": {
+            "enable": true
+          }
+        }
+      }
     }
   }
 }
