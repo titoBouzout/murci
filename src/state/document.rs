@@ -848,14 +848,6 @@ pub struct Outline {
 }
 
 impl Outline {
-    /// The row a position in the source is inside: the innermost symbol
-    /// holding it, which is the last of those that do in document order.
-    pub fn row_at(&self, (line, character): (usize, usize)) -> Option<usize> {
-        self.symbols.iter().rposition(|s| {
-            (s.line, s.character) <= (line, character) && (line, character) <= (s.end_line, s.end_character)
-        })
-    }
-
     /// The tab's text: a row per symbol, indented by its depth.
     pub fn text(&self) -> String {
         if self.symbols.is_empty() {

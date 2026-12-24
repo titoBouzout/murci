@@ -356,25 +356,28 @@ pub(super) fn parse_hover(result: &Value) -> Option<String> {
 /// here, so nothing downstream has to know which kind of server it is talking
 /// to.
 ///
-/// The tree is flattened in document order, parents before children, with the
-/// depth recorded — which is what a list of rows can show and a tree cannot.
+/// The tree is flattened in document order, whatever order the server lists
+/// them in (TypeScript's is by name), parents before children, with the depth
+/// recorded — which is what a list of rows can show and a tree cannot.
 /// Recursion is bounded by the nesting of the file's own declarations, not by
 /// its length: a file of ten thousand functions is ten thousand siblings at
 /// depth zero.
 pub(super) fn parse_symbols(result: &Value) -> Vec<Symbol> {
+    fn whole(item: &Value) -> Option<Span> {
+        given(item, "range").or_else(|| item.pointer("/location/range")).and_then(parse_span)
+    }
     fn walk(items: &[Value], depth: usize, out: &mut Vec<Symbol>) {
-        for item in items {
+        let mut items: Vec<(Span, &Value)> = items.iter().map(|item| (whole(item).unwrap_or_default(), item)).collect();
+        items.sort_by_key(|(whole, _)| (whole.line, whole.character));
+        for (whole, item) in items {
             let Some(name) = item.get("name").and_then(Value::as_str) else {
                 continue;
             };
             // The name's own range where the server gives one, the whole
-            // declaration where it does not, and a `SymbolInformation`'s
-            // `location.range` when it is one of those. What this is for is
-            // landing the caret on the name, so the narrowest range wins.
-            let range = given(item, "selectionRange")
-                .or_else(|| given(item, "range"))
-                .or_else(|| item.get("location").and_then(|l| l.get("range")));
-            let Span { line, character, end_line, end_character } = range.and_then(parse_span).unwrap_or_default();
+            // declaration where it does not: this is for landing the caret on
+            // the name.
+            let Span { line, character, end_line, end_character } =
+                given(item, "selectionRange").and_then(parse_span).unwrap_or(whole);
             out.push(Symbol {
                 name: name.to_string(),
                 detail: word(item, "detail"),
@@ -383,6 +386,7 @@ pub(super) fn parse_symbols(result: &Value) -> Vec<Symbol> {
                 character,
                 end_line,
                 end_character,
+                whole,
                 depth,
             });
             if let Some(children) = item.get("children").and_then(Value::as_array) {
@@ -498,7 +502,7 @@ pub(super) fn parse_workspace_edit(edit: &Value) -> Vec<Fix> {
                         out.push(Fix::Moved { from, to });
                     }
                 }
-                Some("create") => out.extend(path("/uri").map(Fix::Create)),
+                Some("create") => out.extend(path("/uri").map(|path| Fix::Create { path, edits: Vec::new() })),
                 Some("delete") => out.extend(path("/uri").map(Fix::Delete)),
                 // No `kind` is a `TextDocumentEdit`: the file it is about is
                 // inside, and its version is the server saying which text it

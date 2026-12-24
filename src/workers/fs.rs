@@ -138,6 +138,9 @@ pub enum FsRequest {
     /// watch on it is dead even though nothing about the set has changed.
     Rewatch,
     Create { path: PathBuf, dir: bool },
+    /// Make a file a language server wants, holding what it says. Not opened:
+    /// the user is in the file it was asked from.
+    Make { path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)> },
     Rename { from: PathBuf, to: PathBuf },
     Copy { from: PathBuf, to: PathBuf },
     /// Delete the lot: to the desktop's trash, or — once the user has been
@@ -323,6 +326,9 @@ impl FsHandle {
     }
     pub fn create(&self, path: PathBuf, dir: bool) {
         let _ = self.io.send(FsRequest::Create { path, dir });
+    }
+    pub fn make(&self, path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)>) {
+        let _ = self.io.send(FsRequest::Make { path, edits });
     }
     pub fn rename(&self, from: PathBuf, to: PathBuf) {
         let _ = self.io.send(FsRequest::Rename { from, to });
@@ -716,9 +722,10 @@ impl FsRequest {
     /// The paths this makes, writes, moves or takes away.
     fn changes(&self) -> Vec<&Path> {
         match self {
-            FsRequest::Create { path, .. } | FsRequest::WriteFile { path, .. } | FsRequest::Splice { path, .. } => {
-                vec![path]
-            }
+            FsRequest::Create { path, .. }
+            | FsRequest::Make { path, .. }
+            | FsRequest::WriteFile { path, .. }
+            | FsRequest::Splice { path, .. } => vec![path],
             FsRequest::Rename { from, to } | FsRequest::Copy { from, to } => vec![from, to],
             FsRequest::Remove { paths, .. } => paths.iter().map(PathBuf::as_path).collect(),
             _ => Vec::new(),
@@ -1189,7 +1196,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                         let _ = actions.send(Action::FileMark { path, mark });
                     }
                 }
-                req @ (FsRequest::WriteFile { .. } | FsRequest::Create { .. } | FsRequest::Splice { .. }) => {
+                req @ (FsRequest::WriteFile { .. } | FsRequest::Create { .. } | FsRequest::Make { .. } | FsRequest::Splice { .. }) => {
                     put(req, &actions)
                 },
                 FsRequest::Locate { request, path, line, character, word } => {
@@ -1285,6 +1292,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
 fn put(req: FsRequest, actions: &Sender<Action>) {
     match req {
         FsRequest::Splice { path, edits, since } => splice(&path, &edits, since, actions),
+        FsRequest::Make { path, edits } => make(&path, &edits, actions),
                 FsRequest::WriteFile { save, path, text, encoding } => {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -1329,15 +1337,7 @@ fn put(req: FsRequest, actions: &Sender<Action>) {
                     let result = if dir {
                         std::fs::create_dir_all(&path)
                     } else {
-                        if let Some(parent) = path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        // create_new: never truncate a file that is already there.
-                        std::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&path)
-                            .map(|_| ())
+                        new_file(&path).map(|_| ())
                     };
                     match result {
                         Ok(()) => {
@@ -2687,6 +2687,37 @@ impl Matcher {
     }
 }
 
+/// A file that was not there: never truncates one that is.
+fn new_file(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Make a file holding what a language server says goes in it.
+fn make(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Sender<Action>) {
+    use std::io::Write as _;
+
+    use crate::state::document::{placed, LineEnding};
+    let nothing = Rope::new();
+    let written = match placed(&nothing, LineEnding::detect(&nothing), edits) {
+        Some(runs) => new_file(path)
+            .and_then(|mut file| runs.iter().try_for_each(|(_, _, text)| file.write_all(text.as_bytes())))
+            .map_err(|e| e.to_string()),
+        None => Err("the server's edits overlap".into()),
+    };
+    match written {
+        Ok(()) => {
+            notify_parent(actions, path, Touch::Created);
+            let _ = actions.send(Action::PathsCreated(vec![path.to_path_buf()]));
+        }
+        Err(why) => {
+            let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
+        }
+    }
+}
+
 /// Apply edits to a file on disk, in the coordinates a language server writes
 /// them in.
 ///
@@ -3095,6 +3126,23 @@ mod tests {
         splice(&path, &edits, None, &actions);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "\u{feff}use b;\nuse c;\n");
         let _ = delete::file(&path);
+    }
+
+    /// A file a server wants made holds what it says, and is never one that is
+    /// there already.
+    #[test]
+    fn a_file_a_server_wants_is_made_with_what_goes_in_it() {
+        let folder = crate::testing::temp_path("te-make");
+        let path = folder.join("new/moved.ts");
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let edits = |text: &str| [(crate::workers::lsp::Span::default(), text.to_string())];
+        make(&path, &edits("export const a = 1;\n"), &actions);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "export const a = 1;\n");
+        assert!(rx.try_iter().any(|action| matches!(action, Action::PathsCreated(_))));
+        make(&path, &edits("other"), &actions);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "export const a = 1;\n");
+        assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
+        let _ = delete::dir_all(&folder);
     }
 
     /// A read that came from a notification and finds nothing says nothing; one

@@ -19,17 +19,30 @@ const WIDEN_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200
 const BEFORE_A_SAVE: [Ask; 4] = [Ask::FixAll, Ask::OrganizeImports, Ask::BeforeSave, Ask::Format];
 
 /// One edit a file: what is said of it more than once was all worked out from
-/// the same text. Not across a file being moved, made or deleted in between.
-fn gathered(fixes: Vec<Fix>) -> Vec<Fix> {
+/// the same text. Not across a file being moved or deleted in between. What goes
+/// in a file made here is part of making it.
+pub(super) fn gathered(fixes: Vec<Fix>) -> Vec<Fix> {
     let mut out: Vec<Fix> = Vec::with_capacity(fixes.len());
     // Where in `out` each file edited since the last of those is.
     let mut places: HashMap<PathBuf, usize> = HashMap::new();
     for fix in fixes {
-        let Fix::Edit { path, version, edits } = fix else {
-            places.clear();
-            out.push(fix);
-            continue;
+        let (path, version, edits) = match fix {
+            Fix::Edit { path, version, edits } => (path, version, edits),
+            Fix::Create { ref path, .. } => {
+                places.insert(path.clone(), out.len());
+                out.push(fix);
+                continue;
+            }
+            Fix::Moved { .. } | Fix::Delete(_) => {
+                places.clear();
+                out.push(fix);
+                continue;
+            }
         };
+        if let Some(Fix::Create { edits: written, .. }) = places.get(&path).and_then(|at| out.get_mut(*at)) {
+            written.extend(edits);
+            continue;
+        }
         if let Some(Fix::Edit { version: known, edits: before, .. }) = places.get(&path).and_then(|at| out.get_mut(*at))
             && (known.is_none() || version.is_none() || *known == version)
         {
@@ -1517,7 +1530,15 @@ impl AppState {
         }
         // Worked out for every file before any is changed, for the same reason.
         for fix in &fixes {
-            let Fix::Edit { path, edits, .. } = fix else { continue };
+            let (path, edits) = match fix {
+                Fix::Edit { path, edits, .. } => (path, edits),
+                Fix::Create { path, .. } if self.doc_by_path(path).is_some() => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.set_status(format!("error: {name} is there already: nothing was changed"));
+                    return false;
+                }
+                _ => continue,
+            };
             let Some(doc) = self.doc_by_path(path).and_then(|id| self.docs.get(id)) else { continue };
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if doc.read_only {
@@ -1529,7 +1550,7 @@ impl AppState {
                 return false;
             }
         }
-        let (mut buffers, mut files, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize);
+        let (mut buffers, mut files, mut made, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize, 0usize);
         for fix in fixes {
             match fix {
                 Fix::Edit { path, edits, .. } => match self.doc_by_path(&path) {
@@ -1553,7 +1574,11 @@ impl AppState {
                     w.fs.rename(from, to);
                     moved += 1;
                 }
-                Fix::Create(_) | Fix::Delete(_) => refused += 1,
+                Fix::Create { path, edits } => {
+                    w.fs.make(path, edits);
+                    made += 1;
+                }
+                Fix::Delete(_) => refused += 1,
             }
         }
         let mut said = Vec::new();
@@ -1563,15 +1588,18 @@ impl AppState {
         if files > 0 {
             said.push(format!("{} on disk", plural(files, "file", "files")));
         }
+        if made > 0 {
+            said.push(format!("{} made", plural(made, "file", "files")));
+        }
         if moved > 0 {
             said.push(format!("{} moved", plural(moved, "file", "files")));
         }
         match (said.is_empty(), refused) {
             (true, 0) => {}
-            (true, _) => self.set_status("that would create or delete files, which is not done here"),
+            (true, _) => self.set_status("that would delete files, which is not done here"),
             (false, 0) => self.set_status(format!("changed {}", said.join(", "))),
             (false, _) => self.set_status(format!(
-                "changed {}; left alone {} it asked to create or delete",
+                "changed {}; left alone {} it asked to delete",
                 said.join(", "),
                 plural(refused, "file", "files")
             )),
@@ -1660,7 +1688,14 @@ impl AppState {
         }
         let mut about = Vec::new();
         for fix in &mut fixes {
-            let Fix::Edit { path, version, .. } = fix else { continue };
+            let (path, version) = match fix {
+                Fix::Edit { path, version, .. } => (path, version),
+                Fix::Create { path, .. } => {
+                    about.push(path.display().to_string());
+                    continue;
+                }
+                Fix::Moved { .. } | Fix::Delete(_) => continue,
+            };
             // Named by where it was, and it is there no longer.
             if let Some(now) = files.iter().find_map(|(from, to)| match (path.strip_prefix(from).ok()?, to.as_ref()?) {
                 (rest, to) if rest.as_os_str().is_empty() => Some(to.clone()),
@@ -1776,7 +1811,7 @@ impl AppState {
                         *path = was;
                     }
                 }
-                Fix::Create(_) | Fix::Delete(_) => {}
+                Fix::Create { .. } | Fix::Delete(_) => {}
             }
         }
         fixes

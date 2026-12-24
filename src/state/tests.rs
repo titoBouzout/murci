@@ -9209,7 +9209,27 @@ fn main() { pri
         // One that leaves the text as it is has been made; one refused has not.
         let same = Fix::Edit { path: path.clone(), version: None, edits: vec![(span, "pu".into())] };
         assert!(state.apply_fixes(vec![same], &Footing::Alone, &w));
-        assert!(!state.apply_fixes(vec![Fix::Create(elsewhere)], &Footing::Alone, &w));
+        assert!(!state.apply_fixes(vec![Fix::Delete(elsewhere)], &Footing::Alone, &w));
+    }
+
+    /// Code moved to a new file: what goes in it is part of making it, and it is
+    /// never made over a file that is open.
+    #[test]
+    fn a_file_a_server_makes_comes_with_what_is_written_in_it() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let (was, path) = (state.docs[doc].text.to_string(), state.docs[doc].path.clone().expect("a file"));
+        let span = crate::workers::lsp::Span::default();
+        let edit = |path: &Path, text: &str| Fix::Edit { path: path.into(), version: None, edits: vec![(span, text.into())] };
+        let made = |path: &Path| Fix::Create { path: path.into(), edits: Vec::new() };
+        let new = path.with_file_name("new.rs");
+        let fixes = super::language::gathered(vec![edit(&path, "// "), made(&new), edit(&path, "// "), edit(&new, "fn a() {}")]);
+        assert_eq!(fixes.len(), 2);
+        assert!(matches!(&fixes[1], Fix::Create { path, edits } if *path == new && edits.len() == 1));
+        assert!(!state.apply_fixes(vec![edit(&path, "// "), made(&path)], &Footing::Alone, &w));
+        assert_eq!(state.docs[doc].text.to_string(), was);
+        assert!(state.apply_fixes(fixes, &Footing::Alone, &w));
+        assert!(state.win().status.contains("1 file made"), "{}", state.win().status);
     }
 
     /// A server's "to the end": of a line, whatever column it says, and of the
@@ -12798,6 +12818,7 @@ fn main(el: DOMElement)
             character: 0,
             end_line,
             end_character: 12,
+            whole: crate::workers::lsp::Span { line, character: 0, end_line, end_character: 12 },
             depth,
         };
         state.apply(
@@ -12846,7 +12867,7 @@ fn main(el: DOMElement)
         assert!(state.docs[outline].outline.as_ref().unwrap().listed.is_none(), "nothing is known of it yet");
         state.apply(Action::ProjectFound { path, language, root: None }, &w);
         let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Symbols).expect("it asks").0;
-        let main = crate::workers::lsp::Symbol { name: "main".into(), detail: String::new(), kind: 12, line: 0, character: 0, end_line: 0, end_character: 12, depth: 0 };
+        let main = crate::workers::lsp::Symbol { name: "main".into(), detail: String::new(), kind: 12, line: 0, character: 0, end_line: 0, end_character: 12, whole: Default::default(), depth: 0 };
         state.apply(Action::LspReply { request, reply: LspReply::Symbols(vec![main]) }, &w);
         assert!(state.win().palette.is_none());
         assert_eq!(state.docs[outline].text.to_string(), "fn main\n");

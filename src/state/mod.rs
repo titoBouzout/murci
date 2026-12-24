@@ -2038,7 +2038,7 @@ impl AppState {
             return;
         }
         outline.followed = Some(key);
-        let Some(row) = outline.row_at(position) else { return };
+        let Some(row) = crate::workers::lsp::symbol_at(&outline.symbols, position) else { return };
         let at = doc.line_range(row).0;
         for view in self.views.values_mut().filter(|v| v.doc == id) {
             view.set_cursor(at, false);

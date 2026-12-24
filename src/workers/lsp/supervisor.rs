@@ -2577,7 +2577,7 @@ fn client_capabilities() -> Value {
                         // The ordered shape, which is the only one that can
                         // move a file — and renaming a Rust module moves one.
                         "documentChanges": true,
-                        "resourceOperations": ["create", "rename", "delete"],
+                        "resourceOperations": ["create", "rename"],
                         // What to do when part of an edit cannot be applied.
                         // `abort` is the honest answer here: this client
                         // applies what it can to the buffers it holds and says

@@ -432,6 +432,18 @@ pub struct Span {
     pub end_character: usize,
 }
 
+impl Span {
+    pub fn holds(&self, at: (usize, usize)) -> bool {
+        (self.line, self.character) <= at && at <= (self.end_line, self.end_character)
+    }
+}
+
+/// The row a place in the file is inside: the innermost holds it last, in the
+/// order of the file.
+pub fn symbol_at(symbols: &[Symbol], at: (usize, usize)) -> Option<usize> {
+    symbols.iter().rposition(|symbol| symbol.whole.holds(at))
+}
+
 /// One thing a file declares, as `textDocument/documentSymbol` reports it.
 ///
 /// LSP-native coordinates, like [`Loc`], and for the same reason: the document
@@ -458,6 +470,8 @@ pub struct Symbol {
     pub character: usize,
     pub end_line: usize,
     pub end_character: usize,
+    /// All of the declaration, which is what a caret is inside of.
+    pub whole: Span,
     pub depth: usize,
 }
 
@@ -573,11 +587,11 @@ pub enum Fix {
     /// of these, and a rename that changed every mention of the name but left
     /// the file called what it was is a rename that half happened.
     Moved { from: PathBuf, to: PathBuf },
-    /// A file to create, or one to delete. Carried rather than dropped so the
-    /// editor can *say* what it is not doing: it never creates or deletes the
-    /// user's files because a server asked it to, and an answer that quietly
-    /// lost half of itself is worse than one that says which half.
-    Create(PathBuf),
+    /// A file to make, and what is written in it: where code moved out of
+    /// another file went. Never over one that is there.
+    Create { path: PathBuf, edits: Vec<(Span, String)> },
+    /// A file to delete. Carried rather than dropped so the editor can *say*
+    /// what it is not doing: a server deletes none of the user's files.
     Delete(PathBuf),
 }
 
@@ -1671,6 +1685,13 @@ mod tests {
         // The child follows its parent, and the range is the name's, not the
         // whole declaration's.
         assert_eq!((out[1].depth, out[1].line, out[1].character), (1, 2, 7));
+        // A caret in the body is in it, off the name as it is.
+        assert_eq!((symbol_at(&out, (2, 25)), symbol_at(&out, (0, 1)), symbol_at(&out, (5, 0))), (Some(1), Some(0), None));
+
+        // One that lists by name is put in the order of the file.
+        let named = |name: &str, line| json!({ "name": name, "kind": 12, "range": range(line, 0, 9), "selectionRange": range(line, 3, 7) });
+        let sorted = parse_symbols(&json!([named("a", 7), named("b", 2)]));
+        assert_eq!(sorted.iter().map(|symbol| symbol.name.as_str()).collect::<Vec<_>>(), ["b", "a"]);
         assert_eq!(out[1].end_character, 11);
 
         // The older shape: no children, and the place is inside a `location`.

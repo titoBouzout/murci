@@ -670,18 +670,13 @@ impl Palette {
         symbols: &[crate::workers::lsp::Symbol],
         caret: (usize, usize),
     ) -> Palette {
-        let mut selected = 0;
+        // The one the caret is in, or between two the one above it.
+        let selected = crate::workers::lsp::symbol_at(symbols, caret)
+            .or_else(|| symbols.iter().rposition(|symbol| (symbol.line, symbol.character) <= caret))
+            .unwrap_or(0);
         let rows: Vec<Row> = symbols
             .iter()
-            .enumerate()
-            .map(|(index, symbol)| {
-                // The last one that begins at or before the caret is the one
-                // the caret is in — the list is in document order, and a child
-                // always follows its parent, so the innermost wins by arriving
-                // last.
-                if (symbol.line, symbol.character) <= caret {
-                    selected = index;
-                }
+            .map(|symbol| {
                 // The gloss the server offers goes after the name, where a
                 // fuzzy query still reaches it: searching for a type and
                 // finding what returns it is worth the room. The nesting is
@@ -1017,6 +1012,7 @@ mod tests {
             character: 4,
             end_line: line,
             end_character: 4 + name.len(),
+            whole: crate::workers::lsp::Span { line, character: 4, end_line: line, end_character: 4 + name.len() },
             depth,
         }
     }
