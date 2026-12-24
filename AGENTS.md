@@ -254,11 +254,12 @@ subprocess, a language server, a walk, a disk that does not answer.
   is, never beside it, so neither can outlive the other.
 - **`stopped_by`/`stopped_at` wherever it can really be stopped**, and never
   where the button would do nothing. Stopping leaves nothing half made.
-- **`passing`** for what the editor does by itself: listed while it runs, not
-  among what last finished.
+- **`passing`** for what the editor does by itself: kept among what last
+  finished only if it was seen running.
+- **The indicator only turns**: no count, no bar. A job is one row of its list.
 - **`once_slow`** for what is done many times a second, provided it advances.
 - **Waiting for a person is not work**: a dialog, or a program handed to them.
-- **No other spinner, "…ing" label or cancel button on the status line.**
+- **No other spinner, turning icon, "…ing" label or cancel button on the status line.**
 
 ## Out of scope: a debugger
 

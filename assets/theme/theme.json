@@ -107,11 +107,8 @@
   // Space inside a status line item, around its caption.
   "statusbar_item_padding": 4.0,
 
-  // Thickness of the progress bars, on the status line's progress button and in the list it opens. 0 hides them.
-  "progress_bar_height": 2.0,
-
   // Width of a row in the progress list.
-  "progress_row_width": 280.0,
+  "progress_row_width": 460.0,
 
   // Space between the editor's edge and the text. The top is above the first line; the left is between the gutter and the code.
   "editor_padding": [3.0,0.0,0.0,12.0],

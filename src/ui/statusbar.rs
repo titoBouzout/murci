@@ -189,9 +189,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 ///
 /// One line, cropped, with the whole of it in a tooltip: a compiler's complaint
 /// is a paragraph, and laid out here it would shove the editor up the window.
-/// Clicking it opens the log, where everything said before it is.
 fn news(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
-    let mut actions = super::progress::button(state, ui);
+    let actions = super::progress::button(state, ui);
     // A key sequence under way is what the next key will be read as, so it
     // stands in for the message until it ends.
     let waiting = &state.win().pending_keys;
@@ -199,9 +198,7 @@ fn news(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         fact(state, ui, &format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())));
     } else if !state.win().status.is_empty() {
         let said = one_line(&state.win().status);
-        if item(state, ui, Look::Link, None, &said, state.theme().text_dim).clicked() {
-            actions.push(Action::RunCommand(Command::ShowLog));
-        }
+        fact(state, ui, &said);
     }
     actions
 }
@@ -320,10 +317,7 @@ fn item(
     }
     if let Some(glyph) = glyph {
         let at = egui::pos2(rect.left() + pad + font.size * 0.5, rect.center().y);
-        match glyph {
-            super::icon::PROGRESS => super::progress::turning(ui.painter(), at, font.size, color),
-            _ => super::ink::mark(ui.painter(), at, glyph, font.size, color),
-        }
+        super::ink::mark(ui.painter(), at, glyph, font.size, color);
     }
     let at = super::ink::seat(ui.painter(), egui::pos2(rect.left() + lead, rect.center().y), &galley, &font);
     super::words::whole(state, &response, &galley);
@@ -656,11 +650,11 @@ fn lsp(
     if let Some(view) = state.focus().filter(|view| state.doc_of(*view).is_some_and(|on| std::ptr::eq(on, doc))).or(state.active_tab_id())
         && let Some(running) = state.checks_project(view)
     {
-        let (glyph, color, hint) = match running {
-            true => (super::icon::PROGRESS, theme.accent, "checking the whole project: click to stop"),
-            false => (super::icon::CHECK_PROJECT, theme.text_dim, "click to check every file of this project for problems, open or not"),
+        let hint = match running {
+            true => "checking the whole project: click to stop",
+            false => "click to check every file of this project for problems, open or not",
         };
-        let response = item(state, ui, Look::Link, Some(glyph), "", color);
+        let response = item(state, ui, Look::Link, Some(super::icon::CHECK_PROJECT), "", theme.text_dim);
         super::tooltip::on(state, &response, hint);
         if response.clicked() {
             actions.push(Action::CheckProject { view });

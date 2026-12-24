@@ -241,13 +241,9 @@ pub struct Metrics {
     /// between the *texts*, so a fact wears the same padding a button does and
     /// the spacing between them is whatever is left of the gap.
     pub statusbar_item_padding: f32,
-    /// How thick the bar under a task is drawn — the sliver across the bottom
-    /// of the status line's progress button, and the bar on each row of the
-    /// list it opens. One number, because they are the same bar at two sizes.
-    pub progress_bar_height: f32,
-    /// How wide one row of that list is, which is how wide its bar is. A row
-    /// says what the job is and what it is on right now, and both are paths:
-    /// this is what stops one of them making the menu as wide as the screen.
+    /// How wide one row of the progress list is. A row says what the job is and
+    /// what it is on right now, and both are paths: this is what stops one of
+    /// them making the menu as wide as the screen.
     pub progress_row_width: f32,
 
     // ---- the editor ------------------------------------------------------
@@ -462,8 +458,7 @@ impl Default for Metrics {
             // Two points: the same hairline weight the rest of the chrome is
             // ruled with, which is all a bar under a caption needs to be read
             // as a bar.
-            progress_bar_height: 2.0,
-            progress_row_width: 280.0,
+            progress_row_width: 460.0,
 
             editor_padding: Edges::new(3.0, 0.0, 0.0, 12.0),
             gutter_padding: Edges::symmetric(0.0, 4.0),
@@ -665,7 +660,6 @@ impl Metrics {
         // Zero leaves the caption and no bar, which is a legible answer; past
         // a few points the sliver under the button is taller than the words on
         // the line beside it.
-        self.progress_bar_height = self.progress_bar_height.clamp(0.0, 12.0);
         self.progress_row_width = self.progress_row_width.clamp(120.0, 1200.0);
 
         self.editor_padding = edges(self.editor_padding);
@@ -769,7 +763,6 @@ pub const DOCS: &[(&str, &str)] = &[
     ("statusbar_padding", "Space between the status line's edge and its items, which have `statusbar_item_padding` of their own."),
     ("statusbar_gap", "Space between two items in the status line."),
     ("statusbar_item_padding", "Space inside a status line item, around its caption."),
-    ("progress_bar_height", "Thickness of the progress bars, on the status line's progress button and in the list it opens. 0 hides them."),
     ("progress_row_width", "Width of a row in the progress list."),
     ("editor_padding", "Space between the editor's edge and the text. The top is above the first line; the left is between the gutter and the code."),
     ("gutter_padding", "Space between the gutter's columns: icons, line numbers and fold arrows. The left is the space between them and at the start, the right the space at the end."),

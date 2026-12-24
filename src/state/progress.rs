@@ -10,7 +10,7 @@
 //!   thousand actions.
 //! - **A task that ends without saying so cannot happen**: a `Reporter` closes
 //!   its row when it is dropped, whichever way the work ended.
-//! - **What is over at once is never shown.** It is on the list from its start,
+//! - **What is over at once is never shown running.** It is on the list from its start,
 //!   so work stuck before its first word is seen too, but only drawn past
 //!   [`DELAY`].
 
@@ -34,7 +34,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub const DELAY: Duration = Duration::from_millis(200);
 
 /// How many finished tasks stay on the list.
-const KEPT: usize = 10;
+const KEPT: usize = 20;
 
 /// Asks the work to stop, from the UI thread: a store or a send, never a wait.
 type Stop = Box<dyn Fn() + Send>;
@@ -45,8 +45,8 @@ pub struct Work {
     pub what: String,
     /// The size of the work in whatever unit it counts, 0 while unknown.
     total: u64,
-    /// The editor's own doing rather than somebody's: gone from the list once
-    /// it is over, instead of pushing out what the user asked for.
+    /// The editor's own doing rather than somebody's: kept once it is over only
+    /// if it was seen, or it would push out what the user asked for.
     passing: bool,
     stop: Option<Stop>,
     /// The language server doing it, whose log says more.
@@ -194,15 +194,6 @@ impl Tasks {
         self.running.iter().filter_map(|task| DELAY.checked_sub(now.duration_since(task.since))).filter(|left| !left.is_zero()).min()
     }
 
-    /// How far along everything running is, taken together: the sum of the
-    /// parts, since a job of ten files and one of ten thousand are not half the
-    /// work each. Those that do not know their size are left out.
-    pub fn fraction(&self, now: Instant) -> Option<f32> {
-        let sized = self.running(now).filter(|task| task.work.total > 0);
-        let (done, total) = sized.fold((0, 0), |(done, total), task| (done + task.done.min(task.work.total), total + task.work.total));
-        (total > 0).then(|| done as f32 / total as f32)
-    }
-
     /// The newest that can be stopped.
     pub fn last_stoppable(&self, now: Instant) -> Option<u64> {
         self.running(now).filter(|task| task.stoppable()).last().map(|task| task.id)
@@ -242,7 +233,7 @@ impl Tasks {
                 let mut task = self.running.remove(at);
                 let ended = ended.unwrap_or(if task.stopping { Ended::Stopped } else { Ended::Done });
                 let unseen = task.since.elapsed() < DELAY && ended == Ended::Done;
-                if task.work.passing || unseen {
+                if task.work.passing && unseen {
                     return;
                 }
                 task.ended = Some(ended);
@@ -362,23 +353,8 @@ mod tests {
         tasks.apply(id, Step::Started { work, since: long_ago() });
     }
 
-    /// The indicator's number is the work, not the average of the jobs, and a
-    /// job that does not know how big it is has no part in it.
-    #[test]
-    fn the_aggregate_is_the_sum_of_the_work() {
-        let mut tasks = Tasks::default();
-        started(&mut tasks, 1, Work::new("walking"));
-        assert_eq!(tasks.fraction(Instant::now()), None);
-        started(&mut tasks, 2, Work::new("small").total(10));
-        started(&mut tasks, 3, Work::new("big").total(1000));
-        tasks.apply(2, Step::Advanced { done: 10, total: 10, detail: String::new() });
-        let fraction = tasks.fraction(Instant::now()).expect("two know their size");
-        assert!(fraction < 0.02, "the small one finishing barely moved it: {fraction}");
-        assert_eq!(tasks.running(Instant::now()).count(), 3);
-    }
-
-    /// What is over at once is never seen, running or finished; what is stuck
-    /// before its first word is.
+    /// What is over at once is never seen running, and afterwards only where
+    /// somebody asked for it; what is stuck before its first word is.
     #[test]
     fn a_quick_job_is_never_shown_and_a_stuck_one_is() {
         let mut tasks = Tasks::default();
@@ -389,10 +365,12 @@ mod tests {
         assert_eq!(tasks.running(now + DELAY).count(), 1);
         assert_eq!(tasks.next_shown(now + DELAY), None);
         tasks.apply(1, Step::Finished(None));
-        assert_eq!(tasks.finished().count(), 0);
+        tasks.apply(2, Step::Started { work: Work::new("a hover").passing(), since: now });
+        tasks.apply(2, Step::Finished(None));
+        assert_eq!(tasks.finished().map(|task| task.id).collect::<Vec<_>>(), [1]);
     }
 
-    /// The last few stay, newest first and each once; the editor's own do not.
+    /// The last few stay, newest first and each once, whoever asked.
     #[test]
     fn what_finished_is_kept_for_a_while() {
         let mut tasks = Tasks::default();
@@ -408,7 +386,7 @@ mod tests {
         assert_eq!(tasks.finished().next().unwrap().ended, Some(Ended::Failed("no room".into())));
         started(&mut tasks, 101, Work::new("a hover").passing());
         tasks.apply(101, Step::Finished(None));
-        assert_eq!(tasks.finished().next().unwrap().id, 100);
+        assert_eq!(tasks.finished().next().unwrap().id, 101, "it was seen running");
     }
 
     /// Stopping asks once, and the row says so when the work has gone.
