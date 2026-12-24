@@ -689,6 +689,14 @@ pub(super) fn run(
                             }
                             (detail, _) => detail,
                         };
+                        if let (Detail::Builtins, Some(program)) = (&detail, &server.basis.program) {
+                            let reply = match sweep::builtins_beside(program) {
+                                Ok(files) => LspReply::Builtins(files),
+                                Err(why) => LspReply::Failed(why.to_string()),
+                            };
+                            let _ = actions.send(Action::LspReply { request, reply });
+                            continue;
+                        }
                         if server.initialized && !provides(&server.caps, kind, &detail) {
                             let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(server.refusal(kind)) });
                             continue;

@@ -55,11 +55,25 @@ pub(super) fn names_of(path: &Path) -> Value {
 /// Of those, the ones that came with the compiler.
 pub(super) fn builtins_of(result: &Value) -> Vec<PathBuf> {
     let names = result.pointer("/body/fileNames").and_then(Value::as_array);
-    let own = |path: &PathBuf| {
-        path.parent().is_some_and(|dir| dir.ends_with("typescript/lib"))
-            && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("lib.") && name.ends_with(".d.ts"))
-    };
+    let own = |path: &PathBuf| path.parent().is_some_and(|dir| dir.ends_with("typescript/lib")) && is_builtin(path);
     names.into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).filter(own).collect()
+}
+
+fn is_builtin(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("lib.") && name.ends_with(".d.ts"))
+}
+
+/// The same of the native compiler, which is asked nothing: they are beside it.
+/// The base of the language first, which the others only add to.
+pub(super) fn builtins_beside(program: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let dir = program.parent().unwrap_or(program);
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        files.push(entry?.path());
+    }
+    files.retain(|path| is_builtin(path));
+    files.sort_by_key(|path| (!path.ends_with("lib.es5.d.ts"), path.clone()));
+    Ok(files)
 }
 
 pub(super) fn way(command: &str, caps: &Value) -> Option<Way> {
@@ -378,5 +392,16 @@ mod tests {
         ] } });
         assert_eq!(builtins_of(&names), [PathBuf::from("/s/node_modules/typescript/lib/lib.es5.d.ts")]);
         assert!(builtins_of(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn the_native_compilers_own_files_are_beside_it() {
+        let dir = crate::testing::temp_path("native-lib");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["lib.es5.d.ts", "lib.dom.d.ts", "tsc", "notes.d.ts"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert_eq!(builtins_beside(&dir.join("tsc")).unwrap(), [dir.join("lib.es5.d.ts"), dir.join("lib.dom.d.ts")]);
+        assert!(builtins_beside(&dir.join("gone").join("tsc")).is_err());
     }
 }

@@ -9993,6 +9993,7 @@ fn main(el: DOMElement)
             line: 0,
             character: 0,
         };
+        let file = loc("element").path;
         let declared = |name: &str, loc| crate::workers::lsp::Declared {
             name: name.into(),
             kind: 12,
@@ -10009,12 +10010,33 @@ fn main(el: DOMElement)
             },
             &w,
         );
+        // Where a declaration starts is not where its name is.
+        let read = *state.chases.keys().next().expect("the declaration is read for the name");
+        state.apply(Action::WordLocated { request: read, path: file.clone(), at: Some((0, 13)) }, &w);
         let hover = state
             .asks
             .values()
             .find(|a| a.kind == Ask::Hover)
             .expect("a hover at what the project declares under that name");
         assert_eq!((hover.view, hover.anchor), (popup, at));
+        assert_eq!(hover.asked.as_ref().map(|asked| (&asked.path, asked.character)), Some((&file, 13)));
+    }
+
+    /// A declaration that turns out not to hold its own name is the end of it,
+    /// not a reason to ask by name again.
+    #[test]
+    fn a_word_is_looked_for_by_name_once() {
+        let (mut state, w, _, popup, at) = with_an_answer("```rust\nfn main(el: DOMElement)\n```", "DOMElement");
+        state.apply(Action::LspQuery { view: popup, kind: Ask::Hover, at: Some(at + 3), auto: true }, &w);
+        let (request, _) = chasing(&state, Ask::Definition);
+        state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+        let (request, _) = chasing(&state, Ask::Named);
+        let loc = crate::workers::lsp::Loc { path: "/tmp/made-by-a-macro.rs".into(), line: 0, character: 0 };
+        let found = crate::workers::lsp::Declared { name: "DOMElement".into(), kind: 12, container: String::new(), loc: loc.clone() };
+        state.apply(Action::LspReply { request, reply: LspReply::Named(vec![found]) }, &w);
+        let read = *state.chases.keys().next().expect("read");
+        state.apply(Action::WordLocated { request: read, path: loc.path, at: None }, &w);
+        assert!(state.asks.is_empty() && state.chases.is_empty());
     }
 
     /// What a view put on the screen is the popup it opened *and* everything
@@ -12340,6 +12362,47 @@ fn main(el: DOMElement)
             asked.iter().any(|at| (start..end).contains(at)),
             "the second word was never asked about: {asked:?}"
         );
+    }
+
+    /// An answer about text that has changed since is dropped, so the pointer
+    /// moving again within the word asks again. Lying still while somebody
+    /// types, it asks nothing.
+    #[test]
+    fn an_edit_makes_a_word_worth_asking_about_again() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let end = state.docs[doc].len_chars();
+        let word = "a_name_that_goes_on_for_a_good_while";
+        state.docs.get_mut(doc).unwrap().text.insert(0, &format!("{word}\n").repeat(40));
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frames = |state: &mut AppState, x: f32| {
+            let mut asked = 0;
+            for _ in 0..8 {
+                time += 0.2;
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(x, 300.0))],
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                for action in actions {
+                    asked += usize::from(matches!(action, Action::LspQuery { kind: Ask::Hover, .. }));
+                    state.apply(action, &w);
+                }
+            }
+            asked
+        };
+        let x = (300..900).step_by(20).map(|x| x as f32).find(|x| frames(&mut state, *x) == 1).expect("over a word");
+        assert_eq!(frames(&mut state, x + 6.0), 0, "the same word of the same text");
+        state.views.get_mut(&tab).unwrap().set_cursor(state.docs[doc].len_chars() - end, false);
+        for typed in ["x", "y"] {
+            state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+            assert_eq!(frames(&mut state, x + 6.0), 0, "it has not moved");
+        }
+        assert_eq!(frames(&mut state, x), 1, "and now it has");
     }
 
     /// A hover the pointer asked for stays out of the way: it never takes the

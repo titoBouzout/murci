@@ -392,6 +392,7 @@ impl AppState {
             version,
             from: from.clone(),
             auto,
+            named: false,
         };
         // A page is about a row, and nothing where the row would go declares it.
         if self.page_asked(view).is_some() {
@@ -483,9 +484,9 @@ impl AppState {
                 // `#name` is a private one, whose mark is no part of the word.
                 let found = found.or_else(|| named.iter().find(|declared| declared.name.strip_prefix('#') == Some(&chase.word)));
                 match found {
-                    Some(crate::workers::lsp::Declared { loc, .. }) => {
-                        self.chase_hover(chase, loc.path.clone(), loc.line, loc.character, w)
-                    }
+                    // Where the declaration starts, which may be an `export`
+                    // before the name: a server has nothing to say of that.
+                    Some(crate::workers::lsp::Declared { loc, .. }) => self.locate_word(loc.clone(), chase, w),
                     None => self.chase_builtin(chase, w),
                 }
             }
@@ -647,6 +648,10 @@ impl AppState {
     /// answered it: a name in a TypeScript answer is looked for in the
     /// TypeScript project the file belongs to.
     pub(super) fn chase_by_name(&mut self, chase: Chase, w: &Workers) {
+        if chase.named {
+            return;
+        }
+        let chase = Chase { named: true, ..chase };
         let word = chase.word.clone();
         let from = chase.from.clone();
         if !crate::workers::lsp::serves(from.language) {

@@ -125,7 +125,8 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool, Option<
         .enumerate()
         .filter_map(|(index, row)| {
             let row = row?;
-            let label = Some(row.label).filter(|label| !label.is_empty())?;
+            // clangd leaves a space where it would mark a row that adds an include.
+            let label = Some(row.label.trim_start().to_string()).filter(|label| !label.is_empty())?;
             // An edit is taken at its word, one that only takes text away too.
             let (new_text, range) = match row.text_edit {
                 Some(edit) => (Some(edit.new_text), edit.insert.or(edit.range)),

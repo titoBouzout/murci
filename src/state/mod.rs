@@ -168,6 +168,8 @@ struct Chase {
     /// takes no keyboard. Always true today; carried rather than assumed,
     /// because a chord asking the same question would want it false.
     auto: bool,
+    /// It has been looked for by name, which is the last way there is.
+    named: bool,
 }
 
 /// Why a file on disk carries our fingerprints — the two are not the same

@@ -1557,6 +1557,8 @@ mod tests {
     #[test]
     fn completions_come_out_of_every_shape_the_protocol_has() {
         // A bare array is a complete list.
+        let (spaced, ..) = parse_completions(r#"[{ "label": " add", "filterText": "add" }]"#);
+        assert_eq!(spaced[0].label, "add", "as clangd writes it");
         let (items, incomplete, _) = parse_completions(r#"[{ "label": "len" }]"#);
         assert_eq!(items.len(), 1);
         assert!(!incomplete);

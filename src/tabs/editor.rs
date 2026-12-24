@@ -3027,6 +3027,9 @@ struct Rest {
     /// boundary without meaning anything by it, and a second question about
     /// the same word is answered with a second popup — which is a flash.
     asked: Option<(usize, usize)>,
+    /// The text it was resting on. Over any other it asks nothing until it
+    /// moves: a pointer left lying there while somebody types is no question.
+    version: u64,
 }
 
 /// Whether the pointer is inside the report this view is showing.
@@ -3196,11 +3199,13 @@ fn hover_watch(
         // stays asked. Forgetting it would ask again — and the answer is on
         // its way, or being formatted, or already on screen, so asking again
         // is a second popup for the word that has one.
-        Some(rest) if rest.asked == Some(here) => Rest { pos, since: now, ..rest },
+        // Of the same text: an answer about any other was dropped.
+        Some(rest) if rest.asked == Some(here) && rest.version == doc.version => Rest { pos, since: now, ..rest },
         _ => Rest {
             pos,
             since: now,
             asked: None,
+            version: doc.version,
         },
     };
 
@@ -3236,6 +3241,7 @@ fn hover_watch(
     let mut rest = rest;
     if delay > 0
         && word.1 > word.0
+        && rest.version == doc.version
         && rest.asked != Some(word)
         && !answered
         && !over_popup
