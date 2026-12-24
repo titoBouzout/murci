@@ -86,15 +86,33 @@
         }
       }
     },
+    "vscode-css-language-server": {
+      "args": [],
+      "env": {},
+      "initialization_options": {
+        "provideFormatter": true
+      },
+      "settings": null
+    },
     "vscode-html-language-server": {
       "args": [],
       "env": {},
-      "initialization_options": null,
+      "initialization_options": {
+        "provideFormatter": true
+      },
       "settings": {
         "js/ts": {
           "implicitProjectConfig": {}
         }
       }
+    },
+    "vscode-json-language-server": {
+      "args": [],
+      "env": {},
+      "initialization_options": {
+        "provideFormatter": true
+      },
+      "settings": null
     }
   }
 }

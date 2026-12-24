@@ -251,7 +251,11 @@ fn default_servers() -> BTreeMap<String, Server> {
         "includeInlayVariableTypeHints": true,
         "includeInlayFunctionLikeReturnTypeHints": true,
     } });
+    // Asked to format or it says that it cannot.
+    let formats = serde_json::json!({ "provideFormatter": true });
     BTreeMap::from([
+        ("vscode-json-language-server".to_string(), Server { initialization_options: formats.clone(), ..Server::default() }),
+        ("vscode-css-language-server".to_string(), Server { initialization_options: formats.clone(), ..Server::default() }),
         (
             "typescript-language-server".to_string(),
             Server {
@@ -278,6 +282,7 @@ fn default_servers() -> BTreeMap<String, Server> {
         (
             "vscode-html-language-server".to_string(),
             Server {
+                initialization_options: formats,
                 // It reads fields off this without looking whether it is there.
                 settings: serde_json::json!({ "js/ts": { "implicitProjectConfig": {} } }),
                 ..Server::default()
