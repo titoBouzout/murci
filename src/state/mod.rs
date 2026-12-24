@@ -4959,11 +4959,7 @@ impl AppState {
         // A hover reply is markdown, and the popup shows what markdown means:
         // the fenced code coloured by its own grammar, the emphasis drawn
         // heavier, and the markers that said so gone.
-        let language = self
-            .docs
-            .get(ask.doc)
-            .map(|d| d.language)
-            .unwrap_or_default();
+        let language = self.language_of(&ask);
         // Code is laid out as it is composed; the prose beside it is left alone
         // to take the width of the box.
         let heads = comment.map(crate::syntax::jsdoc::heads);

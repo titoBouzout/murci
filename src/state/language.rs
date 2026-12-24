@@ -1264,12 +1264,17 @@ impl AppState {
         self.hold(ask, held, Ask::Hover, at, w);
     }
 
+    /// The language an answer is about: that of the block of code, where it was
+    /// asked in one.
+    pub(super) fn language_of(&self, ask: &PendingAsk) -> Language {
+        let own = || self.docs.get(ask.doc).map(|doc| doc.language);
+        ask.asked.as_ref().map(|asked| asked.language).or_else(own).unwrap_or_default()
+    }
+
     /// Show a hover, once the comment it was made from has been looked for:
     /// TypeScript leaves out some of what the tags in one say.
     fn look_for_comment(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
-        let script = self.docs.get(ask.doc).is_some_and(|doc| {
-            doc.language.is_script()
-        });
+        let script = self.language_of(&ask).is_script();
         let documented = markdown.splitn(3, "```").nth(2).is_some_and(|prose| !prose.trim().is_empty());
         let next = match (unresolved(&markdown), documented) {
             (true, _) => Some(Ask::TypeDefinition),
@@ -1565,7 +1570,7 @@ impl AppState {
     /// the active argument below it; the argument itself is marked where it is,
     /// once the signature has been laid out (`open_signature`).
     pub(super) fn signature_markdown(&self, ask: &PendingAsk, signature: crate::workers::lsp::Signature) -> String {
-        let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
+        let language = self.language_of(ask);
         let mut markdown = String::new();
         if signature.count > 1 {
             markdown.push_str(&format!("{} of {}\n\n", signature.index + 1, signature.count));
@@ -1582,7 +1587,7 @@ impl AppState {
     /// The popup a signature is shown in, once there is nothing left to do to
     /// the markdown.
     pub(super) fn open_signature(&mut self, ask: &PendingAsk, markdown: String, w: &Workers) {
-        let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
+        let language = self.language_of(ask);
         let rendered = crate::syntax::markdown::render(
             &markdown,
             language,
@@ -2779,7 +2784,7 @@ impl AppState {
             LspReply::Described(markdown) => Some(markdown),
             _ => None,
         };
-        let language = self.docs.get(ask.doc).map(|doc| doc.language).unwrap_or_default();
+        let language = self.language_of(ask);
         let width = self.lsp_settings.popup_code_width;
         let rendered = markdown.map(|markdown| crate::syntax::markdown::render(&markdown, language, Some(width)));
         let said = rendered.filter(|rendered| !rendered.text.trim().is_empty());

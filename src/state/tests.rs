@@ -9046,6 +9046,13 @@ fn main() { pri
         assert_eq!(asked.root, Some("/js".into()));
         assert_eq!(state.docs[doc].embedded.as_ref().unwrap().lines, 3..5);
 
+        // What is said of it is in its language, as is the popup.
+        let (request, _) = sent(&state, Ask::Hover);
+        state.apply(Action::LspReply { request, reply: LspReply::Hover("```\nconst n: 1\n```".into()) }, &w);
+        let popup = state.win().popups[0].id;
+        assert_eq!(state.docs[state.views[&popup].doc].language, Language::JavaScript);
+        state.close_popup_of(tab, &w);
+
         // Where it is declared is in this file, and no other is opened.
         query(&mut state, Ask::Definition, 4);
         let (request, _) = sent(&state, Ask::Definition);
@@ -10132,6 +10139,7 @@ fn main(el: DOMElement)
             state.docs[file].language = Language::JavaScript;
             let composed = state.views[&popup].doc;
             state.docs[composed].language = Language::JavaScript;
+            state.win_mut().popups[0].asked.as_mut().unwrap().language = Language::JavaScript;
             let path = state.docs[file].path.clone().unwrap();
             state.apply(Action::LspQuery { view: popup, kind: Ask::Hover, at: Some(at + 3), auto: true }, &w);
             let (request, _) = chasing(&state, Ask::Definition);
