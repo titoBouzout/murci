@@ -73,7 +73,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let pos = view.cursor().min(doc.len_chars());
         let line = doc.text.char_to_line(pos);
         let col = pos - doc.text.line_to_char(line);
-        count(state, ui, &format!("Ln {}, Col {}", line + 1, col + 1));
+        count(state, ui, &format!("Ln {}, Col {}", line + 1, col + 1), "Ln 000, Col 000");
 
         // With several carets the total is what matters — one caret's own
         // range says nothing about what Cut is about to take.
@@ -82,10 +82,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // Just the count and what it counts: the line already says
             // everything on it is about where the caret is, and "selected" was
             // a word that only ever appeared beside a selection.
-            count(state, ui, &format!("{selected} chars"));
+            count(state, ui, &format!("{selected} chars"), "000 chars");
         }
         if view.carets().len() > 1 {
-            count(state, ui, &format!("{} carets", view.carets().len()));
+            count(state, ui, &format!("{} carets", view.carets().len()), "000 carets");
         }
 
         divider(ui, pad);
@@ -105,6 +105,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 0 | 1 => format!("{} lines", doc.len_lines()),
                 n => format!("{} lines ({n} selected)", doc.len_lines()),
             },
+            if selected_lines > 1 { "000 lines (000 selected)" } else { "000 lines" },
         );
         // What the file is: how big, and what branch it is on. Both are about
         // the file rather than the caret, and both sit beside the line count
@@ -116,7 +117,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // already keeps, so nothing is scanned to produce it. (A CRLF file
         // reads a byte per line short of what lands on disk, since the rope
         // holds the terminators it was read with.)
-        count(state, ui, &size(doc.text.len_bytes()));
+        count(state, ui, &size(doc.text.len_bytes()), WIDEST_SIZE);
         // The branch, and the way off it. A button rather than a fact: the
         // thing you want when you are looking at which branch you are on is
         // usually to be on another one, and the list of them is a question the
@@ -281,51 +282,10 @@ fn fact(state: &AppState, ui: &mut egui::Ui, text: &str) {
     item(state, ui, Look::Fact, None, text, state.theme().text_dim);
 }
 
-/// A fact with numbers in it, which leaves what is beside it where it is as
-/// they change.
-fn count(state: &AppState, ui: &mut egui::Ui, text: &str) {
-    steady_item(state, ui, Look::Fact, None, text, state.theme().text_dim);
-}
-
-/// How many digits each number of the line has room for, there or not.
-const DIGITS: f32 = 3.0;
-
-/// The words with the room its numbers leave unused after each, as a gap rather
-/// than as characters: what is copied is what is read. Answers the last gap,
-/// which has nothing after it to be put before.
-fn steady(ui: &egui::Ui, text: &str, font: &egui::FontId, color: egui::Color32) -> (egui::text::LayoutJob, f32) {
-    let numeric = |c: char| c.is_ascii_digit() || c == '.';
-    let format = egui::TextFormat::simple(font.clone(), color);
-    let mut job = egui::text::LayoutJob::default();
-    let mut gap = 0.0;
-    ui.ctx().fonts_mut(|fonts| {
-        let room = fonts.glyph_width(font, '0') * DIGITS;
-        for run in text.split_inclusive(|c| !numeric(c)) {
-            let number = run.trim_end_matches(|c| !numeric(c));
-            if !number.is_empty() {
-                job.append(number, gap, format.clone());
-                gap = (room - number.chars().map(|c| fonts.glyph_width(font, c)).sum::<f32>()).max(0.0);
-            }
-            if number.len() < run.len() {
-                job.append(&run[number.len()..], gap, format.clone());
-                gap = 0.0;
-            }
-        }
-    });
-    (job, gap)
-}
-
-/// An [`item`] whose numbers have room to grow.
-fn steady_item(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    look: Look,
-    glyph: Option<&str>,
-    text: &str,
-    color: egui::Color32,
-) -> egui::Response {
-    let (job, gap) = steady(ui, text, &egui::FontId::proportional(state.ui_font_size()), color);
-    place(state, ui, look, glyph, job, gap, color)
+/// A fact with numbers in it, as wide as `room` at least, so that what is
+/// beside it stays where it is as they change.
+fn count(state: &AppState, ui: &mut egui::Ui, text: &str, room: &str) {
+    place(state, ui, Look::Fact, None, text, room, state.theme().text_dim);
 }
 
 /// One item of the line.
@@ -337,12 +297,10 @@ fn item(
     text: &str,
     color: egui::Color32,
 ) -> egui::Response {
-    let font = egui::FontId::proportional(state.ui_font_size());
-    let job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    place(state, ui, look, glyph, job, 0.0, color)
+    place(state, ui, look, glyph, text, "", color)
 }
 
-/// One item of the line, with `gap` left after its words. As tall as the line and level with every other: its
+/// One item of the line, with room for `room` if its words are shorter. As tall as the line and level with every other: its
 /// icon and its capitals are centred on the middle of the bar. The words can be
 /// selected whether or not it can be clicked, and are cropped to the room.
 fn place(
@@ -350,15 +308,19 @@ fn place(
     ui: &mut egui::Ui,
     look: Look,
     glyph: Option<&str>,
-    mut job: egui::text::LayoutJob,
-    gap: f32,
+    text: &str,
+    room: &str,
     color: egui::Color32,
 ) -> egui::Response {
     let metrics = &state.theme().metrics;
     let pad = metrics.statusbar_item_padding;
     let font = egui::FontId::proportional(state.ui_font_size());
-    let beside = if job.is_empty() { 0.0 } else { ui.spacing().icon_spacing };
+    let beside = if text.is_empty() { 0.0 } else { ui.spacing().icon_spacing };
     let lead = pad + glyph.map_or(0.0, |_| font.size + beside);
+    let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
+    // A gap rather than spaces: what is copied is what is read.
+    let gap = if room.is_empty() { 0.0 } else { (width(room) - width(text)).max(0.0) };
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - lead - gap - pad).max(0.0));
     let galley = ui.painter().layout_job(job);
     let sense = match look {
@@ -371,7 +333,7 @@ fn place(
         Look::Fact => egui::Role::Label,
         Look::Link | Look::Button => egui::Role::Button,
     };
-    response.widget_info(|| egui::WidgetInfo::labeled(role, true, galley.text()));
+    response.widget_info(|| egui::WidgetInfo::labeled(role, true, text));
     if look == Look::Button || (look == Look::Link && response.hovered()) {
         let visuals = ui.style().interact(&response);
         ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
@@ -417,6 +379,9 @@ pub(super) fn one_line(text: &str) -> String {
 fn divider(ui: &mut egui::Ui, pad: f32) {
     ui.add(egui::Separator::default().spacing(pad * 2.0));
 }
+
+/// The most room [`size`] takes: bytes go up to four digits, and no unit is wider.
+const WIDEST_SIZE: &str = "0000 MB";
 
 /// A byte count as a person reads it. Three significant figures at most: the
 /// status line is glanced at, and "4.3 KB" answers what it is asked while
@@ -739,7 +704,7 @@ fn lsp(
                 continue;
             }
             let color = if n == 0 { theme.text_dim } else { theme.severity(severity) };
-            let response = steady_item(state, ui, Look::Link, Some(super::icon::severity(severity)), &n.to_string(), color);
+            let response = item(state, ui, Look::Link, Some(super::icon::severity(severity)), &n.to_string(), color);
             super::tooltip::on(state, &response, hint);
             if response.clicked() {
                 actions.push(Action::RunCommand(Command::NextDiagnostic { severity: Some(severity), back: false }));
@@ -881,7 +846,8 @@ mod tests {
     }
 
     /// Going from a number of one digit to one of three moves nothing, and what
-    /// is read, and copied, has no more characters for it.
+    /// is read, and copied, has no more characters for it. Nor does the size in
+    /// another unit.
     #[test]
     fn numbers_grow_into_room_kept_for_them() {
         use crate::state::action::Action;
@@ -909,8 +875,7 @@ mod tests {
             });
             words.collect::<Vec<_>>()
         };
-        // As big as the other, or its size would be in another unit.
-        let small = shown(&"x".repeat(9000), 0);
+        let small = shown("", 0);
         let text = format!("{}\n", "x".repeat(150)).repeat(120);
         let large = shown(&text, 110 * 151 + 122);
         assert_eq!((small[0].0.as_str(), large[0].0.as_str()), ("Ln 1, Col 1", "Ln 111, Col 123"));
