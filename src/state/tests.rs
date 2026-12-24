@@ -9085,6 +9085,38 @@ fn main() { pri
         assert!(state.docs[doc].embedded.is_none());
     }
 
+    /// A script of a page is told of with the others of the page, and a name
+    /// they share is renamed in all of them.
+    #[test]
+    fn a_script_of_a_page_is_asked_about_as_one() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].language = Language::Html;
+        state.docs[doc].text = Rope::from_str("<script>\nlet n = 1;\n</script>\n<p>\n<script>\nn;\n</script>\n");
+        let own = state.docs[doc].path.clone().unwrap();
+        for language in [Language::Html, Language::JavaScript] {
+            known_project(&mut state, own.clone(), language, None);
+        }
+        state.views.get_mut(&tab).unwrap().set_cursor(state.docs[doc].text.line_to_char(5), false);
+        let request = ask(&mut state, tab, Ask::Rename);
+        state.asks.remove(&request);
+        let rename = |state: &mut AppState| {
+            state.lsp_query(tab, Question { detail: Detail::Name("m".into()), ..Question::about(Ask::Rename) }, &w);
+            state.asks.iter().find(|(_, ask)| ask.kind == Ask::Rename).map(|(id, ask)| (*id, ask.asked.clone().unwrap().path)).unwrap()
+        };
+        let (request, path) = rename(&mut state);
+        assert_eq!(path.extension().unwrap(), "js");
+        let on = |line| (crate::workers::lsp::Span { line, ..replaced(if line == 1 { 4 } else { 0 }, if line == 1 { 5 } else { 1 }) }, "m".to_string());
+        let on = |line| { let (span, text) = on(line); (crate::workers::lsp::Span { end_line: line, ..span }, text) };
+        let fix = Fix::Edit { path, version: None, edits: vec![on(1), on(5)] };
+        state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![fix]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "<script>\nlet m = 1;\n</script>\n<p>\n<script>\nm;\n</script>\n");
+
+        // With no server for it, the page's own answers.
+        state.lsp.insert((Language::JavaScript, None), LspStatus::NotInstalled("typescript-language-server".into()));
+        assert_eq!(rename(&mut state).1, own);
+    }
+
     /// What was extracted is named next, where it is in the file being typed in.
     #[test]
     fn what_a_server_wrote_is_renamed_when_it_asks() {

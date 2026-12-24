@@ -1509,7 +1509,7 @@ impl Document {
 
     /// Whether text in this language could only be a block of code in this file.
     pub fn hosts(&self, language: Language) -> bool {
-        self.language == Language::Markdown && language != Language::Markdown
+        crate::syntax::embed::is_host(self.language) && language != self.language
     }
 
     /// What the block of code asked about is called at its server: a file beside
@@ -1524,7 +1524,7 @@ impl Document {
     /// Tell a server of the block of code about to be asked about, as it is now.
     /// Whether it had to be announced.
     pub fn tell_embedded(&mut self, block: crate::syntax::embed::Block, root: crate::workers::lsp::Root, w: &crate::workers::Workers) -> bool {
-        let crate::syntax::embed::Block { language, lines } = block;
+        let crate::syntax::embed::Block { language, lines, beside } = block;
         if self.embedded.as_ref().is_some_and(|told| told.language != language || told.root != root) {
             self.withdraw_embedded(w);
         }
@@ -1532,10 +1532,23 @@ impl Document {
         let same = before.as_ref().is_some_and(|told| told.version == self.version && told.lines == lines);
         let sent = before.as_ref().map_or(0, |told| told.sent) + u64::from(!same);
         // Blank lines for what is above, so that a place is the same in both.
-        let to = self.text.line_to_char(lines.end.min(self.text.len_lines()));
-        let code = self.text.slice(self.text.line_to_char(lines.start)..to);
-        let text = (!same).then(|| Rope::from_str(&format!("{}{code}", "\n".repeat(lines.start))));
-        self.embedded = Some(Embedded { language, root: root.clone(), lines, version: self.version, sent });
+        let text = (!same).then(|| {
+            let mut told: Vec<_> = beside.iter().chain([&lines]).collect();
+            told.sort_by_key(|lines| lines.start);
+            let (mut text, mut at) = (String::new(), 0);
+            for lines in told {
+                // One being typed does not run on into the next.
+                if at > 0 {
+                    text.push(';');
+                }
+                text.extend(std::iter::repeat_n('\n', lines.start - at));
+                let to = self.text.line_to_char(lines.end.min(self.text.len_lines()));
+                text.extend(self.text.slice(self.text.line_to_char(lines.start)..to).chunks());
+                at = lines.end;
+            }
+            Rope::from_str(&text)
+        });
+        self.embedded = Some(Embedded { language, root: root.clone(), lines, beside, version: self.version, sent });
         if let (Some(text), Some(path)) = (text, self.embedded_path()) {
             match before.is_some() {
                 true => w.lsp.did_change(path, language, root, sent, text, None),
@@ -2082,13 +2095,15 @@ impl Splices {
     }
 }
 
-/// A block of code in a Markdown file as its server was last told of it: one at
+/// A block of code of another language as its server was last told of it: one at
 /// a time, and only when something is asked of it.
 #[derive(Debug)]
 pub struct Embedded {
     pub language: Language,
     pub root: crate::workers::lsp::Root,
     pub lines: std::ops::Range<usize>,
+    /// The others it was told of with it.
+    beside: Vec<std::ops::Range<usize>>,
     /// The version of the document it was read from.
     version: u64,
     /// How many times it was sent, which is its version at the server.
@@ -2100,6 +2115,7 @@ impl Embedded {
     /// the top of the block.
     pub fn within(&self, span: crate::workers::lsp::Span) -> crate::workers::lsp::Span {
         let hold = |line: usize, character: usize| match line {
+            line if self.beside.iter().any(|lines| lines.contains(&line)) => (line, character),
             line if line < self.lines.start => (self.lines.start, 0),
             line if line >= self.lines.end => (self.lines.end, 0),
             _ => (line, character),

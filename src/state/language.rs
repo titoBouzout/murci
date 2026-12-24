@@ -69,8 +69,8 @@ pub(super) fn gathered(fixes: Vec<Fix>) -> Vec<Fix> {
     out
 }
 
-/// What is asked of a block of code in a Markdown file: what is about one place
-/// in it. The rest is about a whole file, which is the Markdown server's.
+/// What is asked of a block of code in a file of another language: what is about
+/// one place in it. The rest is about a whole file, which is its own server's.
 fn asked_of_a_block(kind: Ask) -> bool {
     matches!(
         kind,
@@ -89,14 +89,21 @@ fn asked_of_a_block(kind: Ask) -> bool {
 }
 
 impl AppState {
-    /// The block of code at a place of a Markdown file, where there is a server
-    /// for what it is written in.
+    /// The block of code at a place of a file, where there is a server for what
+    /// it is written in.
     fn block_at(&self, doc: &Document, pos: usize) -> Option<crate::syntax::embed::Block> {
-        if doc.language != Language::Markdown || doc.path.is_none() {
+        if !crate::syntax::embed::is_host(doc.language) || doc.path.is_none() {
             return None;
         }
-        crate::syntax::embed::block_at(&doc.text, doc.line_of(pos))
-            .filter(|block| block.language != Language::Markdown && crate::workers::lsp::serves(block.language))
+        crate::syntax::embed::block_in(doc.language, &doc.text, doc.line_of(pos))
+            .filter(|block| block.language != doc.language && crate::workers::lsp::serves(block.language))
+            // A page's own server answers for its scripts too, if with less.
+            .filter(|block| doc.language != Language::Html || !self.is_missing(block.language))
+    }
+
+    /// Whether the server of a language was looked for and is not installed.
+    fn is_missing(&self, language: Language) -> bool {
+        self.lsp.iter().any(|((of, _), status)| *of == language && matches!(status, LspStatus::NotInstalled(_)))
     }
 
     /// The block the caret of a view is in, and the project its server is of.
@@ -117,7 +124,7 @@ impl AppState {
         }
     }
 
-    /// The Markdown file whose block of code a server knows by this name.
+    /// The file whose block of code a server knows by this name.
     fn host_of(&self, path: &Path) -> Option<DocId> {
         let id = self.doc_by_path(&path.with_extension(""))?;
         self.docs.get(id).filter(|doc| doc.embedded_path().as_deref() == Some(path)).map(|_| id)

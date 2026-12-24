@@ -249,16 +249,85 @@ fn fence(text: &str) -> Option<(u8, usize, &str)> {
 /// UI thread never reads a whole file.
 const BLOCK_LINES: usize = 1000;
 
-/// A block of code between two fences of a Markdown file.
+/// Code of one language in a file of another: between two fences of a Markdown
+/// file, or the tags of a script in a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub language: super::Language,
     /// The lines between the fences.
     pub lines: std::ops::Range<usize>,
+    /// The other scripts of the page, which share their names with this one.
+    pub beside: Vec<std::ops::Range<usize>>,
+}
+
+/// Whether files of a language have blocks of others in them.
+pub fn is_host(language: super::Language) -> bool {
+    matches!(language, super::Language::Markdown | super::Language::Html)
+}
+
+/// The block a line of a file is in, where there is one.
+pub fn block_in(host: super::Language, text: &ropey::Rope, line: usize) -> Option<Block> {
+    match host {
+        super::Language::Markdown => block_at(text, line),
+        super::Language::Html => script_at(text, line),
+        _ => None,
+    }
+}
+
+/// The script a line of a page is in: whole lines of it, from the one after its
+/// tag to the one before its end.
+fn script_at(text: &ropey::Rope, line: usize) -> Option<Block> {
+    let (first, last) = (line.saturating_sub(BLOCK_LINES), (line + BLOCK_LINES).min(text.len_lines()));
+    let mut scripts = Vec::new();
+    let mut open = None;
+    for (n, written) in (first..last).zip(text.lines_at(first)) {
+        let written = std::borrow::Cow::<str>::from(written);
+        if !written.contains('<') {
+            continue;
+        }
+        let written = written.to_ascii_lowercase();
+        let mut rest = written.as_str();
+        if let Some(at) = rest.find("</script") {
+            scripts.extend(open.take().map(|(start, language)| (language, start..n)));
+            rest = &rest[at + 1..];
+        }
+        if open.is_none() {
+            open = script_tag(rest).map(|language| (n + 1, language));
+        }
+    }
+    // Being typed, with no end yet.
+    if last == text.len_lines() {
+        scripts.extend(open.map(|(start, language)| (language, start..last)));
+    }
+    let own = scripts.iter().position(|(_, lines)| lines.contains(&line))?;
+    let (language, lines) = scripts.remove(own);
+    let language = language?;
+    let beside = scripts.into_iter().filter(|(other, _)| language.is_script() && *other == Some(language)).map(|(_, lines)| lines).collect();
+    Some(Block { language, lines, beside })
+}
+
+/// What is in the script whose tag ends a line, where that is known: a page may
+/// have templates in one, or data. The line is in small letters.
+fn script_tag(line: &str) -> Option<Option<super::Language>> {
+    let tag = line.get(line.rfind("<script")? + "<script".len()..)?.trim_end().strip_suffix('>')?;
+    if tag.contains('>') || !(tag.is_empty() || tag.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let value = |name: &str| {
+        let said = tag.split_once(&format!(" {name}="))?.1;
+        Some(said.trim_start_matches(['"', '\'']).split(['"', '\'', ' ']).next().unwrap_or_default())
+    };
+    Some(match (value("type").unwrap_or_default(), value("lang").unwrap_or_default()) {
+        (_, "ts" | "typescript") => Some(super::Language::TypeScript),
+        ("" | "module", _) => Some(super::Language::JavaScript),
+        (kind, _) if kind.ends_with("javascript") || kind.ends_with("ecmascript") => Some(super::Language::JavaScript),
+        (kind, _) if kind.ends_with("json") || kind == "importmap" => Some(super::Language::Json),
+        _ => None,
+    })
 }
 
 /// The block of code a line of Markdown is in, where its fence names a language.
-pub fn block_at(text: &ropey::Rope, line: usize) -> Option<Block> {
+fn block_at(text: &ropey::Rope, line: usize) -> Option<Block> {
     let fence_on = |n: usize| {
         let line = text.get_line(n)?;
         line.chars().find(|c| !matches!(c, ' ' | '\t')).filter(|c| matches!(c, '`' | '~'))?;
@@ -278,7 +347,7 @@ pub fn block_at(text: &ropey::Rope, line: usize) -> Option<Block> {
         None if last - line <= BLOCK_LINES => last,
         None => return None,
     };
-    Some(Block { language, lines: open + 1..end })
+    Some(Block { language, lines: open + 1..end, beside: Vec::new() })
 }
 
 /// What a run of a line is, as far as strings go.
@@ -1041,6 +1110,25 @@ pub fn overlay(host: &[Span], inner: &[Span], mut combine: impl FnMut(u32, u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script of a page is its lines, with the others of its language beside.
+    #[test]
+    fn a_script_of_a_page_is_a_block() {
+        let page = "<html>\n<script src=\"x.js\"></script>\n<SCRIPT type=\"module\">\nlet a = '<b>';\n</script>\n<p>\n\
+            <script type=\"text/template\">\n<i>\n</script><script>\na;\n</script>\n<script type=\"application/ld+json\">\n{}\n</script>\n<script lang=\"ts\">\nlet b";
+        let text = ropey::Rope::from_str(page);
+        let at = |line| script_at(&text, line).map(|block| (block.language, block.lines, block.beside.first().cloned()));
+        let expected = [
+            (3, Some((crate::syntax::Language::JavaScript, 3..4, Some(9..10)))),
+            (9, Some((crate::syntax::Language::JavaScript, 9..10, Some(3..4)))),
+            (12, Some((crate::syntax::Language::Json, 12..13, None))),
+            (15, Some((crate::syntax::Language::TypeScript, 15..16, None))),
+        ];
+        for line in 0..16 {
+            let wanted = expected.iter().find(|(at, _)| *at == line).and_then(|(_, block)| block.clone());
+            assert_eq!(at(line), wanted, "{line}");
+        }
+    }
 
     #[test]
     fn a_line_of_markdown_is_in_the_block_around_it() {
