@@ -938,8 +938,12 @@ impl AppState {
 
     pub(super) fn reveal_location(&mut self, path: PathBuf, line: usize, col: usize, utf16: bool, from: Option<PathBuf>, w: &Workers) {
                 // Before the open, because a file already read is announced
-                // inside it and the announcement is what this is for.
-                self.referred = from.map(|root| (path.clone(), root));
+                // inside it and the announcement is what this is for. One
+                // announced already stays where it is.
+                let told = self.doc_by_path(&path).and_then(|id| self.docs.get(id)).is_some_and(|doc| doc.lsp_open);
+                if let Some(root) = from.filter(|_| !told) {
+                    self.senders.insert(path.clone(), root);
+                }
                 self.pending_goto = Some((path.clone(), line, col, utf16));
                 self.open_path(path, w);
                 self.resolve_pending_goto();

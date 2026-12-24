@@ -14827,10 +14827,16 @@ fn main(el: DOMElement)
         );
 
         // What the jump says: the server that sent us there.
-        state.referred = Some((dep.clone(), PathBuf::from("/project")));
+        state.senders.insert(dep.clone(), PathBuf::from("/project"));
         announce(&mut state, doc, &w);
         assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/project")));
-        assert!(state.referred.is_none(), "the referral was for this announcement");
+
+        // The next time the editor runs as well.
+        let tab = state.window_session(state.win()).tabs.remove(0);
+        assert_eq!(tab.sender.as_deref(), Some(Path::new("/project")));
+        let mut later = AppState::default();
+        later.restore_tab(tab, &w);
+        assert_eq!(later.senders.get(&dep), Some(&PathBuf::from("/project")));
 
         // And a file reached by anything else is not affected by it: a search
         // hit or a place come back to is a path on the disk, nothing more.
@@ -14961,7 +14967,7 @@ fn main(el: DOMElement)
             ("/cache/x/index.ts", "/cache/x", "/www/one/packages/a"),
         ] {
             let doc = opened(&mut state, path);
-            state.referred = Some((path.into(), sender.clone()));
+            state.senders.insert(path.into(), sender.clone());
             state.notify_lsp_open(doc, &w);
             in_project(&mut state, doc, Some(project.into()), &w);
             let root: Root = Some(expected.into());

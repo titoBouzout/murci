@@ -185,6 +185,7 @@ impl AppState {
                         encoding: doc.encoding.map(|e| e.name().to_string()),
                         syntax: doc.syntax_choice.as_ref().filter(|_| doc.chosen.syntax).map(|s| s.to_string()),
                         indent_tabs: doc.indent_tabs.filter(|_| doc.chosen.indent),
+                        sender: doc.path.as_deref().and_then(|path| self.sender_of(path)),
                         text,
                         // Where it was looking and how it was reading —
                         // a tab that comes back at the top of the file is a
@@ -224,6 +225,7 @@ impl AppState {
                         encoding: document.encoding.map(|e| e.name().to_string()),
                         syntax: None,
                         indent_tabs: None,
+                        sender: document.path.as_deref().and_then(|path| self.sender_of(path)),
                         text: Some(text),
                         view: self.views.get(&hidden).map(|v| v.session(&document.text)).unwrap_or_default(),
                         git: None,
@@ -244,6 +246,7 @@ impl AppState {
                     encoding: self.encodings_wanted.get(path).map(|e| e.name().to_string()),
                     syntax,
                     indent_tabs,
+                    sender: self.sender_of(path),
                     text: self.restoring.get(path).map(|text| Rope::from_str(text)),
                     view: self.reopening.get(path).cloned().unwrap_or_default(),
                     ..session::TabSession::default()
@@ -579,6 +582,11 @@ impl AppState {
         self.settle_pending_active();
     }
 
+    /// Whose file one outside every project on show is.
+    fn sender_of(&self, path: &Path) -> Option<PathBuf> {
+        self.senders.get(path).filter(|_| !self.worked_in(path)).cloned()
+    }
+
     /// Put one tab of a session back in the current window: made on the spot,
     /// or a file asked for.
     pub(super) fn restore_tab(&mut self, tab: session::TabSession, w: &Workers) {
@@ -614,6 +622,9 @@ impl AppState {
                     }
                     if tab.syntax.is_some() || tab.indent_tabs.is_some() {
                         self.choices_wanted.insert(path.clone(), (tab.syntax.clone(), tab.indent_tabs));
+                    }
+                    if let Some(sender) = tab.sender.clone() {
+                        self.senders.insert(path.clone(), sender);
                     }
                     self.reopening.insert(path, tab.view.clone());
                 }

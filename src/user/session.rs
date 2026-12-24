@@ -227,6 +227,10 @@ pub struct TabSession {
     pub syntax: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indent_tabs: Option<bool>,
+    /// The project a file outside every one on show was reached from, whose
+    /// language server knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<PathBuf>,
     #[serde(with = "rope_text")]
     pub text: Option<ropey::Rope>,
     /// A tab that was git output: the command that filled it, not what it

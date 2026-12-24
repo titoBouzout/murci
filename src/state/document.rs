@@ -992,9 +992,6 @@ pub struct Document {
     /// server that never heard of the file. `None` is a file under no root at
     /// all, which is a server of its own.
     pub lsp_root: Option<std::path::PathBuf>,
-    /// The root of the server that sent somebody to this file, which has it
-    /// already: see [`AppState::root_of`](super::AppState::root_of).
-    pub lsp_sender: Option<std::path::PathBuf>,
     /// The block of code in this Markdown file last asked about.
     pub embedded: Option<Embedded>,
     /// Edited since the last `didChange` was sent.
@@ -1158,7 +1155,6 @@ impl Document {
             lsp_open: false,
             lsp_root: None,
             embedded: None,
-            lsp_sender: None,
             lsp_dirty: false,
             lsp_changes: Vec::new(),
             lsp_synced: 0,

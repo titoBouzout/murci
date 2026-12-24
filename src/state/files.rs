@@ -107,15 +107,15 @@ impl AppState {
         moved(&mut self.restoring, asked, path);
         moved(&mut self.encodings_wanted, asked, path);
         moved(&mut self.choices_wanted, asked, path);
+        moved(&mut self.senders, asked, path);
         moved(&mut self.reopening, asked, path);
         let jump = self.pending_goto.as_mut().map(|goto| &mut goto.0);
-        let from = self.referred.as_mut().map(|(at, _)| at);
         let after = self.goto_after.as_mut().and_then(|(at, _)| at.as_mut());
         let slots = self.windows.iter_mut().flat_map(|win| &mut win.pending_order).filter_map(|slot| match slot {
             window::Restored::Path(at) => Some(at),
             _ => None,
         });
-        for at in jump.into_iter().chain(from).chain(after).chain(slots) {
+        for at in jump.into_iter().chain(after).chain(slots) {
             if *at == asked {
                 *at = path.to_path_buf();
             }

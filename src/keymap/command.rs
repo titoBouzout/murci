@@ -674,7 +674,7 @@ pub enum Command {
     RestartLanguageServer,
     /// Kill it, to have the memory back; it stays stopped until restarted.
     StopLanguageServer,
-    /// What the language server has written to stderr lately, in a tab.
+    /// What the language server has written lately, in a tab.
     ShowLanguageServerLog,
     UpdateSyntaxes,
     /// Run what the shelf under the tab bar is offering — the install it is

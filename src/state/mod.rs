@@ -938,16 +938,10 @@ pub struct AppState {
     /// A jump requested before its file finished loading: path, line, column
     /// and whether that column counts UTF-16 units rather than characters.
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
-    /// A file a language server sent us to, and the root of the server that
-    /// did: the file is announced back to *that* server rather than to one
-    /// worked out from its own path, which for a dependency under no folder on
-    /// the sidebar would be a second server that knows nothing.
-    ///
-    /// One in flight, like every other coalesced thing here: a jump is a
-    /// person going somewhere, and they only go to one place at a time. It is
-    /// consumed by the announcement it is for, and cleared when the file it
-    /// names is not the file being announced.
-    referred: Option<(PathBuf, PathBuf)>,
+    /// The files a language server sent somebody to, each with the root of the
+    /// one that did: see [`root_of`](Self::root_of). Kept past the tab, so that
+    /// a file gone back to is still that server's.
+    senders: HashMap<PathBuf, PathBuf>,
     /// The code actions last listed: the request they answered, and the texts
     /// they were worked out from. The server keeps one list as well.
     offered: Option<(u64, Footing)>,
@@ -1327,7 +1321,7 @@ impl Default for AppState {
             linking: HashSet::new(),
             git_asks: HashSet::new(),
             pending_goto: None,
-            referred: None,
+            senders: HashMap::new(),
             projects: HashMap::new(),
             unasked: Vec::new(),
             offered: None,
@@ -2464,6 +2458,7 @@ impl AppState {
         self.restoring.remove(path);
         self.encodings_wanted.remove(path);
         self.choices_wanted.remove(path);
+        self.senders.remove(path);
         self.reopening.remove(path);
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
             self.pending_goto = None;
@@ -4565,13 +4560,17 @@ impl AppState {
     fn root_of(&self, doc: &Document) -> Root {
         let path = doc.path.as_deref()?;
         let project = self.project_of(path, doc.language).cloned().flatten();
-        let worked_in = !crate::workers::project::is_installed(path) && self.folder_containing(path).is_some();
         project
             .clone()
-            .filter(|_| worked_in)
-            .or_else(|| doc.lsp_sender.clone())
+            .filter(|_| self.worked_in(path))
+            .or_else(|| self.senders.get(path).cloned())
             .or(project)
             .or_else(|| self.folder_for(path))
+    }
+
+    /// Whether a file is of a project on show, rather than something one uses.
+    fn worked_in(&self, path: &Path) -> bool {
+        !crate::workers::project::is_installed(path) && self.folder_containing(path).is_some()
     }
 
     /// The project a file is in, or none, once that is known. A language no
@@ -4842,15 +4841,6 @@ impl AppState {
         // root worked out from the path could only produce a second server
         // that has never seen a manifest. Kept by the file, so it goes back to
         // the same one after a crash.
-        // Taken only when it is *this* file's. A jump's file is usually still
-        // being read when the referral is recorded, and anything else
-        // announced in between — a tab restored, a file the pointer opened —
-        // would otherwise consume it and leave the jump to guess.
-        if let Some((_, sender)) = self.referred.take_if(|(at, _)| *at == path)
-            && let Some(document) = self.docs.get_mut(doc)
-        {
-            document.lsp_sender = Some(sender);
-        }
         let Some(document) = self.docs.get(doc) else {
             return;
         };
@@ -5292,9 +5282,9 @@ impl AppState {
             // it had there; that file is gone as far as it is concerned, and
             // the project it belongs to is decided again on the way back in.
             self.withdraw(*id, w);
+            self.senders.remove(old);
             let Some(doc) = self.docs.get_mut(*id) else { continue };
             doc.path = Some(new.clone());
-            doc.lsp_sender = None;
             // Moved, not deleted: the file is at the new name.
             doc.gone = false;
             // The name decides the language, so a `.txt` renamed to `.rs` is
