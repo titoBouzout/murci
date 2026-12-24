@@ -19,6 +19,8 @@ pub struct ServerSpec {
     /// gem's `GEM_HOME`, and nothing else so far.
     pub env: Vec<(String, String)>,
     pub found: Found,
+    /// It is started in the environment of its project.
+    pub python: bool,
 }
 
 impl ServerSpec {
@@ -335,6 +337,7 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
             args: parts.collect(),
             env: Vec::new(),
             found: Found::Told,
+            python: language == Language::Python,
         }];
     }
 
@@ -345,6 +348,7 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
             args: server.args.iter().map(|a| a.to_string()).collect(),
             env: expand_env(server.env),
             found: server.found,
+            python: language == Language::Python,
         })
         .collect()
 }
@@ -356,14 +360,15 @@ pub(super) struct Launch<'a> {
     pub(super) program: Option<PathBuf>,
 }
 
-/// What would be started for a project now, and the TypeScript there where that
-/// is what its server is about. Another than a server was started on makes it
+/// What would be started for a project now, and the TypeScript or the Python
+/// there where that is what its server is about. Another than a server was started on makes it
 /// the wrong one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Basis {
     command: Option<String>,
     pub(super) program: Option<PathBuf>,
     typescript: Option<(PathBuf, String)>,
+    pub(super) python: Option<PathBuf>,
 }
 
 /// Asks the disk, for a language whose server depends on it.
@@ -373,12 +378,18 @@ pub(super) fn basis(specs: &[ServerSpec], root: Option<&Path>, servers: Option<&
         command: first.as_ref().map(|launch| launch.spec.command.clone()),
         program: first.and_then(|launch| launch.program),
         typescript: root.filter(|_| is_typescript(specs)).and_then(typescript::installed_for),
+        python: root.filter(|_| specs.iter().any(|spec| spec.python)).and_then(python::environment_in),
     }
 }
 
 /// Whether what serves a language depends on the TypeScript of its project.
 pub(super) fn is_typescript(specs: &[ServerSpec]) -> bool {
     specs.iter().any(|spec| spec.found == Found::Typescript)
+}
+
+/// Whether what serves a language depends on what is installed in its project.
+pub(super) fn is_of_its_project(specs: &[ServerSpec]) -> bool {
+    is_typescript(specs) || specs.iter().any(|spec| spec.python)
 }
 
 /// What to try for a project, best first. TypeScript's own server goes before

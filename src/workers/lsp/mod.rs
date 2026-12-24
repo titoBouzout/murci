@@ -18,6 +18,7 @@ use crate::syntax::Language;
 
 mod install;
 mod parse;
+mod python;
 mod registry;
 mod sweep;
 mod supervisor;

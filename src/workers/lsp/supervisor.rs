@@ -1046,7 +1046,7 @@ pub(super) fn run(
                         let installs: Vec<&Path> = paths
                             .iter()
                             .map(|(path, _)| path.as_path())
-                            .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(typescript::is_install))
+                            .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| typescript::is_install(name) || python::is_environment(name)))
                             .collect();
                         // Those of the folders above a project are its too.
                         let has = |root: Option<&Path>, path: &Path| {
@@ -2206,7 +2206,7 @@ fn catch_up(servers: &mut HashMap<Key, Server>, key: &Key, registry: &Registry, 
 /// See what would be started for a project now, where that depends on what is
 /// installed in it. Off this thread: it asks the disk.
 fn look(server: &mut Server, key: &Key, registry: &Registry, native: NativeTypescript, self_tx: &Sender<LspMessage>) {
-    let Some(specs) = registry.languages(&key.0).next().map(|language| registry.specs(language)).filter(|specs| is_typescript(specs)) else {
+    let Some(specs) = registry.languages(&key.0).next().map(|language| registry.specs(language)).filter(|specs| is_of_its_project(specs)) else {
         return;
     };
     if let Some(again) = &mut server.looking {
@@ -2377,18 +2377,18 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         command
             .args(&args)
             .envs(spec.env.iter().filter(|_| ours).map(|(k, v)| (k.as_str(), v.as_str())))
+            .envs(basis.python.iter().map(|environment| ("VIRTUAL_ENV", environment)))
             .envs(said.into_iter().flat_map(|s| s.env.iter()).map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // Our own bin directories come first on the child's PATH, so a server
+        // Our own bin directories come before the child's PATH, so a server
         // that shells out to a sibling finds the one installed beside it. Then
         // what `lsp.json` says it is, else the editor's own.
         let theirs = said.and_then(|said| said.env.get("PATH")).map(std::ffi::OsString::from);
         let path = theirs.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-        let dirs = crate::user::server_bin_dirs();
-        if let Ok(joined) = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&path)))
-        {
+        let environment = basis.python.as_deref();
+        if let Ok(joined) = std::env::join_paths(python::path_with(environment, crate::user::server_bin_dirs(), &path)) {
             command.env("PATH", joined);
         }
         if let Some(dir) = working_dir(root, on_show) {
@@ -2775,7 +2775,7 @@ mod tests {
 
     fn told(command: &str, args: &[&str]) -> Vec<ServerSpec> {
         let args = args.iter().map(|arg| arg.to_string()).collect();
-        vec![ServerSpec { command: command.into(), args, env: Vec::new(), found: Found::Told }]
+        vec![ServerSpec { command: command.into(), args, env: Vec::new(), found: Found::Told, python: false }]
     }
 
     /// The `PATH` somebody wrote for a server is the one it has.
@@ -2788,7 +2788,8 @@ mod tests {
         let mut said = String::new();
         started.child.stdout.take().expect("piped").read_to_string(&mut said).expect("text");
         started.child.wait().expect("ends");
-        assert!(said.trim().ends_with("/murci-somewhere:/usr/bin:/bin"), "{said}");
+        let (_, after) = said.trim().split_once("/murci-somewhere:/usr/bin:/bin").expect("the one written");
+        assert!(after.split(':').skip(1).all(|dir| dir.contains("venv")), "{said}");
 
         // One that is not ours is not sent to our gems for its own.
         let mut specs = told("sh", &["-c", "echo gems=$OUR_GEMS"]);
