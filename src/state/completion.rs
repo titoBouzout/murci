@@ -40,9 +40,12 @@ pub struct Session {
     /// for by.
     pub answer: u64,
     /// Where the run being replaced begins — what the server said its edit
-    /// covers, else the start of the word the caret was in. The end is the
-    /// caret, always: a completion replaces what has been typed towards it.
+    /// covers, else the start of the word the caret was in.
     pub start: usize,
+    /// What is after the caret that goes too: the end of a string the server
+    /// writes whole. The text and not its length, so that what has been typed
+    /// over or taken out since is not taken for it.
+    pub tail: String,
     /// Every row the server sent, in the order it sent them.
     pub items: Vec<Completion>,
     /// Indices into `items`, best match first: what is actually on screen.
@@ -236,7 +239,7 @@ fn spell(text: &str, defaults: &mut HashMap<u32, String>) -> (String, Vec<(usize
     // Characters, not bytes: what comes back from here is a span for a caret.
     let mut count = 0usize;
     let mut stops: Vec<(u32, usize, usize)> = Vec::new();
-    let mut zero: Option<usize> = None;
+    let mut zero: Option<(usize, usize)> = None;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         // An escaped dollar, backslash or brace is the character itself.
@@ -269,7 +272,7 @@ fn spell(text: &str, defaults: &mut HashMap<u32, String>) -> (String, Vec<(usize
                 count += said.chars().count();
             }
             match number {
-                0 => _ = zero.get_or_insert(start),
+                0 => _ = zero.get_or_insert((start, count)),
                 _ => stops.push((number, start, count)),
             }
             continue;
@@ -324,7 +327,7 @@ fn spell(text: &str, defaults: &mut HashMap<u32, String>) -> (String, Vec<(usize
         count += body.chars().count();
         out.push_str(&body);
         match number {
-            Some(0) => _ = zero.get_or_insert(start),
+            Some(0) => _ = zero.get_or_insert((start, count)),
             Some(number) => stops.push((number, start, count)),
             None => {}
         }
@@ -332,7 +335,7 @@ fn spell(text: &str, defaults: &mut HashMap<u32, String>) -> (String, Vec<(usize
     let first = stops.iter().map(|(number, ..)| *number).min();
     let select = match first {
         Some(first) => stops.iter().filter(|(number, ..)| *number == first).map(|(_, start, end)| (*start, *end)).collect(),
-        None => zero.map(|at| (at, at)).into_iter().collect(),
+        None => zero.into_iter().collect(),
     };
     (out, select)
 }
@@ -451,6 +454,7 @@ mod tests {
         assert_eq!(flatten("${1|pub,pub(crate)|} fn"), ("pub fn".into(), vec![(0, 3)]));
         // With nothing to select, `$0` says where the caret goes.
         assert_eq!(flatten("println!($0)"), ("println!()".into(), vec![(9, 9)]));
+        assert_eq!(flatten("fn ${0:name}()"), ("fn name()".into(), vec![(3, 7)]));
         // A bare stop is a place to type, before the one to end at, and an
         // escaped dollar is a dollar.
         assert_eq!(flatten("log($1, $2)$0"), ("log(, )".into(), vec![(4, 4)]));

@@ -9013,10 +9013,56 @@ fn main() { pri
             documented: false,
             commits: None,
             index: 0,
-            start: None,
+            over: None,
             extra: Vec::new(),
             preselect: false,
         }
+    }
+
+    /// What a row on the first line says it replaces.
+    fn replaced(character: usize, end_character: usize) -> crate::workers::lsp::Span {
+        crate::workers::lsp::Span { line: 0, character, end_line: 0, end_character }
+    }
+
+    /// A server that writes a string whole takes the quote after the caret with
+    /// it, at every caret, and nothing typed over or not there.
+    #[test]
+    fn a_completion_replaces_past_the_caret_what_it_writes_again() {
+        let run = |text: &str, carets: &[usize], typed: Option<&str>| {
+            let (mut state, w, tab, doc) = able_file(Default::default());
+            state.apply(Action::SelectAll { tab }, &w);
+            state.apply(Action::Edit { tab, op: EditOp::Insert(text.into()) }, &w);
+            let all = carets.iter().enumerate().map(|(at, cursor)| Caret { anchor: *cursor, cursor: *cursor, goal_col: None, primary: at == 0 }).collect();
+            state.views.get_mut(&tab).unwrap().set_carets(all);
+            let request = complete(&mut state, tab, 3);
+            let row = crate::workers::lsp::Completion { over: Some(replaced(0, 4)), filter: "\"name\"".into(), ..completion("name", "\"name\"") };
+            state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
+            if let Some(typed) = typed {
+                state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+            }
+            state.apply(Action::AcceptCompletion { index: None }, &w);
+            state.docs[doc].text.to_string()
+        };
+        assert_eq!(run("\"na\"
+\"na\"
+", &[3], None), "\"name\"
+\"na\"
+");
+        assert_eq!(run("\"na\"
+\"na\"
+", &[3], Some("m")), "\"name\"
+\"na\"
+", "typed on since");
+        assert_eq!(run("\"na\"
+na\"
+", &[3, 7], None), "\"name\"
+\"name\"
+");
+        assert_eq!(run("\"na\"
+na
+", &[3, 7], None), "\"name\"
+\"name\"
+", "there is no quote there");
     }
 
     /// A question about what could be typed at `at`, as `lsp_query` files one.
@@ -17703,7 +17749,7 @@ fn main(el: DOMElement)
             let all = all.map(|(at, cursor)| Caret { anchor: cursor, cursor, goal_col: None, primary: at == 0 }).collect();
             state.views.get_mut(&tab).unwrap().set_carets(all);
             let request = complete(&mut state, tab, 2);
-            let row = crate::workers::lsp::Completion { start: Some((0, start)), ..completion("document", insert) };
+            let row = crate::workers::lsp::Completion { over: Some(replaced(start, 2)), ..completion("document", insert) };
             state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
             assert!(state.completions().is_some());
             state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);

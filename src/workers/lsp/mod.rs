@@ -540,12 +540,9 @@ pub struct Completion {
     /// The thing exists and should not be used any more, by either of the two
     /// spellings the protocol has for it. Drawn struck through.
     pub deprecated: bool,
-    /// Where the server says the replaced run *starts* (`textEdit.range`),
-    /// when it named one. The end is always the caret: a completion replaces
-    /// what has been typed towards it, never what is after it — the protocol
-    /// allows an `insertReplaceEdit` that eats the rest of the word, and this
-    /// client asks for the insert half of it.
-    pub start: Option<(usize, usize)>,
+    /// What the server says it replaces (`textEdit`), when it named it: up to
+    /// the caret, or past it to the end of a string or a word it writes whole.
+    pub over: Option<Span>,
     /// Edits elsewhere in the file that go in with it: the `use` line an
     /// auto-import completion needs. Applied only when nothing has been typed
     /// over them — see `AppState::accept_completion`.
@@ -1848,7 +1845,7 @@ mod tests {
         // starts — the *insert* range, never the one that eats the rest of
         // the word.
         assert_eq!(items[1].insert, "#[derive($1)]");
-        assert_eq!(items[1].start, Some((3, 4)));
+        assert_eq!(items[1].over.map(|over| (over.line, over.character)), Some((3, 4)));
         assert_eq!(items[1].filter, "derive");
         assert_eq!(items[1].detail, "attribute");
         assert_eq!(items[1].extra.len(), 1, "the import it needs comes with it");

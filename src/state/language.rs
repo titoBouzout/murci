@@ -2149,18 +2149,23 @@ impl AppState {
         // column every time. A row that did disagree would replace one
         // character too many or too few, which is a wrong completion and not a
         // broken buffer.
-        let start = items
-            .iter()
-            .find_map(|item| item.start)
-            .map(|(line, character)| doc.char_of_lsp(line, character))
+        let over = items.iter().find_map(|item| item.over);
+        let start = over
+            .map(|over| doc.char_of_lsp(over.line, over.character))
             .unwrap_or_else(|| word_at(&doc.text, caret, &separators).0)
             .min(caret);
+        // Moved along by what was typed since it was asked.
+        let (line, character) = doc.lsp_position(caret);
+        let since = ask.asked.as_ref().map_or(0, |asked| character.saturating_sub(asked.character));
+        let end = over.filter(|over| over.end_line == line).map_or(caret, |over| doc.char_of_lsp(line, over.end_character + since));
+        let tail = doc.text.slice(caret..end.max(caret)).to_string();
         let prefix = doc.text.slice(start..caret).to_string();
         let mut session = completion::Session {
             view: ask.view,
             doc: doc_id,
             answer,
             start,
+            tail,
             items,
             shown: Vec::new(),
             selected: 0,
@@ -2442,6 +2447,7 @@ impl AppState {
         let doc_id = session.doc;
         let at = session.at;
         let back = at.saturating_sub(session.start);
+        let tail = session.tail.clone();
         let item = match index {
             Some(row) => session.shown.get(row).and_then(|i| session.items.get(*i as usize)),
             None => session.item(),
@@ -2477,7 +2483,7 @@ impl AppState {
         // it is actually standing in, so a completion accepted at ten carets
         // can only ever replace less than it was asked to, never eat text at
         // nine of them that nobody was typing over.
-        let targets: Vec<(usize, usize)> = before
+        let mut targets: Vec<(usize, usize)> = before
             .iter()
             .map(|caret| {
                 let (start, end) = caret.range();
@@ -2489,6 +2495,16 @@ impl AppState {
                 (start - back, end)
             })
             .collect();
+        // And what the server writes again after it, where that is still there
+        // and no other caret's.
+        let tail_len = tail.chars().count();
+        for caret in 0..targets.len() {
+            let end = targets[caret].1 + tail_len;
+            let free = targets.get(caret + 1).is_none_or(|(next, _)| end <= *next) && end <= document.len_chars();
+            if free && document.text.slice(targets[caret].1..end) == tail.as_str() {
+                targets[caret].1 = end;
+            }
+        }
         // The edits the server wants elsewhere in the file — the `use` line an
         // auto-import needs. In its own coordinates, resolved against the text
         // as it stands now rather than against the version they were computed

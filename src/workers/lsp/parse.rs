@@ -59,7 +59,8 @@ impl From<Range> for Span {
 /// Either shape of an edit in place: `range`, or the two an
 /// `InsertReplaceEdit` offers, of which `insert` is the one taken — `replace`
 /// covers the rest of the word the caret is standing in, and eating text to
-/// the *right* of the caret is not what typing a name does.
+/// the *right* of the caret is not what typing a name does where there is a
+/// choice.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RowEdit {
@@ -154,7 +155,7 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool, Option<
                 // Both spellings: `deprecated` is the old one and still what
                 // several servers send, `tags` carrying a `1` is the new.
                 deprecated: row.deprecated == Some(true) || row.tags.is_some_and(|tags| tags.contains(&1)),
-                start: range.map(|range| (range.start.line, range.start.character)),
+                over: range.map(Span::from),
                 extra: row
                     .additional_text_edits
                     .unwrap_or_default()
