@@ -277,6 +277,20 @@ pub enum Value {
     },
 }
 
+impl Value {
+    /// A place the server rooted at `from` named, and no more than where it is.
+    fn at(loc: &crate::workers::lsp::Loc, from: Option<&std::path::Path>) -> Value {
+        Value::Place {
+            path: loc.path.clone(),
+            line: loc.line,
+            character: loc.character,
+            end_line: loc.line,
+            end_character: loc.character,
+            from: from.map(std::path::Path::to_path_buf),
+        }
+    }
+}
+
 impl Row {
     pub fn action(&self) -> Action {
         match &self.value {
@@ -722,14 +736,7 @@ impl Palette {
             .map(|loc| {
                 Row::plain(
                     format!("{}:{}", shown(&loc.path, folders).display(), loc.line + 1),
-                    Value::Place {
-                        path: loc.path.clone(),
-                        line: loc.line,
-                        character: loc.character,
-                        end_line: loc.line,
-                        end_character: loc.character,
-                        from: from.map(|root| root.to_path_buf()),
-                    },
+                    Value::at(loc, from),
                 )
             })
             .collect();
@@ -836,14 +843,7 @@ impl Palette {
                 caption.push_str(&place);
                 Row {
                     caption,
-                    value: Value::Place {
-                        path: item.loc.path.clone(),
-                        line: item.loc.line,
-                        character: item.loc.character,
-                        end_line: item.loc.line,
-                        end_character: item.loc.character,
-                        from: from.map(|root| root.to_path_buf()),
-                    },
+                    value: Value::at(&item.loc, from),
                     mark: Some(Mark::Symbol(item.kind)),
                     depth: 0,
                     prefix: 0,

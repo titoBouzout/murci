@@ -960,10 +960,10 @@ pub enum Said {
     Filled { request: u64, index: usize, item: Option<Value> },
     /// What the names in a whole file are, which is more than was asked for.
     Painted(Painted),
-    /// An answer in a look through the project.
-    Checked { run: u64, about: PathBuf, found: sweep::Found },
     /// And that it is not so any more.
     Repaint,
+    /// An answer in a look through the project.
+    Checked { run: u64, about: PathBuf, found: sweep::Found },
     /// An offer about to be run, whole.
     Unfolded { request: u64, about: PathBuf, answer: u64, index: usize, item: Value },
     /// The completions it just listed, as it wrote them. See
@@ -1230,10 +1230,6 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    /// One server per project, not one per language. `typescript-language-server`
-    /// answers for all three of the languages it is listed under, so all three
-    /// share a key and therefore a process — which is also what makes a `.d.ts`
-    /// named by a JavaScript answer a file that server already knows about.
     /// A `Content-Length` is a number another program wrote, and it used to be
     /// believed: `vec![0u8; len]` on the server's word alone. A header saying
     /// a terabyte asked the allocator for a terabyte, and with `panic =
