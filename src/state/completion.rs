@@ -27,7 +27,6 @@ use std::collections::HashMap;
 
 use crate::state::document::DocId;
 use crate::state::tab::TabId;
-use crate::syntax::markdown::Rendered;
 use crate::workers::lsp::Completion;
 
 /// The list a view has up, and where it is being typed.
@@ -59,9 +58,12 @@ pub struct Session {
     /// and it is dropped rather than drawn.
     pub version: u64,
     pub at: usize,
-    /// What the rows rested on so far are, by their place in `items`: nothing
-    /// until it is known, and for one there is nothing to say about.
-    pub described: HashMap<usize, Option<Rendered>>,
+    /// What accepts a row that does not say for itself, where the list did.
+    pub commits: Option<Vec<char>>,
+    /// The page about each row rested on so far, by its place in `items`: a
+    /// view like a popup's, or none where there is nothing to say. They go when
+    /// the list does.
+    pub described: HashMap<usize, Option<TabId>>,
 }
 
 impl Session {
@@ -111,6 +113,15 @@ impl Session {
     /// Its place in `items`.
     pub fn picked(&self) -> Option<usize> {
         self.shown.get(self.selected).map(|index| *index as usize)
+    }
+
+    /// The page about the row in force, if it has one.
+    pub fn page(&self) -> Option<TabId> {
+        *self.described.get(&self.picked()?)?
+    }
+
+    pub fn pages(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.described.values().filter_map(|page| *page)
     }
 
     /// Walk the list, wrapping — a list you can fall off the end of is one you

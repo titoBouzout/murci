@@ -544,6 +544,21 @@ pub struct Tint {
     pub rgba: [u8; 4],
 }
 
+/// A colour in the text that could be picked again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swatch {
+    pub tint: Tint,
+    /// How it is written. `None` is a way only the server that found it knows.
+    pub notation: Option<crate::syntax::color::Notation>,
+}
+
+impl Swatch {
+    /// Whether another colour can be written in its place.
+    pub fn pickable(&self) -> bool {
+        self.notation.is_none_or(|notation| crate::syntax::color::format(self.tint.rgba, notation).is_some())
+    }
+}
+
 /// What the server has said about a file, and the two numbers the status bar
 /// puts on the screen.
 ///
@@ -1563,18 +1578,38 @@ impl Document {
     /// is a frame behind the rope is the staleness the derived layer is *for*;
     /// writing a value back over a range that map named is not — the columns
     /// would be the ones the text had before the last keystroke.
-    pub fn color_at(&self, at: usize, fresh: bool) -> Option<(usize, usize, crate::syntax::color::Value)> {
+    ///
+    /// Where the text says none by itself, one a server says is there.
+    pub fn color_at(&self, at: usize, fresh: bool) -> Option<Swatch> {
+        let at = at.min(self.len_chars());
+        let read = self.read_color(at, fresh);
+        if read.is_some_and(|swatch| swatch.pickable()) {
+            return read;
+        }
+        let told = || {
+            let tint = self.tints_on(at, at + 1).first().filter(|tint| tint.end <= self.len_chars())?;
+            let text = self.text.slice(tint.start..tint.end).to_string();
+            let read = crate::syntax::color::parse(&text).filter(|value| value.rgba == tint.rgba);
+            let notation = read.map(|value| value.notation).filter(|notation| *notation != crate::syntax::color::Notation::Other);
+            Some(Swatch { tint: *tint, notation })
+        };
+        told().or(read)
+    }
+
+    fn read_color(&self, at: usize, fresh: bool) -> Option<Swatch> {
         if fresh && self.highlights.is_stale(self.version) {
             return None;
         }
         let map = self.highlights.get()?;
-        let at = at.min(self.len_chars());
         let line = self.text.char_to_line(at);
         let start = self.text.line_to_char(line);
         map.colors_on(line)
             .iter()
-            .map(|c| (start + c.start as usize, start + c.end as usize, c.value))
-            .find(|(from, to, _)| at >= *from && at < *to)
+            .map(|c| Swatch {
+                tint: Tint { start: start + c.start as usize, end: start + c.end as usize, rgba: c.value.rgba },
+                notation: Some(c.value.notation),
+            })
+            .find(|swatch| at >= swatch.tint.start && at < swatch.tint.end)
     }
 
     /// A file name under a character, with the place inside it the text named:

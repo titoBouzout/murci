@@ -17,7 +17,7 @@ use crate::state::filetree::FileTree;
 use crate::state::jumps::Trail;
 use crate::state::palette::Palette;
 use crate::state::popup::{Popup, Report};
-use crate::state::tab::Tab;
+use crate::state::tab::{Tab, TabId};
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
@@ -257,6 +257,11 @@ pub struct Window {
 }
 
 impl Window {
+    /// Whether a view is a page about a row of this window's completions.
+    pub fn has_page(&self, view: TabId) -> bool {
+        self.completion.as_ref().is_some_and(|list| list.pages().any(|page| page == view))
+    }
+
     /// Take a tab out of the strip. The one in front stays there, and when it
     /// is the one leaving, its neighbour comes forward.
     pub fn take_tab(&mut self, index: usize) -> Tab {

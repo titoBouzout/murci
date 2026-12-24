@@ -3359,9 +3359,8 @@ fn swatch_under(
     // so the half of the last character past its middle is a caret after the
     // value and an index no run covers.
     let at = layout.char_under(m, pos)?;
-    let (start, end, value) = doc.color_at(at, false)?;
-    crate::syntax::color::format(value.rgba, value.notation)?;
-    Some((start, end))
+    let swatch = doc.color_at(at, false).filter(|swatch| swatch.pickable())?;
+    Some((swatch.tint.start, swatch.tint.end))
 }
 
 /// What the caret came to rest inside, and whether it has been asked about.

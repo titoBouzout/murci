@@ -28,6 +28,7 @@ struct Row {
     preselect: Option<bool>,
     data: Option<IgnoredAny>,
     documentation: Option<IgnoredAny>,
+    commit_characters: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -73,21 +74,33 @@ struct RowList<T> {
     #[serde(default = "Vec::new")]
     items: Vec<T>,
     is_incomplete: Option<bool>,
+    item_defaults: Option<RowDefaults>,
+}
+
+/// What a list says once for every row that does not.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RowDefaults {
+    commit_characters: Option<Vec<String>>,
+}
+
+/// The characters a server names, one to a string.
+fn characters<S: AsRef<str>>(named: impl IntoIterator<Item = S>) -> Vec<char> {
+    named.into_iter().filter_map(|text| text.as_ref().chars().next_back()).collect()
 }
 
 /// The rows of a completion answer, a `CompletionList` or a bare array, and
 /// whether there are more. Nothing where one of them does not read as a `T`.
-fn completion_rows<'a, T: Deserialize<'a>>(result: &'a str) -> Option<(Vec<T>, bool)> {
+fn completion_rows<'a, T: Deserialize<'a>>(result: &'a str) -> Option<RowList<T>> {
     if result.trim_start().starts_with('[') {
-        return serde_json::from_str(result).ok().map(|rows| (rows, false));
+        return serde_json::from_str(result).ok().map(|items| RowList { items, is_incomplete: None, item_defaults: None });
     }
-    let list: RowList<T> = serde_json::from_str(result).ok()?;
-    Some((list.items, list.is_incomplete.unwrap_or(false)))
+    serde_json::from_str(result).ok()
 }
 
 /// One row of a completion answer, as the server wrote it.
 pub(super) fn completion_row(result: &str, index: usize) -> Option<&RawValue> {
-    completion_rows::<&RawValue>(result)?.0.get(index).copied()
+    completion_rows::<&RawValue>(result)?.items.get(index).copied()
 }
 
 /// A completion answer, into the rows a list is made of.
@@ -96,15 +109,16 @@ pub(super) fn completion_row(result: &str, index: usize) -> Option<&RawValue> {
 /// label, `insertText`, and a `textEdit` carrying its own range. They collapse
 /// to two answers here: the string that goes in, and where the run it replaces
 /// begins. A row that cannot be read loses itself and no other.
-pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool) {
+pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool, Option<Vec<char>>) {
+    fn read<T>(list: RowList<T>, row: impl Fn(T) -> Option<Row>) -> (Vec<Option<Row>>, bool, Option<Vec<char>>) {
+        let commits = list.item_defaults.and_then(|defaults| defaults.commit_characters).map(characters);
+        (list.items.into_iter().map(row).collect(), list.is_incomplete.unwrap_or(false), commits)
+    }
     // Read once, and a second time row by row only when one of them is odd.
-    let (rows, incomplete) = completion_rows::<Row>(result)
-        .map(|(rows, incomplete)| (rows.into_iter().map(Some).collect(), incomplete))
-        .or_else(|| {
-            let (rows, incomplete) = completion_rows::<&RawValue>(result)?;
-            Some((rows.iter().map(|raw| serde_json::from_str(raw.get()).ok()).collect(), incomplete))
-        })
-        .unwrap_or_else(|| (Vec::<Option<Row>>::new(), false));
+    let (rows, incomplete, commits) = completion_rows::<Row>(result)
+        .map(|list| read(list, Some))
+        .or_else(|| Some(read(completion_rows::<&RawValue>(result)?, |raw| serde_json::from_str(raw.get()).ok())))
+        .unwrap_or_default();
     let some = |text: Option<String>| text.filter(|text| !text.is_empty());
     let items = rows
         .into_iter()
@@ -150,12 +164,13 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool) {
                 preselect: row.preselect == Some(true),
                 resolvable: row.data.is_some(),
                 documented: row.documentation.is_some(),
+                commits: row.commit_characters.map(characters),
                 index,
                 label,
             })
         })
         .collect();
-    (items, incomplete)
+    (items, incomplete, commits)
 }
 
 /// `InlayHint[]`: where each goes, and what it says. A label is a string or
@@ -649,6 +664,12 @@ pub(super) fn parse_colors(result: &Value) -> Vec<(Span, [u8; 4])> {
     out
 }
 
+/// `ColorPresentation[]`: the text each would leave there.
+pub(super) fn parse_spellings(result: &Value) -> Vec<String> {
+    let text = |item: &Value| item.pointer("/textEdit/newText").or(item.get("label")).and_then(Value::as_str).map(str::to_string);
+    result.as_array().into_iter().flatten().filter_map(text).collect()
+}
+
 /// Where in what a server can do each method it may announce late is said, for
 /// the ones this client asks. Anything else it registers is not ours to use.
 fn provider_of(method: &str) -> Option<&'static [&'static str]> {
@@ -682,6 +703,9 @@ fn provider_of(method: &str) -> Option<&'static [&'static str]> {
         "textDocument/documentColor" => &["colorProvider"],
         "workspace/willRenameFiles" => &["workspace", "fileOperations", "willRename"],
         "workspace/didRenameFiles" => &["workspace", "fileOperations", "didRename"],
+        "workspace/didCreateFiles" => &["workspace", "fileOperations", "didCreate"],
+        "workspace/willDeleteFiles" => &["workspace", "fileOperations", "willDelete"],
+        "workspace/didDeleteFiles" => &["workspace", "fileOperations", "didDelete"],
         _ => return None,
     })
 }
@@ -753,10 +777,7 @@ pub(super) fn capable_of(said: &Value, since: &[Registration]) -> Value {
 /// The part of that somebody typing or saving is served by.
 pub(super) fn abilities_of(caps: &Value) -> Abilities {
     let says = |at: &str| caps.pointer(at).is_some_and(|said| *said != Value::Bool(false) && !said.is_null());
-    let characters = |at: &str| -> Vec<char> {
-        let list = caps.pointer(at).and_then(Value::as_array);
-        list.into_iter().flatten().filter_map(|text| text.as_str()?.chars().next_back()).collect()
-    };
+    let characters = |at: &str| characters(caps.pointer(at).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
     let typing = "/documentOnTypeFormattingProvider";
     let first = caps.pointer(&format!("{typing}/firstTriggerCharacter")).and_then(|text| text.as_str()?.chars().next_back());
     // One that lists the kinds it offers has said which it does not.
@@ -767,6 +788,7 @@ pub(super) fn abilities_of(caps: &Value) -> Abilities {
     };
     Abilities {
         complete: characters("/completionProvider/triggerCharacters"),
+        commit: characters("/completionProvider/allCommitCharacters"),
         signature: characters("/signatureHelpProvider/triggerCharacters"),
         typed: first.into_iter().chain(characters(&format!("{typing}/moreTriggerCharacter"))).collect(),
         will_save: says("/textDocumentSync/willSave"),

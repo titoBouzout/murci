@@ -1318,6 +1318,7 @@ fn put(req: FsRequest, actions: &Sender<Action>) {
                     match result {
                         Ok(()) => {
                             notify_parent(actions, &path, Touch::Created);
+                            let _ = actions.send(Action::PathsCreated(vec![path.clone()]));
                             if !dir {
                                 let _ = actions.send(Action::OpenPath(path));
                             }
@@ -1456,6 +1457,7 @@ fn bulk(req: FsRequest, actions: &Sender<Action>) {
                     Ok(()) => {
                         task.finish(None);
                         notify_parent(actions, &to, Touch::Created);
+                        let _ = actions.send(Action::PathsCreated(vec![to.clone()]));
                         let _ = actions.send(Action::Status(format!(
                             "copied to {}",
                             to.file_name().unwrap_or_default().to_string_lossy()

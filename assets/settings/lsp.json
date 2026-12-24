@@ -17,6 +17,9 @@
   // More characters that open the list at once, each where its scope selector matches: [{"selector": "text.html", "characters": "<"}]. For what a language wants that its server does not ask for.
   "complete_triggers": [],
 
+  // Accept the selected completion when you type a character the server says ends it, such as . or (, once some of the name is typed. The character is typed after it.
+  "complete_on_characters": false,
+
   // Show the documentation of the selected completion beside the list.
   "complete_documentation": true,
 

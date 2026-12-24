@@ -134,8 +134,9 @@ pub enum PickTarget {
         /// Character offsets of the value in the document, end exclusive.
         start: usize,
         end: usize,
-        /// How it was written, so it goes back the way it was found.
-        notation: crate::syntax::color::Notation,
+        /// How it was written, so it goes back the way it was found. `None`
+        /// asks the server that found it.
+        notation: Option<crate::syntax::color::Notation>,
     },
     /// The colour the scheme draws a scope in, written as a rule in the
     /// scheme's overrides. `at` is the character it was asked about.

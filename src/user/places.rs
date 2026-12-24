@@ -29,6 +29,7 @@
 //!   very likely changed since — by another program, by another machine, or by
 //!   this editor before the record was written.
 
+use crate::state::fold::Told;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -85,6 +86,7 @@ impl Places {
     pub fn record(&mut self, path: PathBuf, mut view: ViewSession) {
         view.carets.truncate(MAX_CARETS);
         view.folds.truncate(MAX_FOLDS);
+        view.told_folds.truncate(MAX_FOLDS);
         self.at.insert(path, Place { view, seen: now() });
     }
 
@@ -181,6 +183,9 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// On the head of a fold that is followed by its end and its mark.
+const TOLD: u64 = 1 << 63;
+
 /// One entry: path, when it was seen, where it was scrolled to, how it drew
 /// itself, and its carets. Fixed little-endian fields, lengths ahead of the
 /// things they measure.
@@ -205,9 +210,16 @@ fn encode_one(out: &mut Vec<u8>, path: &str, place: &Place) {
     // is very likely to have changed since, and the block is measured again
     // against the text it comes back to.
     let folds = &view.folds[..view.folds.len().min(MAX_FOLDS)];
-    out.extend_from_slice(&(folds.len() as u16).to_le_bytes());
+    let told = &view.told_folds[..view.told_folds.len().min(MAX_FOLDS)];
+    out.extend_from_slice(&((folds.len() + told.len()) as u16).to_le_bytes());
     for head in folds {
         out.extend_from_slice(&(*head as u64).to_le_bytes());
+    }
+    // Where one of these ends is known by nobody but the server.
+    for block in told {
+        for part in [block.head as u64 | TOLD, block.end as u64, block.mark] {
+            out.extend_from_slice(&part.to_le_bytes());
+        }
     }
 }
 
@@ -317,10 +329,13 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
     for _ in 0..count {
         carets.push((r.u64()? as usize, r.u64()? as usize));
     }
-    let folded = (r.u16()? as usize).min(MAX_FOLDS);
-    let mut folds = Vec::with_capacity(folded);
+    let folded = (r.u16()? as usize).min(MAX_FOLDS * 2);
+    let (mut folds, mut told_folds) = (Vec::with_capacity(folded), Vec::new());
     for _ in 0..folded {
-        folds.push(r.u64()? as usize);
+        match r.u64()? {
+            head if head & TOLD == 0 => folds.push(head as usize),
+            head => told_folds.push(Told { head: (head ^ TOLD) as usize, end: r.u64()? as usize, mark: r.u64()? }),
+        }
     }
     let view = ViewSession {
         // Not the row inside a wrapped line: a place is where in the *file*
@@ -334,6 +349,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
         carets,
         prefs: unpack(flags),
         folds,
+        told_folds,
     };
     Some((PathBuf::from(path), Place { view, seen }))
 }
@@ -384,6 +400,7 @@ mod tests {
                 ..Default::default()
             },
             folds: vec![7, 40],
+            told_folds: vec![Told { head: 1, end: 3, mark: u64::MAX }],
         }
     }
 

@@ -495,7 +495,7 @@ impl Default for Metrics {
             completion_row_height: 20.0,
             completion_padding: Edges::all(4.0),
             completion_icon_width: 16.0,
-            completion_about_width: 420.0,
+            completion_about_width: 560.0,
             menu_item_padding: Edges::symmetric(3.0, 6.0),
             menu_rounding: 4.0,
             menu_font_scale: 1.0,

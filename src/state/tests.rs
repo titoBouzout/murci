@@ -7456,7 +7456,7 @@
             view: tab,
             rgba: [255, 0, 0, 255],
             pointer: None,
-            target: PickTarget::Text { doc, start: 2, end: 9, notation: crate::syntax::color::Notation::Hex { digits: 6, upper: false } },
+            target: PickTarget::Text { doc, start: 2, end: 9, notation: Some(crate::syntax::color::Notation::Hex { digits: 6, upper: false }) },
         });
         state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(0)]);
         typed_into(&mut state, &w, tab);
@@ -8872,6 +8872,7 @@ fn main() { pri
             Action::LspReply {
                 request,
                 reply: LspReply::Completions {
+                    commits: None,
                     items: vec![
                         // With the import it needs, which is what a server
                         // sends as `additionalTextEdits`.
@@ -8949,6 +8950,7 @@ fn main() { pri
             Action::LspReply {
                 request,
                 reply: LspReply::Completions {
+                    commits: None,
                     items: vec![
                         completion("println!", "println!"),
                         completion("proc_macro", "proc_macro"),
@@ -8989,6 +8991,7 @@ fn main() { pri
             Action::LspReply {
                 request,
                 reply: LspReply::Completions {
+                    commits: None,
                     items: vec![completion("main", "main")],
                     incomplete: false,
                 },
@@ -9024,6 +9027,7 @@ fn main() { pri
             suffix: String::new(),
             resolvable: false,
             documented: false,
+            commits: None,
             index: 0,
             start: None,
             extra: Vec::new(),
@@ -9071,7 +9075,7 @@ fn main() { pri
             let request = complete(&mut state, tab, 13);
             let row = crate::workers::lsp::Completion { resolvable: true, ..completion("HashMap", "HashMap") };
             state.apply(
-                Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false } },
+                Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } },
                 &w,
             );
             state.apply(Action::AcceptCompletion { index: None }, &w);
@@ -9127,7 +9131,7 @@ fn main() { pri
         let waiting: Vec<u64> = state.asks.iter().filter(|(_, ask)| ask.kind == Ask::Complete).map(|(id, _)| *id).collect();
         assert_eq!(waiting, [request], "still the one question");
         let items = vec![completion("print", "print"), completion("prune", "prune")];
-        state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false } }, &w);
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }, &w);
         let shown = state.completions().expect("a list for what is there now");
         assert_eq!((shown.shown.len(), shown.at, shown.start), (1, 3, 0));
     }
@@ -16749,7 +16753,7 @@ fn main(el: DOMElement)
         state.views.get_mut(&tab).unwrap().set_carets(vec![caret]);
         let request = complete(&mut state, tab, 13);
         let row = crate::workers::lsp::Completion { resolvable: true, ..completion("HashMap", "HashMap") };
-        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false } }, &w);
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
         state.apply(Action::AcceptCompletion { index: None }, &w);
         let request = state.asks.iter().find(|(_, ask)| ask.kind == Ask::Resolve).map(|(id, _)| *id).expect("asked");
         (state, w, tab, doc, request)
@@ -16839,7 +16843,7 @@ fn main(el: DOMElement)
         let request = complete(&mut state, tab, 2);
         let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 0 };
         let row = crate::workers::lsp::Completion { extra: vec![(span, "import x\n".into())], ..completion("Path", "Path") };
-        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false } }, &w);
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
         state.apply(Action::AcceptCompletion { index: None }, &w);
         assert_eq!(state.docs[doc].text.to_string(), "import x\nPath\n");
         assert_eq!(state.views[&tab].cursor(), 13);
@@ -17255,7 +17259,7 @@ fn main(el: DOMElement)
         let caret = state.views[&tab].cursor();
         let request = complete(&mut state, tab, caret);
         let row = |index| crate::workers::lsp::Completion { index, resolvable: index == 1, ..completion("name", "name") };
-        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row(0), row(1)], incomplete: false } }, &w);
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row(0), row(1)], incomplete: false, commits: None } }, &w);
         assert!(state.docs[doc].lsp_open);
         state.apply(Action::DescribeCompletion { view: tab, index: 0 }, &w);
         assert!(asked(&state, Ask::Describe).is_none(), "nothing more is known of it");
@@ -17264,5 +17268,103 @@ fn main(el: DOMElement)
         state.apply(Action::LspReply { request, reply: LspReply::Described("```\nfn name()\n```\n\nWhat it does.".into()) }, &w);
         let described = &state.completions().expect("still up").described;
         assert!(described[&0].is_none());
-        assert!(described[&1].as_ref().is_some_and(|said| said.text.contains("fn name()") && said.text.contains("What it does.")));
+        let page = described[&1].expect("a page");
+        assert!(state.is_popup(page), "drawn as one, and never the keyboard's");
+        assert_eq!(state.focus(), Some(tab));
+        assert!(described[&1].is_some_and(|page| { let said = state.doc_of(page).unwrap().text.to_string(); said.contains("fn name()") && said.contains("What it does.") }));
+    }
+    
+    /// The pages about a list's rows are views nobody else holds: they go with
+    /// the list, however it goes.
+    #[test]
+    fn what_is_said_of_a_row_goes_with_its_list() {
+        let (mut state, w, tab, _) = able_file(Default::default());
+        let (views, docs) = (state.views.len(), state.docs.len());
+        for close in [Action::CloseCompletion, Action::AcceptCompletion { index: None }, Action::CloseView(tab)] {
+            let at = state.views[&tab].cursor();
+            let request = complete(&mut state, tab, at);
+            let row = crate::workers::lsp::Completion { resolvable: true, ..completion("name", "name") };
+            state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
+            state.apply(Action::DescribeCompletion { view: tab, index: 0 }, &w);
+            let request = asked(&state, Ask::Describe).expect("asked");
+            state.apply(Action::LspReply { request, reply: LspReply::Described("What it does.".into()) }, &w);
+            assert_eq!((state.views.len(), state.docs.len()), (views + 1, docs + 1));
+            let page = state.completions().and_then(|list| list.page()).expect("a page");
+            state.apply(close, &w);
+            assert!(state.view(page).is_none());
+            assert!(state.docs.values().all(|doc| !doc.text.to_string().contains("What it does.")));
+        }
+    }
+
+    /// A character the server says ends a name takes the row and is typed after
+    /// it, at every caret, where that was asked for and some name was typed.
+    #[test]
+    fn a_character_that_ends_a_name_accepts_it() {
+        let run = |on: bool, typed: &str, insert: &str, start: usize, carets: usize| {
+            let able = crate::workers::lsp::Abilities { commit: vec!['.', '('], ..Default::default() };
+            let (mut state, w, tab, doc) = able_file(able);
+            state.lsp_settings = std::sync::Arc::new(crate::user::lsp::Lsp { complete_on_characters: on, ..(*state.lsp_settings).clone() });
+            state.apply(Action::SelectAll { tab }, &w);
+            state.apply(Action::Edit { tab, op: EditOp::Insert("do\ndo\n".into()) }, &w);
+            let all = [2, 5].into_iter().take(carets).enumerate();
+            let all = all.map(|(at, cursor)| Caret { anchor: cursor, cursor, goal_col: None, primary: at == 0 }).collect();
+            state.views.get_mut(&tab).unwrap().set_carets(all);
+            let request = complete(&mut state, tab, 2);
+            let row = crate::workers::lsp::Completion { start: Some((0, start)), ..completion("document", insert) };
+            state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
+            assert!(state.completions().is_some());
+            state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+            state.docs[doc].text.to_string()
+        };
+        assert_eq!(run(true, ".", "document", 0, 1), "document.\ndo\n");
+        assert_eq!(run(true, ".", "document", 0, 2), "document.\ndocument.\n");
+        assert_eq!(run(false, ".", "document", 0, 1), "do.\ndo\n", "only where it was asked for");
+        assert_eq!(run(true, ";", "document", 0, 1), "do;\ndo\n", "only what the server named");
+        assert_eq!(run(true, ".", "document", 2, 1), "do.\ndo\n", "nothing of the name is typed");
+        assert_eq!(run(true, "(", "document(${1:x})", 0, 1), "document(x)\ndo\n", "one that brings its own");
+        assert_eq!(run(true, ".", "document(${1:x})", 0, 1), "document(x).\ndo\n", "after all of it");
+    }
+
+    /// A colour only the server knows opens the wheel, is written the way the
+    /// server says, and is asked about once at a time.
+    #[test]
+    fn a_colour_only_the_server_knows_is_picked() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        state.apply(Action::SelectAll { tab }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x = Color(1, 2, 3)\n".into()) }, &w);
+        state.docs.get_mut(doc).unwrap().tints = vec![document::Tint { start: 4, end: 18, rgba: [1, 2, 3, 255] }];
+        state.apply(Action::PickColor { view: tab, at: 6, pointer: None }, &w);
+        assert!(matches!(state.win().picker, Some(crate::state::popup::ColorPick { target: PickTarget::Text { start: 4, end: 18, notation: None, .. }, .. })));
+
+        state.apply(Action::ColorPicked { rgba: [9, 9, 9, 255] }, &w);
+        let first = asked(&state, Ask::Spell).expect("asked");
+        state.apply(Action::ColorPicked { rgba: [10, 10, 10, 255] }, &w);
+        assert_eq!(state.asks.values().filter(|ask| ask.kind == Ask::Spell).count(), 1);
+        state.apply(Action::LspReply { request: first, reply: LspReply::Spelled(vec!["#090909".into(), "Color(9, 9, 9)".into()]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "x = Color(9, 9, 9)\n", "the way it was written");
+        let second = asked(&state, Ask::Spell).expect("it has turned since");
+        state.apply(Action::LspReply { request: second, reply: LspReply::Spelled(vec!["Color(10, 10, 10)".into()]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "x = Color(10, 10, 10)\n");
+        assert!(asked(&state, Ask::Spell).is_none());
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "x = Color(1, 2, 3)\n", "one drag, one undo");
+    }
+
+    /// What named a deleted file is offered to be changed once it is gone, and
+    /// nothing is asked about the file itself.
+    #[test]
+    fn what_refers_to_a_deleted_file_is_offered_once_it_is_gone() {
+        let (mut state, w, _, doc) = able_file(Default::default());
+        let here = state.docs[doc].path.clone().unwrap();
+        let gone = here.with_file_name("not-there.rs");
+        let fix = |path: &PathBuf| Fix::Edit { path: path.clone(), version: None, edits: vec![(at(0, 0, 0, 0), "y".into())] };
+        for about in [&gone, &here] {
+            state.apply(Action::TrashPaths(vec![gone.clone()]), &w);
+            let request = state.moves.last().expect("held").request;
+            state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![fix(about)]) }, &w);
+            assert!(state.win().dialog.is_none(), "it is still there");
+            state.apply(Action::PathsDeleted(vec![gone.clone()]), &w);
+            assert_eq!(state.win().dialog.is_some(), about == &here);
+        }
+        assert!(state.win().dialog.as_ref().unwrap().message.contains("not-there.rs is gone"));
     }

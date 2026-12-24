@@ -483,9 +483,10 @@ impl AppState {
         // still running behind it keeps running and finds nothing to report
         // into, which is the same thing closing any output tab means.
         self.shelves.remove(&tab.id);
+        self.close_completions_of(tab.id, w);
         let closing = self.views.remove(&tab.id);
         let doc = closing.as_ref().map(|v| v.doc);
-        let view = closing.map(|v| v.session()).unwrap_or_default();
+        let view = closing.and_then(|v| Some(v.session(&self.docs.get(v.doc)?.text))).unwrap_or_default();
         // Before the document goes: while the rope is still here to say which
         // line a place is on.
         if let Some(doc) = doc {

@@ -271,6 +271,9 @@ struct Row {
 struct Span {
     at: (usize, usize),
     lines: (usize, usize),
+    /// Whether a language server said it ends there, which the text alone would
+    /// not say again.
+    told: bool,
 }
 
 impl Row {
@@ -288,6 +291,25 @@ impl Row {
             false => self.to,
         }
     }
+}
+
+/// A folded block whose end only a language server knew, as a session keeps it.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Told {
+    pub head: usize,
+    pub end: usize,
+    /// Of the lines it is made of. One that no longer matches is a fold that
+    /// does not come back.
+    pub mark: u64,
+}
+
+fn mark(text: &Rope, (head, end): (usize, usize)) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for line in text.lines_at(head).take(end + 1 - head) {
+        line.chars().for_each(|c| c.hash(&mut hasher));
+    }
+    hasher.finish()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -400,8 +422,27 @@ impl Folds {
     /// heads: where each fold *ends* is worked out again from the text it is
     /// restored against, which is the only honest thing to do with a file that
     /// may have been edited by something else in the meantime.
+    #[cfg(test)]
     pub fn heads(&self) -> Vec<usize> {
         self.spans.iter().map(|s| s.lines.0).collect()
+    }
+
+    /// The same for a session: the heads the text says the end of, and the
+    /// blocks a server did, whole and with a mark of what is in them.
+    pub fn kept(&self, text: &Rope) -> (Vec<usize>, Vec<Told>) {
+        let (told, read): (Vec<&Span>, Vec<&Span>) = self.spans.iter().partition(|span| span.told);
+        let told = told.iter().map(|span| Told { head: span.lines.0, end: span.lines.1, mark: mark(text, span.lines) });
+        (read.iter().map(|span| span.lines.0).collect(), told.collect())
+    }
+
+    /// Fold what a server said folds, before it has said anything: only where
+    /// the lines are the very ones it was said of.
+    pub fn restore_told(&mut self, text: &Rope, version: u64, told: &[Told]) {
+        let same = |block: &&Told| block.end < text.len_lines() && block.head < block.end && mark(text, (block.head, block.end)) == block.mark;
+        for block in told.iter().filter(same) {
+            self.add(text, block.head, block.end, true);
+        }
+        self.rebuild(text, version);
     }
 
     /// The heads the screen has an arrow for: the outermost folds. What a test
@@ -414,6 +455,17 @@ impl Folds {
 
     /// Fold the block at `head`, which ends at `end`.
     pub fn fold(&mut self, text: &Rope, version: u64, head: usize, end: usize) {
+        self.add(text, head, end, false);
+        self.rebuild(text, version);
+    }
+
+    /// The same for a block only a language server knows the end of.
+    pub fn fold_told(&mut self, text: &Rope, version: u64, head: usize, end: usize) {
+        self.add(text, head, end, true);
+        self.rebuild(text, version);
+    }
+
+    fn add(&mut self, text: &Rope, head: usize, end: usize, told: bool) {
         if end <= head || head >= text.len_lines() {
             return;
         }
@@ -421,8 +473,8 @@ impl Folds {
         self.spans.push(Span {
             at: (text.line_to_char(head), text.line_to_char(end)),
             lines: (head, end),
+            told,
         });
-        self.rebuild(text, version);
     }
 
     /// Unfold whatever is folded at `line` — the fold it heads, or the fold
@@ -461,10 +513,7 @@ impl Folds {
         self.clear();
         for head in heads {
             if let Some(end) = extent(text, tab_width, *head) {
-                self.spans.push(Span {
-                    at: (text.line_to_char(*head), text.line_to_char(end)),
-                    lines: (*head, end),
-                });
+                self.add(text, *head, end, false);
             }
         }
         self.rebuild(text, version);
@@ -1036,5 +1085,25 @@ mod tests {
             assert_eq!(folds.next_line(line), line + 1);
         }
         assert_eq!(folds.visible_lines(900), 900);
+    }
+
+    /// A block only a server knew comes back where its lines are the same, and
+    /// not where they are not.
+    #[test]
+    fn a_told_fold_comes_back_to_the_same_lines() {
+        let text = Rope::from_str("use a;\nuse b;\nuse c;\nfn x() {}\n");
+        let mut folds = Folds::default();
+        folds.fold_told(&text, 1, 0, 2);
+        let (heads, told) = folds.kept(&text);
+        assert!(heads.is_empty());
+        let mut back = Folds::default();
+        back.restore_told(&text, 1, &told);
+        assert_eq!(back.fold_at(0), Some(2));
+        assert_eq!(back.kept(&text).1, told, "and is kept again");
+        for changed in ["use a;\nuse z;\nuse c;\nfn x() {}\n", "use a;\n", ""] {
+            let mut back = Folds::default();
+            back.restore_told(&Rope::from_str(changed), 1, &told);
+            assert!(back.heads().is_empty(), "{changed:?}");
+        }
     }
 }

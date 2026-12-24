@@ -201,7 +201,7 @@
   "completion_icon_width": 16.0,
 
   // Largest width of the documentation beside the list.
-  "completion_about_width": 420.0,
+  "completion_about_width": 560.0,
 
   // Space inside a menu entry.
   "menu_item_padding": [3.0,6.0,3.0,6.0],

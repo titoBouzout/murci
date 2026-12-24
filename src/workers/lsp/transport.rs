@@ -339,11 +339,11 @@ impl Listener {
         // The one answer with thousands of things in it, read without a tree.
         if kind == Ask::Complete {
             let Some(raw) = raw else { return Some(LspReply::Empty) };
-            let (items, incomplete) = parse_completions(raw.get());
+            let (items, incomplete, commits) = parse_completions(raw.get());
             if items.iter().any(|item| item.resolvable || item.documented) {
                 self.tell(Said::Completed(request, raw.get().to_string()));
             }
-            return Some(some(items, |items| LspReply::Completions { items, incomplete }));
+            return Some(some(items, |items| LspReply::Completions { items, incomplete, commits }));
         }
         let result = &tree(raw);
         let prepared = |item: &Value| {
@@ -359,7 +359,7 @@ impl Listener {
                 .map_or(LspReply::Empty, |(span, placeholder)| LspReply::Naming { span, placeholder }),
             // A rename and a code action carrying an edit are the same
             // answer: a `WorkspaceEdit`.
-            Ask::Rename | Ask::Moving => some(parse_workspace_edit(result), LspReply::Edits),
+            Ask::Rename | Ask::Moving | Ask::Deleting => some(parse_workspace_edit(result), LspReply::Edits),
             // A name with several things under it is asked about by the first,
             // which is the one the server thinks is meant.
             Ask::Callers | Ask::Callees | Ask::Supertypes | Ask::Subtypes if detail != Detail::Prepared => {
@@ -400,6 +400,7 @@ impl Listener {
             }
             Ask::Describe => parse_described(result).map_or(LspReply::Empty, LspReply::Described),
             Ask::Widen => some(parse_holding(result), LspReply::Holding),
+            Ask::Spell => some(parse_spellings(result), LspReply::Spelled),
             Ask::Blocks => LspReply::Blocks(parse_blocks(result)),
             Ask::Colors => LspReply::Colors(parse_colors(result)),
             Ask::Format | Ask::Typed | Ask::BeforeSave => some(parse_edits(result), |edits| {

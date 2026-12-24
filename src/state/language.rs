@@ -192,7 +192,10 @@ impl AppState {
         };
         let footing = match kind {
             Ask::Rename | Ask::Actions | Ask::OrganizeImports | Ask::FixAll | Ask::Lenses => Footing::Texts(self.texts()),
-            _ => Footing::Alone,
+            _ => match detail {
+                Detail::Color { rgba, .. } => Footing::Color(rgba),
+                _ => Footing::Alone,
+            },
         };
         self.asks.insert(
             request,
@@ -283,7 +286,7 @@ impl AppState {
             // word for as long as it rests there. A signature and a formatting
             // question leave nothing on the screen to take back.
             Response::Clear => match kind {
-                Ask::Complete => self.close_completions_of(view),
+                Ask::Complete => self.close_completions_of(view, w),
                 Ask::Occurrences => self.mark_occurrences(view, doc, pos, Vec::new()),
                 _ => {}
             },
@@ -730,7 +733,7 @@ impl AppState {
             return self.complete_the_rest(&ask, reply, w);
         }
         if ask.kind == Ask::Describe {
-            return self.completion_described(&ask, reply);
+            return self.completion_described(&ask, reply, w);
         }
         // Lazy, never stale: an answer describing text that has since been
         // edited is dropped rather than shown against the text that is there.
@@ -781,7 +784,7 @@ impl AppState {
         }
         // Typed further into while the answer was coming: what is not the whole
         // list for the shorter name says nothing about the longer one.
-        let whole = matches!(&reply, LspReply::Completions { items, incomplete: false } if !items.is_empty());
+        let whole = matches!(&reply, LspReply::Completions { items, incomplete: false, .. } if !items.is_empty());
         if ask.kind == Ask::Complete && !whole && self.typed_past(&ask) {
             if self.views.get(&ask.view).is_some_and(|view| view.cursor() == ask.anchor) {
                 self.lsp_query(ask.view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
@@ -865,8 +868,8 @@ impl AppState {
             // chase is answered above. One that lands here belongs to a
             // question that has since been let go of.
             LspReply::Named(_) => {}
-            LspReply::Completions { items, incomplete } => {
-                self.open_completions(request, &ask, items, incomplete)
+            LspReply::Completions { items, incomplete, commits } => {
+                self.open_completions(request, &ask, items, incomplete, commits, w)
             }
             // What the server says is the name here: the field opens on it,
             // over the run the server named rather than over this editor's
@@ -966,6 +969,15 @@ impl AppState {
             LspReply::Empty if ask.kind == Ask::Typed => {}
             // Asked by an accepted completion, and answered above.
             LspReply::Resolved(_) | LspReply::Described(_) => {}
+            LspReply::Spelled(ways) => {
+                if let Footing::Color(asked) = ask.footing {
+                    self.color_spelled(ask.view, asked, &ways, w);
+                }
+            }
+            // The text stays as it is, and the wheel says otherwise.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Spell => {
+                self.set_status("the language server cannot write that color here")
+            }
             // The server did it on its own side. What it changed, if anything,
             // arrives separately as an edit to apply.
             LspReply::Done => self.set_status("done"),
@@ -974,7 +986,7 @@ impl AppState {
             // line — a message every time a word has no completions is the
             // status line reporting on typing.
             LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Complete => {
-                self.close_completions_of(ask.view)
+                self.close_completions_of(ask.view, w)
             }
             // Where else this name is used, under the name. Not a popup, not a
             // list, not the status line: it is drawn, and the only thing that
@@ -1516,9 +1528,25 @@ impl AppState {
         if files.is_empty() {
             return;
         }
+        let gone = files.iter().map(|(from, to)| (from.clone(), Some(to.clone()))).collect();
+        let request = self.expect(gone);
+        w.lsp.moving(request, files.clone());
+        for (from, to) in files {
+            w.fs.rename(from, to);
+        }
+    }
+
+    /// The same for files going for good.
+    pub(super) fn remove_files(&mut self, paths: Vec<PathBuf>, permanent: bool, w: &Workers) {
+        let request = self.expect(paths.iter().map(|path| (path.clone(), None)).collect());
+        w.lsp.deleting(request, paths.clone());
+        w.fs.remove(paths, permanent);
+    }
+
+    /// Hold what the servers will say about files on their way.
+    fn expect(&mut self, files: Vec<(PathBuf, Option<PathBuf>)>) -> u64 {
         let request = self.next_ask;
         self.next_ask += 1;
-        w.lsp.moving(request, files.clone());
         // Whether anything comes of one is never said, so the oldest go.
         if self.moves.len() == SERVER_QUESTIONS {
             self.moves.remove(0);
@@ -1529,22 +1557,31 @@ impl AppState {
             asked: std::time::SystemTime::now(),
             texts: self.texts(),
             fixes: Vec::new(),
-            files: files.clone(),
+            files,
         });
-        for (from, to) in files {
-            w.fs.rename(from, to);
-        }
+        request
     }
 
     /// A path is where it was going.
     pub(super) fn arrived(&mut self, from: &Path, to: &Path, w: &Workers) {
-        let is_it = |moved: &(PathBuf, PathBuf)| moved.0 == from && moved.1 == to;
+        let is_it = |moved: &(PathBuf, Option<PathBuf>)| moved.0 == from && moved.1.as_deref() == Some(to);
         let Some(at) = self.moves.iter().position(|moves| moves.left.iter().any(is_it)) else { return };
         self.moves[at].left.retain(|moved| !is_it(moved));
         if self.moves[at].left.is_empty() {
-            w.lsp.moved(self.moves[at].files.clone());
+            let moved = self.moves[at].files.iter().filter_map(|(from, to)| Some((from.clone(), to.clone()?)));
+            w.lsp.moved(moved.collect());
             self.offer_to_follow(at);
         }
+    }
+
+    /// And these are nowhere any more.
+    pub(super) fn left_for_good(&mut self, paths: Vec<PathBuf>, w: &Workers) {
+        let is_it = |gone: &(PathBuf, Option<PathBuf>)| gone.1.is_none() && paths.contains(&gone.0);
+        if let Some(at) = self.moves.iter().position(|moves| moves.left.iter().any(is_it)) {
+            self.moves[at].left.retain(|gone| !is_it(gone));
+            self.offer_to_follow(at);
+        }
+        w.lsp.deleted(paths);
     }
 
     /// Ask whether to make what the servers want changed after a move, once it
@@ -1553,13 +1590,19 @@ impl AppState {
         let Some(moves) = self.moves.get_mut(at).filter(|moves| moves.left.is_empty() && !moves.fixes.is_empty()) else { return };
         let mut fixes = std::mem::take(&mut moves.fixes);
         let (asked, files) = (moves.asked, moves.files.clone());
+        // A file that is gone has nothing to change in it.
+        let gone = |path: &Path| files.iter().any(|(from, to)| to.is_none() && path.starts_with(from));
+        fixes.retain(|fix| !matches!(fix, Fix::Edit { path, .. } if gone(path)));
+        if fixes.is_empty() {
+            return;
+        }
         let mut about = Vec::new();
         for fix in &mut fixes {
             let Fix::Edit { path, version, .. } = fix else { continue };
             // Named by where it was, and it is there no longer.
-            if let Some(now) = files.iter().find_map(|(from, to)| match path.strip_prefix(from).ok()? {
-                rest if rest.as_os_str().is_empty() => Some(to.clone()),
-                rest => Some(to.join(rest)),
+            if let Some(now) = files.iter().find_map(|(from, to)| match (path.strip_prefix(from).ok()?, to.as_ref()?) {
+                (rest, to) if rest.as_os_str().is_empty() => Some(to.clone()),
+                (rest, to) => Some(to.join(rest)),
             }) {
                 *path = now;
             }
@@ -1569,15 +1612,18 @@ impl AppState {
             }
             about.push(path.display().to_string());
         }
-        let name = match &files[..] {
-            [(_, to)] => to.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            _ => "What was moved".to_string(),
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let what = match &files[..] {
+            [(from, None)] => format!("{} is gone.", name(from)),
+            [(_, Some(to))] => format!("{} is somewhere else now.", name(to)),
+            [(_, None), ..] => "What was deleted is gone.".to_string(),
+            _ => "What was moved is somewhere else now.".to_string(),
         };
         let update = dialog::Button::new("Update", Action::FollowMove { fixes, asked });
         self.ask(
             dialog::Dialog {
                 title: "Update References".into(),
-                message: format!("{name} is somewhere else now. The language server would change these files to match:"),
+                message: format!("{what} The language server would change these files to match:"),
                 buttons: vec![update, dialog::Button::cancel("Leave Them")],
                 paths: Vec::new(),
                 default: 1,
@@ -1910,6 +1956,8 @@ impl AppState {
         ask: &PendingAsk,
         items: Vec<crate::workers::lsp::Completion>,
         incomplete: bool,
+        commits: Option<Vec<char>>,
+        w: &Workers,
     ) {
         let Some(view) = self.views.get(&ask.view) else {
             return;
@@ -1951,6 +1999,7 @@ impl AppState {
             incomplete,
             version: doc.version,
             at: caret,
+            commits,
             described: HashMap::new(),
         };
         session.refilter(&prefix);
@@ -1958,7 +2007,9 @@ impl AppState {
         // the user is typing, and the answer to "nothing matches what you have
         // typed" is the text they are typing.
         let list = Some(session).filter(|session| !session.shown.is_empty());
-        if let Some(window) = self.window_of_view(ask.view).and_then(|id| self.win_by_mut(id)) {
+        let Some(window) = self.window_of_view(ask.view) else { return };
+        self.end_completions(|win| win.id == window, w);
+        if let Some(window) = self.win_by_mut(window) {
             window.completion = list;
         }
     }
@@ -1995,10 +2046,45 @@ impl AppState {
     }
 
     /// Take down whatever list this view has up.
-    pub(super) fn close_completions_of(&mut self, view: TabId) {
-        for window in &mut self.windows {
-            window.completion.take_if(|list| list.view == view);
+    pub(super) fn close_completions_of(&mut self, view: TabId, w: &Workers) {
+        self.end_completions(|win| win.completion.as_ref().is_some_and(|list| list.view == view), w);
+    }
+
+    /// The one way a list comes down: the pages about its rows go with it.
+    pub(super) fn end_completions(&mut self, of: impl Fn(&Window) -> bool, w: &Workers) {
+        let ended: Vec<completion::Session> =
+            self.windows.iter_mut().filter(|win| of(win)).filter_map(|win| win.completion.take()).collect();
+        for page in ended.iter().flat_map(completion::Session::pages) {
+            self.release_view(page, w);
         }
+    }
+
+    /// Whether what is typed accepts the row in force, which the server says
+    /// ends a name: the row goes in, and what was typed after it. Whether that
+    /// was all of it.
+    ///
+    /// Only where some of the name has been typed. A list opened by a `.` picks
+    /// a row nobody asked for, and `0..` must stay what it is.
+    pub(super) fn commit_completion(&mut self, view: TabId, op: &EditOp, w: &Workers) -> bool {
+        if !self.lsp_settings.complete_on_characters {
+            return false;
+        }
+        let typed = match op {
+            EditOp::Insert(text) => single_char(text),
+            _ => None,
+        };
+        let (Some(typed), Some(list)) = (typed, self.completions().filter(|list| list.view == view && list.start < list.at)) else {
+            return false;
+        };
+        let Some(row) = list.item() else { return false };
+        let able = self.able(view).map(|able| &able.commit);
+        if !row.commits.as_ref().or(list.commits.as_ref()).or(able).is_some_and(|commits| commits.contains(&typed)) {
+            return false;
+        }
+        // One that brings its brackets has typed this one already.
+        let brings = typed == '(' && row.insert.contains('(');
+        self.accept(None, !brings, w);
+        brings
     }
 
     /// What an edit means for the list: narrow it, ask again, or open one.
@@ -2059,7 +2145,7 @@ impl AppState {
             // A separator inside the prefix is the word having ended: the
             // caret is past a bracket or a space that the list was never about.
             if prefix.chars().any(|c| !word(c)) {
-                return self.close_completions_of(view);
+                return self.close_completions_of(view, w);
             }
             // The server said its list was partial, so a longer prefix is a
             // different list and only it knows what is in it.
@@ -2078,11 +2164,11 @@ impl AppState {
             // Narrowed to nothing: the word being typed is not one the server
             // offered, and a list of no rows would hang there saying so.
             if self.win().completion.as_ref().is_some_and(|c| c.shown.is_empty()) {
-                self.close_completions_of(view);
+                self.close_completions_of(view, w);
             }
             return;
         }
-        self.close_completions_of(view);
+        self.close_completions_of(view, w);
         if !self.lsp_settings.complete_while_typing {
             return;
         }
@@ -2154,6 +2240,12 @@ impl AppState {
     /// after accepting a completion has to be the completion, not the import
     /// with the name left behind.
     pub(super) fn accept_completion(&mut self, index: Option<usize>, w: &Workers) {
+        self.accept(index, false, w);
+    }
+
+    /// `past` leaves the carets after what went in rather than on its first
+    /// placeholder, for something typed to follow it.
+    fn accept(&mut self, index: Option<usize>, past: bool, w: &Workers) {
         let Some(session) = self.completions() else {
             return;
         };
@@ -2175,6 +2267,7 @@ impl AppState {
             true => completion::flatten(&item.insert),
             false => (item.insert.clone(), None),
         };
+        let select = select.filter(|_| !past);
         let extra = item.extra.clone();
         let rest = (item.resolvable && extra.is_empty()).then_some((session.answer, item.index));
         let separators = self.settings().word_separators.clone();
@@ -2265,7 +2358,8 @@ impl AppState {
         // list applying each edit's shift, so a position must meet the edits
         // *below* it before the ones above have moved it.
         edits.reverse();
-        self.win_mut().completion = None;
+        let window = self.window;
+        self.end_completions(|win| win.id == window, w);
         if edits.is_empty() {
             return;
         }
@@ -2356,7 +2450,7 @@ impl AppState {
         let (answer, sent) = (session.answer, row.index);
         // What the list says of it already is all there is.
         if !row.documented && !row.resolvable {
-            return self.keep_description(answer, sent, None);
+            return self.keep_description(answer, sent, None, w);
         }
         let before: Vec<u64> = self.asks.iter().filter(|(_, ask)| ask.kind == Ask::Describe && ask.view == view).map(|(id, _)| *id).collect();
         for id in before {
@@ -2366,7 +2460,7 @@ impl AppState {
         self.ask_of_row(view, Ask::Describe, answer, sent, w);
     }
 
-    fn completion_described(&mut self, ask: &PendingAsk, reply: LspReply) {
+    fn completion_described(&mut self, ask: &PendingAsk, reply: LspReply, w: &Workers) {
         let Footing::Row { answer, index } = ask.footing else { return };
         let markdown = match reply {
             LspReply::Described(markdown) => Some(markdown),
@@ -2375,16 +2469,34 @@ impl AppState {
         let language = self.docs.get(ask.doc).map(|doc| doc.language).unwrap_or_default();
         let width = self.lsp_settings.popup_code_width;
         let rendered = markdown.map(|markdown| crate::syntax::markdown::render(&markdown, language, Some(width)));
-        self.keep_description(answer, index, rendered.filter(|rendered| !rendered.text.trim().is_empty()));
+        let said = rendered.filter(|rendered| !rendered.text.trim().is_empty());
+        let page = said.map(|said| Document::rendered(ask.kind.label().to_string(), said, language));
+        self.keep_description(answer, index, page, w);
     }
 
     /// File what a row is, under the list it is in, if that is still up.
     /// `sent` is its place in what the server sent.
-    fn keep_description(&mut self, answer: u64, sent: usize, said: Option<crate::syntax::markdown::Rendered>) {
-        let mut lists = self.windows.iter_mut().filter_map(|window| window.completion.as_mut());
-        let Some(list) = lists.find(|list| list.answer == answer) else { return };
-        if let Some(at) = list.items.iter().position(|item| item.index == sent) {
-            list.described.insert(at, said);
+    fn keep_description(&mut self, answer: u64, sent: usize, page: Option<Document>, w: &Workers) {
+        let of = |win: &Window| {
+            let list = win.completion.as_ref().filter(|list| list.answer == answer)?;
+            Some((win.id, list.items.iter().position(|item| item.index == sent)?))
+        };
+        let Some((window, row)) = self.windows.iter().find_map(of) else { return };
+        let page = page.map(|page| {
+            let doc = self.docs.insert(page);
+            let mut view = self.new_view(doc);
+            // As a hover is: the prose wraps in the box, and nothing is beside it.
+            view.prefs.word_wrap = Some(true);
+            view.prefs.minimap = Some(false);
+            let id = self.next_tab();
+            self.views.insert(id, view);
+            (id, doc)
+        });
+        if let Some(list) = self.win_by_mut(window).and_then(|win| win.completion.as_mut()) {
+            list.described.insert(row, page.map(|(id, _)| id));
+        }
+        if let Some((_, doc)) = page {
+            self.request_highlight(doc, w);
         }
     }
 

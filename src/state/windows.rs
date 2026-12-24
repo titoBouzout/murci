@@ -742,7 +742,7 @@ impl AppState {
                 (!doc.read_only)
                     .then(|| doc.path.clone())
                     .flatten()
-                    .map(|path| (path, view.session()))
+                    .map(|path| (path, view.session(&doc.text)))
             })
             .collect();
         for (path, view) in remember {
@@ -781,6 +781,7 @@ impl AppState {
             self.ask(question);
         }
         self.window = id;
+        self.end_completions(|win| win.id == id, w);
         self.windows.remove(index);
         self.focus_order.retain(|other| *other != id);
         // The one asymmetry between windows, and it is the platform's, not

@@ -9,7 +9,9 @@
 use egui::{Id, Order, Pos2, Rect, Stroke, Vec2};
 
 use crate::state::action::Action;
+use crate::state::document::Document;
 use crate::state::popup::{Popup, PopupKind};
+use crate::state::AppState;
 use crate::workers::lsp::Ask;
 use crate::tabs::editor::digits;
 use crate::ui::Ctx;
@@ -26,6 +28,30 @@ const MEASURED: usize = 40;
 /// strip, and the same one the text beside it keeps from the border.
 const ASK_PADDING: Vec2 = Vec2::new(9.0, 3.0);
 
+/// How tall a row is and how wide a character, as the editor inside draws them.
+pub(super) fn cell(state: &AppState, ui: &egui::Ui) -> (f32, f32) {
+    let font = egui::FontId::monospace(state.settings().font_size);
+    let spacing = state.metrics().line_spacing;
+    ui.ctx().fonts_mut(|f| ((f.row_height(&font) + spacing).max(1.0), f.glyph_width(&font, 'M').max(1.0)))
+}
+
+/// The longest of the lines a box is measured around, in characters.
+pub(super) fn longest_line(doc: &Document) -> usize {
+    doc.text.lines().take(MEASURED).map(|line| line.len_chars()).max().unwrap_or(0)
+}
+
+/// The rows a text comes to wrapped at `cols`, counted no further than `enough`.
+pub(super) fn wrapped_rows(state: &AppState, doc: &Document, cols: usize, enough: usize) -> usize {
+    let mut rows = 0;
+    for line in 0..doc.len_lines() {
+        rows += crate::tabs::editor::wrap_ranges(doc, state.tab_width(doc), cols, line).len();
+        if rows > enough {
+            break;
+        }
+    }
+    rows
+}
+
 /// Draw one popup over the view that opened it, anchored at `anchor` — the
 /// bottom-left of the character it was asked about.
 pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Action> {
@@ -34,14 +60,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let mut actions: Vec<Action> = Vec::new();
     let focused = state.focus() == Some(popup.id);
 
-    let font = egui::FontId::monospace(state.settings().font_size);
-    let (row_h, char_w) = ui.ctx().fonts_mut(|f| {
-        (
-            // As tall as the editor inside draws one.
-            (f.row_height(&font) + theme.metrics.line_spacing).max(1.0),
-            f.glyph_width(&font, 'M').max(1.0),
-        )
-    });
+    let (row_h, char_w) = cell(state, ui);
 
     // A popup is measured around the longest line it has, and `popup_max_width`
     // is what stops that being the width of the screen: past there the box
@@ -69,12 +88,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let (line_count, longest) = match doc {
         Some(doc) => (
             doc.len_lines(),
-            doc.text
-                .lines()
-                .take(MEASURED)
-                .map(|l| l.len_chars())
-                .max()
-                .unwrap_or(0),
+            longest_line(doc),
         ),
         None => (1, 0),
     };
@@ -183,14 +197,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         let cols = ((w - gutter_w - rail_w - pad.horizontal() - 2.0) / char_w)
             .floor()
             .max(1.0) as usize;
-        let mut rows = 0;
-        for line in 0..line_count {
-            rows += crate::tabs::editor::wrap_ranges(doc, state.tab_width(doc), cols, line).len();
-            if rows > enough {
-                break;
-            }
-        }
-        rows
+        wrapped_rows(state, doc, cols, enough)
     };
 
     // Below the character it points at, or above when there is more room there,

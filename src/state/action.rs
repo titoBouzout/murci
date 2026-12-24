@@ -880,6 +880,8 @@ pub enum Action {
     /// unsaved work in them close, and the ones holding work stay, because a
     /// buffer is the last copy of it once the file is gone.
     PathsDeleted(Vec<PathBuf>),
+    /// These were made here, by name or as copies.
+    PathsCreated(Vec<PathBuf>),
     /// The answers to the naming questions above, once the user has replied.
     CreatePath { path: PathBuf, dir: bool },
     MovePath { from: PathBuf, to: PathBuf },

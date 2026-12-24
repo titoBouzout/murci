@@ -79,7 +79,7 @@ impl AppState {
                     continue;
                 }
                 if let Some(path) = doc.path.clone() {
-                    places.record(path, view.session());
+                    places.record(path, view.session(&doc.text));
                 }
             }
         }
@@ -93,7 +93,7 @@ impl AppState {
             .enumerate()
             .filter_map(|(index, t)| {
                 let doc = self.doc_of(t.id)?;
-                let view = self.views.get(&t.id).map(|v| v.session()).unwrap_or_default();
+                let view = self.views.get(&t.id).map(|v| v.session(&doc.text)).unwrap_or_default();
                 // A tab that is git output comes back as the *command*, not as
                 // what it said: the text is something a command can print
                 // again, and what it said stopped being true the moment the
@@ -225,7 +225,7 @@ impl AppState {
                         syntax: None,
                         indent_tabs: None,
                         text: Some(text),
-                        view: self.views.get(&hidden).map(|v| v.session()).unwrap_or_default(),
+                        view: self.views.get(&hidden).map(|v| v.session(&document.text)).unwrap_or_default(),
                         git: None,
                         find: None,
                         search: None,

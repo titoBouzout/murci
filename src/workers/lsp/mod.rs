@@ -205,6 +205,10 @@ pub enum Ask {
     Link,
     /// What else has to change when files move (`workspace/willRenameFiles`).
     Moving,
+    /// What else has to change when files go (`workspace/willDeleteFiles`).
+    Deleting,
+    /// How a colour is written where one is (`textDocument/colorPresentation`).
+    Spell,
     /// What the completion resting under the pick is (`completionItem/resolve`),
     /// which is the same request as [`Ask::Resolve`] about a row not taken yet.
     Describe,
@@ -264,6 +268,8 @@ pub enum Detail {
     Typed { text: char, width: usize, spaces: bool },
     /// Every place asked about at once, as lines and columns.
     Places(Vec<(usize, usize)>),
+    /// A colour, and what it would be written over.
+    Color { rgba: [u8; 4], span: Span },
 }
 
 impl Ask {
@@ -312,6 +318,8 @@ impl Ask {
             Ask::Lenses => "textDocument/codeLens",
             Ask::Unfold => "codeAction/resolve",
             Ask::Moving => "workspace/willRenameFiles",
+            Ask::Deleting => "workspace/willDeleteFiles",
+            Ask::Spell => "textDocument/colorPresentation",
             Ask::Describe => "completionItem/resolve",
             Ask::Typed => "textDocument/onTypeFormatting",
             Ask::BeforeSave => "textDocument/willSaveWaitUntil",
@@ -359,6 +367,8 @@ impl Ask {
             // the user is waiting for.
             Ask::Link => "definition",
             Ask::Moving => "moved files",
+            Ask::Deleting => "deleted files",
+            Ask::Spell => "way to write that color",
             Ask::Describe => "documentation",
             Ask::Typed => "formatting",
             Ask::BeforeSave => "changes before saving",
@@ -514,6 +524,8 @@ pub struct Completion {
     /// Whether the row came with its documentation, which stays with the worker
     /// until somebody reads it.
     pub documented: bool,
+    /// The characters that accept it when typed, where the row says.
+    pub commits: Option<Vec<char>>,
     /// Where this was in the list the server sent, which is how it is asked
     /// about again.
     pub index: usize,
@@ -637,7 +649,12 @@ pub enum LspReply {
     /// whether it said the list is partial (`isIncomplete`) — which is the
     /// server saying "ask me again when they type more", and the only thing
     /// that makes a keystroke cost a round trip once a list is up.
-    Completions { items: Vec<Completion>, incomplete: bool },
+    Completions {
+        items: Vec<Completion>,
+        incomplete: bool,
+        /// What accepts a row that does not say for itself, if the list says.
+        commits: Option<Vec<char>>,
+    },
     /// A `WorkspaceEdit`: what to change, where, in the order the server said
     /// it. What a rename answers, and what a code action carrying an edit
     /// comes to.
@@ -667,6 +684,8 @@ pub enum LspReply {
     Done,
     /// What a completion is, as markdown.
     Described(String),
+    /// The ways a colour could be written, in the server's order.
+    Spelled(Vec<String>),
     /// The runs of text that hold the places asked about, of all of them.
     Holding(Vec<Span>),
     /// The first and last line of each block, by the first, one for each.
@@ -688,6 +707,8 @@ pub struct Abilities {
     /// The characters that open the completion list: `.` nearly everywhere,
     /// and `:` in Rust.
     pub complete: Vec<char>,
+    /// And those that accept a row of it, where nothing nearer says.
+    pub commit: Vec<char>,
     /// Those after which the call being typed says something else.
     pub signature: Vec<char>,
     /// Those it lays lines out after.
@@ -871,6 +892,10 @@ pub enum LspMessage {
     Moving { request: u64, files: Vec<(PathBuf, PathBuf)> },
     /// And that they have.
     Moved(Vec<(PathBuf, PathBuf)>),
+    /// The same for files about to go, gone, and made.
+    Deleting { request: u64, paths: Vec<PathBuf> },
+    Deleted(Vec<PathBuf>),
+    Created(Vec<PathBuf>),
     /// Whether the edits a server asked for (`workspace/applyEdit`) were made.
     Applied { asked: ServerQuestion, applied: bool },
     Shutdown,
@@ -1098,6 +1123,15 @@ impl LspHandle {
     /// reply to `request`, one from each that has something to say.
     pub fn moving(&self, request: u64, files: Vec<(PathBuf, PathBuf)>) {
         let _ = self.tx.send(LspMessage::Moving { request, files });
+    }
+    pub fn deleting(&self, request: u64, paths: Vec<PathBuf>) {
+        let _ = self.tx.send(LspMessage::Deleting { request, paths });
+    }
+    pub fn deleted(&self, paths: Vec<PathBuf>) {
+        let _ = self.tx.send(LspMessage::Deleted(paths));
+    }
+    pub fn created(&self, paths: Vec<PathBuf>) {
+        let _ = self.tx.send(LspMessage::Created(paths));
     }
     pub fn moved(&self, files: Vec<(PathBuf, PathBuf)>) {
         let _ = self.tx.send(LspMessage::Moved(files));
@@ -1455,11 +1489,19 @@ mod tests {
     #[test]
     fn completions_come_out_of_every_shape_the_protocol_has() {
         // A bare array is a complete list.
-        let (items, incomplete) = parse_completions(r#"[{ "label": "len" }]"#);
+        let (items, incomplete, _) = parse_completions(r#"[{ "label": "len" }]"#);
         assert_eq!(items.len(), 1);
         assert!(!incomplete);
         // The label stands in for everything the item did not say.
         assert_eq!(items[0].insert, "len");
+        assert_eq!(items[0].commits, None);
+
+        // What accepts a row, said once for the list and by a row for itself.
+        let (rows, _, commits) = parse_completions(
+            r#"{ "itemDefaults": { "commitCharacters": [".", ","] }, "items": [{ "label": "a" }, { "label": "b", "commitCharacters": [] }] }"#,
+        );
+        assert_eq!(commits, Some(vec!['.', ',']));
+        assert_eq!((&rows[0].commits, &rows[1].commits), (&None, &Some(Vec::new())));
         assert_eq!(items[0].filter, "len");
         assert_eq!(items[0].sort, "len");
 
@@ -1492,7 +1534,7 @@ mod tests {
             ],
         })
         .to_string();
-        let (items, incomplete) = parse_completions(&answer);
+        let (items, incomplete, _) = parse_completions(&answer);
         assert!(incomplete, "the server wants asking again");
         assert_eq!(items.len(), 4, "a row that cannot be read loses only itself");
         let far = &items[3];
@@ -2363,7 +2405,7 @@ while True:
             'documentLinkProvider': {'resolveProvider': True}, 'codeLensProvider': {},
             'executeCommandProvider': {'commands': ['go']}, 'codeActionProvider': {'resolveProvider': True},
             'semanticTokensProvider': {'legend': {'tokenTypes': ['class'], 'tokenModifiers': []}, 'full': True},
-            'workspace': {'fileOperations': {'willRename': {'filters': []}}}}}})
+            'workspace': {'fileOperations': dict.fromkeys(['willRename', 'willDelete', 'didDelete', 'didCreate'], {'filters': []})}, 'colorProvider': True}}})
     elif method == 'textDocument/didOpen':
         uri = params['textDocument']['uri']
         send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri + 'other', 'diagnostics': [
@@ -2386,6 +2428,14 @@ while True:
         send({'id': id, 'result': dict(params, edit={'changes': {uri: [{'range': ranged(0, 0, 0), 'newText': 'n%d' % params['data']}]}})})
     elif method == 'textDocument/semanticTokens/full':
         send({'id': id, 'result': {'data': [1, 0, 2, 0, 0, 8, 0, 2, 0, 0]}})
+    elif method == 'workspace/willDeleteFiles':
+        send({'id': id, 'result': {'changes': {uri: [{'range': ranged(0, 0, 0), 'newText': 'd'}]}}})
+    elif method in ('workspace/didDeleteFiles', 'workspace/didCreateFiles'):
+        send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': params['files'][0]['uri'], 'diagnostics': [
+            {'range': ranged(0, 0, 1), 'message': method}]}})
+    elif method == 'textDocument/colorPresentation':
+        said = 'C(%d)' % round(params['color']['red'] * 255)
+        send({'id': id, 'result': [{'label': said}, {'label': 'x', 'textEdit': {'range': params['range'], 'newText': 'edit'}}]})
     elif method == 'workspace/willRenameFiles':
         send({'id': id, 'result': {'changes': {params['files'][0]['newUri']: [{'range': ranged(0, 0, 0), 'newText': 'm'}]}}})
     elif method == 'shutdown':
@@ -2434,6 +2484,19 @@ while True:
         handle.moving(8, vec![(path.clone(), to.clone())]);
         let LspReply::Edits(fixes) = answer(8) else { panic!("nothing to change") };
         assert!(matches!(&fixes[..], [Fix::Edit { path, .. }] if *path == to), "{fixes:?}");
+        handle.deleting(9, vec![to.clone()]);
+        assert!(matches!(answer(9), LspReply::Edits(fixes) if matches!(&fixes[..], [Fix::Edit { path: at, .. }] if *at == path)));
+        let told = |method: &str| {
+            wait(10_000, &|a| matches!(a, Action::Diagnostics { path, items, .. } if *path == to && items.iter().any(|item| item.message == method)))
+        };
+        handle.created(vec![to.with_extension("rs"), to.clone()]);
+        assert!(told("workspace/didCreateFiles").is_some(), "told of its own files");
+        handle.deleted(vec![to.clone()]);
+        assert!(told("workspace/didDeleteFiles").is_some());
+
+        let over = Span { line: 0, character: 2, end_line: 0, end_character: 5 };
+        let LspReply::Spelled(ways) = ask(10, Ask::Spell, Detail::Color { rgba: [7, 0, 0, 255], span: over }) else { panic!("no way") };
+        assert_eq!(ways, ["C(7)", "edit"]);
         handle.shutdown();
     }
 

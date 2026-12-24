@@ -762,27 +762,34 @@ pub(super) fn run(
                     }
 
                     LspMessage::Moving { request, files } => {
-                        let keys: Vec<Key> = servers.keys().cloned().collect();
-                        for key in keys {
-                            let about = moved_in(&key, &files, &registry);
+                        for key in servers.keys().cloned().collect::<Vec<_>>() {
+                            let about: Vec<_> = files.iter().filter(|(from, _)| concerns(&key, from, &registry)).cloned().collect();
                             let Some((first, _)) = about.first() else { continue };
-                            // Answered about the text on screen, not the disk's.
                             flush_server(&mut servers, &mut pending, &key, tuning.timeout);
-                            let Some(server) = servers.get_mut(&key) else { continue };
-                            if provides(&server.caps, Ask::Moving, &Detail::None) {
-                                ask(server, request, Ask::Moving, first, Detail::None, &moved_params(&about), tuning.timeout, None);
-                            }
+                            ask_ahead(servers.get_mut(&key), request, Ask::Moving, first, &moved_params(&about), tuning.timeout);
+                        }
+                    }
+
+                    LspMessage::Deleting { request, paths } => {
+                        for key in servers.keys().cloned().collect::<Vec<_>>() {
+                            let about: Vec<&PathBuf> = paths.iter().filter(|path| concerns(&key, path, &registry)).collect();
+                            let Some(first) = about.first() else { continue };
+                            flush_server(&mut servers, &mut pending, &key, tuning.timeout);
+                            ask_ahead(servers.get_mut(&key), request, Ask::Deleting, first, &named_params(&about), tuning.timeout);
                         }
                     }
 
                     LspMessage::Moved(files) => {
                         for (key, server) in servers.iter_mut() {
-                            let about = moved_in(key, &files, &registry);
-                            if !about.is_empty() && server.caps.pointer("/workspace/fileOperations/didRename").is_some_and(Value::is_object) {
+                            let about: Vec<_> = files.iter().filter(|(from, _)| concerns(key, from, &registry)).cloned().collect();
+                            if !about.is_empty() && hears_of(server, "didRename") {
                                 notify(server, "workspace/didRenameFiles", moved_params(&about));
                             }
                         }
                     }
+
+                    LspMessage::Created(paths) => tell_of(&mut servers, &registry, "didCreate", "workspace/didCreateFiles", &paths),
+                    LspMessage::Deleted(paths) => tell_of(&mut servers, &registry, "didDelete", "workspace/didDeleteFiles", &paths),
 
                     LspMessage::WillSave { path, language, root } => {
                         flush_one(&mut servers, &mut pending, &path, tuning.timeout);
@@ -1656,11 +1663,39 @@ fn tell_abilities(actions: &Sender<Action>, registry: &Registry, key: &Key, caps
 /// `TextDocumentSaveReason.Manual`.
 const SAVED_BY_HAND: u8 = 1;
 
-/// The moves a server hears about: its own project's, of files it reads and of
-/// folders, which are the names with no extension as far as can be told here.
-fn moved_in(key: &Key, files: &[(PathBuf, PathBuf)], registry: &Registry) -> Vec<(PathBuf, PathBuf)> {
-    let reads = |path: &Path| path.extension().is_none() || registry.languages(&key.0).any(|language| language == Language::from_path(path));
-    files.iter().filter(|(from, _)| watches(key.1.as_deref(), from) && reads(from)).cloned().collect()
+/// Whether a server hears about a file made, moved or deleted: its own
+/// project's, one it reads or a folder, which is a name with no extension as
+/// far as can be told here.
+fn concerns(key: &Key, path: &Path, registry: &Registry) -> bool {
+    let reads = path.extension().is_none() || registry.languages(&key.0).any(|language| language == Language::from_path(path));
+    reads && watches(key.1.as_deref(), path)
+}
+
+/// Ask a server what else has to change, before anything has. It has been told
+/// the text on screen by now, which is what it answers about.
+fn ask_ahead(server: Option<&mut Server>, request: u64, kind: Ask, first: &Path, params: &Value, timeout: Option<Duration>) {
+    if let Some(server) = server.filter(|server| provides(&server.caps, kind, &Detail::None)) {
+        ask(server, request, kind, first, Detail::None, params, timeout, None);
+    }
+}
+
+fn hears_of(server: &Server, operation: &str) -> bool {
+    server.caps.pointer("/workspace/fileOperations").and_then(|operations| operations.get(operation)).is_some_and(Value::is_object)
+}
+
+/// Tell each server that wants to know of the files of its own among these.
+fn tell_of(servers: &mut HashMap<Key, Server>, registry: &Registry, operation: &str, method: &str, paths: &[PathBuf]) {
+    for (key, server) in servers.iter_mut() {
+        let about: Vec<&PathBuf> = paths.iter().filter(|path| concerns(key, path, registry)).collect();
+        if !about.is_empty() && hears_of(server, operation) {
+            notify(server, method, named_params(&about));
+        }
+    }
+}
+
+fn named_params(paths: &[&PathBuf]) -> Value {
+    let files: Vec<Value> = paths.iter().map(|path| json!({ "uri": file_uri(path) })).collect();
+    json!({ "files": files })
 }
 
 fn moved_params(files: &[(PathBuf, PathBuf)]) -> Value {
@@ -1861,6 +1896,14 @@ pub(super) fn query_params(
             "ch": text,
             "options": { "tabSize": width, "insertSpaces": spaces },
         }),
+        (Ask::Spell, Detail::Color { rgba, span: over }) => {
+            let [red, green, blue, alpha] = rgba.map(|channel| f64::from(channel) / 255.0);
+            json!({
+                "textDocument": uri,
+                "color": { "red": red, "green": green, "blue": blue, "alpha": alpha },
+                "range": span(over),
+            })
+        }
         (Ask::Widen, Detail::Places(places)) => {
             let places: Vec<Value> = places.iter().map(|(line, character)| json!({ "line": line, "character": character })).collect();
             json!({ "textDocument": uri, "positions": places })
@@ -1945,11 +1988,12 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Lenses => return says("/codeLensProvider"),
         Ask::Unfold => return says("/codeActionProvider/resolveProvider"),
         Ask::Moving => return says("/workspace/fileOperations/willRename"),
+        Ask::Deleting => return says("/workspace/fileOperations/willDelete"),
         Ask::Typed => return says("/documentOnTypeFormattingProvider"),
         Ask::BeforeSave => return says("/textDocumentSync/willSaveWaitUntil"),
         Ask::Widen => return says("/selectionRangeProvider"),
         Ask::Blocks => return says("/foldingRangeProvider"),
-        Ask::Colors => return says("/colorProvider"),
+        Ask::Colors | Ask::Spell => return says("/colorProvider"),
         Ask::Fill => return says("/codeLensProvider/resolveProvider"),
         Ask::Pull => return caps.get("diagnosticProvider").is_some_and(Value::is_object),
     };
@@ -2515,6 +2559,7 @@ fn welcome(
                         // whether to ask at all, and that is this side's
                         // question: see `Abilities`.
                         "contextSupport": false,
+                        "completionList": { "itemDefaults": ["commitCharacters"] },
                         "completionItem": {
                             "snippetSupport": true,
                             "deprecatedSupport": true,
@@ -2523,6 +2568,7 @@ fn welcome(
                             // which this client takes the insert half: see
                             // `parse_completions`.
                             "insertReplaceSupport": true,
+                            "commitCharactersSupport": true,
                             "labelDetailsSupport": true,
                             "tagSupport": { "valueSet": [1] },
                             // What is worth a second question: the import of
@@ -2618,7 +2664,7 @@ fn welcome(
                     // gets to ask for — it would be asking for a recursive
                     // watch on the project, and there is not one to give.
                     "didChangeWatchedFiles": { "dynamicRegistration": false },
-                    "fileOperations": { "dynamicRegistration": true, "willRename": true, "didRename": true },
+                    "fileOperations": { "dynamicRegistration": true, "willRename": true, "didRename": true, "didCreate": true, "willDelete": true, "didDelete": true },
                     "diagnostics": { "refreshSupport": true },
                     "inlayHint": { "refreshSupport": true },
                     "semanticTokens": { "refreshSupport": true },

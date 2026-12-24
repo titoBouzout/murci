@@ -450,6 +450,9 @@ impl AppState {
     }
 
     pub(super) fn edit(&mut self, tab: TabId, op: EditOp, w: &Workers) {
+        if self.commit_completion(tab, &op, w) {
+            return;
+        }
         // The paste Paste And Indent asked for, arriving as an ordinary one:
         // the note is read here because this is where every edit passes,
         // whichever road it came by — egui's text or the fs worker's file
@@ -689,7 +692,7 @@ impl AppState {
         if doc.read_only || doc.linked.is_some() {
             return;
         }
-        let Some((start, end, value)) = doc.color_at(at, true) else {
+        let Some(swatch) = doc.color_at(at, true) else {
             return;
         };
         // A relative colour (`rgb(from …)`) reads as a colour and is not one
@@ -697,7 +700,7 @@ impl AppState {
         // triple over it would delete the relationship silently. Said out
         // loud, because the swatch is right there and doing nothing would look
         // like a bug.
-        if crate::syntax::color::format(value.rgba, value.notation).is_none() {
+        if !swatch.pickable() {
             self.set_status("that colour is written in terms of another one");
             return;
         }
@@ -706,13 +709,13 @@ impl AppState {
         }
         self.win_mut().picker = Some(crate::state::popup::ColorPick {
             view,
-            rgba: value.rgba,
+            rgba: swatch.tint.rgba,
             pointer,
             target: PickTarget::Text {
                 doc: doc_id,
-                start,
-                end,
-                notation: value.notation,
+                start: swatch.tint.start,
+                end: swatch.tint.end,
+                notation: swatch.notation,
             },
         });
     }
@@ -851,13 +854,68 @@ impl AppState {
     /// design, and this happens sixty times a second.
     pub(super) fn write_color(&mut self, rgba: [u8; 4], w: &Workers) {
         let Some(pick) = self.win().picker.clone() else { return };
-        let PickTarget::Text { doc: doc_id, start, end, notation } = pick.target else {
+        let PickTarget::Text { notation, .. } = pick.target else {
             return;
         };
         if pick.rgba == rgba {
             return;
         }
-        let Some(text) = crate::syntax::color::format(rgba, notation) else {
+        match notation {
+            Some(notation) => {
+                if let Some(text) = crate::syntax::color::format(rgba, notation) {
+                    self.put_color(text, rgba, w);
+                }
+            }
+            None => {
+                self.win_mut().picker = Some(crate::state::popup::ColorPick { rgba, ..pick });
+                self.ask_spelling(w);
+            }
+        }
+    }
+
+    /// Ask how the colour the wheel is on is written where it stands. One
+    /// question at a time: the wheel turns faster than a server answers, and
+    /// the answer to this one asks again if it has turned since.
+    pub(super) fn ask_spelling(&mut self, w: &Workers) {
+        let Some(crate::state::popup::ColorPick { view, rgba, target: PickTarget::Text { doc, start, end, .. }, .. }) = self.win().picker else {
+            return;
+        };
+        if self.asks.values().any(|ask| ask.kind == Ask::Spell && ask.view == view) {
+            return;
+        }
+        let Some(doc) = self.docs.get(doc).filter(|doc| start < end && end <= doc.len_chars()) else {
+            return self.close_picker();
+        };
+        let ((line, character), (end_line, end_character)) = (doc.lsp_position(start), doc.lsp_position(end));
+        let span = crate::workers::lsp::Span { line, character, end_line, end_character };
+        let detail = Detail::Color { rgba, span };
+        self.lsp_query(view, Question { at: Some(start), auto: true, detail, ..Question::about(Ask::Spell) }, w);
+    }
+
+    /// What the server said: of the ways it knows, the one the text was in.
+    pub(super) fn color_spelled(&mut self, view: TabId, asked: [u8; 4], ways: &[String], w: &Workers) {
+        let window = self.windows.iter().find(|win| win.picker.as_ref().is_some_and(|pick| pick.view == view)).map(|win| win.id);
+        let Some(window) = window else { return };
+        let was = std::mem::replace(&mut self.window, window);
+        if let Some(crate::state::popup::ColorPick { rgba, target: PickTarget::Text { doc, start, end, notation: None }, .. }) = self.win().picker {
+            let old = self.docs.get(doc).filter(|doc| end <= doc.len_chars()).map(|doc| doc.text.slice(start..end).to_string());
+            // `Color(`, `#`: what comes before the numbers.
+            let shape = |text: &str| text.find(['(', '#']).map_or(String::new(), |at| text[..=at].to_string());
+            let old = old.map(|old| shape(&old)).unwrap_or_default();
+            if let Some(text) = ways.iter().find(|way| shape(way) == old).or(ways.first()) {
+                self.put_color(text.clone(), rgba, w);
+            }
+            if rgba != asked {
+                self.ask_spelling(w);
+            }
+        }
+        self.window = was;
+    }
+
+    /// Splice a colour in over the one the picker is holding.
+    fn put_color(&mut self, text: String, rgba: [u8; 4], w: &Workers) {
+        let Some(pick) = self.win().picker.clone() else { return };
+        let PickTarget::Text { doc: doc_id, start, end, notation } = pick.target else {
             return;
         };
         let tab = pick.view;

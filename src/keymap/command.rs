@@ -2803,8 +2803,7 @@ impl Command {
             Command::PickColor => {
                 let view = view?;
                 let at = at_or_caret(view)?;
-                let (_, _, value) = state.color(view, at, true)?;
-                crate::syntax::color::format(value.rgba, value.notation)?;
+                state.color(view, at, true).filter(|swatch| swatch.pickable())?;
                 // No pointer: a chord asked, so the wheel hangs under the
                 // value the way a popup hangs under the word it is about.
                 Action::PickColor {

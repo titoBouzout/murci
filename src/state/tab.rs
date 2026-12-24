@@ -335,7 +335,10 @@ impl EditorView {
     }
 
     /// What a session carries of this view: where it was looking, and how.
-    pub fn session(&self) -> crate::user::session::ViewSession {
+    pub fn session(&self, text: &ropey::Rope) -> crate::user::session::ViewSession {
+        let (mut folds, mut told_folds) = self.folds.kept(text);
+        folds.truncate(crate::user::session::MAX_FOLDS);
+        told_folds.truncate(crate::user::session::MAX_FOLDS);
         crate::user::session::ViewSession {
             scroll_y: self.scroll_y,
             scroll_row: self.scroll_row,
@@ -347,11 +350,8 @@ impl EditorView {
                 .map(|c| (c.anchor, c.cursor))
                 .collect(),
             prefs: self.prefs.clone(),
-            folds: {
-                let mut heads = self.folds.heads();
-                heads.truncate(crate::user::session::MAX_FOLDS);
-                heads
-            },
+            folds,
+            told_folds,
         }
     }
 
@@ -378,6 +378,9 @@ impl EditorView {
                 .collect();
             self.folds
                 .set_heads(&doc.text, doc.version, tab_width, &heads);
+        }
+        if !session.told_folds.is_empty() {
+            self.folds.restore_told(&doc.text, doc.version, &session.told_folds);
         }
         self.scroll_y = session.scroll_y.max(0.0);
         self.scroll_row = session.scroll_row;

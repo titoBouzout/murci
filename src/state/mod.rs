@@ -309,6 +309,8 @@ enum Footing {
     /// A row of a list of completions, by the answer that was and its place in
     /// it.
     Row { answer: u64, index: usize },
+    /// The colour asked how to write.
+    Color([u8; 4]),
     /// The same for the command half of an offer, which is asked for once its
     /// edit is made: the answer it was in, and its place there.
     Offer { answer: u64, index: usize, texts: Vec<(DocId, u64)> },
@@ -327,17 +329,18 @@ impl Footing {
             Footing::Texts(texts) | Footing::Offer { texts, .. } => {
                 texts.iter().find(|(id, _)| *id == doc).map(|(_, version)| *version)
             }
-            Footing::Alone | Footing::Since(_) | Footing::Accepted(_) | Footing::Row { .. } => None,
+            Footing::Alone | Footing::Since(_) | Footing::Accepted(_) | Footing::Row { .. } | Footing::Color(_) => None,
         }
     }
 }
 
-/// Files moved together, and what came of asking the servers about it.
+/// Files moved or deleted together, and what came of asking the servers about
+/// it. Each by where it went, which is nowhere for one deleted.
 struct Moves {
     request: u64,
-    files: Vec<(PathBuf, PathBuf)>,
-    /// Those not there yet: nothing is changed for a move that did not happen.
-    left: Vec<(PathBuf, PathBuf)>,
+    files: Vec<(PathBuf, Option<PathBuf>)>,
+    /// Those not gone yet: nothing is changed for a move that did not happen.
+    left: Vec<(PathBuf, Option<PathBuf>)>,
     asked: std::time::SystemTime,
     texts: Vec<(DocId, u64)>,
     fixes: Vec<Fix>,
@@ -1402,7 +1405,7 @@ impl AppState {
         view: TabId,
         at: usize,
         fresh: bool,
-    ) -> Option<(usize, usize, crate::syntax::color::Value)> {
+    ) -> Option<document::Swatch> {
         let doc = self.views.get(&view)?.doc;
         self.docs.get(doc)?.color_at(at, fresh)
     }
@@ -1595,7 +1598,7 @@ impl AppState {
         self.windows
             .iter()
             .find(|w| {
-                w.tabs.iter().any(|t| t.id == view) || w.popups.iter().any(|p| p.id == view)
+                w.tabs.iter().any(|t| t.id == view) || w.popups.iter().any(|p| p.id == view) || w.has_page(view)
             })
             .map(|w| w.id)
     }
@@ -2111,7 +2114,7 @@ impl AppState {
     /// glance at something, so some of what an editor draws for a file it does
     /// not draw for one.
     pub fn is_popup(&self, view: TabId) -> bool {
-        self.all_popups().any(|p| p.id == view)
+        self.all_popups().any(|p| p.id == view) || self.windows.iter().any(|win| win.has_page(view))
     }
 
     /// Whether a view is a popup that the pointer opened and can dismiss.
@@ -3219,10 +3222,14 @@ impl AppState {
             Action::RenamePath(path) => self.rename_path(path, w),
             Action::DuplicatePath(path) => self.duplicate_path(path, w),
             Action::DeletePaths(paths) => self.delete_paths(paths),
-            Action::TrashPaths(paths) => w.fs.remove(paths, false),
+            Action::TrashPaths(paths) => self.remove_files(paths, false, w),
             Action::TrashUnavailable { paths, reason } => self.trash_unavailable(paths, reason),
-            Action::DeletePathsPermanently(paths) => w.fs.remove(paths, true),
-            Action::PathsDeleted(paths) => self.close_deleted(&paths, w),
+            Action::DeletePathsPermanently(paths) => self.remove_files(paths, true, w),
+            Action::PathsDeleted(paths) => {
+                self.close_deleted(&paths, w);
+                self.left_for_good(paths, w);
+            }
+            Action::PathsCreated(paths) => w.lsp.created(paths),
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
             Action::MovePath { from, to } => self.move_files(vec![(from, to)], w),
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
@@ -3592,7 +3599,10 @@ impl AppState {
                 }
             }
             Action::AcceptCompletion { index } => self.accept_completion(index, w),
-            Action::CloseCompletion => self.win_mut().completion = None,
+            Action::CloseCompletion => {
+                let window = self.window;
+                self.end_completions(|win| win.id == window, w);
+            }
             Action::LspSaid { by, text } => self.lsp_said(&by, text),
             // A manifest may have been made meanwhile, and anything else a
             // server reads.
@@ -4076,6 +4086,7 @@ impl AppState {
             on_show
                 .into_iter()
                 .chain(win.popups.iter().map(|popup| popup.id))
+                .chain(win.completion.as_ref().and_then(completion::Session::page))
                 .filter_map(|id| self.views.get(&id))
                 .map(move |view| (view.doc, priority))
         })
@@ -5686,14 +5697,12 @@ impl AppState {
             if window.report.as_ref().is_some_and(|r| r.view == id) {
                 window.report = None;
             }
-            // And so does a list of what could be typed into it. It draws
-            // nothing once the view is gone — `completions` looks the view up
-            // — but it would sit there holding a server's whole answer until
-            // something else opened one.
-            if window.completion.as_ref().is_some_and(|c| c.view == id) {
-                window.completion = None;
-            }
         }
+        // And so does a list of what could be typed into it. It draws nothing
+        // once the view is gone — `completions` looks the view up — but it
+        // would sit there holding a server's whole answer until something else
+        // opened one.
+        self.close_completions_of(id, w);
         self.let_go(view.doc, w);
     }
 
@@ -6161,12 +6170,10 @@ impl AppState {
                 };
                 let read = head.and_then(|h| Some((h, fold::extent(text, tab_width, h)?)));
                 // Whichever starts nearer, which is the inner of the two.
-                let inner = match (read, block) {
-                    (Some((head, _)), Some((other, _))) if other > head => block,
-                    _ => read.or(block),
-                };
-                if let Some((head, end)) = inner {
-                    folds.fold(text, version, head, end);
+                match (read, block) {
+                    (Some((head, end)), other) if other.is_none_or(|(other, _)| other <= head) => folds.fold(text, version, head, end),
+                    (_, Some((head, end))) => folds.fold_told(text, version, head, end),
+                    _ => {}
                 }
             }
         });

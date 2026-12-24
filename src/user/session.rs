@@ -460,6 +460,10 @@ pub struct ViewSession {
     /// range written down last week would then cover the wrong lines. Capped
     /// like the carets, and for the same reason.
     pub folds: Vec<usize>,
+    /// The ones only a language server knew the end of, which the text cannot
+    /// be measured for again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub told_folds: Vec<crate::state::fold::Told>,
 }
 
 /// A view whose carets number more than this is one something generated, and

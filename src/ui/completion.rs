@@ -25,9 +25,11 @@ use egui::{Id, Order, Pos2, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::completion::Session;
-use crate::syntax::markdown::Rendered;
 use crate::state::AppState;
 use crate::state::tab::TabId;
+use crate::tabs::editor::{Chrome, EditorTab};
+use crate::tabs::TabContent;
+use crate::ui::{popup, Ctx};
 
 /// Draw the list `view` has up, anchored under the character it starts at.
 ///
@@ -308,9 +310,9 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
         });
     if state.lsp_settings.complete_documentation {
         actions.extend(ask_about(session, ui, view, base));
-        if let Some(said) = session.picked().and_then(|index| session.described.get(&index)?.as_ref()) {
+        if let Some(page) = session.page() {
             let list = egui::Rect::from_min_size(Pos2::new(x, y), Vec2::new(width + m.border * 2.0, height));
-            about(state, ui, base, list, !below, said);
+            actions.extend(about(state, ui, base, list, !below, page));
         }
     }
     actions
@@ -340,85 +342,62 @@ fn ask_about(session: &Session, ui: &egui::Ui, view: TabId, base: Id) -> Option<
     Some(Action::DescribeCompletion { view, index })
 }
 
-/// What is said about the picked row, on whichever side of the list has room,
-/// and nowhere when neither has. `upwards` is a list standing above its line.
-fn about(state: &AppState, ui: &egui::Ui, base: Id, list: egui::Rect, upwards: bool, said: &Rendered) {
-    /// Characters of it drawn: it is laid out whole, every frame it is up.
-    const SHOWN: usize = 4_000;
+/// The page about the picked row, on whichever side of the list has room, and
+/// nowhere when neither has. `upwards` is a list standing above its line.
+fn about(state: &AppState, ui: &egui::Ui, base: Id, list: egui::Rect, upwards: bool, page: TabId) -> Vec<Action> {
     /// A narrower box than this is a column of single words.
     const NARROWEST: f32 = 160.0;
+    let Some(doc) = state.doc_of(page) else { return Vec::new() };
     let (theme, screen) = (state.theme(), ui.ctx().content_rect());
     let m = &theme.metrics;
-    let around = m.completion_padding.horizontal() * 2.0 + m.border * 2.0;
     let right = screen.right() - m.popup_margin - list.right() - m.item_spacing;
     let left = list.left() - m.item_spacing - screen.left() - m.popup_margin;
     let after = right >= m.completion_about_width.min(left.max(NARROWEST));
-    let room = if after { right } else { left };
+    let room = if after { right } else { left }.min(m.completion_about_width);
     if room < NARROWEST {
-        return;
+        return Vec::new();
     }
-    let width = room.min(m.completion_about_width) - around;
-    let corner = match (after, upwards) {
-        (true, false) => (egui::Align2::LEFT_TOP, list.right_top() + Vec2::new(m.item_spacing, 0.0)),
-        (true, true) => (egui::Align2::LEFT_BOTTOM, list.right_bottom() + Vec2::new(m.item_spacing, 0.0)),
-        (false, false) => (egui::Align2::RIGHT_TOP, list.left_top() - Vec2::new(m.item_spacing, 0.0)),
-        (false, true) => (egui::Align2::RIGHT_BOTTOM, list.left_bottom() - Vec2::new(m.item_spacing, 0.0)),
+    // Around its text, as a popup is, with the rail the view grows when there
+    // is more of it than fits.
+    let (row_h, char_w) = popup::cell(state, ui);
+    let pad = m.popup_padding;
+    let tallest = (m.completion_rows as f32 * m.completion_row_height).max(row_h + pad.vertical());
+    let enough = (tallest / row_h).ceil() as usize + 1;
+    let measured = |rail: f32| {
+        let beside = pad.horizontal() + rail + 2.0;
+        let width = (popup::longest_line(doc) as f32 * char_w + beside).clamp(NARROWEST, room);
+        let cols = ((width - beside) / char_w).floor().max(1.0) as usize;
+        (width, popup::wrapped_rows(state, doc, cols, enough) as f32 * row_h + pad.vertical())
     };
-    let tallest = m.completion_rows as f32 * m.completion_row_height;
-    egui::Area::new(base.with("about"))
+    let (mut width, mut height) = measured(0.0);
+    if height > tallest {
+        (width, height) = measured(m.scrollbar_width);
+    }
+    let size = Vec2::new(width, height.min(tallest));
+    let pos = Pos2::new(
+        if after { list.right() + m.item_spacing } else { list.left() - m.item_spacing - size.x },
+        if upwards { list.bottom() - size.y } else { list.top() },
+    );
+    // Never the keyboard: that is the text's, and the list's.
+    let inner = Ctx { state, tab: Some(page), is_active_tab: false };
+    egui::Area::new(base.with(("about", page)))
         .order(Order::Foreground)
-        .pivot(corner.0)
-        .fixed_pos(corner.1)
+        .fixed_pos(pos)
         .constrain_to(screen)
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
-                .fill(theme.chrome)
+                .fill(state.scheme().globals().background)
                 .stroke(Stroke::new(m.border, theme.border))
-                .corner_radius(m.rounding(m.palette_row_rounding))
-                .inner_margin(m.completion_padding)
+                .corner_radius(m.rounding(m.popup_rounding))
                 .shadow(crate::ui::shadow(m))
                 .show(ui, |ui| {
-                    ui.set_max_width(width);
-                    egui::ScrollArea::vertical()
-                        // Scrolled for the row it was scrolled at, not the next.
-                        .id_salt(("completion_about", said.text.len(), said.segments.len()))
-                        .max_height(tallest)
-                        .min_scrolled_height(tallest)
-                        .show(ui, |ui| {
-                            let job = written(state, said, SHOWN);
-                            ui.add(egui::Label::new(job).selectable(false).wrap());
-                        });
-                });
-        });
-}
-
-/// The text of it, code in the face code is read in and prose in the other's.
-fn written(state: &AppState, said: &Rendered, most: usize) -> egui::text::LayoutJob {
-    use crate::syntax::Language;
-    let theme = state.theme();
-    let size = state.ui_font_size();
-    let mut job = egui::text::LayoutJob::default();
-    let mut segments = said.segments.iter().peekable();
-    let mut room = most;
-    for (line, text) in said.text.lines().enumerate() {
-        while segments.next_if(|segment| segment.end_line <= line).is_some() {}
-        let prose = segments.peek().is_none_or(|segment| line < segment.start_line || segment.comment || segment.language == Language::PlainText && segment.name.is_none());
-        let (font, color) = match prose {
-            true => (egui::FontId::proportional(size), theme.text_dim),
-            false => (egui::FontId::monospace(size), theme.text),
-        };
-        if line > 0 {
-            job.append("\n", 0.0, egui::TextFormat::simple(font.clone(), color));
-        }
-        let shown: String = text.chars().take(room).collect();
-        room -= shown.chars().count();
-        job.append(&shown, 0.0, egui::TextFormat::simple(font, color));
-        if room == 0 {
-            job.append("…", 0.0, egui::TextFormat::simple(egui::FontId::proportional(size), theme.text_dim));
-            break;
-        }
-    }
-    job
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    EditorTab { chrome: Chrome::BARE }.ui(&inner, ui)
+                })
+                .inner
+        })
+        .inner
 }
 
 /// One line, ending in an ellipsis where it does not fit.
