@@ -52,6 +52,12 @@ pub(super) fn wrapped_rows(state: &AppState, doc: &Document, cols: usize, enough
     rows
 }
 
+/// The widest of those rows, in characters, for a box that shows all of them:
+/// words that did not fit leave the end of every row blank.
+pub(super) fn widest_row(state: &AppState, doc: &Document, cols: usize) -> usize {
+    (0..doc.len_lines()).map(|line| crate::tabs::editor::widest_row(doc, state.tab_width(doc), cols, line)).max().unwrap_or(0)
+}
+
 /// Draw one popup over the view that opened it, anchored at `anchor` — the
 /// bottom-left of the character it was asked about.
 pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Action> {
@@ -189,15 +195,13 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let tallest = m.popup_height.unwrap_or(m.popup_max_height);
     // Rows past the tallest box there could be change nothing, and are not laid out.
     let enough = (below.max(above).min(tallest) / row_h).ceil() as usize + 1;
+    let cols_in = |w: f32, rail_w: f32| ((w - gutter_w - rail_w - pad.horizontal() - 2.0) / char_w).floor().max(1.0) as usize;
     let rows_in = |w: f32, rail_w: f32| -> usize {
         let Some(doc) = doc else { return 1 };
         if !wraps {
             return doc.len_lines();
         }
-        let cols = ((w - gutter_w - rail_w - pad.horizontal() - 2.0) / char_w)
-            .floor()
-            .max(1.0) as usize;
-        wrapped_rows(state, doc, cols, enough)
+        wrapped_rows(state, doc, cols_in(w, rail_w), enough)
     };
 
     // Below the character it points at, or above when there is more room there,
@@ -221,6 +225,11 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             break;
         }
         rail_w = rail;
+    }
+    // Drawn in to the rows it wrapped to, unless a drag said how wide.
+    if let Some(doc) = doc.filter(|_| wraps && whole && popup.width.is_none()) {
+        let widest = widest_row(state, doc, cols_in(w, rail_w)) as f32 * char_w;
+        w = w.min((widest + gutter_w + rail_w + pad.horizontal() + 2.0).max(floor));
     }
     let size = Vec2::new(w, h);
 

@@ -4837,6 +4837,17 @@ impl WrapCache {
     }
 }
 
+/// How many columns the widest row of a line comes to, wrapped at `width`:
+/// wrapped at that instead, it breaks in the same places.
+pub fn widest_row(doc: &Document, tab_width: usize, width: usize, line: usize) -> usize {
+    let Some(whole) = doc.text.get_line(line) else { return 0 };
+    let raw = whole.slice(..crate::state::document::content_len(whole)).to_string();
+    let cols = expand(&raw, tab_width, false).cols;
+    let hang = doc.hang(line).min(width / 2);
+    let across = |&(start, end): &(usize, usize)| (cols[end] - cols[start]) as usize + if start > 0 { hang } else { 0 };
+    wrap_ranges(doc, tab_width, width, line).iter().map(across).max().unwrap_or(0)
+}
+
 /// Whether a line is one row without laying it out: printable ASCII is a column
 /// a character and a tab at most `tab_width`, so when that bound fits the row
 /// so does the line. Most lines of code are this, and `expand` is not cheap.

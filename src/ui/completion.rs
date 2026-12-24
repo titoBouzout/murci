@@ -367,7 +367,12 @@ fn about(state: &AppState, ui: &egui::Ui, base: Id, list: egui::Rect, upwards: b
         let beside = pad.horizontal() + rail + 2.0;
         let width = (popup::longest_line(doc) as f32 * char_w + beside).clamp(NARROWEST, room);
         let cols = ((width - beside) / char_w).floor().max(1.0) as usize;
-        (width, popup::wrapped_rows(state, doc, cols, enough) as f32 * row_h + pad.vertical())
+        let height = popup::wrapped_rows(state, doc, cols, enough) as f32 * row_h + pad.vertical();
+        if height > tallest {
+            return (width, height);
+        }
+        let widest = popup::widest_row(state, doc, cols) as f32 * char_w;
+        (width.min((widest + beside).max(NARROWEST)), height)
     };
     let (mut width, mut height) = measured(0.0);
     if height > tallest {

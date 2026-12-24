@@ -10480,6 +10480,40 @@ fn main(el: DOMElement)
         assert!(state.win().popups.is_empty());
     }
 
+    /// Words that would not fit a row leave its end blank, and the box is drawn
+    /// in to the rows there are: no wider than the widest, and no more of them.
+    #[test]
+    fn a_popup_is_as_wide_as_the_rows_it_wrapped_to() {
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        let said = "Represents the completion of an asynchronous operation that somebody is waiting for";
+        let mut drawn_in = 0;
+        for width in (420..700).step_by(7) {
+            let (mut state, w, tab) = with_a_file();
+            state.metrics_mut().popup_width = Some(width as f32);
+            let request = ask(&mut state, tab, Ask::Hover);
+            state.apply(Action::LspReply { request, reply: LspReply::Hover(said.into()) }, &w);
+            let popup = state.win().popups[0].id;
+            for _ in 0..2 {
+                let mut actions = Vec::new();
+                let raw = egui::RawInput { screen_rect, ..Default::default() };
+                let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(&state, ui));
+                for action in actions {
+                    state.apply(action, &w);
+                }
+            }
+            let area = ctx.memory(|m| m.area_rect(egui::Id::unique(("popup", popup)))).unwrap();
+            drawn_in += usize::from(area.width() + 3.0 < width as f32);
+            let view = &state.views[&popup];
+            let doc = &state.docs[view.doc];
+            let rows = |cols| crate::tabs::editor::wrap_ranges(doc, 4, cols, 0).len();
+            assert!(rows(view.cols) <= view.rows, "{width}: a row is out of sight");
+            let widest = crate::tabs::editor::widest_row(doc, 4, view.cols, 0);
+            assert_eq!(rows(widest), rows(view.cols), "{width}: it breaks where it did");
+        }
+        assert!(drawn_in > 20, "only {drawn_in} were drawn in");
+    }
+
     /// However narrow a popup was dragged, the last row of the answer is on
     /// screen or can be scrolled to.
     #[test]
