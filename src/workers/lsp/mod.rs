@@ -196,6 +196,8 @@ pub enum Ask {
     /// The offers of one kind for the whole file, of which the first is run
     /// without a list being shown.
     OrganizeImports,
+    /// Import every name used and not imported, where there is one place for it.
+    AddImports,
     FixAll,
     /// What a server would have run from places in the file: a test, a
     /// generator (`textDocument/codeLens`).
@@ -306,7 +308,7 @@ impl Ask {
             Ask::Signature => "textDocument/signatureHelp",
             Ask::Naming => "textDocument/prepareRename",
             Ask::Rename => "textDocument/rename",
-            Ask::Actions | Ask::OrganizeImports | Ask::FixAll => "textDocument/codeAction",
+            Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll => "textDocument/codeAction",
             // The one question with two methods, and the run is what picks:
             // the whole file, or the lines that are selected. A server may
             // answer one and not the other, which is why the capability check
@@ -383,6 +385,7 @@ impl Ask {
             Ask::Supertypes => "supertypes",
             Ask::Subtypes => "subtypes",
             Ask::OrganizeImports => "imports to organize",
+            Ask::AddImports => "missing imports",
             Ask::FixAll => "automatic fixes",
             Ask::Lenses => "code lenses",
             Ask::Unfold => "code action",
@@ -406,6 +409,7 @@ impl Ask {
     pub fn only(self) -> Option<&'static str> {
         match self {
             Ask::OrganizeImports => Some("source.organizeImports"),
+            Ask::AddImports => Some("source.addMissingImports"),
             Ask::FixAll => Some("source.fixAll"),
             _ => None,
         }

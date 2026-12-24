@@ -1869,7 +1869,7 @@ pub(super) fn query_params(
         // the questions about one kind: a list of what can be done here is of
         // every kind, and narrowing it to quick fixes would hide the refactor
         // that is the reason somebody selected three lines.
-        (Ask::Actions | Ask::OrganizeImports | Ask::FixAll, Detail::Run(run)) => {
+        (Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll, Detail::Run(run)) => {
             // Only the complaints that overlap what was asked about. A file
             // with two hundred squiggles would otherwise send all of them to
             // ask about one line.
@@ -1971,7 +1971,7 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
                 .unwrap_or(false)
         }
         Ask::Rename => "renameProvider",
-        Ask::Actions | Ask::OrganizeImports | Ask::FixAll => "codeActionProvider",
+        Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll => "codeActionProvider",
         Ask::Format => match detail {
             Detail::Layout { run: Some(_), .. } => "documentRangeFormattingProvider",
             _ => "documentFormattingProvider",

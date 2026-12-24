@@ -9639,14 +9639,19 @@ na
         assert_eq!(palette.rows()[1].caption, "quickfix: import HashMap");
         assert_eq!(palette.selected, 1, "the server's own pick is where it opens");
         let refused = crate::workers::lsp::CodeAction { disabled: Some("no".into()), ..offer("inline", "refactor.inline", true) };
-        let opened = palette::Palette::actions(tab, 0, &[refused, offer("extract", "refactor.extract", false)]);
-        assert_eq!(opened.selected, 1, "never on one it says it cannot do");
+        let opened = palette::Palette::actions(tab, 0, &[refused.clone(), offer("extract", "refactor.extract", false)]);
+        assert!(opened.rows()[0].caption.contains("extract") && opened.rows()[1].caption.contains("inline"), "it is after what can be");
+        assert_eq!(opened.selected, 0, "never on one it says it cannot do");
         match palette.rows()[1].action() {
             Action::LspInvoke { answer, index, .. } => {
                 assert_eq!((answer, index), (request, 1), "the offer it came in, by number");
             }
             _ => panic!("a row runs the offer"),
         }
+        let request = ask(&mut state, tab, Ask::Actions);
+        state.win_mut().palette = None;
+        state.apply(Action::LspReply { request, reply: LspReply::Actions(vec![refused.clone()]) }, &w);
+        assert!(state.win().palette.is_none(), "a list of what cannot be done is none");
     }
 
     /// Ctrl+S is a file written, whatever the server does about laying it out

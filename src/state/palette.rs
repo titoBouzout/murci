@@ -852,7 +852,8 @@ impl Palette {
     }
 
     /// What can be done about the text here, in the order the server offered
-    /// it — which is the order it thinks best, and is not re-sorted.
+    /// it — which is the order it thinks best, and is not re-sorted, but for
+    /// what it cannot do here, which is after everything it can.
     ///
     /// A kind is drawn in front of the title and dimmed, the way a syntax's
     /// source is: `quickfix: add missing import`. It is part of the caption so
@@ -863,10 +864,11 @@ impl Palette {
         answer: u64,
         offers: &[crate::workers::lsp::CodeAction],
     ) -> Palette {
-        let rows: Vec<Row> = offers
+        let (can, cannot): (Vec<_>, Vec<_>) = offers.iter().enumerate().partition(|(_, offer)| offer.disabled.is_none());
+        let rows: Vec<Row> = can
             .iter()
-            .enumerate()
-            .map(|(index, offer)| {
+            .chain(&cannot)
+            .map(|&(index, offer)| {
                 let prefix = match offer.kind.is_empty() {
                     true => String::new(),
                     false => format!("{}: ", offer.kind),
@@ -890,8 +892,7 @@ impl Palette {
         // The server's own pick is where the list opens, so Enter on it is the
         // fix it would have chosen. Nothing preferred opens at the top, and
         // neither opens on one that cannot be done.
-        let first = |pick: fn(&crate::workers::lsp::CodeAction) -> bool| offers.iter().position(|offer| offer.disabled.is_none() && pick(offer));
-        let selected = first(|offer| offer.preferred).or_else(|| first(|_| true)).unwrap_or(0);
+        let selected = can.iter().position(|(_, offer)| offer.preferred).unwrap_or(0);
         Palette::new(Kind::Actions, rows, String::new(), selected, None)
     }
 

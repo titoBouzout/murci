@@ -1153,6 +1153,7 @@ impl Command {
             ("Find Supertypes".into(), Command::Goto { kind: Ask::Supertypes }),
             ("Find Subtypes".into(), Command::Goto { kind: Ask::Subtypes }),
             ("Organize Imports".into(), Command::AskOfFile { kind: Ask::OrganizeImports }),
+            ("Add Missing Imports".into(), Command::AskOfFile { kind: Ask::AddImports }),
             ("Fix All".into(), Command::AskOfFile { kind: Ask::FixAll }),
             ("Code Lenses…".into(), Command::AskOfFile { kind: Ask::Lenses }),
             (
@@ -1898,6 +1899,7 @@ impl Command {
             "find_supertypes" | "supertypes" => Command::Goto { kind: Ask::Supertypes },
             "find_subtypes" | "subtypes" => Command::Goto { kind: Ask::Subtypes },
             "organize_imports" => Command::AskOfFile { kind: Ask::OrganizeImports },
+            "add_missing_imports" => Command::AskOfFile { kind: Ask::AddImports },
             "fix_all" => Command::AskOfFile { kind: Ask::FixAll },
             "code_lenses" => Command::AskOfFile { kind: Ask::Lenses },
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,

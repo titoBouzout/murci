@@ -13,6 +13,7 @@
   { "caption": "Code Actions…", "command": "code_actions" },
   { "caption": "Code Lenses…", "command": "code_lenses" },
   { "caption": "Organize Imports", "command": "organize_imports" },
+  { "caption": "Add Missing Imports", "command": "add_missing_imports" },
   { "caption": "Fix All", "command": "fix_all" },
   { "caption": "-" },
   { "caption": "Problems…", "command": "show_problems" },

@@ -417,7 +417,7 @@ impl Listener {
                 self.tell(Said::Unfolded { request, about, answer, index, item: result.clone() });
                 return None;
             }
-            Ask::Actions | Ask::OrganizeImports | Ask::FixAll => {
+            Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll => {
                 let (rows, raw) = parse_code_actions(result, &capable_of(&self.said, &self.since));
                 // The offers themselves stay with the worker: running one is
                 // handing it back untouched.

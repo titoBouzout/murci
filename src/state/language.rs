@@ -340,7 +340,7 @@ impl AppState {
             root: root.clone(),
         };
         let footing = match kind {
-            Ask::Rename | Ask::Actions | Ask::OrganizeImports | Ask::FixAll | Ask::Lenses => Footing::Texts(self.texts()),
+            Ask::Rename | Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll | Ask::Lenses => Footing::Texts(self.texts()),
             _ => match detail {
                 Detail::Color { rgba, .. } => Footing::Color { asked: rgba, left: None },
                 _ => Footing::Alone,
@@ -1108,6 +1108,9 @@ impl AppState {
                         None => self.set_status(format!("no {} found", ask.kind.label())),
                     };
                 }
+                if offers.iter().all(|offer| offer.disabled.is_some()) {
+                    return self.nothing_to_say(&ask);
+                }
                 let palette = palette::Palette::actions(ask.view, request, &offers);
                 self.win_mut().palette = Some(palette);
             }
@@ -1456,7 +1459,7 @@ impl AppState {
     /// lay it out with whatever it prefers. Everything else is the position
     /// and nothing more.
     pub(super) fn ask_detail(&self, view: TabId, kind: Ask, at: Option<usize>) -> Detail {
-        if !matches!(kind, Ask::Actions | Ask::Format | Ask::OrganizeImports | Ask::FixAll) {
+        if !matches!(kind, Ask::Actions | Ask::Format | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll) {
             return Detail::None;
         }
         let Some(editor) = self.views.get(&view) else {
@@ -1481,7 +1484,7 @@ impl AppState {
             crate::workers::lsp::Span { line, character, end_line, end_character }
         };
         match kind {
-            Ask::Actions | Ask::OrganizeImports | Ask::FixAll => Detail::Run(run()),
+            Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll => Detail::Run(run()),
             _ => Detail::Layout {
                 width: self.tab_width(doc),
                 spaces: !self.indent_tabs(doc),
