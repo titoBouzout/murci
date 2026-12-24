@@ -351,6 +351,13 @@ pub fn char_of_lsp(text: &Rope, line: usize, u16_col: usize) -> usize {
     }
 }
 
+/// The other way round: the line and UTF-16 column of a character.
+fn lsp_of_char(text: &Rope, at: usize) -> (usize, usize) {
+    let at = at.min(text.len_chars());
+    let line = text.char_to_line(at);
+    (line, text.char_to_utf16_cu(at) - text.char_to_utf16_cu(text.line_to_char(line)))
+}
+
 impl LineEnding {
     /// Text from somewhere else, with its lines ended this way.
     pub fn applied(self, text: &str) -> String {
@@ -671,6 +678,15 @@ impl Diagnostics {
     pub fn count(&self, severity: Severity) -> usize {
         let all = [Severity::Error, Severity::Warning, Severity::Info, Severity::Hint];
         all.into_iter().filter(|each| each.reads_as() == severity).map(|each| self.counts[each as usize]).sum()
+    }
+
+    /// Every place, start and end, as `to` has it: `true` for a start.
+    fn carry(&mut self, to: impl Fn((usize, usize), bool) -> (usize, usize)) {
+        for item in &mut self.items {
+            (item.line, item.start_u16) = to((item.line, item.start_u16), true);
+            (item.end_line, item.end_u16) = to((item.end_line, item.end_u16), false).max((item.line, item.start_u16));
+        }
+        self.ends = Ends::of(&self.items);
     }
 
     /// Follow a change to the text. Only what reaches past where it starts,
@@ -1454,13 +1470,7 @@ impl Document {
 
     /// Inverse of [`Document::char_of_lsp`]: what a server calls a position.
     pub fn lsp_position(&self, char_idx: usize) -> (usize, usize) {
-        let idx = char_idx.min(self.len_chars());
-        let line = self.text.char_to_line(idx);
-        let line_start = self.text.line_to_char(line);
-        (
-            line,
-            self.text.char_to_utf16_cu(idx) - self.text.char_to_utf16_cu(line_start),
-        )
+        lsp_of_char(&self.text, char_idx)
     }
 
     /// Which line a character index is on, clamped. `O(log n)` in the rope,
@@ -1750,17 +1760,15 @@ impl Document {
     }
 
     /// One change on its way to the server, which is about to make the next
-    /// version: what the server said of this one moves with the text.
-    fn changed(&mut self, change: Change) {
+    /// version, and where it moves the places after it.
+    fn changed(&mut self, change: Change) -> Shift {
         let shift = Shift::of(&change);
-        if let Some(items) = self.diagnostics.get_mut() {
-            items.shift(&shift);
-        }
         self.shifts.push_back((self.version + 1, shift));
         if self.shifts.len() > CHANGES_KEPT {
             self.shifts.pop_front();
         }
         self.lsp_changes.push(change);
+        shift
     }
 
     /// What the server says about `version`, brought up to the text on screen:
@@ -1811,6 +1819,11 @@ impl Document {
             let ((line, start_u16), (end_line, end_u16)) = asked;
             let text = self.text.slice(first.new..new_end).to_string();
             self.changed(Change { line, start_u16, end_line, end_u16, text });
+            // Each mark by the edits around it, which are one change to the server.
+            if let Some(items) = self.diagnostics.get_mut() {
+                let text = &self.text;
+                items.carry(|(line, column), starts| lsp_of_char(text, splices.map(char_of_lsp(&was, line, column), starts)));
+            }
         }
         let line = was.char_to_line(from);
         // Rewritten all over: the server is asked again soon enough.
@@ -1878,13 +1891,16 @@ impl Document {
         if self.lsp_open {
             let (start_line, start_u16) = self.lsp_position(start);
             let (end_line, end_u16) = self.lsp_position(old_end);
-            self.changed(Change {
+            let shift = self.changed(Change {
                 line: start_line,
                 start_u16,
                 end_line,
                 end_u16,
                 text: edit.inserted.clone(),
             });
+            if let Some(items) = self.diagnostics.get_mut() {
+                items.shift(&shift);
+            }
         }
 
         // Asked of the rope, whose lines these are, before and after.
@@ -2004,6 +2020,16 @@ impl Splices {
         let ordered = down || at.windows(2).all(|two| two[0].old < two[1].old);
         let inside = at.last().is_some_and(|last| last.old + last.removed <= len);
         (apart && ordered && inside).then_some(Splices { at, down })
+    }
+
+    /// Where a place in the old text is in the new, as `Shift::map` has it.
+    fn map(&self, pos: usize, pushed: bool) -> usize {
+        let past = self.at.partition_point(|splice| splice.old < pos || (pushed && splice.old == pos));
+        let Some(last) = past.checked_sub(1).map(|last| &self.at[last]) else { return pos };
+        match pos.checked_sub(last.old + last.removed) {
+            Some(after) => last.new + last.inserted + after,
+            None => last.new,
+        }
     }
 }
 
@@ -2229,6 +2255,43 @@ mod tests {
         assert_eq!(at(&d)[0], (2, 7, 2, 10));
         d.apply_edit(&Edit { start: 15, removed: "badx".into(), inserted: String::new() });
         assert_eq!(at(&d)[0], (2, 7, 2, 7));
+    }
+
+    /// Edits all over a file, made in one pass, carry each mark as they would
+    /// one after another.
+    #[test]
+    fn marks_follow_many_edits_at_once() {
+        let mark = |line| Diagnostic {
+            said: Default::default(),
+            line,
+            start_u16: 1,
+            end_line: line,
+            end_u16: 4,
+            severity: Severity::Error,
+            message: String::new(),
+            source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
+            page: None,
+        };
+        let new = || {
+            let mut doc = Document::new(None, Rope::from_str(&"\tbad\n".repeat(100)));
+            doc.lsp_open = true;
+            doc.accept_diagnostics(doc.version, Channel::Pushed, (0..100).map(mark).collect());
+            doc
+        };
+        let at = |doc: &Document| -> Vec<_> {
+            doc.diagnostics.get().unwrap().iter().map(|m| (m.line, m.start_u16, m.end_line, m.end_u16)).collect()
+        };
+        for inserted in ["    ", "\n𝄞", ""] {
+            let edits: Vec<Edit> = (0..100).rev().map(|n| Edit { start: n * 5, removed: "\t".into(), inserted: inserted.into() }).collect();
+            let (mut one, mut each) = (new(), new());
+            one.apply_edits(&edits);
+            edits.iter().for_each(|edit| each.apply_edit(edit));
+            assert!(one.version < each.version, "in one pass");
+            assert_eq!(at(&one), at(&each), "{inserted:?}");
+        }
     }
 
     /// The marks over a line are those a reading of all of them finds, before
