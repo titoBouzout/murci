@@ -125,8 +125,11 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 continue;
             };
             let version = check.version;
-            let task = crate::state::progress::Work::new("Checking spelling and grammar").passing().start(&actions);
+            let mut task = crate::state::progress::Work::new("Checking spelling and grammar").passing().start(&actions);
             let answer = ask(&check);
+            if let Err(why) = &answer {
+                task.failed(why.clone());
+            }
             drop(task);
             match answer {
                 Ok(items) => {

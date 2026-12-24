@@ -496,6 +496,12 @@ impl Load {
         }
     }
 
+    fn failed(&self, why: String) {
+        if let Some(row) = &mut self.0.lock().unwrap_or_else(|e| e.into_inner()).2 {
+            row.failed(why);
+        }
+    }
+
     fn get(&self) -> (usize, Option<Instant>) {
         let load = self.0.lock().unwrap_or_else(|e| e.into_inner());
         (load.0, load.1)
@@ -1113,6 +1119,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                     }
                     Err(e) => {
                         let error = format!("{}: {e}", path.display());
+                        load.failed(error.clone());
                         let _ = actions.send(Action::FileFailed { path, error });
                     }
                 },
@@ -1209,7 +1216,9 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                     }
                 }
                 req @ (FsRequest::WriteFile { .. } | FsRequest::Create { .. } | FsRequest::Make { .. } | FsRequest::Splice { .. }) => {
-                    put(req, &actions)
+                    if let Err(why) = put(req, &actions) {
+                        load.failed(why);
+                    }
                 },
                 FsRequest::Locate { request, path, line, character, word } => {
                     let at = read_around(&path, line).and_then(|around| around.place_of(line, character, &word));
@@ -1300,11 +1309,19 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
     }
 }
 
-/// A save, a new file or folder, or edits to a file that is not open.
-fn put(req: FsRequest, actions: &Sender<Action>) {
+/// Tell the user why nothing was done at `path`, and whoever asked.
+fn refused(actions: &Sender<Action>, path: &Path, why: impl std::fmt::Display) -> Result<(), String> {
+    let why = format!("{}: {why}", path.display());
+    let _ = actions.send(Action::Error(why.clone()));
+    Err(why)
+}
+
+/// A save, a new file or folder, or edits to a file that is not open. What goes
+/// wrong has been told to the user, and is answered for the row it is on.
+fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
     match req {
-        FsRequest::Splice { path, edits, since } => splice(&path, &edits, since, actions),
-        FsRequest::Make { path, edits } => make(&path, &edits, actions),
+        FsRequest::Splice { path, edits, since } => return splice(&path, &edits, since, actions),
+        FsRequest::Make { path, edits } => return make(&path, &edits, actions),
                 FsRequest::WriteFile { save, path, text, encoding } => {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -1339,7 +1356,8 @@ fn put(req: FsRequest, actions: &Sender<Action>) {
                         }
                         Err(e) => {
                             let error = format!("save {}: {e}", path.display());
-                            let _ = actions.send(Action::SaveFailed { save, path, error });
+                            let _ = actions.send(Action::SaveFailed { save, path, error: error.clone() });
+                            return Err(error);
                         }
                     }
                 }
@@ -1359,13 +1377,12 @@ fn put(req: FsRequest, actions: &Sender<Action>) {
                                 let _ = actions.send(Action::OpenPath(path));
                             }
                         }
-                        Err(e) => {
-                            let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
-                        }
+                        Err(e) => return refused(actions, &path, e),
                     }
                 }
         _ => {}
     }
+    Ok(())
 }
 
 /// A rename that is only a rename, done on the spot; anything else is handed
@@ -1565,6 +1582,7 @@ fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &S
                     // stopped, and the user would be offered the permanent
                     // deletion of something nothing here will ever delete.
                     if let Some(why) = delete::too_dangerous_to_delete(&path) {
+                        ended = Ended::Failed(why.clone());
                         let _ = actions.send(Action::Error(why));
                         continue;
                     }
@@ -1578,6 +1596,7 @@ fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &S
                                 if reason.is_empty() {
                                     reason = e.to_string();
                                 }
+                                ended = Ended::Failed(e.to_string());
                                 refused.push(path);
                             }
                         }
@@ -1589,8 +1608,9 @@ fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &S
                             removed.push(path);
                         }
                         Err(e) => {
-                            let _ = actions
-                                .send(Action::Error(format!("delete {}: {e}", path.display())));
+                            let why = format!("delete {}: {e}", path.display());
+                            ended = Ended::Failed(why.clone());
+                            let _ = actions.send(Action::Error(why));
                         }
                     }
                 }
@@ -1629,7 +1649,11 @@ fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &S
                     });
                 }
             }
-            req => put(req, actions),
+            req => {
+                if let Err(why) = put(req, actions) {
+                    task.failed(why);
+                }
+            }
         }
 }
 
@@ -2815,7 +2839,7 @@ fn new_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Make a file holding what a language server says goes in it.
-fn make(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Sender<Action>) {
+fn make(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Sender<Action>) -> Result<(), String> {
     use std::io::Write as _;
 
     use crate::state::document::{placed, LineEnding};
@@ -2830,10 +2854,9 @@ fn make(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Se
         Ok(()) => {
             notify_parent(actions, path, Touch::Created);
             let _ = actions.send(Action::PathsCreated(vec![path.to_path_buf()]));
+            Ok(())
         }
-        Err(why) => {
-            let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
-        }
+        Err(why) => refused(actions, path, why),
     }
 }
 
@@ -2847,16 +2870,14 @@ fn make(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Se
 /// The whole file is read and written, which is what editing a file that is
 /// not open means: there is nothing in memory to splice. It is bounded by the
 /// files a rename actually touches, and each of them once.
-fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Option<SystemTime>, actions: &Sender<Action>) {
+fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Option<SystemTime>, actions: &Sender<Action>) -> Result<(), String> {
     use crate::state::document::{placed, LineEnding, BYTE_ORDER_MARK};
     // How TypeScript asks for one to be made: text at the top of nothing.
     let fresh = edits.iter().all(|(span, _)| *span == crate::workers::lsp::Span::default());
     if fresh && path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return make(path, edits, actions);
     }
-    let failed = |why: String| {
-        let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
-    };
+    let failed = |why: String| refused(actions, path, why);
     if let Some(since) = since {
         match std::fs::metadata(path).and_then(|meta| meta.modified()) {
             Ok(written) if written > since => return failed("changed since the server read it: left alone".into()),
@@ -2886,7 +2907,10 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Opt
         text.insert_char(0, BYTE_ORDER_MARK);
     }
     match crate::disk::replace(path, |to| text.write_to(to)) {
-        Ok(()) => notify_parent(actions, path, Touch::Changed),
+        Ok(()) => {
+            notify_parent(actions, path, Touch::Changed);
+            Ok(())
+        }
         Err(e) => failed(e.to_string()),
     }
 }
@@ -3233,21 +3257,21 @@ mod tests {
             (span(1, 0, 1, 99), "2".to_string()),
             (span(2, 0, 3, 0), "end\n".to_string()),
         ];
-        splice(&path, &edits, None, &actions);
+        splice(&path, &edits, None, &actions).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\nand\r\n2\r\nend\r\n");
         assert!(!rx.try_iter().any(|action| matches!(action, Action::Error(_))));
         let twice = [(span(0, 0, 0, 2), String::new()), (span(0, 1, 0, 3), String::new())];
-        splice(&path, &twice, None, &actions);
+        splice(&path, &twice, None, &actions).unwrap_err();
         assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
         // Written since the runs were worked out, it is left alone.
         let was = std::fs::read(&path).unwrap();
-        splice(&path, &edits, Some(SystemTime::UNIX_EPOCH), &actions);
+        splice(&path, &edits, Some(SystemTime::UNIX_EPOCH), &actions).unwrap_err();
         assert_eq!(std::fs::read(&path).unwrap(), was);
         assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
         // A byte order mark is no column of the first line, and stays first.
         std::fs::write(&path, "\u{feff}use a;\n").unwrap();
         let edits = [(span(0, 0, 0, 0), "use b;\n".to_string()), (span(0, 4, 0, 5), "c".to_string())];
-        splice(&path, &edits, None, &actions);
+        splice(&path, &edits, None, &actions).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "\u{feff}use b;\nuse c;\n");
         let _ = delete::file(&path);
     }
@@ -3260,19 +3284,19 @@ mod tests {
         let path = folder.join("new/moved.ts");
         let (actions, rx) = crossbeam_channel::unbounded();
         let edits = |text: &str| [(crate::workers::lsp::Span::default(), text.to_string())];
-        make(&path, &edits("export const a = 1;\n"), &actions);
+        make(&path, &edits("export const a = 1;\n"), &actions).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "export const a = 1;\n");
         assert!(rx.try_iter().any(|action| matches!(action, Action::PathsCreated(_))));
         // Said as an edit to a file that is not there; any other edit to one is
         // about a file that has gone.
         let second = folder.join("second.ts");
-        splice(&second, &edits("let b;\n"), Some(SystemTime::now()), &actions);
+        splice(&second, &edits("let b;\n"), Some(SystemTime::now()), &actions).unwrap();
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "let b;\n");
         let span = crate::workers::lsp::Span { line: 3, character: 0, end_line: 3, end_character: 4 };
-        splice(&folder.join("gone.ts"), &[(span, "x".into())], None, &actions);
+        splice(&folder.join("gone.ts"), &[(span, "x".into())], None, &actions).unwrap_err();
         assert!(!folder.join("gone.ts").exists());
         assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
-        make(&path, &edits("other"), &actions);
+        make(&path, &edits("other"), &actions).unwrap_err();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "export const a = 1;\n");
         assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
         let _ = delete::dir_all(&folder);
@@ -4321,5 +4345,35 @@ mod resolve_tests {
         assert_eq!(declared_in(lib, "run"), Some((6, 24)));
         assert_eq!(declared_in(lib, "MapConstructor"), None);
         assert_eq!(declared_in("declare namespace Intl {\n", "Intl"), Some((0, 18)));
+    }
+
+    /// What could not be written or taken away is not a row that says done.
+    #[test]
+    fn what_fails_on_disk_ends_its_row_as_failed() {
+        let folder = crate::testing::temp_path("te-failed-rows");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("file"), "").unwrap();
+        let under_a_file = folder.join("file/inside");
+        let (actions, rx) = crossbeam_channel::unbounded();
+        // The first: the drop after it is of a row that has gone.
+        let ended = || rx.try_iter().find_map(|action| match action {
+            Action::Task { step: crate::state::progress::Step::Finished(ended), .. } => Some(ended),
+            _ => None,
+        }).flatten();
+
+        let mut lanes = Lanes::new("a disk", "Saving", actions.clone(), run_io);
+        let text = Rope::from_str("text");
+        lanes.send(folder.clone(), FsRequest::WriteFile { save: 1, path: under_a_file.clone(), text, encoding: None });
+        let load = lanes.lanes[&folder].load.clone();
+        while load.get().0 > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(ended(), Some(Ended::Failed(why)) if why.starts_with("save ")));
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task = Work::new("Deleting").start(&actions);
+        bulk(FsRequest::Remove { paths: vec![under_a_file], permanent: true }, task, cancel, &actions);
+        assert!(matches!(ended(), Some(Ended::Failed(why)) if why.starts_with("delete ")));
+        let _ = delete::dir_all(&folder);
     }
 }

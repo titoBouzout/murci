@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
 
+use crate::state::progress::{Reporter, Work};
 use crate::state::action::{Action, ClipOp, Landing};
 
 /// What a file cut/copy put on the clipboard, remembered in case the desktop
@@ -51,32 +52,30 @@ fn detached(command: &mut Command) -> &mut Command {
 
 /// Run a detached command, reporting only failure to *start* it. Whether the
 /// file manager then liked the path is its business, not ours.
-fn spawn(actions: &Sender<Action>, mut command: Command, what: &str) -> bool {
+fn spawn(task: &mut Reporter, mut command: Command, what: &str) {
     let result = detached(&mut command).spawn();
     match result {
         Ok(mut child) => {
             // Reaped when it ends, or each one leaves an entry in the process
             // table for as long as the editor runs.
             std::thread::spawn(move || child.wait());
-            true
         }
         Err(err) => {
-            let _ = actions.send(Action::Error(format!("{what}: {err}")));
-            false
+            task.fail(format!("{what}: {err}"));
         }
     }
 }
 
 /// The first of several commands that starts. Desktops disagree about which
 /// terminal, which opener and which clipboard tool exist.
-fn spawn_first(actions: &Sender<Action>, candidates: Vec<Command>, what: &str) {
+fn spawn_first(task: &mut Reporter, candidates: Vec<Command>, what: &str) {
     for mut command in candidates {
         if let Ok(mut child) = detached(&mut command).spawn() {
             std::thread::spawn(move || child.wait());
             return;
         }
     }
-    let _ = actions.send(Action::Error(format!("{what}: nothing to run it with")));
+    task.fail(format!("{what}: nothing to run it with"));
 }
 
 fn opener(what: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -117,7 +116,7 @@ pub fn run_tool(actions: &Sender<Action>, argv: Vec<String>, what: String) {
 /// well, it does — and where it can only select one, the first wins.
 pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
-    std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Showing in the file manager").passing().start(&actions);
+    std::thread::spawn(move || { let mut task = Work::new("Showing in the file manager").passing().start(&actions);
         let Some(path) = paths.first().cloned() else {
             return;
         };
@@ -125,20 +124,20 @@ pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
         // would answer a question nobody asked: the user pointed at the folder
         // because they want to see what is inside it.
         if path.is_dir() {
-            spawn(&actions, opener(&path), "reveal");
+            spawn(&mut task, opener(&path), "reveal");
             return;
         }
         if cfg!(target_os = "macos") {
             let mut c = Command::new("open");
             c.arg("-R");
             c.args(paths.iter().map(|p| p.as_os_str()));
-            spawn(&actions, c, "reveal");
+            spawn(&mut task, c, "reveal");
             return;
         }
         if cfg!(windows) {
             let mut c = Command::new("explorer");
             c.arg(format!("/select,{}", path.display()));
-            spawn(&actions, c, "reveal");
+            spawn(&mut task, c, "reveal");
             return;
         }
         // Freedesktop: ask the file manager to show and select the items, and
@@ -169,7 +168,7 @@ pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
             return;
         }
         let folder = container(&path);
-        spawn(&actions, opener(&folder), "reveal");
+        spawn(&mut task, opener(&folder), "reveal");
     });
 }
 
@@ -186,10 +185,10 @@ fn container(path: &Path) -> PathBuf {
 /// terminal started there. One thread for the lot, since each is a spawn.
 pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
-    std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Opening with the desktop").passing().start(&actions);
+    std::thread::spawn(move || { let mut task = Work::new("Opening with the desktop").passing().start(&actions);
         for path in paths {
             if !path.is_dir() {
-                spawn(&actions, opener(&path), "open");
+                spawn(&mut task, opener(&path), "open");
                 continue;
             }
             let mut candidates: Vec<Command> = Vec::new();
@@ -220,7 +219,7 @@ pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
             ] {
                 add(term);
             }
-            spawn_first(&actions, candidates, "open terminal");
+            spawn_first(&mut task, candidates, "open terminal");
         }
     });
 }
@@ -325,7 +324,8 @@ pub fn open_with(actions: &Sender<Action>, paths: Vec<PathBuf>) {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string())
             )));
-            spawn(&actions, opener(&path), "open with");
+            let mut task = Work::new("Opening with the desktop").passing().start(&actions);
+            spawn(&mut task, opener(&path), "open with");
         }
     });
 }
@@ -450,8 +450,8 @@ fn chooser(path: &Path) -> bool {
 /// a URL exactly as they take a path.
 pub fn open_url(actions: &Sender<Action>, url: String) {
     let actions = actions.clone();
-    std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Opening a link").passing().start(&actions);
-        spawn(&actions, opener(&url), "open link");
+    std::thread::spawn(move || { let mut task = Work::new("Opening a link").passing().start(&actions);
+        spawn(&mut task, opener(&url), "open link");
     });
 }
 

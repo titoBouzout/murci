@@ -700,7 +700,6 @@ impl AppState {
         let Some(GitJob::Branches { op, paths, window, task }) = self.git_jobs.remove(&req) else {
             return;
         };
-        drop(task);
         if self.win_by(window).is_some() {
             self.window = window;
         }
@@ -709,12 +708,12 @@ impl AppState {
             // sentence — no repository, no HEAD — and there is no tab to open
             // because nothing was being read.
             let said: String = detail.split_whitespace().collect::<Vec<_>>().join(" ");
-            self.set_status(match said.is_empty() {
-                true => "git could not list the branches".into(),
-                false => said,
-            });
+            let said = if said.is_empty() { "git could not list the branches".into() } else { said };
+            task.finish(progress::Ended::Failed(said.clone()));
+            self.set_status(said);
             return;
         }
+        drop(task);
         if branches.is_empty() {
             self.set_status("no branches yet: nothing has been committed");
             return;

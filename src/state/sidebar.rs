@@ -8,9 +8,12 @@ impl AppState {
                 // twice — and `remember` writes nothing then. Off the UI thread
                 // either way, because it reads and may write a file.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
-                    if let Ok(folders) = crate::user::folders::remember(folder) {
-                        let _ = tx.send(Action::FoldersChanged(folders));
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
+                    match crate::user::folders::remember(folder) {
+                        Ok(folders) => {
+                            let _ = tx.send(Action::FoldersChanged(folders));
+                        }
+                        Err(why) => task.failed(why),
                     }
                 });
     }

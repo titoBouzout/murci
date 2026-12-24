@@ -13416,6 +13416,32 @@ fn main(el: DOMElement)
         assert_eq!(state.docs[doc].text.len_lines(), 3);
     }
 
+    /// The end of the log stays in sight as it grows, and a caret elsewhere on
+    /// its own line though the oldest go.
+    #[test]
+    fn the_log_tab_follows_its_end_and_leaves_other_carets_where_they_are() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::ShowLog, &w);
+        let (doc, tab) = (state.log.doc.unwrap(), state.active_tab_id().unwrap());
+        state.views.get_mut(&tab).unwrap().follow_cursor = false;
+        state.set_status("first");
+        assert_eq!(state.views[&tab].cursor(), state.docs[doc].len_chars());
+        assert!(state.views[&tab].follow_cursor);
+        for n in 1..log::KEPT {
+            state.set_status(format!("line {n}"));
+        }
+        let at = state.docs[doc].text.line_to_char(9);
+        let read = state.docs[doc].text.line(9).to_string();
+        let end = state.docs[doc].len_chars();
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(at), Caret::at(end)]);
+        state.set_status("one more");
+        let text = &state.docs[doc].text;
+        let carets: Vec<usize> = state.views[&tab].carets().iter().map(|caret| caret.cursor).collect();
+        assert_eq!(text.line(text.char_to_line(carets[0])), read);
+        assert_eq!(carets[1], text.len_chars());
+    }
+
     /// What is wrong with the user's syntaxes is on the status line and in the
     /// log, once, however often the folder loads again; and that it was put right.
     #[test]

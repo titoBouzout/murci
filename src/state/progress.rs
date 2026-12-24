@@ -344,7 +344,12 @@ impl Reporter {
         let why = why.into();
         // Nobody left to tell: the editor is going.
         let _ = self.actions.send(Action::Error(why.clone()));
-        self.failed = Some(why);
+        self.failed(why);
+    }
+
+    /// End as failed of what the user is told some other way.
+    pub fn failed(&mut self, why: impl Into<String>) {
+        self.failed = Some(why.into());
     }
 
     /// It is over, and how. Dropped instead, it is done, or stopped if it was

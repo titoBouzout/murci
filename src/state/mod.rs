@@ -1718,6 +1718,18 @@ impl AppState {
             document.dirty.everything_from(0);
         }
         document.version += 1;
+        let end = document.len_chars();
+        let gone = (at + line.chars().count() + 1).saturating_sub(end);
+        let id = self.log.doc;
+        for view in self.views.values_mut().filter(|view| Some(view.doc) == id) {
+            // A caret at the end stays there, and what it follows is in sight.
+            view.follow_cursor |= view.cursor() == at;
+            let moved = |caret: &Caret| match caret.range() == (at, at) {
+                true => caret.shifted(end as isize - at as isize),
+                false => caret.shifted(-(gone as isize)),
+            };
+            view.set_carets(view.carets().iter().map(moved).collect());
+        }
     }
 
     /// Grow every caret's selection to the next unit that holds it, of the ones
