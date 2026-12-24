@@ -102,9 +102,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             },
             if selected_lines > 1 { "0000 lines (0000 selected)" } else { "0000 lines" },
         );
-        // What the file is: how big, and what branch it is on. Both are about
-        // the file rather than the caret, and both sit beside the line count
-        // for that reason.
+        // How big the file is, beside the line count: both are about the file
+        // rather than the caret.
         //
         // The size is the buffer's, not the disk's: the rope is what a save
         // writes, so this is the size the file has — and it says so while you
@@ -113,28 +112,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // reads a byte per line short of what lands on disk, since the rope
         // holds the terminators it was read with.)
         count(state, ui, &size(doc.text.len_bytes()), WIDEST_SIZE);
-        // The branch, and the way off it. A button rather than a fact: the
-        // thing you want when you are looking at which branch you are on is
-        // usually to be on another one, and the list of them is a question the
-        // palette already knows how to ask.
-        //
-        // It resolves the command rather than reaching for the action, so the
-        // click, the chord and the menu entry are one path — and the command
-        // acts on whatever is focused, which is the file this line is about.
-        if let Some(branch) = &doc.git_branch {
-            let response = item(state, ui, Look::Link, Some(super::icon::BRANCH), branch, theme.text_dim);
-            super::tooltip::on(
-                state,
-                &response,
-                "the branch this file's repository is on: click to switch",
-            );
-            if response.clicked() {
-                actions.push(Action::RunCommand(crate::keymap::Command::Git(
-                    crate::git::Op::BranchSwitch(String::new()),
-                )));
-            }
-        }
-
         actions.extend(ends(state, ui, Some(doc)));
     });
 
@@ -164,6 +141,7 @@ fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Acti
             if let Some(doc) = doc {
                 actions.extend(syntax_button(state, ui, doc));
                 actions.extend(indent_button(state, ui, doc));
+                actions.extend(branch_button(state, ui, doc));
             }
             actions.extend(super::progress::button(state, ui));
             if let Some(doc) = doc {
@@ -182,6 +160,21 @@ fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Acti
         ui.scope_builder(builder, |ui| news(state, ui));
     }
     right.inner
+}
+
+/// The branch the file is on, and the way off it: the command, so the click,
+/// the chord and the menu entry are one path.
+fn branch_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Option<Action> {
+    let branch = doc.git_branch.as_ref()?;
+    let response = item(state, ui, Look::Link, Some(super::icon::BRANCH), branch, state.theme().text_dim);
+    super::tooltip::on(
+        state,
+        &response,
+        "the branch this file's repository is on: click to switch",
+    );
+    response.clicked().then(|| {
+        Action::RunCommand(Command::Git(crate::git::Op::BranchSwitch(String::new())))
+    })
 }
 
 /// What the editor last said.
@@ -827,9 +820,13 @@ mod tests {
                 let off = (middle - bar.center().y) * scale;
                 assert!(off.abs() < 1.01, "{:?} at {scale} is {off} pixels off", text.galley.text());
                 edges = egui::Rangef::new(edges.min.min(text.pos.x), edges.max.max(text.pos.x + text.galley.size().x));
-                said.push(text.galley.text().to_owned());
+                said.push((text.pos.x, text.galley.text().to_owned()));
             }
-            assert!(said.iter().any(|text| text == "Saved") && said.iter().any(|text| text == "master"), "{said:?}");
+            assert!(["Saved", "master"].iter().all(|word| said.iter().any(|(_, text)| text == word)), "{said:?}");
+            said.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let branch = said.iter().position(|(_, text)| text == "master").unwrap();
+            let next = &said[branch + 1].1;
+            assert!(next.starts_with("Spaces") || next.starts_with("Tab Width"), "the branch is before {next:?}");
             let (left, right) = (edges.min - bar.left(), bar.right() - edges.max);
             assert!((left - right).abs() * scale < 1.01, "at {scale}: {left} before, {right} after");
         }
