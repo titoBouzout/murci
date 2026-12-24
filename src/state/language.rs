@@ -545,7 +545,7 @@ impl AppState {
     fn page_asked(&self, page: TabId) -> Option<popup::Asked> {
         let list = self.windows.iter().filter_map(|win| win.completion.as_ref()).find(|list| list.pages().any(|id| id == page))?;
         let doc = self.docs.get(list.doc)?;
-        self.asked_about(list.doc, list.start.min(doc.len_chars()))
+        self.asked_about(list.doc, list.start().min(doc.len_chars()))
     }
 
     /// A place of a document, as whoever is asked about it was told of it.
@@ -2235,7 +2235,7 @@ impl AppState {
     /// replace, so the names line up under what has been typed towards them.
     pub fn completion_anchor(&self) -> Option<(TabId, usize)> {
         let session = self.completions()?;
-        Some((session.view, session.start))
+        Some((session.view, session.start()))
     }
 
     /// What a server said could be typed here, turned into the list.
@@ -2265,33 +2265,27 @@ impl AppState {
             return;
         };
         let caret = ask.anchor.min(doc.len_chars());
-        // Where the run being replaced starts. The server's own answer when it
-        // gave one, and the word the caret is in when it did not.
-        //
-        // The *first* item's range stands for all of them: the protocol lets
-        // every row name its own, and no server has ever sent a list where
-        // they disagree — while asking each of two thousand rows would be two
-        // thousand walks along a line to convert a column that is the same
-        // column every time. A row that did disagree would replace one
-        // character too many or too few, which is a wrong completion and not a
-        // broken buffer.
-        let over = items.iter().find_map(|item| item.over);
-        let start = over
-            .map(|over| doc.char_of_lsp(over.line, over.character))
-            .unwrap_or_else(|| word_at(&doc.text, caret, &separators).0)
-            .min(caret);
-        // Moved along by what was typed since it was asked.
+        // What each row replaces: the server's own answer where it gave one,
+        // and the word the caret is in where it did not. Worked out once for
+        // each answer there is, which over thousands of rows is one or two.
         let (line, character) = doc.lsp_position(caret);
+        // Moved along by what was typed since it was asked.
         let since = ask.asked.as_ref().map_or(0, |asked| character.saturating_sub(asked.character));
-        let end = over.filter(|over| over.end_line == line).map_or(caret, |over| doc.char_of_lsp(line, over.end_character + since));
-        let tail = doc.text.slice(caret..end.max(caret)).to_string();
-        let prefix = doc.text.slice(start..caret).to_string();
+        let mut runs: Vec<completion::Run> = Vec::new();
+        for item in &items {
+            if runs.iter().any(|run| run.over == item.over) {
+                continue;
+            }
+            let start = item.over.map(|over| doc.char_of_lsp(over.line, over.character));
+            let start = start.unwrap_or_else(|| word_at(&doc.text, caret, &separators).0).min(caret);
+            let end = item.over.filter(|over| over.end_line == line).map_or(caret, |over| doc.char_of_lsp(line, over.end_character + since));
+            runs.push(completion::Run { over: item.over, start, tail: doc.text.slice(caret..end.max(caret)).to_string() });
+        }
         let mut session = completion::Session {
             view: ask.view,
             doc: doc_id,
             answer,
-            start,
-            tail,
+            runs,
             items,
             shown: Vec::new(),
             selected: 0,
@@ -2302,7 +2296,7 @@ impl AppState {
             commits,
             described: HashMap::new(),
         };
-        session.refilter(&prefix);
+        session.refilter(|from| doc.text.slice(from..caret).to_string());
         let Some(window) = self.window_of_view(ask.view) else { return };
         // Walked while a longer answer was coming: the pick stays on its name.
         let before = self.win_by(window).and_then(|win| win.completion.as_ref());
@@ -2354,10 +2348,13 @@ impl AppState {
     }
 
     /// Whether a name in the list that is up goes on from what is typed.
-    fn offers_on(&self, typed: &str) -> bool {
+    fn offers_on(&self, typed: impl Fn(usize) -> String) -> bool {
         self.win().completion.as_ref().is_some_and(|list| {
-            let begins = |name: &str| name.chars().zip(typed.chars()).filter(|(a, b)| a.eq_ignore_ascii_case(b)).count() == typed.chars().count();
-            list.items.iter().any(|item| begins(&item.filter))
+            let begins = |name: &str, typed: &str| name.chars().zip(typed.chars()).filter(|(a, b)| a.eq_ignore_ascii_case(b)).count() == typed.chars().count();
+            list.runs.iter().any(|run| {
+                let typed = typed(run.start);
+                list.items.iter().any(|item| item.over == run.over && begins(&item.filter, &typed))
+            })
         })
     }
 
@@ -2390,7 +2387,7 @@ impl AppState {
             EditOp::Insert(text) => single_char(text),
             _ => None,
         };
-        let (Some(typed), Some(list)) = (typed, self.completions().filter(|list| list.view == view && list.start < list.at)) else {
+        let (Some(typed), Some(list)) = (typed, self.completions().filter(|list| list.view == view && list.start() < list.at)) else {
             return false;
         };
         let Some(row) = list.item() else { return false };
@@ -2451,25 +2448,25 @@ impl AppState {
             .win()
             .completion
             .as_ref()
-            .is_some_and(|c| c.view == view && c.doc == doc_id && caret >= c.start);
+            .is_some_and(|c| c.view == view && c.doc == doc_id && caret >= c.start());
         if open && !trigger {
-            let start = self.win().completion.as_ref().map(|c| c.start).unwrap_or(0);
-            let prefix = text.slice(start..caret).to_string();
+            let start = self.win().completion.as_ref().map(|c| c.start()).unwrap_or(0);
+            let typed = |from: usize| text.slice(from..caret).to_string();
             // A separator typed since is the word having ended, unless a name
             // on offer has it right there: a property of CSS, a macro of Rust.
             let since = self.win().completion.as_ref().map_or(start, |c| c.at.clamp(start, caret));
             // Taken back past what it answers, it may be missing names; and
             // with nothing left of the word there is nothing to ask about.
             let short = self.win().completion.as_ref().is_some_and(|c| caret < c.answered_at);
-            if short && prefix.is_empty() {
+            if short && start == caret {
                 return self.close_completions_of(view, w);
             }
-            let ends = |c: char| !word(c) && (c.is_whitespace() || !self.offers_on(&prefix));
+            let ends = |c: char| !word(c) && (c.is_whitespace() || !self.offers_on(typed));
             if text.slice(since..caret).chars().any(ends) {
                 return self.close_completions_of(view, w);
             }
             if let Some(session) = self.win_mut().completion.as_mut() {
-                session.refilter(&prefix);
+                session.refilter(typed);
                 session.version = version;
                 session.at = caret;
             }
@@ -2571,15 +2568,15 @@ impl AppState {
         let view = session.view;
         let doc_id = session.doc;
         let at = session.at;
-        let back = at.saturating_sub(session.start);
-        let tail = session.tail.clone();
         let item = match index {
             Some(row) => session.shown.get(row).and_then(|i| session.items.get(*i as usize)),
             None => session.item(),
         };
-        let Some(item) = item else {
+        let Some((item, run)) = item.and_then(|item| Some((item, session.run(item)?))) else {
             return;
         };
+        let back = at.saturating_sub(run.start);
+        let tail = run.tail.clone();
         // A snippet is flattened to its shape, with the first placeholder left
         // selected, everywhere it is written, so the next thing typed replaces it: there are no tab stops
         // here, and `state::completion::flatten` says why.

@@ -27,7 +27,7 @@ use std::collections::HashMap;
 
 use crate::state::document::DocId;
 use crate::state::tab::TabId;
-use crate::workers::lsp::Completion;
+use crate::workers::lsp::{Completion, Span};
 
 /// The list a view has up, and where it is being typed.
 pub struct Session {
@@ -39,13 +39,10 @@ pub struct Session {
     /// The question these rows answer, which is what the rest of one is asked
     /// for by.
     pub answer: u64,
-    /// Where the run being replaced begins — what the server said its edit
-    /// covers, else the start of the word the caret was in.
-    pub start: usize,
-    /// What is after the caret that goes too: the end of a string the server
-    /// writes whole. The text and not its length, so that what has been typed
-    /// over or taken out since is not taken for it.
-    pub tail: String,
+    /// What the rows replace, each by what the server said of it (`over`): one
+    /// for nearly every list, and more where TypeScript has a name that needs
+    /// brackets take the dot before it.
+    pub runs: Vec<Run>,
     /// Every row the server sent, in the order it sent them.
     pub items: Vec<Completion>,
     /// Indices into `items`, best match first: what is actually on screen.
@@ -72,18 +69,44 @@ pub struct Session {
     pub described: HashMap<usize, Option<TabId>>,
 }
 
+/// What a row replaces, up to the caret and past it.
+pub struct Run {
+    pub over: Option<Span>,
+    /// Where it begins: what the server said, else the start of the word the
+    /// caret was in.
+    pub start: usize,
+    /// What is after the caret that goes too: the end of a string the server
+    /// writes whole. The text and not its length, so that what has been typed
+    /// over or taken out since is not taken for it.
+    pub tail: String,
+}
+
 impl Session {
+    /// The run a row replaces.
+    pub fn run(&self, item: &Completion) -> Option<&Run> {
+        self.runs.iter().find(|run| run.over == item.over)
+    }
+
+    /// Where the names line up under what is typed: the shortest of the runs,
+    /// which is the word where there are several.
+    pub fn start(&self) -> usize {
+        self.runs.iter().map(|run| run.start).max().unwrap_or(self.at)
+    }
+
     /// Put the rows the prefix matches in front, best first.
     ///
     /// Cost is one pass over the rows the server sent plus a sort of the ones
     /// that matched — paid when the text changes, which is a keystroke, and
     /// never on a frame that merely draws.
-    pub fn refilter(&mut self, prefix: &str) {
+    /// `typed` is the text from a place to the caret.
+    pub fn refilter(&mut self, typed: impl Fn(usize) -> String) {
+        let prefixes: Vec<(Option<Span>, String)> = self.runs.iter().map(|run| (run.over, typed(run.start))).collect();
+        let prefix_of = |item: &Completion| prefixes.iter().find(|(over, _)| *over == item.over).map_or("", |(_, prefix)| prefix.as_str());
         let mut matched: Vec<(i32, u32)> = self
             .items
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| score(prefix, &item.filter).map(|s| (s, index as u32)))
+            .filter_map(|(index, item)| score(prefix_of(item), &item.filter).map(|s| (s, index as u32)))
             .collect();
         // Our score first, then the server's own order (`sortText`), then the
         // order it listed them in. The middle one is doing real work: it is
@@ -101,7 +124,7 @@ impl Session {
         // prefix has not yet said otherwise — `preselect` is a server saying
         // "this is the one", and it is right about the position more often
         // than a score over the names can be.
-        self.selected = match prefix.is_empty() {
+        self.selected = match prefixes.iter().any(|(_, prefix)| prefix.is_empty()) {
             true => self
                 .shown
                 .iter()

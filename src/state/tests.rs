@@ -8883,7 +8883,7 @@ fn main() { pri
         assert_eq!(session.shown.len(), 2, "both match `pri`");
         // The shorter of two names that begin the same way is the closer fit.
         assert_eq!(session.item().map(|i| i.label.as_str()), Some("print!"));
-        assert_eq!(session.start, at - 3, "back to the start of what was typed");
+        assert_eq!(session.start(), at - 3, "back to the start of what was typed");
 
         // The one that is not first, taken from the keyboard.
         state.apply(Action::MoveCompletion { by: 1 }, &w);
@@ -9131,6 +9131,27 @@ na
 ", "there is no quote there");
     }
 
+    /// A name that needs brackets takes the dot before it, which TypeScript says
+    /// of that row alone: the others are still found by what is typed of them.
+    #[test]
+    fn a_row_replaces_what_it_says_and_no_other_row_does() {
+        for (row, text) in [(0, "o.cat;\n"), (1, "o[\"c-b\"];\n")] {
+            let (mut state, w, tab, doc) = able_file(Default::default());
+            state.apply(Action::SelectAll { tab }, &w);
+            state.apply(Action::Edit { tab, op: EditOp::Insert("o.c;\n".into()) }, &w);
+            state.views.get_mut(&tab).unwrap().set_cursor(3, false);
+            let request = complete(&mut state, tab, 3);
+            let brackets = crate::workers::lsp::Completion { over: Some(replaced(1, 2)), filter: ".c-b".into(), ..completion("c-b", "[\"c-b\"]") };
+            let items = vec![brackets, completion("cat", "cat")];
+            state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }, &w);
+            let list = state.completions().unwrap();
+            assert_eq!((list.shown.len(), list.start()), (2, 2));
+            let at = list.shown.iter().position(|at| *at == 1 - row).unwrap();
+            state.apply(Action::AcceptCompletion { index: Some(at) }, &w);
+            assert_eq!(state.docs[doc].text.to_string(), text);
+        }
+    }
+
     /// A question about what could be typed at `at`, as `lsp_query` files one.
     fn complete(state: &mut AppState, view: TabId, at: usize) -> u64 {
         let doc = state.views[&view].doc;
@@ -9211,7 +9232,7 @@ na
         let items = vec![completion("print", "print"), completion("prune", "prune")];
         state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }, &w);
         let shown = state.completions().expect("a list for what is there now");
-        assert_eq!((shown.shown.len(), shown.at, shown.start), (1, 3, 0));
+        assert_eq!((shown.shown.len(), shown.at, shown.start()), (1, 3, 0));
     }
 
     /// A partial list stays up, narrowed, while the server is asked for the
@@ -9294,7 +9315,7 @@ na
         let (mut state, w, tab) = open("p\np\n", &[1, 3], &["print", "prune", "pop"]);
         state.apply(Action::Edit { tab, op: EditOp::Insert("r".into()) }, &w);
         let list = state.completions().expect("still up");
-        assert_eq!((list.shown.len(), list.start, list.at), (2, 3, 5));
+        assert_eq!((list.shown.len(), list.start(), list.at), (2, 3, 5));
     }
 
     /// Edits worked out against a text that has changed are not made, in any

@@ -1071,7 +1071,8 @@ impl AppState {
         for win in self.windows.iter_mut() {
             // Moved by what was typed at the carets above.
             if let Some(list) = win.completion.as_mut().filter(|list| list.doc == doc) {
-                (list.start, list.at) = (moved.map(list.start), moved.map(list.at));
+                list.runs.iter_mut().for_each(|run| run.start = moved.map(run.start));
+                list.at = moved.map(list.at);
             }
             win.jumps.remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
         }
