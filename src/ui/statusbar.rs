@@ -62,7 +62,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view()))
         else {
             fact(state, ui, "no document");
-            actions.extend(news(state, ui));
+            actions.extend(ends(state, ui, None));
             return;
         };
 
@@ -135,55 +135,60 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
         }
 
-        // The right end, and then whatever the editor last had to say in the
-        // room the two ends leave between them.
-        //
-        // In that order, though it is drawn the other way round from how it is
-        // read, because only one of the two can be measured before the other.
-        // `Label::truncate` crops to the width the `Ui` it is in has, and in a
-        // plain row that width runs to the far edge of the bar — every pixel
-        // the syntax and the diagnostics have not been drawn on *yet*. So a
-        // long message cropped to "the room there is" was cropped to the whole
-        // bar and painted straight over them. The right end goes down first,
-        // into the room the left end left; the message gets what survives that,
-        // as an explicit rectangle, and crops to a width that is now a fact.
-        let room = ui.available_rect_before_wrap();
-        let right = ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(room)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| {
-                let mut actions = Vec::new();
-                actions.extend(syntax_button(state, ui, doc));
-                actions.extend(indent_button(state, ui, doc));
-                actions.extend(lsp(state, ui, doc));
-                actions
-            },
-        );
-        actions.extend(right.inner);
-
-        let left = egui::Rect::from_min_max(
-            room.min,
-            egui::pos2(right.response.rect.left() - theme.metrics.statusbar_gap, room.max.y),
-        );
-        if left.width() > 0.0 {
-            let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
-            ui.scope_builder(builder, |ui| {
-                actions.extend(news(state, ui));
-            });
-        }
+        actions.extend(ends(state, ui, Some(doc)));
     });
 
     actions
 }
 
-/// What is taking time, then what the editor last said: read together, as what
-/// it is doing and what it did.
+/// The right end, and then whatever the editor last had to say in the
+/// room the two ends leave between them.
+///
+/// In that order, though it is drawn the other way round from how it is
+/// read, because only one of the two can be measured before the other.
+/// `Label::truncate` crops to the width the `Ui` it is in has, and in a
+/// plain row that width runs to the far edge of the bar — every pixel
+/// the syntax and the diagnostics have not been drawn on *yet*. So a
+/// long message cropped to "the room there is" was cropped to the whole
+/// bar and painted straight over them. The right end goes down first,
+/// into the room the left end left; the message gets what survives that,
+/// as an explicit rectangle, and crops to a width that is now a fact.
+fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Action> {
+    let room = ui.available_rect_before_wrap();
+    let right = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(room)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| {
+            let mut actions = Vec::new();
+            if let Some(doc) = doc {
+                actions.extend(syntax_button(state, ui, doc));
+                actions.extend(indent_button(state, ui, doc));
+            }
+            actions.extend(super::progress::button(state, ui));
+            if let Some(doc) = doc {
+                actions.extend(lsp(state, ui, doc));
+            }
+            actions
+        },
+    );
+
+    let left = egui::Rect::from_min_max(
+        room.min,
+        egui::pos2(right.response.rect.left() - state.theme().metrics.statusbar_gap, room.max.y),
+    );
+    if left.width() > 0.0 {
+        let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
+        ui.scope_builder(builder, |ui| news(state, ui));
+    }
+    right.inner
+}
+
+/// What the editor last said.
 ///
 /// One line, cropped, with the whole of it in a tooltip: a compiler's complaint
 /// is a paragraph, and laid out here it would shove the editor up the window.
-fn news(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
-    let actions = super::progress::button(state, ui);
+fn news(state: &AppState, ui: &mut egui::Ui) {
     // A key sequence under way is what the next key will be read as, so it
     // stands in for the message until it ends.
     let waiting = &state.win().pending_keys;
@@ -193,7 +198,6 @@ fn news(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let said = one_line(&state.win().status);
         fact(state, ui, &said);
     }
-    actions
 }
 
 /// [`selection`], asked again only when the carets or the text have moved: with
@@ -815,7 +819,7 @@ mod tests {
             for shape in out.unwrap().shapes {
                 assert!(!matches!(shape.shape, egui::Shape::LineSegment { .. }), "a line between two items");
                 let egui::Shape::Text(text) = shape.shape else { continue };
-                let icon = [crate::ui::icon::BRANCH, crate::ui::icon::PROGRESS].contains(&text.galley.text());
+                let icon = [crate::ui::icon::BRANCH, crate::ui::icon::PROGRESS_REST].contains(&text.galley.text());
                 let middle = match icon {
                     true => text.pos.y + text.galley.mesh_bounds.center().y,
                     false => text.pos.y + text.galley.size().y * 0.5 - drop,

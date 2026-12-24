@@ -170,9 +170,10 @@ pub const CHEVRON_RIGHT: &str = "\u{e315}"; // keyboard_arrow_right
 pub const CHEVRON_LEFT: &str = "\u{e314}"; // keyboard_arrow_left
 /// The mark on the status line's progress button: the arc of a circle that is
 /// not closed, which is what every spinner ever drawn is. It is turned by the
-/// button while something is running and left still when nothing is — the same
-/// glyph either way, so there is no second icon to recognise.
+/// button while something is running.
 pub const PROGRESS: &str = "\u{e9d0}"; // progress_activity
+/// The same circle closed: nothing is running.
+pub const PROGRESS_REST: &str = RADIO_OFF;
 /// The branch the file's repository is on: one line splitting into two, which
 /// is what a branch is.
 pub const BRANCH: &str = "\u{e0b6}"; // call_split

@@ -63,7 +63,7 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
     }
     match running {
-        0 => super::ink::mark(ui.painter(), rect.center(), super::icon::PROGRESS, mark, theme.text_dim.gamma_multiply(0.45)),
+        0 => super::ink::mark(ui.painter(), rect.center(), super::icon::PROGRESS_REST, mark, theme.text_dim.gamma_multiply(0.45)),
         _ => {
             // Nothing else asks for the next frame, and a mark drawn once stands still.
             ui.ctx().request_repaint_after(STEP);
@@ -82,7 +82,7 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         false => egui::PopupCloseBehavior::CloseOnClickOutside,
     };
     egui::Popup::menu(&response)
-        .align(egui::RectAlign::TOP)
+        .align(egui::RectAlign::TOP_END)
         .close_behavior(closing)
         .show(|ui| {
             super::menu::scrolled_to_end(state, ui, |ui| {
@@ -173,7 +173,7 @@ fn percent(fraction: f32) -> String {
 mod tests {
     use super::*;
     use crate::state::progress::{DELAY, Step, Work};
-    use crate::ui::icon::PROGRESS;
+    use crate::ui::icon::{PROGRESS, PROGRESS_REST};
 
     /// The status line at `time`: the angle and color of its indicator's mark,
     /// and how soon it asked to be drawn again.
@@ -184,7 +184,7 @@ mod tests {
             crate::ui::statusbar::ui(state, ui);
         });
         let mark = out.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == PROGRESS => Some((text.angle, text.galley.job.sections[0].format.color)),
+            egui::Shape::Text(text) if [PROGRESS, PROGRESS_REST].contains(&text.galley.text()) => Some((text.angle, text.galley.job.sections[0].format.color)),
             _ => None,
         });
         let (angle, color) = mark.expect("the indicator is always there");
@@ -232,7 +232,7 @@ mod tests {
         crate::ui::icon::install(&ctx, None, &[]);
         words(&state, &ctx, Vec::new());
         let has = |drawn: &[String], word: &str| drawn.iter().any(|text| text == word);
-        let (idle, _) = click(&state, &ctx, PROGRESS);
+        let (idle, _) = click(&state, &ctx, PROGRESS_REST);
         assert!(has(&idle, "Nothing is running") && has(&idle, "Open Log"), "{idle:?}");
 
         let since = Instant::now().checked_sub(DELAY).unwrap();
@@ -266,7 +266,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::icon::install(&ctx, None, &[]);
         words(&state, &ctx, Vec::new());
-        click(&state, &ctx, PROGRESS);
+        click(&state, &ctx, PROGRESS_REST);
         let open = |state: &AppState| {
             words(state, &ctx, Vec::new());
             words(state, &ctx, Vec::new()).0.iter().any(|(text, _)| text == "Open Log")
@@ -320,6 +320,30 @@ mod tests {
             last = name.bottom();
         }
         assert!(find("50%").right() <= find("Cancel").left());
+    }
+
+    /// Between what the language server says and how the file is indented, and
+    /// as big at rest as it is turning.
+    #[test]
+    fn the_indicator_is_left_of_the_indentation() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        state.apply(Action::NewFile, &w);
+        let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        let version = state.docs[doc].version;
+        state.docs[doc].diagnostics.accept(version, Vec::new().into());
+        words(&state, &ctx, Vec::new());
+        let (drawn, _) = words(&state, &ctx, Vec::new());
+        let left = |word: &str| drawn.iter().find(|(text, _)| text.starts_with(word)).unwrap_or_else(|| panic!("no {word:?} in {drawn:?}")).1.left();
+        assert!(left(crate::ui::icon::ERROR) < left(PROGRESS_REST) && left(PROGRESS_REST) < left("Spaces"), "{drawn:?}");
+        let ink = |glyph: &str| {
+            let font = egui::FontId::proportional(48.0);
+            ctx.fonts_mut(|fonts| fonts.layout_no_wrap(glyph.to_owned(), font, egui::Color32::WHITE)).mesh_bounds.size()
+        };
+        let (rest, turning) = (ink(PROGRESS_REST), ink(PROGRESS));
+        assert!((rest - turning).abs().max_elem() < 3.0, "{rest:?} at rest, {turning:?} turning");
     }
 
     /// Dimmed and still while nothing runs, with or without a document, and
