@@ -209,30 +209,33 @@ pub fn score(prefix: &str, name: &str) -> Option<i32> {
 }
 
 /// A snippet as it arrives, flattened to text this editor can type, plus the
-/// run inside it to leave selected.
+/// runs inside it to leave selected.
 ///
 /// There are no tab stops here: they are a mode — the keyboard means something
 /// else until you leave it — and this editor has no modes. What a snippet is
 /// still worth is its *shape*, so `map(${1:f})` goes in as `map(f)` with `f`
 /// selected, and the next thing typed replaces it. The stops after the first
 /// are flattened to their defaults and left as ordinary text, which is what
-/// they would have become anyway. One with nothing in it is a place to type.
+/// they would have become anyway. One with nothing in it is a place to type,
+/// and one written in several places is a caret at each, typed as one.
 ///
 /// `$0`, where the server says the caret finally belongs, wins when there is
 /// no other stop — that is a snippet whose shape is "put me here", like a pair
 /// of brackets to type between.
-pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
+pub fn flatten(text: &str) -> (String, Vec<(usize, usize)>) {
+    // A stop may be named before the place that says what is in it.
+    let mut defaults = HashMap::new();
+    spell(text, &mut defaults);
+    spell(text, &mut defaults)
+}
+
+/// The text of a snippet, each stop holding what `defaults` has under its
+/// number, which every one that says so itself is added to.
+fn spell(text: &str, defaults: &mut HashMap<u32, String>) -> (String, Vec<(usize, usize)>) {
     let mut out = String::new();
     // Characters, not bytes: what comes back from here is a span for a caret.
     let mut count = 0usize;
-    // The lowest-numbered stop, where it has something to select if it has that
-    // anywhere, and `$0`.
-    let mut first: Option<(u32, usize, usize)> = None;
-    let stop = |first: &mut Option<(u32, usize, usize)>, number: u32, start: usize, end: usize| {
-        if first.is_none_or(|(n, from, to)| number < n || (number == n && from == to && start < end)) {
-            *first = Some((number, start, end));
-        }
-    };
+    let mut stops: Vec<(u32, usize, usize)> = Vec::new();
     let mut zero: Option<usize> = None;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -260,9 +263,14 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
                 number = number.saturating_mul(10).saturating_add(digit);
                 chars.next();
             }
+            let start = count;
+            if let Some(said) = defaults.get(&number) {
+                out.push_str(said);
+                count += said.chars().count();
+            }
             match number {
-                0 => _ = zero.get_or_insert(count),
-                _ => stop(&mut first, number, count, count),
+                0 => _ = zero.get_or_insert(start),
+                _ => stops.push((number, start, count)),
             }
             continue;
         }
@@ -280,7 +288,7 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
         let repeats = chars.peek() == Some(&'/');
         let body = match chars.next() {
             // Nested stops inside a default are flattened by the same rules.
-            Some(':') => flatten(&up_to_brace(&mut chars)).0,
+            Some(':') => spell(&up_to_brace(&mut chars), defaults).0,
             Some('|') => {
                 let (mut choice, mut chosen) = (String::new(), false);
                 while let Some(c) = chars.next() {
@@ -306,21 +314,25 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
             }
             _ => String::new(),
         };
+        let number = name.parse::<u32>().ok().filter(|_| !repeats);
+        let body = match number {
+            Some(number) if body.is_empty() => defaults.get(&number).cloned().unwrap_or_default(),
+            Some(number) if number > 0 => defaults.entry(number).or_insert(body).clone(),
+            _ => body,
+        };
         let start = count;
         count += body.chars().count();
         out.push_str(&body);
-        match name.parse::<u32>() {
-            Ok(0) => {
-                zero.get_or_insert(start);
-            }
-            Ok(number) if !repeats => stop(&mut first, number, start, count),
-            _ => {}
+        match number {
+            Some(0) => _ = zero.get_or_insert(start),
+            Some(number) => stops.push((number, start, count)),
+            None => {}
         }
     }
-    let select = match (first, zero) {
-        (Some((_, start, end)), _) => Some((start, end)),
-        (None, Some(at)) => Some((at, at)),
-        (None, None) => None,
+    let first = stops.iter().map(|(number, ..)| *number).min();
+    let select = match first {
+        Some(first) => stops.iter().filter(|(number, ..)| *number == first).map(|(_, start, end)| (*start, *end)).collect(),
+        None => zero.map(|at| (at, at)).into_iter().collect(),
     };
     (out, select)
 }
@@ -352,11 +364,11 @@ fn up_to_brace(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
 /// way its lines are. `select` moves with it.
 pub fn settle(
     text: &str,
-    select: Option<(usize, usize)>,
+    select: &[(usize, usize)],
     margin: &str,
     unit: &str,
     ending: &str,
-) -> (String, Option<(usize, usize)>) {
+) -> (String, Vec<(usize, usize)>) {
     let mut out = String::with_capacity(text.len());
     let mut count = 0;
     // Where each character of `text` came to be, its end included.
@@ -385,7 +397,7 @@ pub fn settle(
     }
     places.push(count);
     let place = |at: usize| places[at.min(places.len() - 1)];
-    (out, select.map(|(from, to)| (place(from), place(to))))
+    (out, select.iter().map(|(from, to)| (place(*from), place(*to))).collect())
 }
 
 #[cfg(test)]
@@ -397,11 +409,11 @@ mod tests {
     #[test]
     fn a_block_is_indented_like_the_file() {
         let (text, select) = flatten("if ${1:x} {\n\t$0\n}");
-        assert_eq!(settle(&text, select, "  ", "    ", "\n"), ("if x {\n      \n  }".into(), Some((3, 4))));
+        assert_eq!(settle(&text, &select, "  ", "    ", "\n"), ("if x {\n      \n  }".into(), vec![(3, 4)]));
         let (text, select) = flatten("{\n\t$0\n}");
-        let (text, select) = settle(&text, select, "\t", "\t", "\r\n");
-        assert_eq!((text.as_str(), select), ("{\r\n\t\t\r\n\t}", Some((5, 5))));
-        assert_eq!(flatten(r"${1:a\}b}c"), ("a}bc".to_string(), Some((0, 3))));
+        let (text, select) = settle(&text, &select, "\t", "\t", "\r\n");
+        assert_eq!((text.as_str(), select), ("{\r\n\t\t\r\n\t}", vec![(5, 5)]));
+        assert_eq!(flatten(r"${1:a\}b}c"), ("a}bc".to_string(), vec![(0, 3)]));
     }
 
     /// What somebody typing towards a name expects to find first.
@@ -429,28 +441,32 @@ mod tests {
     /// A snippet is flattened to its shape, with the first stop selected.
     #[test]
     fn snippets_become_text_and_a_selection() {
-        assert_eq!(flatten("map(${1:f})"), ("map(f)".into(), Some((4, 5))));
+        assert_eq!(flatten("map(${1:f})"), ("map(f)".into(), vec![(4, 5)]));
         // The lowest-numbered stop, not the first written.
         assert_eq!(
             flatten("${2:b} ${1:a}"),
-            ("b a".into(), Some((2, 3))),
+            ("b a".into(), vec![(2, 3)]),
         );
         // A choice is written out as the first of them.
-        assert_eq!(flatten("${1|pub,pub(crate)|} fn"), ("pub fn".into(), Some((0, 3))));
+        assert_eq!(flatten("${1|pub,pub(crate)|} fn"), ("pub fn".into(), vec![(0, 3)]));
         // With nothing to select, `$0` says where the caret goes.
-        assert_eq!(flatten("println!($0)"), ("println!()".into(), Some((9, 9))));
+        assert_eq!(flatten("println!($0)"), ("println!()".into(), vec![(9, 9)]));
         // A bare stop is a place to type, before the one to end at, and an
         // escaped dollar is a dollar.
-        assert_eq!(flatten("log($1, $2)$0"), ("log(, )".into(), Some((4, 4))));
-        assert_eq!(flatten("\\$$1x"), ("$x".into(), Some((1, 1))));
-        assert_eq!(flatten("$1 = ${1:a}"), (" = a".into(), Some((3, 4))), "the one of the two with something in it");
+        assert_eq!(flatten("log($1, $2)$0"), ("log(, )".into(), vec![(4, 4)]));
+        assert_eq!(flatten("\\$$1x"), ("$x".into(), vec![(1, 1)]));
+        assert_eq!(flatten("$1 = ${1:a}"), ("a = a".into(), vec![(0, 1), (4, 5)]), "one name, in both its places");
+        assert_eq!(
+            flatten("for (let ${1:i} = 0; $1 < ${2:n}; ${1}++)"),
+            ("for (let i = 0; i < n; i++)".into(), vec![(9, 10), (16, 17), (23, 24)]),
+        );
         // A variable nobody here can answer is dropped, not typed out.
-        assert_eq!(flatten("// ${TM_FILENAME}"), ("// ".into(), None));
-        assert_eq!(flatten("${TM_SELECTED_TEXT:it} = ${1:x}"), ("it = x".into(), Some((5, 6))), "but for what it says to say instead");
+        assert_eq!(flatten("// ${TM_FILENAME}"), ("// ".into(), vec![]));
+        assert_eq!(flatten("${TM_SELECTED_TEXT:it} = ${1:x}"), ("it = x".into(), vec![(5, 6)]), "but for what it says to say instead");
         // A comma that is part of a choice, and one changed as it goes in.
-        assert_eq!(flatten(r"${1|a\,b,c|}!"), ("a,b!".into(), Some((0, 3))));
-        assert_eq!(flatten("${1/(.*)/${1:/upcase}/}!"), ("!".into(), None));
+        assert_eq!(flatten(r"${1|a\,b,c|}!"), ("a,b!".into(), vec![(0, 3)]));
+        assert_eq!(flatten("${1/(.*)/${1:/upcase}/}!"), ("!".into(), vec![]));
         // Text with nothing in it is text.
-        assert_eq!(flatten("plain"), ("plain".into(), None));
+        assert_eq!(flatten("plain"), ("plain".into(), vec![]));
     }
 }

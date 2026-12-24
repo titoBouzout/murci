@@ -2437,13 +2437,13 @@ impl AppState {
             return;
         };
         // A snippet is flattened to its shape, with the first placeholder left
-        // selected so the next thing typed replaces it: there are no tab stops
+        // selected, everywhere it is written, so the next thing typed replaces it: there are no tab stops
         // here, and `state::completion::flatten` says why.
         let (text, select) = match item.snippet {
             true => completion::flatten(&item.insert),
-            false => (item.insert.clone(), None),
+            false => (item.insert.clone(), Vec::new()),
         };
-        let select = select.filter(|_| !past);
+        let select = if past { Vec::new() } else { select };
         let extra = item.extra.clone();
         let rest = (item.resolvable && extra.is_empty()).then_some((session.answer, item.index));
         let separators = self.settings().word_separators.clone();
@@ -2497,12 +2497,12 @@ impl AppState {
             true => "\t".to_string(),
             false => " ".repeat(self.tab_width(document)),
         };
-        let typed: Vec<(String, Option<(usize, usize)>)> = targets
+        let typed: Vec<(String, Vec<(usize, usize)>)> = targets
             .iter()
             .map(|(start, _)| {
                 let line = document.text.line(document.line_of(*start));
                 let margin: String = line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
-                completion::settle(&text, select, &margin, &unit, document.line_ending.as_str())
+                completion::settle(&text, &select, &margin, &unit, document.line_ending.as_str())
             })
             .collect();
         let own = targets.iter().zip(&typed).enumerate();
@@ -2535,12 +2535,13 @@ impl AppState {
         edits.reverse();
         let window = self.window;
         self.end_completions(|win| win.id == window, w);
+        // Asked before the server hears of the edit, which is the text the row
+        // is about; what it says is put in when it comes. A name typed in full
+        // still wants its import.
+        let asked = rest.and_then(|(answer, index)| self.ask_the_rest(view, answer, index, w));
         if edits.is_empty() {
             return;
         }
-        // Asked before the server hears of the edit, which is the text the row
-        // is about; what it says is put in when it comes.
-        let asked = rest.and_then(|(answer, index)| self.ask_the_rest(view, answer, index, w));
         let Some(document) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -2550,10 +2551,15 @@ impl AppState {
         let after: Vec<Caret> = before
             .iter()
             .zip(lands.iter().zip(&typed))
-            .map(|(caret, (&start, (text, select)))| {
-                let end = start + text.chars().count();
-                let (anchor, cursor) = select.map_or((end, end), |(from, to)| (start + from, start + to));
-                Caret { anchor, cursor, goal_col: None, primary: caret.primary }
+            .flat_map(|(caret, (&start, (text, select)))| {
+                let end = text.chars().count();
+                let stops = if select.is_empty() { vec![(end, end)] } else { select.clone() };
+                stops.into_iter().enumerate().map(move |(nth, (from, to))| Caret {
+                    anchor: start + from,
+                    cursor: start + to,
+                    goal_col: None,
+                    primary: caret.primary && nth == 0,
+                })
             })
             .collect();
         // Where the primary caret is, which is the one a signature is about.

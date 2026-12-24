@@ -17001,6 +17001,52 @@ fn main(el: DOMElement)
         (state, w, tab, doc, request)
     }
 
+    /// Typed in full before it was accepted, a name still brings its import.
+    #[test]
+    fn a_name_already_typed_brings_its_import() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("use std;\n\nHashMap\n");
+        state.docs[doc].version += 1;
+        state.docs[doc].lsp_open = true;
+        state.docs[doc].lsp_synced = state.docs[doc].version;
+        state.views.get_mut(&tab).unwrap().set_cursor(17, false);
+        let request = complete(&mut state, tab, 17);
+        let row = crate::workers::lsp::Completion { resolvable: true, ..completion("HashMap", "HashMap") };
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
+        state.apply(Action::AcceptCompletion { index: None }, &w);
+        assert!(state.completions().is_none());
+        let request = state.asks.iter().find(|(_, ask)| ask.kind == Ask::Resolve).map(|(id, _)| *id).expect("asked");
+        let span = crate::workers::lsp::Span { line: 1, character: 0, end_line: 1, end_character: 0 };
+        state.apply(Action::LspReply { request, reply: LspReply::Resolved(vec![(span, "use map;\n".into())]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "use std;\nuse map;\n\nHashMap\n");
+    }
+
+    /// A placeholder a snippet writes in several places is typed in all of
+    /// them, at every caret, and is one step back.
+    #[test]
+    fn a_placeholder_written_twice_is_typed_twice() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("fo\nfo\n");
+        state.docs[doc].version += 1;
+        let caret = |at, primary| Caret { anchor: at, cursor: at, goal_col: None, primary };
+        state.views.get_mut(&tab).unwrap().set_carets(vec![caret(2, true), caret(5, false)]);
+        let request = complete(&mut state, tab, 2);
+        let row = crate::workers::lsp::Completion { snippet: true, ..completion("for", "for ${1:i}; $1++") };
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
+        state.apply(Action::AcceptCompletion { index: None }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "for i; i++\nfor i; i++\n");
+        assert_eq!(state.views[&tab].carets().len(), 4);
+        assert_eq!(state.views[&tab].cursor(), 5);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("n".into()) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "for n; n++\nfor n; n++\n");
+        state.apply(Action::Undo { tab }, &w);
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "fo\nfo\n");
+        assert_eq!(state.views[&tab].carets().len(), 2);
+    }
+
     /// Taken back before its import came, a completion imports nothing, and
     /// can still be put back.
     #[test]
