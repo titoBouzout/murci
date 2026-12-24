@@ -250,7 +250,8 @@ what the editor is doing and what it last did. **Anything that can outlive
 subprocess, a language server, a walk, a disk that does not answer.
 
 - **Describe it as `progress::Work` and hold the `Reporter`** for as long as the
-  work lasts; dropping it closes the row. Hold it where the work's own state
+  work lasts; dropping it closes the row as done, so what failed or was given
+  up says so with `finish`. Hold it where the work's own state
   is, never beside it, so neither can outlive the other.
 - **`stopped_by`/`stopped_at` wherever it can really be stopped**, and never
   where the button would do nothing. Stopping leaves nothing half made.

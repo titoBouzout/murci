@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use crate::state::action::Action;
-use crate::state::progress::{Reporter, Work};
+use crate::state::progress::{Ended, Reporter, Work};
 
 /// The way to a server's stdin, which its own thread writes.
 ///
@@ -338,7 +338,7 @@ impl Listener {
     /// to answer, and the map is what tells the two apart.
     fn replied(&self, id: &Value, message: &Envelope) {
         let owed = id.as_i64().and_then(|id| self.ears.pending.lock().ok()?.remove(&id));
-        let Some(Owed { request, kind, about, version, detail, .. }) = owed else { return };
+        let Some(Owed { request, kind, about, version, detail, task }) = owed else { return };
         if kind == Ask::Pull {
             let outcome = match &message.error {
                 Some(error) => Pulled::Refused { again: worth_asking_again(error) },
@@ -374,6 +374,9 @@ impl Listener {
                 None => return,
             },
         };
+        if let (Some(task), LspReply::Failed(why)) = (task, &reply) {
+            task.finish(Ended::Failed(why.clone()));
+        }
         self.act(Action::LspReply { request, reply });
     }
 

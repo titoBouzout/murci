@@ -87,13 +87,12 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str, cancel: &AtomicBoo
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
 
     let archive = staging.join("Packages.tar.gz");
-    step(
+    let fetched = step(
         actions,
         cancel,
         &["curl", "-fsSL", "-o", &archive.to_string_lossy(), source],
-    )?;
-
-    step(
+    )
+    .and_then(|()| step(
         actions,
         cancel,
         &[
@@ -103,7 +102,12 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str, cancel: &AtomicBoo
             "-C",
             &staging.to_string_lossy(),
         ],
-    )?;
+    ));
+    if fetched.is_err() {
+        // Best effort: the next one starts by taking it away as well.
+        let _ = crate::workers::delete::dir_all(&staging);
+    }
+    fetched?;
 
     // One directory, named for the branch it came from.
     let root = std::fs::read_dir(&staging)

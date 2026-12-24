@@ -792,7 +792,9 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 shown = now;
                 // Not worked on until it is shown again.
                 for job in jobs.iter_mut().filter(|job| !shown.contains_key(&job.req.doc)) {
-                    job.task = None;
+                    if let Some(task) = job.task.take() {
+                        task.withdraw();
+                    }
                 }
             }
             Message::Keep(names) => {

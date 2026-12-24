@@ -13,7 +13,7 @@ use ropey::Rope;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use crate::state::action::Action;
-use crate::state::progress::Reporter;
+use crate::state::progress::{Ended, Reporter};
 use crate::state::document::{Change, Channel};
 use crate::syntax::Language;
 use crate::user::lsp::NativeTypescript;
@@ -40,7 +40,15 @@ pub(super) struct Owed {
     pub(super) detail: Detail,
     /// Its row, for as long as it is owed. None for a step of a look through
     /// the project, which has one of its own.
-    pub(super) _task: Option<Reporter>,
+    pub(super) task: Option<Reporter>,
+}
+
+impl Owed {
+    fn settle(self, how: Ended) {
+        if let Some(task) = self.task {
+            task.finish(how);
+        }
+    }
 }
 
 /// When a question stops being worth waiting for.
@@ -850,6 +858,12 @@ pub(super) fn run(
                                 }
                             }
                             Err(status) => {
+                                if let Some(task) = task {
+                                    task.finish(Ended::Failed(match &status {
+                                        LspStatus::Failed(why) => why.clone(),
+                                        _ => "it is not installed".into(),
+                                    }));
+                                }
                                 registry.announce(&actions, &key, status);
                                 abandon(held, &actions, None);
                             }
@@ -1342,7 +1356,8 @@ pub(super) fn run(
                             false if server.initialized => format!("{} is still being read", owed.about.display()),
                             false => format!("{} is still starting", server.command),
                         };
-                        reply(&actions, owed.request, LspReply::Failed(why));
+                        reply(&actions, owed.request, LspReply::Failed(why.clone()));
+                        owed.settle(Ended::Failed(why));
                     }
                     let again: Vec<PathBuf> = server
                         .pulls
@@ -1599,7 +1614,7 @@ pub(super) fn ask(
         work.start(&server.actions)
     });
     if let Ok(mut map) = server.pending.lock() {
-        map.insert(id, Owed { request, kind, about: about.to_path_buf(), version, detail, _task: task });
+        map.insert(id, Owed { request, kind, about: about.to_path_buf(), version, detail, task });
     }
     if let Some(wait) = patience.or(timeout) {
         server.waiting.push(Waiting { at: Instant::now() + wait, id, patience: wait, extends: patience.is_none() });
@@ -1733,6 +1748,7 @@ fn release(server: &mut Server, actions: &Sender<Action>) {
         };
         server.waiting.retain(|waiting| waiting.id != held.id);
         reply(actions, owed.request, server.unasked(owed.kind, &owed.detail));
+        owed.settle(Ended::Stopped);
     }
 }
 
@@ -1823,11 +1839,12 @@ impl Server {
 
     /// Take back every question like this.
     pub(super) fn call_off(&mut self, like: impl Fn(&Owed) -> bool) {
-        let off: Vec<i64> = match self.pending.lock() {
-            Ok(mut owed) => owed.extract_if(|_, owed| like(owed)).map(|(id, _)| id).collect(),
+        let off: Vec<(i64, Owed)> = match self.pending.lock() {
+            Ok(mut owed) => owed.extract_if(|_, owed| like(owed)).collect(),
             Err(_) => return,
         };
-        for id in off {
+        for (id, owed) in off {
+            owed.settle(Ended::Stopped);
             self.call_back(id);
         }
     }
@@ -2093,7 +2110,10 @@ pub(super) fn borrow(server: &mut Server, key: &Key, path: &Path, read: u64, sup
     let at = path.to_path_buf();
     let told = move |path, text| LspMessage::Internal(key, pid, Said::Read { path, read, text });
     let unread = told.clone()(at.clone(), None);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let task = work(&server.command, &format!("reading {name}"), server.language, &server.root).start(&server.actions);
     let reader = std::thread::Builder::new().name("lsp-lend".into()).spawn(move || {
+        let _task = task;
         // A plain file, and its size first: what a name leads to may be a disk
         // image or a pipe.
         let fits = std::fs::metadata(&at).is_ok_and(|file| file.is_file() && file.len() <= MAX_BORROW);
@@ -2169,13 +2189,23 @@ pub(super) fn given_up(crashes: &HashMap<Key, (Instant, u32)>, key: &Key) -> boo
 /// it: gone or killed within [`LEAVING`]. Reaped on a thread of its own: a
 /// process never waited for stays in the process table until the editor exits,
 /// one per restart, and a wait must not hold up the supervisor.
-pub(super) fn retire(server: Server, actions: &Sender<Action>, why: &str, polite: bool) -> bool {
+pub(super) fn retire(mut server: Server, actions: &Sender<Action>, why: &str, polite: bool) -> bool {
     if polite {
         server.dismiss();
     }
     let owed = server.pending.lock().map(|mut owed| std::mem::take(&mut *owed)).unwrap_or_default();
-    for owed in owed.into_values().filter(|owed| !owed.kind.is_own()) {
-        reply(actions, owed.request, LspReply::Failed(why.to_string()));
+    let how = || match polite {
+        true => Ended::Stopped,
+        false => Ended::Failed(why.to_string()),
+    };
+    if let Some(task) = server.on_its_way.take() {
+        task.finish(how());
+    }
+    for owed in owed.into_values() {
+        if !owed.kind.is_own() {
+            reply(actions, owed.request, LspReply::Failed(why.to_string()));
+        }
+        owed.settle(how());
     }
     let _ = actions.send(Action::LspProcessEnded(server.pid()));
     let had_files = !server.open.is_empty();
@@ -2215,6 +2245,9 @@ fn stop(
     let waiting = starting.remove(key).is_some_and(|waits| {
         let files = waits.held.iter().any(|(_, message)| matches!(message, LspMessage::DidOpen { .. }));
         abandon(waits.held, actions, Some(STOPPED));
+        if let Some(task) = waits.task {
+            task.finish(Ended::Stopped);
+        }
         files
     });
     end(servers, pending, key, actions, STOPPED, true) || waiting
@@ -2272,7 +2305,9 @@ fn look(server: &mut Server, key: &Key, registry: &Registry, native: NativeTypes
         return;
     }
     let (specs, key, pid, tx, known) = (specs.to_vec(), key.clone(), server.pid(), self_tx.clone(), server.basis.clone());
+    let task = work(&server.command, "looking at what the project has installed", server.language, &server.root).start(&server.actions);
     let looked = std::thread::Builder::new().name("lsp-look".into()).spawn(move || {
+        let _task = task;
         let now = || basis(&specs, key.1.as_deref(), crate::user::servers_dir().as_deref(), native);
         let mut found = now();
         // Until it holds still: an install half done is no answer, nor is one

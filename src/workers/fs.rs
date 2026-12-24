@@ -677,13 +677,13 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                 // pressed for it: none of them waits for another.
                 FsRequest::Resolve { specs, bases, extensions } => {
                     let actions = lanes.actions.clone();
-                    std::thread::spawn(move || {
+                    std::thread::spawn(move || { let _task = Work::new("Looking for the file under the cursor").passing().start(&actions);
                         let _ = actions.send(resolved(specs, &bases, &extensions));
                     });
                 }
                 FsRequest::Companion { from, candidates } => {
                     let actions = lanes.actions.clone();
-                    std::thread::spawn(move || {
+                    std::thread::spawn(move || { let _task = Work::new("Looking for the companion file").passing().start(&actions);
                         let found = candidates.into_iter().find(|path| path.is_file());
                         let _ = actions.send(Action::CompanionFound { from, found });
                     });
@@ -1466,6 +1466,7 @@ struct Bulky {
 fn work_of(req: &FsRequest) -> Work {
     let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     match req {
+        FsRequest::Rename { from, to } if from.parent() == to.parent() => Work::new(format!("Renaming {}", name(from))),
         FsRequest::Rename { from, .. } => Work::new(format!("Moving {}", name(from))),
         FsRequest::Copy { from, .. } => Work::new(format!("Copying {}", name(from))),
         FsRequest::Remove { paths, permanent } => {
@@ -2456,12 +2457,15 @@ fn search(search: Search, actions: Sender<Action>) {
                     }
                     // Stopped, asked again, or the tab closed: nobody is
                     // waiting for the rest, and Stop has already said so.
-                    _ => return,
+                    _ => return listed().finish(Ended::Stopped),
                 }
             }
         }
-        if current() {
-            send(batch, left_out, true);
+        match current() {
+            true => {
+                send(batch, left_out, true);
+            }
+            false => task.finish(Ended::Stopped),
         }
     });
 }
@@ -2701,7 +2705,7 @@ fn find_files(
             // or called off. Nothing is sent — the shelf has moved on and would
             // drop it.
             if !still_asked(asked, generation) {
-                return;
+                return task.finish(Ended::Stopped);
             }
             task.advance(0, || path.parent().unwrap_or(&path).to_string_lossy().into_owned());
             if batch.len() >= 200 || !batch.is_empty() && said.elapsed() >= SAY_EVERY {

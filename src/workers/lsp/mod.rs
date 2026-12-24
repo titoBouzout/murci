@@ -1306,7 +1306,7 @@ mod tests {
         // And a message of an ordinary size is read and handed on: the reply
         // to a request that is in the map comes back as that request's answer.
         let (ears, heard, actions_rx, _w) = plumbing(0);
-        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0, detail: Detail::None, _task: None };
+        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0, detail: Detail::None, task: None };
         ears.pending.lock().unwrap().insert(7, owed);
         let body = json!({ "jsonrpc": "2.0", "id": 7, "result": { "contents": "the word" } })
             .to_string();
@@ -1319,6 +1319,27 @@ mod tests {
         let (request, reply) = answer.expect("the hover was answered");
         assert_eq!(request, 99);
         assert!(matches!(&reply, LspReply::Hover(text) if text == "the word"), "{reply:?}");
+        // Refused, its row says so rather than that it is done.
+        let (ears, _heard, actions_rx, _w) = plumbing(0);
+        let since = std::time::Instant::now().checked_sub(crate::state::progress::DELAY).unwrap();
+        let task = crate::state::progress::Work::new("a hover").start(&ears.actions);
+        let owed = Owed { request: 99, kind: Ask::Hover, about: PathBuf::from("/tmp/x.rs"), version: 0, detail: Detail::None, task: Some(task) };
+        ears.pending.lock().unwrap().insert(7, owed);
+        let body = json!({ "jsonrpc": "2.0", "id": 7, "error": { "code": -32603, "message": "no such project" } }).to_string();
+        read_loop(std::io::Cursor::new(format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()), ears);
+        let mut tasks = crate::state::progress::Tasks::default();
+        for action in actions_rx.try_iter() {
+            match action {
+                Action::Task { id, step: crate::state::progress::Step::Started { work, .. } } => {
+                    tasks.apply(id, crate::state::progress::Step::Started { work, since });
+                }
+                Action::Task { id, step } => tasks.apply(id, step),
+                _ => {}
+            }
+        }
+        let ended = tasks.finished().next().and_then(|task| task.ended.clone());
+        assert!(matches!(&ended, Some(crate::state::progress::Ended::Failed(why)) if why.contains("no such project")), "{ended:?}");
+
         // The reader ran off the end of the pipe, which is a server that
         // closed its stdout — said once, and not as a failure of the message.
         assert!(heard.try_iter().count() >= 1);

@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The line of git's output that says why it failed.
+fn complaint(text: &str) -> &str {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let says_why = |line: &&str| line.starts_with("fatal:") || line.starts_with("error:");
+    lines.clone().find(says_why).or_else(|| lines.next_back()).unwrap_or_default()
+}
+
 impl AppState {
     /// Ask which branch a file's repository is on.
     ///
@@ -43,7 +50,7 @@ impl AppState {
         self.win_mut().palette = None;
 
         let (tx, window) = (w.actions.clone(), self.window);
-        std::thread::spawn(move || {
+        std::thread::spawn(move || { let _task = progress::Work::new("Looking for the repository").passing().start(&tx);
             let repos = crate::git::places(&op, &paths);
             let _ = tx.send(Action::GitRunIn { op, paths, repos, confirmed, from, window });
         });
@@ -410,9 +417,11 @@ impl AppState {
         let window = self.window;
         // What has not started yet simply goes: there is no child to kill and
         // nothing has happened, so it is dropped rather than run and stopped.
-        let mut stopped = self.git_queue.len();
-        self.git_queue.retain(|pending| pending.window != window);
-        stopped -= self.git_queue.len();
+        let mut stopped = 0;
+        for pending in self.git_queue.extract_if(.., |pending| pending.window == window) {
+            pending.task.finish(progress::Ended::Stopped);
+            stopped += 1;
+        }
         for job in self.git_jobs.values() {
             if let GitJob::Run { cancel, window: at, .. } = job
                 && *at == window {
@@ -467,7 +476,7 @@ impl AppState {
         task.finish(match outcome {
             crate::git::Outcome::Done => progress::Ended::Done,
             crate::git::Outcome::Cancelled => progress::Ended::Stopped,
-            crate::git::Outcome::Failed => progress::Ended::Failed(text.trim().to_string()),
+            crate::git::Outcome::Failed => progress::Ended::Failed(complaint(&text).to_string()),
         });
         // Back where it was asked, however long it took and wherever the user
         // has moved to since. A window closed in the meantime leaves the reply
@@ -725,5 +734,18 @@ impl AppState {
                         doc.git_branch = branch.clone();
                     }
                 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a failed run is said to have failed of is why, not all it said.
+    #[test]
+    fn a_failure_is_one_line() {
+        assert_eq!(complaint("Counting\nfatal: no such remote\nPlease make sure\n"), "fatal: no such remote");
+        assert_eq!(complaint("one\n  last word \n\n"), "last word");
+        assert_eq!(complaint(""), "");
     }
 }

@@ -743,7 +743,7 @@ impl AppState {
             return;
         }
         let closed = linked.closed();
-        let work = progress::Work::new("Opening files to replace in").total(closed.len() as u64);
+        let work = progress::Work::new("Opening files to replace in").total(closed.len() as u64).passing();
         linked.replacing = Some((view, work.start(&w.actions)));
         if !closed.is_empty() {
             self.set_status(format!("opening {} files to replace in…", closed.len()));

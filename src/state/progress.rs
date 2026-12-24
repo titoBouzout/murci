@@ -103,7 +103,7 @@ impl Work {
             total: self.total,
             pending: Some(self),
             since: now,
-            last: now,
+            last: None,
         }
     }
 }
@@ -232,8 +232,7 @@ impl Tasks {
             Step::Finished(ended) => {
                 let mut task = self.running.remove(at);
                 let ended = ended.unwrap_or(if task.stopping { Ended::Stopped } else { Ended::Done });
-                let unseen = task.since.elapsed() < DELAY && ended == Ended::Done;
-                if task.work.passing && unseen {
+                if task.work.passing && task.since.elapsed() < DELAY {
                     return;
                 }
                 task.ended = Some(ended);
@@ -257,7 +256,7 @@ pub struct Reporter {
     pending: Option<Work>,
     since: Instant,
     /// When the last update went, so the next one can be skipped.
-    last: Instant,
+    last: Option<Instant>,
     done: u64,
     total: u64,
 }
@@ -300,10 +299,10 @@ impl Reporter {
                 return;
             }
             self.announce();
-        } else if self.last.elapsed() < Reporter::INTERVAL {
+        } else if self.last.is_some_and(|last| last.elapsed() < Reporter::INTERVAL) {
             return;
         }
-        self.last = Instant::now();
+        self.last = Some(Instant::now());
         self.say(Step::Advanced { done, total, detail: detail() });
     }
 
@@ -316,7 +315,8 @@ impl Reporter {
         self.total
     }
 
-    /// It is over, and how. Dropping it does for the rest.
+    /// It is over, and how. Dropped instead, it is done, or stopped if it was
+    /// asked to: what ends any other way says so.
     pub fn finish(self, ended: Ended) {
         self.close(Step::Finished(Some(ended)));
     }
@@ -416,14 +416,16 @@ mod tests {
         drop(quick);
         assert!(rx.try_recv().is_err(), "nothing was said about it");
 
-        drop(Work::new("Copying src").start(&tx));
+        let mut copying = Work::new("Copying src").start(&tx);
+        copying.advance(1, || "a first word is never too soon".into());
+        drop(copying);
         let mut tasks = Tasks::default();
         let mut steps = 0;
         while let Ok(Action::Task { id, step }) = rx.try_recv() {
             steps += 1;
             tasks.apply(id, step);
         }
-        assert_eq!(steps, 2, "opened and closed");
+        assert_eq!(steps, 3, "opened, heard and closed");
         assert!(tasks.running.is_empty(), "the drop closed it");
     }
 }

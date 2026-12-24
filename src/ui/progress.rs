@@ -78,7 +78,11 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     super::menu::note(ui, "Nothing is running");
                 }
                 for task in tasks.running(now) {
-                    actions.extend(row(state, ui, task));
+                    let asked = row(state, ui, task);
+                    if matches!(asked, Some(Action::ShowTaskLog(_))) {
+                        ui.close();
+                    }
+                    actions.extend(asked);
                 }
                 if tasks.finished().next().is_some() {
                     ui.separator();
@@ -123,7 +127,7 @@ fn row(state: &AppState, ui: &mut egui::Ui, task: &Task) -> Option<Action> {
                 None if task.stopping => ("stopping…".into(), theme.text_dim),
                 None => (going(task), theme.accent),
             };
-            ui.allocate_ui_with_layout(egui::vec2(across.x / 2.0, across.y), from_the_right, |ui| {
+            ui.allocate_ui_with_layout(egui::vec2((across.x / 2.0).min(ui.available_width()), across.y), from_the_right, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(note).size(size).color(color)).truncate());
             });
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -233,6 +237,42 @@ mod tests {
         assert!(has(&after, "Indexing"), "it closed: {after:?}");
         let (_, asked) = click(&state, &ctx, "Show Log");
         assert!(matches!(asked[..], [Action::RunCommand(Command::ShowLog)]), "asked for {} things", asked.len());
+    }
+
+    /// A job is one row whatever it has to say: its name, then what of it, on
+    /// one line and apart.
+    #[test]
+    fn a_job_is_one_row() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        let since = Instant::now().checked_sub(DELAY).unwrap();
+        let long = "a very long name ".repeat(20);
+        for (id, ended) in [(1, None), (2, Some(Ended::Failed("first line\nsecond ".repeat(30)))), (3, Some(Ended::Stopped))] {
+            let work = Work::new(format!("job {id} {long}")).total(10).stopped_by(|| {});
+            state.apply(Action::Task { id, step: Step::Started { work, since } }, &w);
+            state.apply(Action::Task { id, step: Step::Advanced { done: 5, total: 10, detail: long.clone() } }, &w);
+            if ended.is_some() {
+                state.apply(Action::Task { id, step: Step::Finished(ended) }, &w);
+            }
+        }
+        words(&state, &ctx, Vec::new());
+        click(&state, &ctx, PROGRESS);
+        for _ in 0..3 {
+            words(&state, &ctx, Vec::new());
+        }
+        let (drawn, _) = words(&state, &ctx, Vec::new());
+        let find = |word: &str| drawn.iter().find(|(text, _)| text.starts_with(word)).unwrap_or_else(|| panic!("no {word:?} in {drawn:?}")).1;
+        let mut last = f32::MIN;
+        for (name, note) in [("job 1", "50%"), ("job 3", "stopped"), ("job 2", "failed: first line second")] {
+            let (name, note) = (find(name), find(note));
+            assert!((name.center().y - note.center().y).abs() < 3.0, "{name:?} and {note:?} are on one line");
+            assert!(name.right() <= note.left() && name.width() > 40.0, "{name:?} runs into {note:?}");
+            assert!(name.top() >= last, "{name:?} is under the row before it");
+            last = name.bottom();
+        }
+        assert!(find("50%").right() <= find("Cancel").left());
     }
 
     /// Dimmed and still while nothing runs, with or without a document, and

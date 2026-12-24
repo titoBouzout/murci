@@ -1069,7 +1069,7 @@ impl AppState {
                 //
                 // The removals touch disk, so they happen off this thread.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || {
+                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Restoring the default settings").passing().start(&tx);
                     match crate::user::restore_defaults() {
                         // Reloading is what makes it visible without a restart:
                         // the maps in memory came from the files just removed.
@@ -1085,7 +1085,7 @@ impl AppState {
 
     pub(super) fn acknowledgements(&mut self, w: &Workers) {
                 let tx = w.actions.clone();
-                std::thread::spawn(move || {
+                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Gathering the acknowledgements").passing().start(&tx);
                     let _ = tx.send(Action::ShowText {
                         label: "Acknowledgements".to_string(),
                         text: crate::user::color_scheme::acknowledgements(),
