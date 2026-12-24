@@ -309,8 +309,9 @@ enum Footing {
     /// A row of a list of completions, by the answer that was and its place in
     /// it.
     Row { answer: u64, index: usize },
-    /// The colour asked how to write.
-    Color([u8; 4]),
+    /// The colour asked how to write, and the wheel it was picked on where that
+    /// has been closed since.
+    Color { asked: [u8; 4], left: Option<popup::ColorPick> },
     /// The same for the command half of an offer, which is asked for once its
     /// edit is made: the answer it was in, and its place there.
     Offer { answer: u64, index: usize, texts: Vec<(DocId, u64)> },
@@ -329,7 +330,7 @@ impl Footing {
             Footing::Texts(texts) | Footing::Offer { texts, .. } => {
                 texts.iter().find(|(id, _)| *id == doc).map(|(_, version)| *version)
             }
-            Footing::Alone | Footing::Since(_) | Footing::Accepted(_) | Footing::Row { .. } | Footing::Color(_) => None,
+            Footing::Alone | Footing::Since(_) | Footing::Accepted(_) | Footing::Row { .. } | Footing::Color { .. } => None,
         }
     }
 }
@@ -945,6 +946,9 @@ pub struct AppState {
     /// What servers complain about in files they were not told of, whose the
     /// complaint is and all of it. Bounded by what they say.
     elsewhere: HashMap<PathBuf, (crate::workers::lsp::Key, Vec<document::Diagnostic>)>,
+    /// The projects somebody had looked through for problems, and whether that
+    /// is still going on. What is known of their files is from then.
+    checked: HashMap<crate::workers::lsp::Key, bool>,
     /// Files the user moved, and what the servers want changed because of it.
     moves: Vec<Moves>,
     /// Counts the times a server's hints and colours may have changed with no
@@ -1324,6 +1328,7 @@ impl Default for AppState {
             unasked: Vec::new(),
             offered: None,
             elsewhere: HashMap::new(),
+            checked: HashMap::new(),
             moves: Vec::new(),
             decoration_epoch: 0,
             saving: HashMap::new(),
@@ -3108,6 +3113,8 @@ impl AppState {
                 self.go_to_diagnostic(tab, severity, back)
             }
             Action::ShowProblems => self.show_problems(),
+            Action::CheckProject { view } => self.check_project(view, w),
+            Action::ProjectChecked { by, checking } => self.project_checked(by, checking),
             Action::NextMisspelling { tab, back } => self.go_to_misspelling(tab, back),
             Action::SwitchCompanion(view) => self.switch_companion(view, w),
             Action::CompanionFound { from, found } => match found {

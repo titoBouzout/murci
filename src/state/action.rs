@@ -625,6 +625,11 @@ pub enum Action {
     /// takes whatever comes next.
     NextDiagnostic { tab: TabId, severity: Option<Severity>, back: bool },
     ShowProblems,
+    /// Have a view's server look through its whole project for problems, or
+    /// stop it where it is at it.
+    CheckProject { view: TabId },
+    /// How that stands.
+    ProjectChecked { by: crate::workers::lsp::Key, checking: crate::workers::lsp::Checking },
     /// The same walk over the prose checker's misspellings.
     NextMisspelling { tab: TabId, back: bool },
     /// Open the file that goes with this view's: header and source, a test

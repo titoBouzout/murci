@@ -17368,3 +17368,70 @@ fn main(el: DOMElement)
         }
         assert!(state.win().dialog.as_ref().unwrap().message.contains("not-there.rs is gone"));
     }
+
+    /// The wheel closed while the server is still being asked leaves the colour
+    /// it was last on, and the whole sitting is one undo.
+    #[test]
+    fn closing_the_wheel_keeps_the_last_colour() {
+        for turned in [false, true] {
+            let (mut state, w, tab, doc) = able_file(Default::default());
+            state.apply(Action::SelectAll { tab }, &w);
+            state.apply(Action::Edit { tab, op: EditOp::Insert("x = Color(1)\n".into()) }, &w);
+            state.docs.get_mut(doc).unwrap().tints = vec![document::Tint { start: 4, end: 12, rgba: [1, 0, 0, 255] }];
+            state.apply(Action::PickColor { view: tab, at: 6, pointer: None }, &w);
+            state.apply(Action::ColorPicked { rgba: [2, 0, 0, 255] }, &w);
+            if turned {
+                state.apply(Action::ColorPicked { rgba: [3, 0, 0, 255] }, &w);
+            }
+            state.apply(Action::ClosePicker, &w);
+            assert!(state.win().picker.is_none());
+            for red in 2..=2 + usize::from(turned) {
+                let request = asked(&state, Ask::Spell).expect("still wanted");
+                state.apply(Action::LspReply { request, reply: LspReply::Spelled(vec![format!("Color({red})")]) }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), format!("x = Color({red})\n"));
+            }
+            assert!(asked(&state, Ask::Spell).is_none() && state.win().picker.is_none());
+            state.apply(Action::Undo { tab }, &w);
+            assert_eq!(state.docs[doc].text.to_string(), "x = Color(1)\n");
+        }
+    }
+
+    /// The project is looked through where its server can, once at a time, and
+    /// what an earlier look found goes when a new one starts or a file changes.
+    #[test]
+    fn a_project_is_checked_when_asked() {
+        use crate::keymap::command::{Command, Target};
+        use crate::workers::lsp::{Checking, Ended};
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        let command = |state: &AppState| Command::CheckProject.to_action_for(state, &Target::None);
+        assert!(command(&state).is_none(), "its server only knows open files");
+        let root = Some(crate::testing::temp_root().to_path_buf());
+        state.docs[doc].lsp_root = root.clone();
+        let able = crate::workers::lsp::Abilities { check: true, ..Default::default() };
+        let language = state.docs[doc].language;
+        state.apply(Action::LspAble { language, root, able: std::sync::Arc::new(able) }, &w);
+        assert_eq!(state.checks_project(tab), Some(false));
+        assert!(matches!(command(&state), Some(Action::CheckProject { .. })));
+
+        let by = server(&state, doc);
+        let tell = |state: &mut AppState, checking| state.apply(Action::ProjectChecked { by: by.clone(), checking }, &w);
+        let other = crate::testing::temp_root().join("not-open.rs");
+        let found = |state: &mut AppState| {
+            let error = document::Diagnostic {
+                said: Default::default(), line: 0, start_u16: 0, end_line: 0, end_u16: 1, severity: document::Severity::Error,
+                message: "no".into(), source: None, unused: false, deprecated: false, related: Vec::new(), page: None,
+            };
+            state.apply(Action::Diagnostics { by: by.clone(), path: other.clone(), version: None, said: document::Channel::Pushed, items: vec![error] }, &w);
+        };
+        tell(&mut state, Checking::Began);
+        assert_eq!(state.checks_project(tab), Some(true));
+        found(&mut state);
+        tell(&mut state, Checking::Over(Ended::Whole { missed: 0 }));
+        assert_eq!(state.win().status, "checked the whole project: 1 error, 0 warnings");
+        assert_eq!(state.checks_project(tab), Some(false));
+        tell(&mut state, Checking::Began);
+        assert!(state.elsewhere.is_empty(), "that was then");
+        found(&mut state);
+        state.apply(Action::FsChanged(vec![(other.clone(), crate::workers::lsp::Touch::Changed)]), &w);
+        assert!(state.elsewhere.is_empty(), "nobody says more of a file that has changed since");
+    }

@@ -15,6 +15,7 @@
   { "caption": "Fix All", "command": "fix_all" },
   { "caption": "-" },
   { "caption": "Problems…", "command": "show_problems" },
+  { "caption": "Check Whole Project", "command": "check_project" },
   { "caption": "-" },
   { "caption": "Restart", "command": "restart_language_server" },
   { "caption": "Stop", "command": "stop_language_server" },

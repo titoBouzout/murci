@@ -1784,6 +1784,12 @@ impl AppState {
                         .collect(),
                 );
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
+                // Nobody says anything more of a file only looked at once.
+                for path in &paths {
+                    if self.elsewhere.get(path).is_some_and(|(by, _)| self.checked.contains_key(by)) {
+                        self.elsewhere.remove(path);
+                    }
+                }
                 self.projects_touched(&paths, w);
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
                 // What names a repository's branch changed — somebody switched,

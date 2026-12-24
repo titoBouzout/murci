@@ -118,7 +118,7 @@ pub(super) struct Server {
     writer: Writer,
     /// The command that actually started, which is not always the first one we
     /// would have tried.
-    command: String,
+    pub(super) command: String,
     /// What it was started on and with: anything else, and it is started again.
     basis: Basis,
     said: crate::user::lsp::Server,
@@ -138,7 +138,7 @@ pub(super) struct Server {
     /// `initialize` — whether it answers this kind of question at all — is
     /// decided when they go rather than assumed when they were asked.
     queued_queries: Vec<HeldQuery>,
-    open: HashMap<PathBuf, u64>,
+    pub(super) open: HashMap<PathBuf, u64>,
     /// The files in `open` that *we* opened to answer a question, oldest
     /// first, rather than because somebody is looking at them.
     ///
@@ -154,11 +154,11 @@ pub(super) struct Server {
     /// files held open in a server on this editor's behalf.
     borrowed: std::collections::VecDeque<PathBuf>,
     /// The files being read to be lent, by the number of the read.
-    reading: HashMap<PathBuf, u64>,
+    pub(super) reading: HashMap<PathBuf, u64>,
     pending: Pending,
     /// What the server said it can do, from its `initialize` reply. Empty
     /// until then, which is why nothing that reads it happens before.
-    caps: Value,
+    pub(super) caps: Value,
     /// Whether it takes a `didChange` as the splices or only as the whole
     /// file, which is the `textDocumentSync` it declared.
     incremental: bool,
@@ -180,7 +180,12 @@ pub(super) struct Server {
     lenses: Option<Lenses>,
     /// What the names in one whole file are, and the version of it: the last
     /// asked about, of a server that answers about no less.
-    painted: Option<(PathBuf, u64, Vec<Token>)>,
+    painted: Option<Arc<Painted>>,
+    /// The look through its project somebody asked for, while it lasts.
+    pub(super) sweep: Option<sweep::Sweep>,
+    /// Whether files have been lent to it for one, so that what it takes back
+    /// on being given one back is no news.
+    pub(super) swept: bool,
     /// Questions not yet answered. A handful: the state calls off its older
     /// ones.
     waiting: Vec<Waiting>,
@@ -194,7 +199,7 @@ pub(super) struct Server {
     silent: u32,
     silent_at: Option<Instant>,
     /// When it was last given something to do.
-    used: Instant,
+    pub(super) used: Instant,
     /// Whether it has said anything at all since a question last ran out.
     heard: Arc<AtomicBool>,
     /// Protocol request ids. `1` is `initialize`, so queries start past it.
@@ -589,7 +594,7 @@ pub(super) fn run(
                         }
                         for server in servers.values_mut() {
                             let found = server.pending.lock().ok().and_then(|mut map| {
-                                let id = map.iter().find(|(_, owed)| owed.request == request && owed.kind != Ask::Pull).map(|(id, _)| *id)?;
+                                let id = map.iter().find(|(_, owed)| owed.request == request && !owed.kind.is_own()).map(|(id, _)| *id)?;
                                 map.remove(&id);
                                 Some(id)
                             });
@@ -671,14 +676,19 @@ pub(super) fn run(
                         };
                         // One file's are kept, of a server that answers about
                         // no less: scrolling through it is not another question.
-                        if let (Detail::Within(lines), Some((of, version, tokens))) = (&detail, &server.painted)
-                            && *of == path
-                            && server.open.get(&path) == Some(version)
-                        {
-                            let reply = LspReply::Tokens(tokens_on(tokens, lines));
-                            let _ = actions.send(Action::LspReply { request, reply });
-                            continue;
-                        }
+                        let painted = server.painted.as_ref().filter(|painted| painted.path == path);
+                        let detail = match (detail, painted) {
+                            (Detail::Within(lines), Some(painted)) if server.open.get(&path) == Some(&painted.version) => {
+                                let reply = LspReply::Tokens(tokens_on(&painted.tokens, &lines));
+                                let _ = actions.send(Action::LspReply { request, reply });
+                                continue;
+                            }
+                            (Detail::Within(lines), Some(painted)) if painted.id.is_some() => {
+                                let changed = Detail::Changed { lines, since: Arc::clone(painted) };
+                                if provides(&server.caps, kind, &changed) { changed } else { Detail::Within(lines) }
+                            }
+                            (detail, _) => detail,
+                        };
                         if server.initialized && !provides(&server.caps, kind, &detail) {
                             let _ = actions.send(Action::LspReply { request, reply: LspReply::Failed(server.refusal(kind)) });
                             continue;
@@ -763,7 +773,7 @@ pub(super) fn run(
 
                     LspMessage::Moving { request, files } => {
                         for key in servers.keys().cloned().collect::<Vec<_>>() {
-                            let about: Vec<_> = files.iter().filter(|(from, _)| concerns(&key, from, &registry)).cloned().collect();
+                            let about: Vec<_> = files.iter().filter(|(from, _)| concerns(servers.get(&key), &key, "willRename", from)).cloned().collect();
                             let Some((first, _)) = about.first() else { continue };
                             flush_server(&mut servers, &mut pending, &key, tuning.timeout);
                             ask_ahead(servers.get_mut(&key), request, Ask::Moving, first, &moved_params(&about), tuning.timeout);
@@ -772,7 +782,7 @@ pub(super) fn run(
 
                     LspMessage::Deleting { request, paths } => {
                         for key in servers.keys().cloned().collect::<Vec<_>>() {
-                            let about: Vec<&PathBuf> = paths.iter().filter(|path| concerns(&key, path, &registry)).collect();
+                            let about: Vec<&PathBuf> = paths.iter().filter(|path| concerns(servers.get(&key), &key, "willDelete", path)).collect();
                             let Some(first) = about.first() else { continue };
                             flush_server(&mut servers, &mut pending, &key, tuning.timeout);
                             ask_ahead(servers.get_mut(&key), request, Ask::Deleting, first, &named_params(&about), tuning.timeout);
@@ -781,15 +791,15 @@ pub(super) fn run(
 
                     LspMessage::Moved(files) => {
                         for (key, server) in servers.iter_mut() {
-                            let about: Vec<_> = files.iter().filter(|(from, _)| concerns(key, from, &registry)).cloned().collect();
-                            if !about.is_empty() && hears_of(server, "didRename") {
+                            let about: Vec<_> = files.iter().filter(|(from, _)| concerns(Some(server), key, "didRename", from)).cloned().collect();
+                            if !about.is_empty() {
                                 notify(server, "workspace/didRenameFiles", moved_params(&about));
                             }
                         }
                     }
 
-                    LspMessage::Created(paths) => tell_of(&mut servers, &registry, "didCreate", "workspace/didCreateFiles", &paths),
-                    LspMessage::Deleted(paths) => tell_of(&mut servers, &registry, "didDelete", "workspace/didDeleteFiles", &paths),
+                    LspMessage::Created(paths) => tell_of(&mut servers, "didCreate", "workspace/didCreateFiles", &paths),
+                    LspMessage::Deleted(paths) => tell_of(&mut servers, "didDelete", "workspace/didDeleteFiles", &paths),
 
                     LspMessage::WillSave { path, language, root } => {
                         flush_one(&mut servers, &mut pending, &path, tuning.timeout);
@@ -897,8 +907,8 @@ pub(super) fn run(
                         // and the status below are the server's, and the editor
                         // files both of them per language. And per project, two
                         // of which can run two versions of a server.
-                        tell_abilities(&actions, &registry, &key, &caps);
                         if let Some(server) = servers.get_mut(&key) {
+                            tell_abilities(&actions, &registry, &key, &server.command, &caps);
                             server.initialized = true;
                             server.starting = None;
                             server.incremental = sync_kind(&caps) == 2;
@@ -949,7 +959,7 @@ pub(super) fn run(
                         }
                         let pulls = |caps: &Value| provides(caps, Ask::Pull, &Detail::None);
                         let newly = !pulls(&server.caps) && pulls(&caps);
-                        tell_abilities(&actions, &registry, &key, &caps);
+                        tell_abilities(&actions, &registry, &key, &server.command, &caps);
                         server.caps = caps;
                         server.painted = None;
                         let _ = actions.send(Action::LspDecorationsStale);
@@ -958,9 +968,32 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Internal(key, _, Said::Painted { path, version, tokens }) => {
+                    LspMessage::Internal(key, _, Said::Painted(painted)) => {
                         if let Some(server) = servers.get_mut(&key) {
-                            server.painted = Some((path, version, tokens));
+                            server.painted = Some(Arc::new(painted));
+                        }
+                    }
+
+                    LspMessage::Internal(key, _, Said::Checked { run, about, found }) => {
+                        if let Some(server) = servers.get_mut(&key) {
+                            sweep::heard(server, run, &about, found, &mut numbers);
+                        }
+                    }
+
+                    LspMessage::Check { path, language, root, skip } => {
+                        let Some(key) = registry.key(language, root) else { continue };
+                        // What it reads of the files being edited is what is on screen.
+                        flush_server(&mut servers, &mut pending, &key, tuning.timeout);
+                        if let Some(server) = servers.get_mut(&key).filter(|server| server.initialized) {
+                            let languages = registry.languages(&key.0).collect();
+                            let run = numbers.next().unwrap_or_default();
+                            sweep::begin(server, &key, sweep::Wanted { run, path, skip, languages }, &self_tx, &actions);
+                        }
+                    }
+
+                    LspMessage::Uncheck { language, root } => {
+                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
+                            sweep::stop(server);
                         }
                     }
 
@@ -1145,6 +1178,9 @@ pub(super) fn run(
                     LspMessage::Internal(key, _, Said::Published { path, version, raw, items }) => {
                         let Some(server) = servers.get_mut(&key).filter(|s| !s.borrowed.contains(&path)) else { continue };
                         if !server.open.contains_key(&path) {
+                            if server.swept && items.is_empty() {
+                                continue;
+                            }
                             let _ = actions.send(Action::Diagnostics { by: key, path, version: None, said: Channel::Pushed, items });
                             continue;
                         }
@@ -1546,7 +1582,7 @@ fn close(server: &mut Server, path: &Path) {
     server.held.remove(path);
     server.complaints.remove(path);
     server.pulls.remove(path);
-    server.painted.take_if(|(of, ..)| of == path);
+    server.painted.take_if(|painted| painted.path == path);
     if known {
         notify(server, "textDocument/didClose", json!({ "textDocument": { "uri": file_uri(path) } }));
     }
@@ -1565,7 +1601,7 @@ fn unsaid(section: &str) -> Value {
 
 /// Put a question to a server, or hold it for one still starting.
 #[allow(clippy::too_many_arguments)]
-fn ask(
+pub(super) fn ask(
     server: &mut Server,
     request: u64,
     kind: Ask,
@@ -1653,8 +1689,8 @@ fn list_lenses(server: &mut Server, actions: &Sender<Action>) {
     let _ = actions.send(Action::LspReply { request: lenses.request, reply });
 }
 
-fn tell_abilities(actions: &Sender<Action>, registry: &Registry, key: &Key, caps: &Value) {
-    let able = Arc::new(abilities_of(caps));
+fn tell_abilities(actions: &Sender<Action>, registry: &Registry, key: &Key, command: &str, caps: &Value) {
+    let able = Arc::new(Abilities { check: sweep::way(command, caps).is_some(), ..abilities_of(caps) });
     for language in registry.languages(&key.0) {
         let _ = actions.send(Action::LspAble { language, root: key.1.clone(), able: Arc::clone(&able) });
     }
@@ -1664,11 +1700,9 @@ fn tell_abilities(actions: &Sender<Action>, registry: &Registry, key: &Key, caps
 const SAVED_BY_HAND: u8 = 1;
 
 /// Whether a server hears about a file made, moved or deleted: its own
-/// project's, one it reads or a folder, which is a name with no extension as
-/// far as can be told here.
-fn concerns(key: &Key, path: &Path, registry: &Registry) -> bool {
-    let reads = path.extension().is_none() || registry.languages(&key.0).any(|language| language == Language::from_path(path));
-    reads && watches(key.1.as_deref(), path)
+/// project's, and of the ones it asked for.
+fn concerns(server: Option<&Server>, key: &Key, operation: &str, path: &Path) -> bool {
+    watches(key.1.as_deref(), path) && server.is_some_and(|server| hears_of(&server.caps, operation, path))
 }
 
 /// Ask a server what else has to change, before anything has. It has been told
@@ -1679,15 +1713,11 @@ fn ask_ahead(server: Option<&mut Server>, request: u64, kind: Ask, first: &Path,
     }
 }
 
-fn hears_of(server: &Server, operation: &str) -> bool {
-    server.caps.pointer("/workspace/fileOperations").and_then(|operations| operations.get(operation)).is_some_and(Value::is_object)
-}
-
 /// Tell each server that wants to know of the files of its own among these.
-fn tell_of(servers: &mut HashMap<Key, Server>, registry: &Registry, operation: &str, method: &str, paths: &[PathBuf]) {
+fn tell_of(servers: &mut HashMap<Key, Server>, operation: &str, method: &str, paths: &[PathBuf]) {
     for (key, server) in servers.iter_mut() {
-        let about: Vec<&PathBuf> = paths.iter().filter(|path| concerns(key, path, registry)).collect();
-        if !about.is_empty() && hears_of(server, operation) {
+        let about: Vec<&PathBuf> = paths.iter().filter(|path| concerns(Some(server), key, operation, path)).collect();
+        if !about.is_empty() {
             notify(server, method, named_params(&about));
         }
     }
@@ -1727,10 +1757,20 @@ fn release(server: &mut Server, actions: &Sender<Action>) {
     }
 }
 
+pub(super) fn pull_params(caps: &Value, path: &Path) -> Value {
+    let mut params = json!({ "textDocument": { "uri": file_uri(path) } });
+    if let Some(id) = caps.pointer("/diagnosticProvider/identifier") {
+        params["identifier"] = id.clone();
+    }
+    params
+}
+
 /// Ask what is wrong with a file, of a server that waits to be asked. One
 /// question out per file; what changes meanwhile is asked about after it.
 fn pull(server: &mut Server, path: &Path, timeout: Option<Duration>) {
-    let Some(provider) = server.caps.get("diagnosticProvider").filter(|p| p.is_object()) else { return };
+    if !provides(&server.caps, Ask::Pull, &Detail::None) {
+        return;
+    }
     // Nobody is looking at one opened only to answer a question from.
     if !server.initialized || !server.open.contains_key(path) || server.borrowed.iter().any(|held| held == path) {
         return;
@@ -1742,10 +1782,7 @@ fn pull(server: &mut Server, path: &Path, timeout: Option<Duration>) {
     }
     state.inflight = true;
     state.again = None;
-    let mut params = json!({ "textDocument": { "uri": file_uri(path) } });
-    if let Some(id) = provider.get("identifier") {
-        params["identifier"] = id.clone();
-    }
+    let mut params = pull_params(&server.caps, path);
     if let Some(last) = &state.last {
         params["previousResultId"] = json!(last);
     }
@@ -1786,6 +1823,35 @@ impl Server {
     /// Tell it nobody is waiting for this one any more.
     fn cancel(&self, id: i64) {
         self.writer.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": id } }));
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Whether it has a file because somebody has it open here.
+    pub(super) fn is_edited(&self, path: &Path) -> bool {
+        self.open.contains_key(path) && !self.borrowed.iter().any(|held| held == path)
+    }
+
+    /// Take back every question of a kind.
+    pub(super) fn call_off(&mut self, kind: Ask) {
+        let mut off = Vec::new();
+        if let Ok(mut owed) = self.pending.lock() {
+            owed.retain(|id, owed| {
+                if owed.kind == kind {
+                    off.push(*id);
+                }
+                owed.kind != kind
+            });
+        }
+        for id in off {
+            let held = self.queued_queries.len();
+            self.queued_queries.retain(|query| query.id != id);
+            if self.queued_queries.len() == held {
+                self.cancel(id);
+            }
+        }
     }
 
     fn refusal(&self, kind: Ask) -> String {
@@ -1839,6 +1905,7 @@ pub(super) fn query_params(
         // About the file rather than a position: a `position` here would be a
         // field the protocol does not define.
         (Ask::Symbols | Ask::Link | Ask::Lenses | Ask::Blocks | Ask::Colors, _) | (Ask::Tokens, Detail::Within(_)) => json!({ "textDocument": uri }),
+        (Ask::Tokens, Detail::Changed { since, .. }) => json!({ "textDocument": uri, "previousResultId": since.id }),
         // About a word rather than a file at all: the only question here that
         // names neither.
         (Ask::Named, Detail::Name(query)) => json!({ "query": query }),
@@ -1978,6 +2045,7 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Tokens => {
             return says(match detail {
                 Detail::Within(_) => "/semanticTokensProvider/full",
+                Detail::Changed { .. } => "/semanticTokensProvider/full/delta",
                 _ => "/semanticTokensProvider/range",
             })
         }
@@ -1996,6 +2064,8 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Colors | Ask::Spell => return says("/colorProvider"),
         Ask::Fill => return says("/codeLensProvider/resolveProvider"),
         Ask::Pull => return caps.get("diagnosticProvider").is_some_and(Value::is_object),
+        // `sweep::way` has settled it.
+        Ask::Check => return true,
     };
     !matches!(caps.get(field), Some(Value::Bool(false)))
 }
@@ -2021,7 +2091,7 @@ pub(super) const MAX_BORROW: u64 = 8 * 1024 * 1024;
 ///
 /// Read on a thread of its own, the questions about it held meanwhile: a disk
 /// that does not answer must not hold every server with it.
-fn borrow(server: &mut Server, key: &Key, path: &Path, read: u64, supervisor: &Sender<LspMessage>) {
+pub(super) fn borrow(server: &mut Server, key: &Key, path: &Path, read: u64, supervisor: &Sender<LspMessage>) {
     server.reading.insert(path.to_path_buf(), read);
     let (key, pid, tx) = (key.clone(), server.child.id(), supervisor.clone());
     let at = path.to_path_buf();
@@ -2108,7 +2178,7 @@ pub(super) fn retire(server: Server, actions: &Sender<Action>, why: &str, polite
         server.dismiss();
     }
     let owed = server.pending.lock().map(|mut owed| std::mem::take(&mut *owed)).unwrap_or_default();
-    for owed in owed.into_values().filter(|owed| owed.kind != Ask::Pull) {
+    for owed in owed.into_values().filter(|owed| !owed.kind.is_own()) {
         let _ = actions.send(Action::LspReply { request: owed.request, reply: LspReply::Failed(why.to_string()) });
     }
     let _ = actions.send(Action::LspProcessEnded(server.child.id()));
@@ -2520,7 +2590,7 @@ fn welcome(
                         "dynamicRegistration": true,
                         // The whole file is asked for only where a range is
                         // not answered.
-                        "requests": { "range": true, "full": true },
+                        "requests": { "range": true, "full": { "delta": true } },
                         "tokenTypes": [
                             "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
                             "parameter", "variable", "property", "enumMember", "function", "method", "macro",
@@ -2707,6 +2777,8 @@ fn welcome(
             offered: None,
             lenses: None,
             painted: None,
+            sweep: None,
+            swept: false,
             completed: None,
             waiting: Vec::new(),
             starting: tuning.timeout.map(|timeout| Instant::now() + timeout * STARTING_PATIENCE),

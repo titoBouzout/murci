@@ -19,6 +19,7 @@ use crate::syntax::Language;
 mod install;
 mod parse;
 mod registry;
+mod sweep;
 mod supervisor;
 mod transport;
 pub mod typescript;
@@ -207,6 +208,9 @@ pub enum Ask {
     Moving,
     /// What else has to change when files go (`workspace/willDeleteFiles`).
     Deleting,
+    /// One of the questions of a look through the whole project, which is the
+    /// worker's own as well (`sweep`).
+    Check,
     /// How a colour is written where one is (`textDocument/colorPresentation`).
     Spell,
     /// What the completion resting under the pick is (`completionItem/resolve`),
@@ -259,6 +263,10 @@ pub enum Detail {
     /// The whole file is asked about and these lines are wanted, of a server
     /// that answers about no less.
     Within(Span),
+    /// The same, of a server that says what is different since it last did.
+    Changed { lines: Span, since: Arc<Painted> },
+    /// What a look through the project is asking.
+    Check(sweep::Step),
     /// The character a link has to be written over.
     At { line: usize, character: usize },
     /// Which offer is being unfolded, or which lens is being filled in: the
@@ -273,6 +281,11 @@ pub enum Detail {
 }
 
 impl Ask {
+    /// Whether nobody outside the worker asked, and nobody there is answered.
+    pub(super) fn is_own(self) -> bool {
+        matches!(self, Ask::Pull | Ask::Check)
+    }
+
     pub fn method(self, detail: &Detail) -> &'static str {
         match self {
             Ask::Hover => "textDocument/hover",
@@ -302,9 +315,14 @@ impl Ask {
             Ask::Hints => "textDocument/inlayHint",
             Ask::Tokens => match detail {
                 Detail::Within(_) => "textDocument/semanticTokens/full",
+                Detail::Changed { .. } => "textDocument/semanticTokens/full/delta",
                 _ => "textDocument/semanticTokens/range",
             },
             Ask::Pull => "textDocument/diagnostic",
+            Ask::Check => match detail {
+                Detail::Check(step) => step.method(),
+                _ => "workspace/diagnostic",
+            },
             Ask::Callers | Ask::Callees | Ask::Supertypes | Ask::Subtypes | Ask::Link => match (self, detail) {
                 (Ask::Callers, Detail::Prepared) => "callHierarchy/incomingCalls",
                 (Ask::Callees, Detail::Prepared) => "callHierarchy/outgoingCalls",
@@ -354,7 +372,7 @@ impl Ask {
             Ask::Resolve => "import",
             Ask::Hints => "inlay hints",
             Ask::Tokens => "semantic colours",
-            Ask::Pull => "diagnostics",
+            Ask::Pull | Ask::Check => "diagnostics",
             Ask::Callers => "callers",
             Ask::Callees => "calls",
             Ask::Supertypes => "supertypes",
@@ -722,6 +740,8 @@ pub struct Abilities {
     pub widen: bool,
     pub blocks: bool,
     pub colors: bool,
+    /// Whether it can be asked about files nobody has open.
+    pub check: bool,
 }
 
 /// The project a file belongs to — the root that holds it, or `None`
@@ -896,6 +916,9 @@ pub enum LspMessage {
     Deleting { request: u64, paths: Vec<PathBuf> },
     Deleted(Vec<PathBuf>),
     Created(Vec<PathBuf>),
+    /// Look through the project a file is in, past what no search goes into.
+    Check { path: PathBuf, language: Language, root: Root, skip: Vec<String> },
+    Uncheck { language: Language, root: Root },
     /// Whether the edits a server asked for (`workspace/applyEdit`) were made.
     Applied { asked: ServerQuestion, applied: bool },
     Shutdown,
@@ -932,7 +955,9 @@ pub enum Said {
     /// One of those, whole, or nothing where it would not say.
     Filled { request: u64, index: usize, item: Option<Value> },
     /// What the names in a whole file are, which is more than was asked for.
-    Painted { path: PathBuf, version: u64, tokens: Vec<Token> },
+    Painted(Painted),
+    /// An answer in a look through the project.
+    Checked { run: u64, about: PathBuf, found: sweep::Found },
     /// And that it is not so any more.
     Repaint,
     /// An offer about to be run, whole.
@@ -962,6 +987,35 @@ pub enum Said {
     /// one copy of what the user said: the settings live with the supervisor
     /// and change while a server is running.
     Configure(Value, Vec<Option<String>>),
+}
+
+/// What the names in one whole file are, and what the answer after it is
+/// written in terms of, for a server that says only what changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Painted {
+    path: PathBuf,
+    version: u64,
+    tokens: Vec<Token>,
+    /// What the server calls this answer, and the numbers it was.
+    id: Option<String>,
+    numbers: Vec<u32>,
+}
+
+/// How a look through a project stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checking {
+    Began,
+    /// A compiler is at it, and what it finds is published as it does.
+    Handed,
+    Over(Ended),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// `missed` files it would not say anything about.
+    Whole { missed: usize },
+    Stopped,
+    Failed(String),
 }
 
 /// What asking a server for a file's diagnostics came to.
@@ -1129,6 +1183,12 @@ impl LspHandle {
     }
     pub fn deleted(&self, paths: Vec<PathBuf>) {
         let _ = self.tx.send(LspMessage::Deleted(paths));
+    }
+    pub fn check(&self, path: PathBuf, language: Language, root: Root, skip: Vec<String>) {
+        let _ = self.tx.send(LspMessage::Check { path, language, root, skip });
+    }
+    pub fn uncheck(&self, language: Language, root: Root) {
+        let _ = self.tx.send(LspMessage::Uncheck { language, root });
     }
     pub fn created(&self, paths: Vec<PathBuf>) {
         let _ = self.tx.send(LspMessage::Created(paths));
@@ -2069,7 +2129,7 @@ while True:
         // A keyword is the grammar's, a constant is a variable never written.
         let data = json!({ "data": [1, 2, 3, 0, 0, 0, 4, 5, 1, 0, 0, 6, 1, 1, 2, 2, 1, 4, 2, 0] });
         assert_eq!(
-            parse_tokens(&data, &legend),
+            parse_tokens(&token_numbers(&data, &[]).unwrap(), &legend),
             [
                 Token { line: 1, character: 6, length: 5, scope: "variable" },
                 Token { line: 1, character: 12, length: 1, scope: "constant" },
@@ -2405,7 +2465,7 @@ while True:
             'documentLinkProvider': {'resolveProvider': True}, 'codeLensProvider': {},
             'executeCommandProvider': {'commands': ['go']}, 'codeActionProvider': {'resolveProvider': True},
             'semanticTokensProvider': {'legend': {'tokenTypes': ['class'], 'tokenModifiers': []}, 'full': True},
-            'workspace': {'fileOperations': dict.fromkeys(['willRename', 'willDelete', 'didDelete', 'didCreate'], {'filters': []})}, 'colorProvider': True}}})
+            'workspace': {'fileOperations': dict.fromkeys(['willRename', 'willDelete', 'didDelete', 'didCreate'], {'filters': [{'pattern': {'glob': '**/*.{md,markdown}', 'matches': 'file'}}]})}, 'colorProvider': True}}})
     elif method == 'textDocument/didOpen':
         uri = params['textDocument']['uri']
         send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri + 'other', 'diagnostics': [
@@ -2717,5 +2777,129 @@ while True:
         handle.shutdown();
         assert!(heard.ends_with("shutdown answered exit "), "{heard}");
         assert!(!heard.contains("didClose"), "{heard}");
+    }
+
+    /// A server hears of the files its filters name, and of a folder where it
+    /// asked for folders.
+    #[test]
+    fn file_notices_go_by_the_servers_own_filters() {
+        let caps = json!({ "workspace": { "fileOperations": {
+            "didCreate": { "filters": [
+                { "scheme": "file", "pattern": { "glob": "**/*.{ts,js}", "matches": "file" } },
+                { "pattern": { "glob": "**/LIB/*", "matches": "folder", "options": { "ignoreCase": true } } },
+                { "scheme": "untitled", "pattern": { "glob": "**" } },
+            ] },
+            "didDelete": { "filters": [] },
+        } } });
+        let hears = |operation: &str, path: &str| hears_of(&caps, operation, Path::new(path));
+        assert!(hears("didCreate", "/p/src/a.ts"));
+        assert!(!hears("didCreate", "/p/src/a.css"));
+        assert!(hears("didCreate", "/p/lib/folder"));
+        assert!(!hears("didCreate", "/p/lib/file.txt"), "not a folder");
+        assert!(!hears("didCreate", "/p/lib/deep/folder"), "a star stays within its folder");
+        assert!(!hears("didDelete", "/p/src/a.ts") && !hears("didRename", "/p/src/a.ts"));
+    }
+
+    #[test]
+    fn colours_that_changed_are_put_into_those_there_were() {
+        let before: Vec<u32> = (0..10).collect();
+        let after = |edits: Value| token_numbers(&json!({ "edits": edits }), &before);
+        assert_eq!(after(json!([])).as_ref(), Some(&before));
+        let two = json!([{ "start": 8, "deleteCount": 1, "data": [80, 81] }, { "start": 0, "deleteCount": 2 }]);
+        assert_eq!(after(two), Some(vec![2, 3, 4, 5, 6, 7, 80, 81, 9]), "each a place in what there was");
+        assert_eq!(after(json!([{ "start": 9, "deleteCount": 5 }])), None, "past the end of it");
+        assert_eq!(after(json!([{ "start": 0, "deleteCount": 4 }, { "start": 2, "deleteCount": 1 }])), None, "over one another");
+        assert_eq!(token_numbers(&json!({ "data": [1, 2] }), &before), Some(vec![1, 2]), "all of them again");
+    }
+
+    /// One that answers about files it was told of has each lent to it in turn,
+    /// and what is different in a file's colours is all it is asked for.
+    #[test]
+    fn a_project_is_looked_through_and_colours_are_kept_up() {
+        const CHECKER: &str = r#"
+    if method == 'initialize':
+        said = {}
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'diagnosticProvider': {'workspaceDiagnostics': False},
+            'semanticTokensProvider': {'legend': {'tokenTypes': ['class'], 'tokenModifiers': []}, 'full': {'delta': True}}}}})
+    elif method == 'textDocument/didOpen':
+        said[params['textDocument']['uri']] = params['textDocument']['text']
+    elif method == 'textDocument/didClose':
+        uri = params['textDocument']['uri']
+        said.pop(uri)
+        send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri, 'diagnostics': []}})
+    elif method == 'textDocument/diagnostic':
+        uri = params['textDocument']['uri']
+        text = said.get(uri, '')
+        if text == 'refuse': send({'id': id, 'error': {'code': 1, 'message': 'no'}})
+        elif text != 'hang': send({'id': id, 'result': {'kind': 'full', 'items': [
+            {'range': ranged(0, 0, 1), 'message': '%s of %d' % (text, len(said))}] if text != 'fine' else []}})
+    elif method == 'textDocument/semanticTokens/full':
+        send({'id': id, 'result': {'resultId': 'one', 'data': [0, 0, 2, 0, 0, 1, 0, 2, 0, 0]}})
+    elif method == 'textDocument/semanticTokens/full/delta':
+        if params['previousResultId'] == 'one':
+            send({'id': id, 'result': {'resultId': 'two', 'edits': [{'start': 7, 'deleteCount': 1, 'data': [5]}]}})
+        else: send({'id': id, 'error': {'code': 1, 'message': 'who?'}})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
+        let body = format!("{before}{}", CHECKER.trim_start_matches('\n'));
+        let Some((handle, dir, wait)) = stand_in(Language::Python, "murci-lsp-checker", &body) else { return };
+        let root = dir.with_file_name("project");
+        std::fs::create_dir_all(root.join("skipped")).unwrap();
+        for (name, text) in [("open.py", "open"), ("bad.py", "bad"), ("fine.py", "fine"), ("refuse.py", "refuse"), ("other.txt", "x"), ("skipped/no.py", "no")] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let (path, home) = (root.join("open.py"), Some(root.clone()));
+        handle.did_open(path.clone(), Language::Python, home.clone(), 1, Rope::from_str("open"));
+        let able = wait(20_000, &|a| matches!(a, Action::LspAble { .. }));
+        assert!(matches!(able, Some(Action::LspAble { able, .. }) if able.check));
+
+        let run = || {
+            handle.check(path.clone(), Language::Python, home.clone(), vec!["skipped".into()]);
+            let heard = std::cell::RefCell::new(Vec::new());
+            let over = wait(20_000, &|a| {
+                if let Action::Diagnostics { path, items, said: crate::state::document::Channel::Pushed, .. } = a {
+                    heard.borrow_mut().push((path.file_name().unwrap().to_owned(), items.iter().map(|item| item.message.clone()).collect::<Vec<_>>()));
+                }
+                matches!(a, Action::ProjectChecked { checking: Checking::Over(_), .. })
+            });
+            let Some(Action::ProjectChecked { checking: Checking::Over(ended), .. }) = over else { panic!("it never ended") };
+            (ended, heard.into_inner())
+        };
+        let (ended, heard) = run();
+        assert_eq!(ended, Ended::Whole { missed: 1 });
+        assert_eq!(heard, [("bad.py".into(), vec!["bad of 2".to_string()])], "one lent at a time, and closing it takes nothing back");
+        assert_eq!(run().0, Ended::Whole { missed: 1 }, "and again");
+
+        std::fs::write(root.join("bad.py"), "hang").unwrap();
+        handle.check(path.clone(), Language::Python, home.clone(), Vec::new());
+        std::thread::sleep(Duration::from_millis(300));
+        handle.uncheck(Language::Python, home.clone());
+        assert!(matches!(
+            wait(10_000, &|a| matches!(a, Action::ProjectChecked { checking: Checking::Over(_), .. })),
+            Some(Action::ProjectChecked { checking: Checking::Over(Ended::Stopped), .. })
+        ));
+
+        let lines = Span { line: 0, character: 0, end_line: 9, end_character: 0 };
+        let ask = |request: u64| {
+            handle.query(request, Ask::Tokens, path.clone(), Language::Python, home.clone(), 0, 0, Detail::Run(lines), None);
+            match wait(10_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)) {
+                Some(Action::LspReply { reply, .. }) => reply,
+                _ => panic!("no answer to {request}"),
+            }
+        };
+        let change = |version| handle.did_change(path.clone(), Language::Python, home.clone(), version, Rope::from_str("open"), None);
+        let lengths = |reply| match reply {
+            LspReply::Tokens(tokens) => tokens.iter().map(|token| token.length).collect::<Vec<_>>(),
+            _ => panic!("no colours"),
+        };
+        assert_eq!(lengths(ask(1)), [2, 2]);
+        change(2);
+        assert_eq!(lengths(ask(2)), [2, 5], "put together from what changed");
+        change(3);
+        assert!(matches!(ask(3), LspReply::AskAgain), "it lost track");
+        assert_eq!(lengths(ask(4)), [2, 2], "so all of them are asked for");
+        handle.shutdown();
     }
 }

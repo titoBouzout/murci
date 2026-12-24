@@ -462,6 +462,8 @@ pub enum Command {
     NextDiagnostic { severity: Option<Severity>, back: bool },
     /// List what the servers complain about, in the files open and the rest.
     ShowProblems,
+    /// Look for them in the whole project this file is in, or stop looking.
+    CheckProject,
     /// Go to the next misspelling the prose checker marked, or the one before.
     NextMisspelling { back: bool },
     /// Whether this window folds at all — the arrows, the commands and the
@@ -900,6 +902,7 @@ impl Command {
             ("Next Notice".into(), Command::NextDiagnostic { severity: Some(Severity::Info), back: false }),
             ("Previous Notice".into(), Command::NextDiagnostic { severity: Some(Severity::Info), back: true }),
             ("Show Problems…".into(), Command::ShowProblems),
+            ("Check Whole Project for Problems".into(), Command::CheckProject),
             ("Next Misspelling".into(), Command::NextMisspelling { back: false }),
             ("Previous Misspelling".into(), Command::NextMisspelling { back: true }),
             ("Toggle Word Wrap for This Syntax".into(), Command::ToggleSyntaxWrap { syntax: None }),
@@ -1768,6 +1771,7 @@ impl Command {
             "next_notice" => Command::NextDiagnostic { severity: Some(Severity::Info), back: false },
             "prev_notice" => Command::NextDiagnostic { severity: Some(Severity::Info), back: true },
             "show_problems" | "problems" => Command::ShowProblems,
+            "check_project" => Command::CheckProject,
             "next_misspelling" => Command::NextMisspelling { back: false },
             "prev_misspelling" => Command::NextMisspelling { back: true },
             "toggle_folding" | "folding" => Command::ToggleFolding,
@@ -2609,6 +2613,11 @@ impl Command {
                 back: *back,
             },
             Command::ShowProblems => Action::ShowProblems,
+            Command::CheckProject => {
+                let view = view?;
+                state.checks_project(view)?;
+                Action::CheckProject { view }
+            }
             Command::NextMisspelling { back } => Action::NextMisspelling { tab: view?, back: *back },
             Command::ToggleFolding => Action::ToggleFolding,
             Command::ToggleStickyHeaders => Action::ToggleStickyHeaders,

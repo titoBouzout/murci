@@ -1992,6 +1992,7 @@ dependencies = [
  "ferroni",
  "flate2",
  "getrandom",
+ "globset",
  "ignore",
  "memchr",
  "notify",

@@ -150,6 +150,9 @@ pub const ERROR: &str = "\u{f8b6}"; // error
 /// What the server said that is neither wrong nor suspect: an `Info` or a
 /// `Hint`, in the gutter beside the line it is about.
 pub const INFO: &str = "\u{e88e}"; // info
+/// A list with its items ticked and crossed: the whole project, looked through
+/// for problems.
+pub const CHECK_PROJECT: &str = "\u{f0c5}"; // fact_check
 /// What a switch in a menu wears: a box, ticked or empty. Both are drawn, never
 /// one and a blank — an empty box says "this can be turned on", and a gap says
 /// nothing at all.

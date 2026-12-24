@@ -310,6 +310,13 @@ impl Listener {
             };
             return self.tell(Said::Pulled { path: about, version, outcome });
         }
+        if let (Ask::Check, Detail::Check(step)) = (kind, &detail) {
+            let found = match &message.error {
+                Some(error) => sweep::Found::Nothing(error_text(error)),
+                None => sweep::parse(*step, &tree(message.result)),
+            };
+            return self.tell(Said::Checked { run: request, about, found });
+        }
         // One lens that will not say what it is for is a lens left out.
         if let (Ask::Fill, Detail::Offer { answer, index }) = (kind, &detail) {
             let item = message.error.is_none().then(|| tree(message.result));
@@ -319,6 +326,8 @@ impl Listener {
             // Dropped because the server has moved on, and it is drawn rather
             // than read: the view asks again once it has rested.
             Some(error) if matches!(kind, Ask::Hints | Ask::Tokens | Ask::Blocks | Ask::Colors) && worth_asking_again(error) => LspReply::AskAgain,
+            // It has forgotten what it said before: asked for all of it.
+            Some(_) if matches!(detail, Detail::Changed { .. }) => self.repaint(),
             Some(error) => LspReply::Failed(error_text(error)),
             None => match self.read_reply(request, kind, about, version, detail, message.result) {
                 Some(reply) => reply,
@@ -326,6 +335,12 @@ impl Listener {
             },
         };
         self.act(Action::LspReply { request, reply });
+    }
+
+    /// What it said of the names in a file is no base for more.
+    fn repaint(&self) -> LspReply {
+        self.tell(Said::Repaint);
+        LspReply::AskAgain
     }
 
     /// Nothing where it is half of one, whose other half is still to be asked.
@@ -413,11 +428,18 @@ impl Listener {
             ),
             Ask::Hints => LspReply::Hints(parse_hints(result)),
             Ask::Tokens => {
-                let tokens = parse_tokens(result, &self.legend);
+                let before = match &detail {
+                    Detail::Changed { since, .. } => &since.numbers[..],
+                    _ => &[],
+                };
+                let Some(numbers) = token_numbers(result, before) else { return Some(self.repaint()) };
+                let tokens = parse_tokens(&numbers, &self.legend);
                 match detail {
-                    Detail::Within(lines) => {
+                    Detail::Within(lines) | Detail::Changed { lines, .. } => {
                         let shown = tokens_on(&tokens, &lines);
-                        self.tell(Said::Painted { path: about, version, tokens });
+                        let id = result.get("resultId").and_then(Value::as_str).map(str::to_string);
+                        let numbers = if id.is_some() { numbers } else { Vec::new() };
+                        self.tell(Said::Painted(Painted { path: about, version, tokens, id, numbers }));
                         LspReply::Tokens(shown)
                     }
                     _ => LspReply::Tokens(tokens),
@@ -427,7 +449,7 @@ impl Listener {
             // showing; what it *changed* arrives separately, as a request to
             // apply an edit.
             Ask::Execute => LspReply::Done,
-            Ask::Complete | Ask::Pull | Ask::Fill => LspReply::Empty,
+            Ask::Complete | Ask::Pull | Ask::Check | Ask::Fill => LspReply::Empty,
             Ask::Definition | Ask::TypeDefinition | Ask::Implementation | Ask::Declaration | Ask::References => {
                 some(parse_locations(result), LspReply::Locations)
             }

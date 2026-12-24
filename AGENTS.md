@@ -242,6 +242,12 @@ Menus carry captions only, never chords. A caption of exactly `{action}` asks
 command resolves to it. Commands on something pointed at read `Target` and fall
 back to what is active.
 
+## Out of scope: a debugger
+
+Murci is an editor and will not have a debugger, nor anything that only means
+something with one: breakpoints, debug lenses, inline values, the debug adapter
+protocol. Do not suggest or start one.
+
 ## The licence rule: a dependency that is not permissive cannot come in
 
 Murci is GPL-3.0-or-later **and** sold commercially (`LICENSE.md`); both depend

@@ -1,5 +1,6 @@
 //! Edits: making them, taking them back, and carrying every view along.
 
+use crate::state::popup::ColorPick;
 use super::*;
 
 impl AppState {
@@ -707,7 +708,10 @@ impl AppState {
         if let Some(window) = self.window_of_view(view) {
             self.window = window;
         }
-        self.win_mut().picker = Some(crate::state::popup::ColorPick {
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.history.end_run();
+        }
+        self.win_mut().picker = Some(ColorPick {
             view,
             rgba: swatch.tint.rgba,
             pointer,
@@ -740,7 +744,7 @@ impl AppState {
         if let Some(window) = self.window_of_view(view) {
             self.window = window;
         }
-        self.win_mut().picker = Some(crate::state::popup::ColorPick {
+        self.win_mut().picker = Some(ColorPick {
             view,
             rgba: color.to_srgba_unmultiplied(),
             pointer: None,
@@ -836,11 +840,23 @@ impl AppState {
     /// next turn of a wheel opened again is a step of its own, however soon
     /// after this one it comes.
     pub(super) fn close_picker(&mut self) {
-        let doc = match self.win_mut().picker.take().map(|pick| pick.target) {
-            Some(PickTarget::Text { doc, .. }) => Some(doc),
-            _ => None,
-        };
-        if let Some(document) = doc.and_then(|doc| self.docs.get_mut(doc)) {
+        let Some(pick) = self.win_mut().picker.take() else { return };
+        // The last colour may still be on its way back from the server.
+        let owed = self.asks.values_mut().find(|ask| ask.kind == Ask::Spell && ask.view == pick.view);
+        if let Some(Footing::Color { left, .. }) = owed.map(|ask| &mut ask.footing)
+            && matches!(pick.target, PickTarget::Text { notation: None, .. })
+        {
+            *left = Some(pick);
+            return;
+        }
+        self.end_pick(&pick);
+    }
+
+    /// What was picked at one sitting is one undo.
+    fn end_pick(&mut self, pick: &ColorPick) {
+        if let PickTarget::Text { doc, .. } = pick.target
+            && let Some(document) = self.docs.get_mut(doc)
+        {
             document.history.end_run();
         }
     }
@@ -862,25 +878,28 @@ impl AppState {
         }
         match notation {
             Some(notation) => {
-                if let Some(text) = crate::syntax::color::format(rgba, notation) {
-                    self.put_color(text, rgba, w);
+                let Some(text) = crate::syntax::color::format(rgba, notation) else { return };
+                match self.put_color(&pick, text, rgba, w) {
+                    Some(pick) => self.win_mut().picker = Some(pick),
+                    None => self.close_picker(),
                 }
             }
             None => {
-                self.win_mut().picker = Some(crate::state::popup::ColorPick { rgba, ..pick });
-                self.ask_spelling(w);
+                let pick = ColorPick { rgba, ..pick };
+                self.win_mut().picker = Some(pick.clone());
+                self.ask_spelling(&pick, false, w);
             }
         }
     }
 
     /// Ask how the colour the wheel is on is written where it stands. One
     /// question at a time: the wheel turns faster than a server answers, and
-    /// the answer to this one asks again if it has turned since.
-    pub(super) fn ask_spelling(&mut self, w: &Workers) {
-        let Some(crate::state::popup::ColorPick { view, rgba, target: PickTarget::Text { doc, start, end, .. }, .. }) = self.win().picker else {
-            return;
-        };
-        if self.asks.values().any(|ask| ask.kind == Ask::Spell && ask.view == view) {
+    /// the answer to this one asks again if it has turned since. `closed` is a
+    /// wheel that is gone, which the question then keeps.
+    fn ask_spelling(&mut self, pick: &ColorPick, closed: bool, w: &Workers) {
+        let PickTarget::Text { doc, start, end, .. } = pick.target else { return };
+        let is_it = |ask: &PendingAsk| ask.kind == Ask::Spell && ask.view == pick.view;
+        if self.asks.values().any(is_it) {
             return;
         }
         let Some(doc) = self.docs.get(doc).filter(|doc| start < end && end <= doc.len_chars()) else {
@@ -888,49 +907,59 @@ impl AppState {
         };
         let ((line, character), (end_line, end_character)) = (doc.lsp_position(start), doc.lsp_position(end));
         let span = crate::workers::lsp::Span { line, character, end_line, end_character };
-        let detail = Detail::Color { rgba, span };
-        self.lsp_query(view, Question { at: Some(start), auto: true, detail, ..Question::about(Ask::Spell) }, w);
+        let detail = Detail::Color { rgba: pick.rgba, span };
+        self.lsp_query(pick.view, Question { at: Some(start), auto: true, detail, ..Question::about(Ask::Spell) }, w);
+        if closed
+            && let Some(Footing::Color { left, .. }) = self.asks.values_mut().find(|ask| is_it(ask)).map(|ask| &mut ask.footing)
+        {
+            *left = Some(pick.clone());
+        }
     }
 
     /// What the server said: of the ways it knows, the one the text was in.
-    pub(super) fn color_spelled(&mut self, view: TabId, asked: [u8; 4], ways: &[String], w: &Workers) {
-        let window = self.windows.iter().find(|win| win.picker.as_ref().is_some_and(|pick| pick.view == view)).map(|win| win.id);
-        let Some(window) = window else { return };
+    /// `left` is the wheel that asked, where it has been closed.
+    pub(super) fn color_spelled(&mut self, view: TabId, asked: [u8; 4], left: Option<ColorPick>, ways: &[String], w: &Workers) {
+        let Some(window) = self.window_of_view(view) else { return };
+        let closed = left.is_some();
+        let open = self.win_by(window).and_then(|win| win.picker.clone()).filter(|pick| pick.view == view);
+        let Some(pick) = left.or(open) else { return };
+        let PickTarget::Text { doc, start, end, notation: None } = pick.target else { return };
+        let old = self.docs.get(doc).filter(|doc| end <= doc.len_chars()).map(|doc| doc.text.slice(start..end).to_string());
+        // `Color(`, `#`: what comes before the numbers.
+        let shape = |text: &str| text.find(['(', '#']).map_or(String::new(), |at| text[..=at].to_string());
+        let old = old.map(|old| shape(&old)).unwrap_or_default();
+        let Some(text) = ways.iter().find(|way| shape(way) == old).or(ways.first()) else { return };
         let was = std::mem::replace(&mut self.window, window);
-        if let Some(crate::state::popup::ColorPick { rgba, target: PickTarget::Text { doc, start, end, notation: None }, .. }) = self.win().picker {
-            let old = self.docs.get(doc).filter(|doc| end <= doc.len_chars()).map(|doc| doc.text.slice(start..end).to_string());
-            // `Color(`, `#`: what comes before the numbers.
-            let shape = |text: &str| text.find(['(', '#']).map_or(String::new(), |at| text[..=at].to_string());
-            let old = old.map(|old| shape(&old)).unwrap_or_default();
-            if let Some(text) = ways.iter().find(|way| shape(way) == old).or(ways.first()) {
-                self.put_color(text.clone(), rgba, w);
-            }
-            if rgba != asked {
-                self.ask_spelling(w);
-            }
+        let put = self.put_color(&pick, text.clone(), pick.rgba, w);
+        if !closed {
+            self.win_mut().picker = put.clone();
+        }
+        match put {
+            Some(pick) if pick.rgba != asked => self.ask_spelling(&pick, closed, w),
+            Some(pick) if closed => self.end_pick(&pick),
+            Some(_) => {}
+            None => self.end_pick(&pick),
         }
         self.window = was;
     }
 
-    /// Splice a colour in over the one the picker is holding.
-    fn put_color(&mut self, text: String, rgba: [u8; 4], w: &Workers) {
-        let Some(pick) = self.win().picker.clone() else { return };
+    /// Splice a colour in over the one a wheel is holding, and what it holds
+    /// then. Nothing where that is not there any more.
+    fn put_color(&mut self, pick: &ColorPick, text: String, rgba: [u8; 4], w: &Workers) -> Option<ColorPick> {
         let PickTarget::Text { doc: doc_id, start, end, notation } = pick.target else {
-            return;
+            return None;
         };
         let tab = pick.view;
-        let Some(doc) = self.docs.get(doc_id) else { return };
+        let doc = self.docs.get(doc_id)?;
         // The buffer moved out from under the picker — undone, reloaded,
         // edited in another view. Nothing is written over text nobody has
         // looked at.
         if start >= end || end > doc.len_chars() {
-            self.close_picker();
-            return;
+            return None;
         }
         let removed = doc.text.slice(start..end).to_string();
         if removed == text {
-            self.win_mut().picker = Some(crate::state::popup::ColorPick { rgba, ..pick });
-            return;
+            return Some(ColorPick { rgba, ..pick.clone() });
         }
         let edit = Edit {
             start,
@@ -941,7 +970,7 @@ impl AppState {
             Some(view) => view.carets().to_vec(),
             None => Vec::new(),
         };
-        let Some(doc) = self.docs.get_mut(doc_id) else { return };
+        let doc = self.docs.get_mut(doc_id)?;
         doc.apply_edit(&edit);
         let edits = vec![edit];
         let moved = document::Moved::by(&edits);
@@ -962,18 +991,13 @@ impl AppState {
             Transaction::new(Carets::Of(tab, before, after), edits),
             history::Grouping::Picking,
         );
-        self.win_mut().picker = Some(crate::state::popup::ColorPick {
-            rgba,
-            target: PickTarget::Text {
-                doc: doc_id,
-                start,
-                end: start + text.chars().count(),
-                notation,
-            },
-            ..pick
-        });
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+        Some(ColorPick {
+            rgba,
+            target: PickTarget::Text { doc: doc_id, start, end: start + text.chars().count(), notation },
+            ..pick.clone()
+        })
     }
 
     /// Carry every *other* view of this document along with an edit.

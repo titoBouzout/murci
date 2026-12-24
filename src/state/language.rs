@@ -193,7 +193,7 @@ impl AppState {
         let footing = match kind {
             Ask::Rename | Ask::Actions | Ask::OrganizeImports | Ask::FixAll | Ask::Lenses => Footing::Texts(self.texts()),
             _ => match detail {
-                Detail::Color { rgba, .. } => Footing::Color(rgba),
+                Detail::Color { rgba, .. } => Footing::Color { asked: rgba, left: None },
                 _ => Footing::Alone,
             },
         };
@@ -970,8 +970,8 @@ impl AppState {
             // Asked by an accepted completion, and answered above.
             LspReply::Resolved(_) | LspReply::Described(_) => {}
             LspReply::Spelled(ways) => {
-                if let Footing::Color(asked) = ask.footing {
-                    self.color_spelled(ask.view, asked, &ways, w);
+                if let Footing::Color { asked, left } = ask.footing {
+                    self.color_spelled(ask.view, asked, left, &ways, w);
                 }
             }
             // The text stays as it is, and the wheel says otherwise.
@@ -1634,6 +1634,66 @@ impl AppState {
     }
 
     /// Forget what a server said about files it was not told of.
+    /// The server that can look through the project a view's file is in, and
+    /// whether it is at it.
+    pub fn checks_project(&self, view: TabId) -> Option<bool> {
+        let doc = self.doc_of(view)?;
+        self.able_of(doc).filter(|able| able.check && doc.lsp_open && doc.lsp_root.is_some())?;
+        let by = (crate::workers::lsp::server_of(doc.language)?, doc.lsp_root.clone());
+        Some(self.checked.get(&by) == Some(&true))
+    }
+
+    pub(super) fn check_project(&mut self, view: TabId, w: &Workers) {
+        let (Some(running), Some(doc)) = (self.checks_project(view), self.doc_of(view)) else {
+            return self.set_status("this file's language server only checks the files that are open");
+        };
+        let (Some(path), language, root) = (doc.path.clone(), doc.language, doc.lsp_root.clone()) else { return };
+        match running {
+            true => w.lsp.uncheck(language, root),
+            false => w.lsp.check(path, language, root, self.find_settings.ignore.clone()),
+        }
+    }
+
+    pub(super) fn project_checked(&mut self, by: Key, checking: crate::workers::lsp::Checking) {
+        use crate::workers::lsp::{Checking, Ended};
+        let ended = match checking {
+            Checking::Began => {
+                // What an earlier look found may have been put right since.
+                self.forget_elsewhere(&by);
+                self.checked.insert(by, true);
+                return self.set_status("checking the whole project…");
+            }
+            Checking::Handed => return self.set_status("checking the whole project: Show Problems lists what is found as it is"),
+            Checking::Over(ended) => ended,
+        };
+        let said = match &ended {
+            Ended::Whole { missed } => {
+                let (errors, warnings) = self.problems_of(&by);
+                let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+                let missed = match missed {
+                    0 => String::new(),
+                    n => format!(", {} could not be checked", some(*n, "file")),
+                };
+                format!("checked the whole project: {}, {}{missed}", some(errors, "error"), some(warnings, "warning"))
+            }
+            Ended::Stopped => "stopped checking the project".to_string(),
+            Ended::Failed(why) => format!("could not check the project: {why}"),
+        };
+        self.checked.insert(by, false);
+        self.set_status(said);
+    }
+
+    /// The errors and warnings known of in a server's project, open or not.
+    fn problems_of(&self, by: &Key) -> (usize, usize) {
+        let open = self.docs.values().filter(|doc| doc.is_served_by(by)).filter_map(|doc| doc.diagnostics.get()).flat_map(|items| items.iter());
+        let rest = self.elsewhere.values().filter(|(whose, _)| whose == by).flat_map(|(_, items)| items);
+        open.chain(rest).fold((0, 0), |(errors, warnings), item| match item.severity {
+            document::Severity::Error => (errors + 1, warnings),
+            document::Severity::Warning => (errors, warnings + 1),
+            _ => (errors, warnings),
+        })
+    }
+
     pub(super) fn forget_elsewhere(&mut self, by: &Key) {
         self.elsewhere.retain(|_, (whose, _)| whose != by);
     }

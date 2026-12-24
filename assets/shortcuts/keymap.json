@@ -155,6 +155,7 @@
   { "keys": "alt+shift+f12", "command": "find_callers" },
   { "keys": "alt+shift+o", "command": "organize_imports" },
   { "keys": "primary+shift+m", "command": "show_problems" },
+  { "keys": "primary+alt+shift+m", "command": "check_project" },
   { "keys": "f8", "command": "next_diagnostic" },
   { "keys": "shift+f8", "command": "prev_diagnostic" },
   { "keys": "alt+shift+right", "command": "expand_selection" },

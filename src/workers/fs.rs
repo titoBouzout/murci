@@ -1272,6 +1272,9 @@ fn put(req: FsRequest, actions: &Sender<Action>) {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
+                    // Said to be new by whoever looked first: Save As, or a file
+                    // deleted while it was open.
+                    let new = !path.exists();
                     // A chunk at a time, off the rope, on the thread that was
                     // given it — the UI thread only paid for an O(1) clone.
                     // Never `text.to_string()`: that is a second copy of the
@@ -1291,7 +1294,11 @@ fn put(req: FsRequest, actions: &Sender<Action>) {
                         Ok(()) => {
                             // What is on disk now, so the notification this write is
                             // about to cause is recognised as this write.
+                            let made = new.then(|| Action::PathsCreated(vec![path.clone()]));
                             let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk) });
+                            if let Some(made) = made {
+                                let _ = actions.send(made);
+                            }
                         }
                         Err(e) => {
                             let error = format!("save {}: {e}", path.display());

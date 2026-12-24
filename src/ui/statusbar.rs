@@ -331,7 +331,8 @@ fn item(
     let metrics = &state.theme().metrics;
     let pad = metrics.statusbar_item_padding;
     let font = egui::FontId::proportional(state.ui_font_size());
-    let lead = pad + glyph.map_or(0.0, |_| font.size + ui.spacing().icon_spacing);
+    let beside = if text.is_empty() { 0.0 } else { ui.spacing().icon_spacing };
+    let lead = pad + glyph.map_or(0.0, |_| font.size + beside);
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - lead - pad).max(0.0));
     let galley = ui.painter().layout_job(job);
@@ -679,6 +680,22 @@ fn lsp(
     // fast as somebody types and says nothing they can act on — and the text
     // it is about is on screen, coloured, the whole time. A signal nobody can
     // read is not an honest one.
+
+    // Last of the marks: what is wrong here, then everywhere. Only when asked,
+    // since it is the one thing here that costs what the project is.
+    if let Some(view) = state.focus().filter(|view| state.doc_of(*view).is_some_and(|on| std::ptr::eq(on, doc))).or(state.active_tab_id())
+        && let Some(running) = state.checks_project(view)
+    {
+        let (glyph, color, hint) = match running {
+            true => (super::icon::PROGRESS, theme.accent, "checking the whole project: click to stop"),
+            false => (super::icon::CHECK_PROJECT, theme.text_dim, "click to check every file of this project for problems, open or not"),
+        };
+        let response = item(state, ui, Look::Link, Some(glyph), "", color);
+        super::tooltip::on(state, &response, hint);
+        if response.clicked() {
+            actions.push(Action::CheckProject { view });
+        }
+    }
 
     // Counted when the server answered, not here. Nothing until it has said
     // something about this file, and then the zeroes too: "no errors" is news.

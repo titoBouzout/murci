@@ -301,6 +301,10 @@ impl Reporter {
         self.total = total;
     }
 
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
     /// It is over. `Drop` does this too, so the only reason to call it is to
     /// say what went wrong.
     pub fn finish(mut self, error: Option<String>) {

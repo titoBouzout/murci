@@ -246,11 +246,37 @@ pub(super) fn tokens_on(tokens: &[Token], lines: &Span) -> Vec<Token> {
     tokens[first..last.max(first)].to_vec()
 }
 
+/// The numbers of an answer about a file's tokens: all of them, or what is
+/// different from those before. Nothing where that does not fit them.
+pub(super) fn token_numbers(result: &Value, before: &[u32]) -> Option<Vec<u32>> {
+    let read = |list: Option<&Value>| -> Vec<u32> {
+        list.and_then(Value::as_array).into_iter().flatten().filter_map(|number| u32::try_from(number.as_u64()?).ok()).collect()
+    };
+    let Some(edits) = result.get("edits").and_then(Value::as_array) else { return Some(read(result.get("data"))) };
+    let mut edits = edits
+        .iter()
+        .map(|edit| {
+            let number = |field: &str| usize::try_from(edit.get(field)?.as_u64()?).ok();
+            let start = number("start")?;
+            Some((start, start.checked_add(number("deleteCount")?)?, read(edit.get("data"))))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // Each is a place in the numbers as they were.
+    edits.sort_by_key(|(start, ..)| *start);
+    let mut out = Vec::with_capacity(before.len());
+    let mut at = 0;
+    for (start, end, data) in edits {
+        out.extend_from_slice(before.get(at..start)?);
+        out.extend(data);
+        at = end;
+    }
+    out.extend_from_slice(before.get(at..)?);
+    Some(out)
+}
+
 /// `SemanticTokens`: five numbers each, the first two counted from the token
 /// before.
-pub(super) fn parse_tokens(result: &Value, legend: &Legend) -> Vec<Token> {
-    let numbers: Vec<u64> =
-        result.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
+pub(super) fn parse_tokens(numbers: &[u32], legend: &Legend) -> Vec<Token> {
     let (mut line, mut character) = (0, 0);
     let mut tokens = Vec::new();
     for &[lines, along, length, kind, modifiers] in numbers.as_chunks::<5>().0 {
@@ -260,7 +286,7 @@ pub(super) fn parse_tokens(result: &Value, legend: &Legend) -> Vec<Token> {
         }
         character += along as usize;
         let Some(scope) = legend.types.get(kind as usize).copied().flatten() else { continue };
-        let scope = match scope == "variable" && modifiers & legend.readonly != 0 {
+        let scope = match scope == "variable" && u64::from(modifiers) & legend.readonly != 0 {
             true => "constant",
             false => scope,
         };
@@ -798,7 +824,27 @@ pub(super) fn abilities_of(caps: &Value) -> Abilities {
         widen: says("/selectionRangeProvider"),
         blocks: says("/foldingRangeProvider"),
         colors: says("/colorProvider"),
+        // Which server it is says this as well (`sweep::way`).
+        check: false,
     }
+}
+
+/// Whether a server asked to hear of this being done to this file. What is a
+/// folder is not known here: a name with no extension may be one.
+pub(super) fn hears_of(caps: &Value, operation: &str, path: &Path) -> bool {
+    let filters = caps.pointer("/workspace/fileOperations").and_then(|all| all.get(operation)?.get("filters")?.as_array());
+    filters.into_iter().flatten().any(|filter| {
+        let said = |at: &str| filter.pointer(at).and_then(Value::as_str);
+        let Some(glob) = said("/pattern/glob") else { return false };
+        let ignores_case = filter.pointer("/pattern/options/ignoreCase") == Some(&Value::Bool(true));
+        said("/scheme").is_none_or(|scheme| scheme == "file")
+            && (said("/pattern/matches") != Some("folder") || path.extension().is_none())
+            && globset::GlobBuilder::new(glob)
+                .literal_separator(true)
+                .case_insensitive(ignores_case)
+                .build()
+                .is_ok_and(|glob| glob.compile_matcher().is_match(path))
+    })
 }
 
 /// The call the caret is inside, and which argument it is at.
