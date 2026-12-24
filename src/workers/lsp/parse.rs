@@ -31,6 +31,12 @@ struct Row {
     data: Option<IgnoredAny>,
     documentation: Option<IgnoredAny>,
     commit_characters: Option<Vec<String>>,
+    command: Option<RowCommand>,
+}
+
+#[derive(Deserialize)]
+struct RowCommand {
+    command: String,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +98,11 @@ struct RowList<T> {
 struct RowDefaults {
     commit_characters: Option<Vec<String>>,
 }
+
+/// What a row says to do where accepting it is half of what will be written: a
+/// property, whose values come next. VS Code's name for it, which its servers
+/// send to everybody.
+const SUGGEST: &str = "editor.action.triggerSuggest";
 
 /// The characters a server names, one to a string.
 fn characters<S: AsRef<str>>(named: impl IntoIterator<Item = S>) -> Vec<char> {
@@ -167,6 +178,7 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool, Option<
                 resolvable: row.data.is_some(),
                 documented: row.documentation.is_some(),
                 commits: row.commit_characters.map(characters),
+                goes_on: row.command.is_some_and(|then| then.command == SUGGEST),
                 index,
                 label,
             })

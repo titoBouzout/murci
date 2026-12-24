@@ -2738,6 +2738,7 @@ impl AppState {
             false => (item.insert.clone(), Vec::new()),
         };
         let select = if past { Vec::new() } else { select };
+        let goes_on = item.goes_on && !past;
         let extra = item.extra.clone();
         let rest = (item.resolvable && extra.is_empty()).then_some((session.answer, item.index));
         let separators = self.settings().word_separators.clone();
@@ -2892,6 +2893,9 @@ impl AppState {
         // A name that came with its brackets left the caret inside a call.
         if self.lsp_settings.signature_while_typing && inside_a_call {
             self.ask_signature(view, w);
+        }
+        if goes_on && self.lsp_settings.complete_while_typing {
+            self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
         }
     }
 

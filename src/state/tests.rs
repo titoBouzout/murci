@@ -9012,6 +9012,7 @@ fn main() { pri
             resolvable: false,
             documented: false,
             commits: None,
+            goes_on: false,
             index: 0,
             over: None,
             extra: Vec::new(),
@@ -9224,6 +9225,24 @@ na
         let doc = state.views[&view].doc;
         let version = state.docs[doc].version;
         state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
+    }
+
+    /// A property is accepted and its values are asked for, where the caret is
+    /// then.
+    #[test]
+    fn a_row_with_more_to_come_asks_for_it() {
+        for goes_on in [true, false] {
+            let (mut state, w, tab, doc) = able_file(Default::default());
+            state.docs[doc].text = Rope::from_str("a{dis}");
+            state.views.get_mut(&tab).unwrap().set_cursor(5, false);
+            let request = complete(&mut state, tab, 5);
+            let row = crate::workers::lsp::Completion { goes_on, snippet: true, ..completion("display", "display: $0;") };
+            state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
+            state.apply(Action::AcceptCompletion { index: None }, &w);
+            assert_eq!(state.docs[doc].text.to_string(), "a{display: ;}");
+            assert_eq!(state.views[&tab].cursor(), 11);
+            assert_eq!(asked(&state, Ask::Complete).is_some(), goes_on);
+        }
     }
 
     /// The import a server works out for the row accepted lands in the text

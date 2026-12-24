@@ -562,6 +562,8 @@ pub struct Completion {
     pub documented: bool,
     /// The characters that accept it when typed, where the row says.
     pub commits: Option<Vec<char>>,
+    /// Whether there is more to pick from once it is in.
+    pub goes_on: bool,
     /// Where this was in the list the server sent, which is how it is asked
     /// about again.
     pub index: usize,
@@ -1837,6 +1839,16 @@ mod tests {
 
         // Anything else is no symbols rather than a panic.
         assert!(parse_symbols(&Value::Null).is_empty());
+    }
+
+    /// A property says that its values come next.
+    #[test]
+    fn a_row_may_say_there_is_more_to_pick() {
+        let (items, ..) = parse_completions(
+            r#"[{ "label": "display", "command": { "title": "Suggest", "command": "editor.action.triggerSuggest" } },
+                { "label": "x", "command": { "title": "", "command": "some.other" } }, { "label": "y" }]"#,
+        );
+        assert_eq!(items.iter().map(|item| item.goes_on).collect::<Vec<_>>(), [true, false, false]);
     }
 
     /// The three ways a server says what a row inserts, and the two shapes of
