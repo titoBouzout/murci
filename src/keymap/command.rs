@@ -2546,6 +2546,11 @@ impl Command {
                 Target::Text(text) if !text.trim().is_empty() => {
                     Action::CopyText(text.clone())
                 }
+                // Pointed at in text the keyboard is not in, where the clipboard
+                // would be given what is selected in the text it is in.
+                Target::Char { view, .. } if state.focus() != Some(*view) => {
+                    Action::CopyText(state.copied_from(*view, at())?)
+                }
                 _ => Action::Clipboard(ClipOp::Copy),
             },
             // What is selected, else the word that was clicked — the same

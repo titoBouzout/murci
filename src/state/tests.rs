@@ -17274,6 +17274,59 @@ fn main(el: DOMElement)
         assert!(described[&1].is_some_and(|page| { let said = state.doc_of(page).unwrap().text.to_string(); said.contains("fn name()") && said.contains("What it does.") }));
     }
     
+    /// A word in a completion's page is asked about as one in a hover is, down
+    /// to what the language itself declares, and what is selected there is what
+    /// a copy takes.
+    #[test]
+    fn a_completions_page_is_hovered_and_copied_from() {
+        use crate::keymap::command::{Command, Target};
+        let (mut state, w, tab, _) = able_file(Default::default());
+        let caret = state.views[&tab].cursor();
+        let request = complete(&mut state, tab, caret);
+        let row = |index| crate::workers::lsp::Completion { index, resolvable: true, ..completion("name", "name") };
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row(0), row(1)], incomplete: false, commits: None } }, &w);
+        state.apply(Action::DescribeCompletion { view: tab, index: 0 }, &w);
+        let request = asked(&state, Ask::Describe).expect("asked");
+        state.apply(Action::LspReply { request, reply: LspReply::Described("```\nfn name(): Promise<any>\n```".into()) }, &w);
+        let page = state.completions().and_then(|list| list.page()).expect("a page");
+        let text = state.doc_of(page).unwrap().text.to_string();
+        let at = text[..text.find("Promise").unwrap()].chars().count();
+
+        state.apply(Action::LspQuery { view: page, kind: Ask::Hover, at: Some(at + 2), auto: true }, &w);
+        let (request, chase) = chasing(&state, Ask::Named);
+        assert_eq!(chase.word, "Promise");
+        state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+        let (request, _) = chasing(&state, Ask::Named);
+        let lib = crate::testing::temp_path("lib.es5.d.ts");
+        state.apply(Action::LspReply { request, reply: LspReply::Builtins(vec![lib.clone()]) }, &w);
+        let read = *state.chases.keys().next().expect("the file is read");
+        state.apply(Action::WordLocated { request: read, path: lib, at: Some((4, 10)) }, &w);
+        let request = asked(&state, Ask::Hover).expect("asked where it is declared");
+        state.apply(Action::LspReply { request, reply: LspReply::Hover("what a promise is".into()) }, &w);
+        let popup = state.popup_for(page).expect("a popup off the page").id;
+        state.apply(Action::PinPopup { view: popup }, &w);
+        assert!(state.is_transient(popup) && state.completions().is_some(), "the list keeps the keyboard");
+
+        let copied = |state: &AppState, view, pos| match Command::Copy.to_action_for(state, &Target::Char { view, pos }) {
+            Some(Action::CopyText(text)) => Some(text),
+            _ => None,
+        };
+        assert_eq!(copied(&state, page, at).as_deref(), Some("Promise"), "the word pointed at");
+        assert!(state.selected_aside().is_none());
+        state.views.get_mut(&page).unwrap().set_cursor(0, false);
+        state.views.get_mut(&page).unwrap().set_cursor(7, true);
+        let selected: String = text.chars().take(7).collect();
+        assert_eq!(copied(&state, page, at), Some(selected.clone()));
+        assert_eq!(state.selected_aside(), Some(selected), "for the chord");
+        assert!(copied(&state, tab, 0).is_none(), "the text being typed in copies as ever");
+
+        state.apply(Action::MoveCompletion { by: 1 }, &w);
+        assert!(state.win().popups.is_empty(), "another row has another page");
+        state.apply(Action::CloseCompletion, &w);
+        assert!(state.view(popup).is_none() && state.view(page).is_none());
+        state.apply(Action::WordUndeclared { request: 99 }, &w);
+    }
+
     /// The pages about a list's rows are views nobody else holds: they go with
     /// the list, however it goes.
     #[test]

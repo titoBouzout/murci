@@ -32,13 +32,42 @@ pub(super) enum Way {
 
 const TSSERVER: &str = "typescript.tsserverRequest";
 
-pub(super) fn way(command: &str, caps: &Value) -> Option<Way> {
+/// Whether it passes questions on to the TypeScript compiler behind it.
+pub(super) fn relays_to_tsserver(caps: &Value) -> bool {
     let commands = caps.pointer("/executeCommandProvider/commands").and_then(Value::as_array);
+    commands.into_iter().flatten().any(|name| name == TSSERVER)
+}
+
+/// A question of the compiler's own, about a file.
+fn to_tsserver(name: &str, path: &Path, more: Value) -> Value {
+    let mut about = json!({ "file": path });
+    if let (Some(about), Value::Object(more)) = (about.as_object_mut(), more) {
+        about.extend(more);
+    }
+    json!({ "command": TSSERVER, "arguments": [name, about] })
+}
+
+/// Which files the project of one has.
+pub(super) fn names_of(path: &Path) -> Value {
+    to_tsserver("projectInfo", path, json!({ "needFileNameList": true }))
+}
+
+/// Of those, the ones that came with the compiler.
+pub(super) fn builtins_of(result: &Value) -> Vec<PathBuf> {
+    let names = result.pointer("/body/fileNames").and_then(Value::as_array);
+    let own = |path: &PathBuf| {
+        path.parent().is_some_and(|dir| dir.ends_with("typescript/lib"))
+            && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("lib.") && name.ends_with(".d.ts"))
+    };
+    names.into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).filter(own).collect()
+}
+
+pub(super) fn way(command: &str, caps: &Value) -> Option<Way> {
     if caps.pointer("/diagnosticProvider/workspaceDiagnostics") == Some(&Value::Bool(true)) {
         Some(Way::Workspace)
     } else if Path::new(command).file_stem().is_some_and(|name| name == "rust-analyzer") {
         Some(Way::Compiler)
-    } else if commands.into_iter().flatten().any(|name| name == TSSERVER) {
+    } else if relays_to_tsserver(caps) {
         Some(Way::TypeScript)
     } else {
         caps.get("diagnosticProvider").filter(|provider| provider.is_object()).map(|_| Way::Files)
@@ -309,18 +338,11 @@ fn next(server: &mut Server, run: u64, numbers: &mut impl Iterator<Item = u64>) 
 /// Without a deadline: the first file may wait for all of them to be read, and
 /// whoever tires of it can call it off.
 fn put(server: &mut Server, run: u64, step: Step, path: &Path) {
-    let command = |name: &str, more: Value| {
-        let mut about = json!({ "file": path });
-        if let (Some(about), Value::Object(more)) = (about.as_object_mut(), more) {
-            about.extend(more);
-        }
-        json!({ "command": TSSERVER, "arguments": [name, about] })
-    };
     let params = match step {
         Step::Workspace => json!({ "previousResultIds": [] }),
-        Step::Names => command("projectInfo", json!({ "needFileNameList": true })),
-        Step::Syntax => command("syntacticDiagnosticsSync", json!({})),
-        Step::Meaning => command("semanticDiagnosticsSync", json!({})),
+        Step::Names => names_of(path),
+        Step::Syntax => to_tsserver("syntacticDiagnosticsSync", path, json!({})),
+        Step::Meaning => to_tsserver("semanticDiagnosticsSync", path, json!({})),
         Step::File => pull_params(&server.caps, path),
     };
     ask(server, run, Ask::Check, path, Detail::Check(step), &params, None, None);
@@ -347,5 +369,14 @@ mod tests {
         let Found::File(items) = parse(Step::Meaning, &said) else { panic!("nothing") };
         assert_eq!((items[0].line, items[0].start_u16, items[0].end_u16, items[0].message.as_str()), (0, 13, 14, "no"));
         assert!(matches!(parse(Step::Meaning, &json!({ "success": false })), Found::Nothing(_)));
+    }
+
+    #[test]
+    fn the_languages_own_files_are_told_from_the_projects() {
+        let names = json!({ "body": { "fileNames": [
+            "/s/node_modules/typescript/lib/lib.es5.d.ts", "/s/node_modules/typescript/lib/typescript.d.ts", "/p/lib/lib.mine.d.ts", "/p/a.js",
+        ] } });
+        assert_eq!(builtins_of(&names), [PathBuf::from("/s/node_modules/typescript/lib/lib.es5.d.ts")]);
+        assert!(builtins_of(&Value::Null).is_empty());
     }
 }

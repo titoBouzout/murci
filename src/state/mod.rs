@@ -2063,6 +2063,25 @@ impl AppState {
         self.win().focus()
     }
 
+    /// What copying out of a view takes: what is selected, else the word at `at`.
+    pub fn copied_from(&self, view: TabId, at: Option<usize>) -> Option<String> {
+        let editor = self.views.get(&view)?;
+        match editor.has_selection() {
+            true => Some(crate::tabs::editor::copied_selection(editor, self.docs.get(editor.doc)?)),
+            false => self.words_at(view, at),
+        }
+    }
+
+    /// What is selected in the text beside what is being typed, which never has
+    /// the keyboard: a completion's page, a box the pointer opened.
+    pub fn selected_aside(&self) -> Option<String> {
+        let win = self.win();
+        let glances = win.popups.iter().rev().filter(|popup| popup.transient).map(|popup| popup.id);
+        let page = self.completions().and_then(completion::Session::page);
+        let view = glances.chain(page).find(|view| self.views.get(view).is_some_and(|view| view.has_selection()))?;
+        self.copied_from(view, None)
+    }
+
     /// The words a command about "what is here" acts on, in one view: what is
     /// selected, else the word at `at` — the character a right-click landed on
     /// — else the word every caret is standing in.
@@ -3014,6 +3033,7 @@ impl AppState {
                     }
             }
             Action::CommentFound { request, comment } => self.comment_found(request, comment, w),
+            Action::WordUndeclared { request } => drop(self.chases.remove(&request)),
             Action::WordLocated { request, path, at } => self.word_located(request, path, at, w),
             Action::PathsResolved { found, missed } => self.paths_resolved(found, missed, w),
             Action::OpenInNewWindow(path) => self.open_in_new_window(path, w),
@@ -3131,6 +3151,9 @@ impl AppState {
             Action::LayOut { view } => self.lay_out(view, w),
             Action::ClosePopup => self.close_popup(w),
             Action::CloseAllPopups => self.close_popups_from(0, w),
+            // One off a completion's page stays the pointer's: with the keyboard
+            // in it the list it hangs from would go, and it with that.
+            Action::PinPopup { view } if self.hangs_off_page(view) => {}
             Action::PinPopup { view } => {
                 if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| p.id == view) {
                     popup.transient = false;
@@ -3604,6 +3627,7 @@ impl AppState {
                 if let Some(session) = self.win_mut().completion.as_mut() {
                     session.move_by(by);
                 }
+                self.close_popups_of_pages(w);
             }
             Action::AcceptCompletion { index } => self.accept_completion(index, w),
             Action::CloseCompletion => {

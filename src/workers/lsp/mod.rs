@@ -248,6 +248,9 @@ pub enum Detail {
     /// A name: what a rename renames to, and what a `workspace/symbol` query
     /// is looking for.
     Name(String),
+    /// In place of a name: the files that declare what a language comes with,
+    /// which a server leaves out of the names it finds.
+    Builtins,
     /// The run a code action is offered for — what is selected, or the line the
     /// caret is on when nothing is — or the lines hints and tokens are for.
     Run(Span),
@@ -295,7 +298,10 @@ impl Ask {
             Ask::Declaration => "textDocument/declaration",
             Ask::References => "textDocument/references",
             Ask::Symbols => "textDocument/documentSymbol",
-            Ask::Named => "workspace/symbol",
+            Ask::Named => match detail {
+                Detail::Builtins => "workspace/executeCommand",
+                _ => "workspace/symbol",
+            },
             Ask::Occurrences => "textDocument/documentHighlight",
             Ask::Complete => "textDocument/completion",
             Ask::Signature => "textDocument/signatureHelp",
@@ -655,6 +661,8 @@ pub enum LspReply {
     /// loosely — `Element` answers for `DOMElement` too — and the caller is
     /// looking for the word it asked about, not the server's best guess.
     Named(Vec<Declared>),
+    /// The files a language's own names are declared in, if any.
+    Builtins(Vec<PathBuf>),
     /// What calls, is called by, makes up or is made from what was asked
     /// about, each where it does so.
     Related(Vec<Declared>),

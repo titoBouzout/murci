@@ -366,6 +366,7 @@ impl Listener {
         };
         Some(match kind {
             Ask::Hover => parse_hover(result).map_or(LspReply::Empty, LspReply::Hover),
+            Ask::Named if detail == Detail::Builtins => LspReply::Builtins(sweep::builtins_of(result)),
             Ask::Named => some(parse_named(result), LspReply::Named),
             Ask::Symbols => some(parse_symbols(result), LspReply::Symbols),
             Ask::Occurrences => some(parse_ranges(result), LspReply::Ranges),

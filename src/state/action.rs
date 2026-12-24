@@ -489,6 +489,8 @@ pub enum Action {
     /// a language server's answer to a real position, which the state started
     /// by asking where the answer came from.
     WordLocated { request: u64, path: PathBuf, at: Option<(usize, usize)> },
+    /// Nothing looked in declares it.
+    WordUndeclared { request: u64 },
     /// The comment of the name an answer is about, where there is one.
     CommentFound { request: u64, comment: Option<String> },
     OpenFileDialog,

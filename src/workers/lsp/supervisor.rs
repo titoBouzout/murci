@@ -664,7 +664,7 @@ pub(super) fn run(
                         // `workspace/symbol` is the exception — it names a file
                         // only to say which server to ask.
                         server.used = Instant::now();
-                        if kind != Ask::Named && !server.open.contains_key(&path) && !server.reading.contains_key(&path) {
+                        if (kind != Ask::Named || detail == Detail::Builtins) && !server.open.contains_key(&path) && !server.reading.contains_key(&path) {
                             borrow(server, &key, &path, numbers.next().unwrap_or_default(), &self_tx);
                         }
                         // A question it said it does not answer is a round trip
@@ -1909,6 +1909,7 @@ pub(super) fn query_params(
         // About a word rather than a file at all: the only question here that
         // names neither.
         (Ask::Named, Detail::Name(query)) => json!({ "query": query }),
+        (Ask::Named, Detail::Builtins) => sweep::names_of(path),
         (Ask::References, _) => json!({
             "textDocument": uri,
             "position": at,
@@ -2018,6 +2019,7 @@ pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Declaration => "declarationProvider",
         Ask::References => "referencesProvider",
         Ask::Symbols => "documentSymbolProvider",
+        Ask::Named if *detail == Detail::Builtins => return sweep::relays_to_tsserver(caps),
         Ask::Named => "workspaceSymbolProvider",
         Ask::Occurrences => "documentHighlightProvider",
         Ask::Complete => "completionProvider",

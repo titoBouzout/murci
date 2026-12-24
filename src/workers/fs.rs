@@ -240,6 +240,8 @@ pub enum FsRequest {
     },
     /// The documentation comment of the name at a place, for an answer about it.
     CommentAbove { request: u64, path: PathBuf, line: usize, character: usize },
+    /// The first of these files that declares a name, and where in it.
+    Declared { request: u64, paths: Vec<PathBuf>, word: String },
     /// The undo histories kept from last time. One bounded read, one decode
     /// and one `stat` per entry, asked for by the first undo in a tab whose
     /// stack is empty — never at startup, and never twice.
@@ -412,6 +414,10 @@ impl FsHandle {
     pub fn locate(&self, request: u64, path: PathBuf, line: usize, character: usize, word: String) {
         let _ = self.io.send(FsRequest::Locate { request, path, line, character, word });
     }
+    /// Look for where `word` is declared in files nobody has open.
+    pub fn declared(&self, request: u64, paths: Vec<PathBuf>, word: String) {
+        let _ = self.io.send(FsRequest::Declared { request, paths, word });
+    }
     pub fn comment_above(&self, request: u64, path: PathBuf, line: usize, character: usize) {
         let _ = self.io.send(FsRequest::CommentAbove { request, path, line, character });
     }
@@ -582,6 +588,7 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
                 | FsRequest::CommentAbove { path, .. }
                 | FsRequest::Locate { path, .. } => vec![disks.of(path)],
                 FsRequest::ReadFont(name) if Path::new(name).is_absolute() => vec![disks.of(Path::new(name))],
+                FsRequest::Declared { paths, .. } => paths.first().map(|path| disks.of(path)).into_iter().collect(),
                 // Off to a thread of their own from there.
                 FsRequest::Search(search) => search.roots.first().map(|root| disks.of(root)).into_iter().collect(),
                 FsRequest::FindFiles { roots, .. } => roots.first().map(|root| disks.of(root)).into_iter().collect(),
@@ -1188,6 +1195,16 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                 FsRequest::Locate { request, path, line, character, word } => {
                     let at = read_around(&path, line).and_then(|around| around.place_of(line, character, &word));
                     let _ = actions.send(Action::WordLocated { request, path, at });
+                }
+                FsRequest::Declared { request, paths, word } => {
+                    let found = paths.into_iter().find_map(|path| {
+                        let at = declared_in(&std::fs::read_to_string(&path).ok()?, &word)?;
+                        Some((path, at))
+                    });
+                    let _ = actions.send(match found {
+                        Some((path, at)) => Action::WordLocated { request, path, at: Some(at) },
+                        None => Action::WordUndeclared { request },
+                    });
                 }
                 FsRequest::CommentAbove { request, path, line, character } => {
                     let comment = read_around(&path, line)
@@ -1811,6 +1828,20 @@ fn read_around(path: &Path, line: usize) -> Option<Around> {
         from.push('\n');
     }
     Some(Around { above: held.into_iter().collect(), from })
+}
+
+/// Where a declaration file declares a name at its outermost level: the line
+/// and the column of the name.
+fn declared_in(text: &str, word: &str) -> Option<(usize, usize)> {
+    const KINDS: [&str; 9] = ["interface ", "type ", "class ", "abstract class ", "var ", "let ", "const ", "function ", "enum "];
+    text.lines().enumerate().find_map(|(row, line)| {
+        let bare = line.strip_prefix("export ").unwrap_or(line);
+        let bare = bare.strip_prefix("declare ").unwrap_or(bare);
+        let name = KINDS.iter().find_map(|kind| bare.strip_prefix(kind))?;
+        let after = name.strip_prefix(word)?;
+        let whole = !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
+        whole.then(|| (row, line.len() - name.len()))
+    })
 }
 
 /// Where a word is written in a window of lines: how far down it is, and the
@@ -4044,5 +4075,14 @@ mod resolve_tests {
         assert_eq!(read_around(&path, 1).unwrap().up_to(15), "one\n/** é */ let 😀");
         assert!(read_around(&path, 9).is_none());
         crate::workers::delete::file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_name_is_found_where_it_is_declared() {
+        let lib = "/// Promise\ninterface PromiseLike<T> {\n    type Promise;\n}\ninterface Promise<T> {}\ndeclare var Map: MapConstructor;\nexport declare function run(): void;\n";
+        assert_eq!(declared_in(lib, "Promise"), Some((4, 10)));
+        assert_eq!(declared_in(lib, "Map"), Some((5, 12)));
+        assert_eq!(declared_in(lib, "run"), Some((6, 24)));
+        assert_eq!(declared_in(lib, "MapConstructor"), None);
     }
 }

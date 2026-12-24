@@ -3122,7 +3122,9 @@ fn hover_watch(
     // reaching past the first one's edges. Asking only about the first said
     // the pointer had left the moment it crossed into the second, and the
     // grace then took down the chain the pointer was reading.
-    let over_popup = ui.ctx().pointer_latest_pos().is_some_and(|pos| {
+    //
+    // A menu that is up is about what is on screen, and takes the pointer off it.
+    let over_popup = egui::Popup::is_any_open(ui.ctx()) || ui.ctx().pointer_latest_pos().is_some_and(|pos| {
         state.popup_chain(tab).iter().any(|p| {
             ui.ctx()
                 .memory(|mem| mem.area_rect(egui::Id::unique(("popup", p.id))))
@@ -6196,7 +6198,7 @@ fn hrail_input(
 /// What a copy puts on the clipboard when something is selected: every caret's
 /// selection, in document order, one per line. Every caret — a copy that took
 /// only the primary's would be a copy of a document nobody is looking at.
-fn copied_selection(view: &EditorView, doc: &Document) -> String {
+pub(crate) fn copied_selection(view: &EditorView, doc: &Document) -> String {
     let len = doc.len_chars();
     let parts: Vec<String> = view
         .carets()
@@ -6327,7 +6329,9 @@ fn typed(
                 });
             }
             egui::Event::Copy => {
-                if view.has_selection() {
+                if let Some(text) = cx.state.selected_aside() {
+                    ui.ctx().copy_text(text);
+                } else if view.has_selection() {
                     ui.ctx().copy_text(selected_text());
                 } else {
                     ui.ctx().copy_text(caret_lines());

@@ -393,6 +393,11 @@ impl AppState {
             from: from.clone(),
             auto,
         };
+        // A page is about a row, and nothing where the row would go declares it.
+        if self.page_asked(view).is_some() {
+            self.chase_by_name(chase, w);
+            return true;
+        }
         // Where the answer came from: the same question the popup is an answer
         // to, asked again as a `Definition` — never the word under the
         // pointer, which is a position in text this editor composed.
@@ -410,6 +415,36 @@ impl AppState {
             .find(|p| p.id == view)
             .filter(|p| matches!(p.kind, PopupKind::Hover))
             .and_then(|p| p.asked.clone())
+            .or_else(|| self.page_asked(view))
+    }
+
+    /// The same for the page about a row of a completion list: where the row
+    /// would go, which says whose server to ask.
+    fn page_asked(&self, page: TabId) -> Option<popup::Asked> {
+        let list = self.windows.iter().filter_map(|win| win.completion.as_ref()).find(|list| list.pages().any(|id| id == page))?;
+        let doc = self.docs.get(list.doc)?;
+        let path = doc.path.clone()?;
+        let (line, character) = doc.lsp_position(list.start.min(doc.len_chars()));
+        let root = self.query_root(list.doc, &path, doc.language);
+        Some(popup::Asked { path, line, character, language: doc.language, root })
+    }
+
+    /// Whether a popup was opened from a completion's page, however far down.
+    pub(super) fn hangs_off_page(&self, view: TabId) -> bool {
+        let mut at = view;
+        while let Some(popup) = self.all_popups().find(|popup| popup.id == at) {
+            at = popup.origin;
+        }
+        at != view && self.windows.iter().any(|win| win.has_page(at))
+    }
+
+    /// Take down what was opened from this window's completion pages: the page
+    /// it hung from is not the one on show any more.
+    pub(super) fn close_popups_of_pages(&mut self, w: &Workers) {
+        let pages: Vec<TabId> = self.win().completion.iter().flat_map(completion::Session::pages).collect();
+        for page in pages {
+            self.close_popup_of(page, w);
+        }
     }
 
     /// One step of a chase came back. Nothing here is shown: each answer says
@@ -444,10 +479,21 @@ impl AppState {
                 // A query matches loosely: `Element` answers for `DOMElement`
                 // too. The one that *is* the word is the answer, and where
                 // there is none the chase is simply over.
-                let found = named.into_iter().find(|declared| declared.name == chase.word);
-                if let Some(crate::workers::lsp::Declared { loc, .. }) = found {
-                    self.chase_hover(chase, loc.path, loc.line, loc.character, w);
+                let found = named.iter().find(|declared| declared.name == chase.word);
+                // `#name` is a private one, whose mark is no part of the word.
+                let found = found.or_else(|| named.iter().find(|declared| declared.name.strip_prefix('#') == Some(&chase.word)));
+                match found {
+                    Some(crate::workers::lsp::Declared { loc, .. }) => {
+                        self.chase_hover(chase, loc.path.clone(), loc.line, loc.character, w)
+                    }
+                    None => self.chase_builtin(chase, w),
                 }
+            }
+            (Ask::Named, LspReply::Empty) => self.chase_builtin(chase, w),
+            (Ask::Named, LspReply::Builtins(paths)) if !paths.is_empty() => {
+                let word = chase.word.clone();
+                let request = self.keep_chase(chase);
+                w.fs.declared(request, paths, word);
             }
             // Nothing under that name anywhere. The pointer asked, so nothing
             // is said about it — not on the status line, not in a box.
@@ -570,14 +616,28 @@ impl AppState {
             }
             return;
         }
+        let word = chase.word.clone();
+        let request = self.keep_chase(chase);
+        w.fs.locate(request, loc.path, loc.line, loc.character, word);
+    }
+
+    /// Hold a chase while a file is read for it.
+    fn keep_chase(&mut self, chase: Chase) -> u64 {
         let request = self.next_ask;
         self.next_ask += 1;
         // A read that never comes back must not leave a growing map behind,
         // and only the newest few can still be about a popup that is up.
         self.chases.retain(|id, _| id + 32 > request);
-        let word = chase.word.clone();
         self.chases.insert(request, chase);
-        w.fs.locate(request, loc.path, loc.line, loc.character, word);
+        request
+    }
+
+    /// The project declares nothing by that name, so the language may: a
+    /// `Promise`, which no server finds by name.
+    fn chase_builtin(&mut self, chase: Chase, w: &Workers) {
+        let from = self.addressed(chase.from.clone(), w);
+        let request = self.file_ask(Ask::Named, &from, Asking::step(chase), true);
+        w.lsp.query(request, Ask::Named, from.path, from.language, from.root, 0, 0, Detail::Builtins, None);
     }
 
     /// What the project declares under this name, when the declaration the
@@ -867,7 +927,7 @@ impl AppState {
             // Nothing but a chase ever asks the project for a name, and a
             // chase is answered above. One that lands here belongs to a
             // question that has since been let go of.
-            LspReply::Named(_) => {}
+            LspReply::Named(_) | LspReply::Builtins(_) => {}
             LspReply::Completions { items, incomplete, commits } => {
                 self.open_completions(request, &ask, items, incomplete, commits, w)
             }
@@ -2115,6 +2175,7 @@ impl AppState {
         let ended: Vec<completion::Session> =
             self.windows.iter_mut().filter(|win| of(win)).filter_map(|win| win.completion.take()).collect();
         for page in ended.iter().flat_map(completion::Session::pages) {
+            self.close_popup_of(page, w);
             self.release_view(page, w);
         }
     }
@@ -2221,6 +2282,7 @@ impl AppState {
                 session.version = version;
                 session.at = caret;
             }
+            self.close_popups_of_pages(w);
             // Narrowed to nothing: the word being typed is not one the server
             // offered, and a list of no rows would hang there saying so.
             if self.win().completion.as_ref().is_some_and(|c| c.shown.is_empty()) {
