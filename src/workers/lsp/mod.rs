@@ -3144,6 +3144,20 @@ while True:
         hover(2, "opened 1 args 2");
     }
 
+    /// Settings arrive with the first file, and settle once it is running.
+    #[test]
+    fn a_server_started_under_the_settings_is_not_started_again_for_them() {
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-as-said", FAKE_SERVER) else { return };
+        let servers = || Arc::new(crate::user::lsp::Lsp::default().servers.clone());
+        handle.settings(20_000, Default::default(), 0, servers());
+        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("x\n"));
+        assert!(wait(1_500, &|a| matches!(a, Action::LspServerLost { .. })).is_none(), "started again");
+        handle.settings(20_000, Default::default(), 90, servers());
+        assert!(wait(10_000, &|a| matches!(a, Action::LspServerLost { .. })).is_some(), "left under the old limit");
+        handle.shutdown();
+    }
+
     /// Several questions sharing one silence are one silence, and a wait cut
     /// short by whoever asked is none: neither gets a server killed.
     #[test]

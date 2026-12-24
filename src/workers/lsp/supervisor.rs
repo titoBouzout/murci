@@ -120,6 +120,7 @@ pub(super) struct Server {
     /// What it was started on and with: anything else, and it is started again.
     basis: Basis,
     said: crate::user::lsp::Server,
+    memory_percent: u8,
     /// Whether what it would be started on is being looked at, and whether that
     /// is to be done once more after.
     looking: Option<bool>,
@@ -2294,7 +2295,8 @@ fn resettle(
     let keys: Vec<Key> = servers.keys().cloned().collect();
     for key in keys {
         let Some(server) = servers.get_mut(&key) else { continue };
-        if held || !tuning.starts_as(&server.command, &server.said) {
+        // Settings said as it was starting are ones it has.
+        if server.memory_percent != tuning.memory_percent || !tuning.starts_as(&server.command, &server.said) {
             renew(servers, pending, &key, registry, actions);
         } else if another {
             look(server, &key, registry, tuning.native_typescript, self_tx);
@@ -2780,6 +2782,7 @@ fn welcome(
             command: spec_command,
             basis,
             said,
+            memory_percent: memory,
             looking: None,
             initialized: false,
             queued: Vec::new(),
