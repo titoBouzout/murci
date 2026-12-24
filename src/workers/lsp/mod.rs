@@ -1476,6 +1476,36 @@ mod tests {
         handle.shutdown();
     }
 
+    /// Told that nothing changed, what was said is said again: the marks have
+    /// moved with the text since, and one whose words were cut has none.
+    #[test]
+    fn complaints_that_are_unchanged_are_put_back_where_they_were() {
+        const SAME: &str = r#"
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'diagnosticProvider': {}}}})
+    elif method == 'textDocument/diagnostic':
+        if params.get('previousResultId') == 'one':
+            send({'id': id, 'result': {'kind': 'unchanged', 'resultId': 'one'}})
+        else:
+            send({'id': id, 'result': {'kind': 'full', 'resultId': 'one', 'items': [{'range': ranged(0, 2, 3), 'message': 'here'}]}})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let body = answering(SAME);
+        let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-unchanged", &body) else { return };
+        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a b\n"));
+        let said = |of: u64| {
+            let answer = wait(10_000, &|a| matches!(a, Action::Diagnostics { version: Some(version), .. } if *version == of));
+            let Some(Action::Diagnostics { items, .. }) = answer else { panic!("nothing about {of}") };
+            items.iter().map(|item| (item.start_u16, item.end_u16, item.message.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(said(1), [(2, 3, "here".to_string())]);
+        handle.did_change(path.clone(), Language::Html, None, 2, Rope::from_str("a b\n"), None);
+        assert_eq!(said(2), [(2, 3, "here".to_string())]);
+        handle.shutdown();
+    }
+
     /// A stand-in's script that answers with `body`, after what every one of
     /// them starts with.
     fn answering(body: &str) -> String {

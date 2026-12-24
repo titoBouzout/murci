@@ -1143,6 +1143,10 @@ pub(super) fn run(
                             Pulled::Unchanged { id } => {
                                 state.last = id.or(state.last.take());
                                 state.refused = 0;
+                                // As it was said: the marks on screen have moved
+                                // with the typing, and not all of them back.
+                                let held = server.complaints.get(&path).map(|said| diagnostics_of(&said.pulled)).unwrap_or_default();
+                                let _ = actions.send(Action::Diagnostics { by: key.clone(), path: path.clone(), version: Some(version), said: Channel::Pulled, items: held });
                             }
                             Pulled::Refused { again } => {
                                 state.refused += 1;
