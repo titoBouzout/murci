@@ -5,20 +5,19 @@ use crate::state::AppState;
 use crate::syntax::Language;
 use crate::workers::lsp::LspStatus;
 
-/// The status line: where the caret is on the left, what the file *is* on the
-/// right.
+/// The status line: words on the left, buttons on the right.
 ///
-/// The right end is read in one direction and belongs to one subject. The
-/// syntax has the last word — it is the file's identity, the thing you glance
-/// at to check why nothing is coloured — and everything the language server has
-/// to say sits immediately to its left, because a server is chosen *by* the
-/// language and the two are read together. What is left of the line, on the
-/// left, is about the caret: where it is, how much is selected, how many of
-/// them there are.
+/// The right end is about what the file *is*. The syntax has the last word —
+/// it is the file's identity, the thing you glance at to check why nothing is
+/// coloured — then what its whitespace is made of, the branch it is on, the
+/// indicator, and what the language server has to say.
 ///
-/// One rhythm holds across all of it: every item — a fact, a button, a count —
-/// is drawn through `item`, and one `statusbar_gap` of air stands between any
-/// two of them, with no line drawn anywhere.
+/// The left is one sentence, its parts separated by commas: where the caret is,
+/// how much is selected, how big the file is, and whatever the editor last had
+/// to say, which gets all the room the numbers do not use.
+///
+/// Every item is drawn through `item`, and one `statusbar_gap` of air stands
+/// between any two of them, with no line drawn anywhere.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
@@ -59,145 +58,99 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             (Some(doc), Some(view)) if doc.path.is_some() => Some((doc, view)),
             _ => None,
         };
-        let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view()))
-        else {
-            fact(state, ui, "no document");
-            actions.extend(ends(state, ui, None));
-            return;
-        };
+        let on = focused.or_else(|| state.active_doc().zip(state.active_view()));
 
-        let pos = view.cursor().min(doc.len_chars());
-        let line = doc.text.char_to_line(pos);
-        let col = pos - doc.text.line_to_char(line);
-        count(state, ui, &format!("Ln {}, Col {}", line + 1, col + 1), "Ln 0000, Col 0000");
-
-        // With several carets the total is what matters — one caret's own
-        // range says nothing about what Cut is about to take.
-        let (selected, selected_lines) = selected(ui, state, doc, view);
-        if selected > 0 {
-            // Just the count and what it counts: the line already says
-            // everything on it is about where the caret is, and "selected" was
-            // a word that only ever appeared beside a selection.
-            count(state, ui, &format!("{selected} chars"), "0000 chars");
-        }
-        if view.carets().len() > 1 {
-            count(state, ui, &format!("{} carets", view.carets().len()), "0000 carets");
-        }
-
-        // How many lines there are, and — while something is selected — how
-        // many of them the selection reaches into. It belongs beside the total
-        // rather than beside the caret: it is the same subject, read as a
-        // fraction of it.
-        count(
-            state,
-            ui,
-            &match selected_lines {
-                // Only past one. A selection inside a line is one line by
-                // arithmetic and says nothing — the characters beside the caret
-                // are what that selection is — and "(1 selected)" appearing the
-                // moment a word is picked is a number that moves without
-                // meaning anything.
-                0 | 1 => format!("{} lines", doc.len_lines()),
-                n => format!("{} lines ({n} selected)", doc.len_lines()),
+        // The right end first: the words are cropped to the room it leaves,
+        // which only drawing it can tell.
+        let room = ui.available_rect_before_wrap();
+        let right = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(room)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                if let Some((doc, _)) = on {
+                    actions.extend(syntax_button(state, ui, doc));
+                    actions.extend(indent_button(state, ui, doc));
+                    actions.extend(branch_button(state, ui, doc));
+                }
+                actions.extend(super::progress::button(state, ui));
+                if let Some((doc, _)) = on {
+                    actions.extend(lsp(state, ui, doc));
+                }
             },
-            if selected_lines > 1 { "0000 lines (0000 selected)" } else { "0000 lines" },
         );
-        // What the file is: how big, and what branch it is on. Both are about
-        // the file rather than the caret, and both sit beside the line count
-        // for that reason.
-        //
-        // The size is the buffer's, not the disk's: the rope is what a save
-        // writes, so this is the size the file has — and it says so while you
-        // are typing rather than a save later. It is a byte count `ropey`
-        // already keeps, so nothing is scanned to produce it. (A CRLF file
-        // reads a byte per line short of what lands on disk, since the rope
-        // holds the terminators it was read with.)
-        count(state, ui, &size(doc.text.len_bytes()), WIDEST_SIZE);
-        // The branch, and the way off it. A button rather than a fact: the
-        // thing you want when you are looking at which branch you are on is
-        // usually to be on another one, and the list of them is a question the
-        // palette already knows how to ask.
-        //
-        // It resolves the command rather than reaching for the action, so the
-        // click, the chord and the menu entry are one path — and the command
-        // acts on whatever is focused, which is the file this line is about.
-        if let Some(branch) = &doc.git_branch {
-            let response = item(state, ui, Look::Link, Some(super::icon::BRANCH), branch, theme.text_dim);
-            super::tooltip::on(
-                state,
-                &response,
-                "the branch this file's repository is on: click to switch",
-            );
-            if response.clicked() {
-                actions.push(Action::RunCommand(crate::keymap::Command::Git(
-                    crate::git::Op::BranchSwitch(String::new()),
-                )));
-            }
-        }
 
-        actions.extend(ends(state, ui, Some(doc)));
+        let left = egui::Rect::from_min_max(
+            room.min,
+            egui::pos2(right.response.rect.left() - theme.metrics.statusbar_gap, room.max.y),
+        );
+        if left.width() > 0.0 {
+            let mut said = match on {
+                Some((doc, view)) => facts(state, ui, doc, view),
+                None => vec!["no document".to_string()],
+            };
+            said.extend(news(state, ui));
+            let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
+            ui.scope_builder(builder, |ui| item(state, ui, Look::Fact, None, &said.join(", "), theme.text_dim));
+        }
     });
 
     actions
 }
 
-/// The right end, and then whatever the editor last had to say in the
-/// room the two ends leave between them.
-///
-/// In that order, though it is drawn the other way round from how it is
-/// read, because only one of the two can be measured before the other.
-/// `Label::truncate` crops to the width the `Ui` it is in has, and in a
-/// plain row that width runs to the far edge of the bar — every pixel
-/// the syntax and the diagnostics have not been drawn on *yet*. So a
-/// long message cropped to "the room there is" was cropped to the whole
-/// bar and painted straight over them. The right end goes down first,
-/// into the room the left end left; the message gets what survives that,
-/// as an explicit rectangle, and crops to a width that is now a fact.
-fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Action> {
-    let room = ui.available_rect_before_wrap();
-    let right = ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(room)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        |ui| {
-            let mut actions = Vec::new();
-            if let Some(doc) = doc {
-                actions.extend(syntax_button(state, ui, doc));
-                actions.extend(indent_button(state, ui, doc));
-            }
-            actions.extend(super::progress::button(state, ui));
-            if let Some(doc) = doc {
-                actions.extend(lsp(state, ui, doc));
-            }
-            actions
-        },
-    );
+/// Where the caret is, what is selected, and how big the file is.
+fn facts(state: &AppState, ui: &egui::Ui, doc: &Document, view: &crate::state::tab::EditorView) -> Vec<String> {
+    let pos = view.cursor().min(doc.len_chars());
+    let line = doc.text.char_to_line(pos);
+    let col = pos - doc.text.line_to_char(line);
+    let mut said = vec![format!("Ln {}", line + 1), format!("Col {}", col + 1)];
 
-    let left = egui::Rect::from_min_max(
-        room.min,
-        egui::pos2(right.response.rect.left() - state.theme().metrics.statusbar_gap, room.max.y),
-    );
-    if left.width() > 0.0 {
-        let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
-        ui.scope_builder(builder, |ui| news(state, ui));
+    // With several carets the total is what matters — one caret's own
+    // range says nothing about what Cut is about to take.
+    let (selected, selected_lines) = selected(ui, state, doc, view);
+    if selected > 0 {
+        said.push(format!("{selected} chars"));
     }
-    right.inner
+    if view.carets().len() > 1 {
+        said.push(format!("{} carets", view.carets().len()));
+    }
+    said.push(match selected_lines {
+        // Only past one: a selection inside a line is one line by arithmetic,
+        // and saying so is a number that moves without meaning anything.
+        0 | 1 => format!("{} lines", doc.len_lines()),
+        n => format!("{} lines ({n} selected)", doc.len_lines()),
+    });
+    // The buffer's size, not the disk's: it is right while typing, and `ropey`
+    // already keeps it. A CRLF file reads a byte per line short of its save.
+    said.push(size(doc.text.len_bytes()));
+    said
 }
 
-/// What the editor last said.
-///
-/// One line, cropped, with the whole of it in a tooltip: a compiler's complaint
-/// is a paragraph, and laid out here it would shove the editor up the window.
-fn news(state: &AppState, ui: &mut egui::Ui) {
+/// What the editor last said, on one line.
+fn news(state: &AppState, ui: &egui::Ui) -> Option<String> {
     // A key sequence under way is what the next key will be read as, so it
     // stands in for the message until it ends.
     let waiting = &state.win().pending_keys;
     if !waiting.is_empty() {
-        fact(state, ui, &format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())));
-    } else if !state.win().status.is_empty() {
-        let said = one_line(&state.win().status);
-        fact(state, ui, &said);
+        return Some(format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())));
     }
+    let status = &state.win().status;
+    (!status.is_empty()).then(|| one_line(status))
+}
+
+/// The branch the file is on, and the way off it: the command, so the click,
+/// the chord and the menu entry are one path.
+fn branch_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Option<Action> {
+    let branch = doc.git_branch.as_ref()?;
+    let response = item(state, ui, Look::Link, Some(super::icon::BRANCH), branch, state.theme().text_dim);
+    super::tooltip::on(
+        state,
+        &response,
+        "the branch this file's repository is on: click to switch",
+    );
+    response.clicked().then(|| {
+        Action::RunCommand(Command::Git(crate::git::Op::BranchSwitch(String::new())))
+    })
 }
 
 /// [`selection`], asked again only when the carets or the text have moved: with
@@ -274,17 +227,9 @@ enum Look {
     Button,
 }
 
-fn fact(state: &AppState, ui: &mut egui::Ui, text: &str) {
-    item(state, ui, Look::Fact, None, text, state.theme().text_dim);
-}
-
-/// A fact with numbers in it, as wide as `room` at least, so that what is
-/// beside it stays where it is as they change.
-fn count(state: &AppState, ui: &mut egui::Ui, text: &str, room: &str) {
-    place(state, ui, Look::Fact, None, text, room, state.theme().text_dim);
-}
-
-/// One item of the line.
+/// One item of the line. As tall as the line and level with every other: its
+/// icon and its capitals are centred on the middle of the bar. The words can be
+/// selected whether or not it can be clicked, and are cropped to the room.
 fn item(
     state: &AppState,
     ui: &mut egui::Ui,
@@ -293,37 +238,19 @@ fn item(
     text: &str,
     color: egui::Color32,
 ) -> egui::Response {
-    place(state, ui, look, glyph, text, "", color)
-}
-
-/// One item of the line, with room for `room` if its words are shorter. As tall as the line and level with every other: its
-/// icon and its capitals are centred on the middle of the bar. The words can be
-/// selected whether or not it can be clicked, and are cropped to the room.
-fn place(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    look: Look,
-    glyph: Option<&str>,
-    text: &str,
-    room: &str,
-    color: egui::Color32,
-) -> egui::Response {
     let metrics = &state.theme().metrics;
     let pad = metrics.statusbar_item_padding;
     let font = egui::FontId::proportional(state.ui_font_size());
     let beside = if text.is_empty() { 0.0 } else { ui.spacing().icon_spacing };
     let lead = pad + glyph.map_or(0.0, |_| font.size + beside);
-    let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
-    // A gap rather than spaces: what is copied is what is read.
-    let gap = if room.is_empty() { 0.0 } else { (width(room) - width(text)).max(0.0) };
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - lead - gap - pad).max(0.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - lead - pad).max(0.0));
     let galley = ui.painter().layout_job(job);
     let sense = match look {
         Look::Fact => super::words::read_only(),
         Look::Link | Look::Button => egui::Sense::click_and_drag(),
     };
-    let size = egui::vec2(lead + galley.size().x + gap + pad, ui.available_height());
+    let size = egui::vec2(lead + galley.size().x + pad, ui.available_height());
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let role = match look {
         Look::Fact => egui::Role::Label,
@@ -365,9 +292,6 @@ pub(super) fn one_line(text: &str) -> String {
     }
     out
 }
-
-/// The most room [`size`] takes: bytes go up to four digits, and no unit is wider.
-const WIDEST_SIZE: &str = "0000 MB";
 
 /// A byte count as a person reads it. Three significant figures at most: the
 /// status line is glanced at, and "4.3 KB" answers what it is asked while
@@ -829,17 +753,17 @@ mod tests {
                 edges = egui::Rangef::new(edges.min.min(text.pos.x), edges.max.max(text.pos.x + text.galley.size().x));
                 said.push(text.galley.text().to_owned());
             }
-            assert!(said.iter().any(|text| text == "Saved") && said.iter().any(|text| text == "master"), "{said:?}");
+            assert!(said.iter().any(|text| text.ends_with(", Saved")) && said.iter().any(|text| text == "master"), "{said:?}");
             let (left, right) = (edges.min - bar.left(), bar.right() - edges.max);
             assert!((left - right).abs() * scale < 1.01, "at {scale}: {left} before, {right} after");
         }
     }
 
-    /// Going from a number of one digit to one of four moves nothing, and what
-    /// is read, and copied, has no more characters for it. Nor does the size in
-    /// another unit.
+    /// Everything only read is one run of words, and the branch is a button
+    /// before the whitespace's. A message too long for the room is cropped
+    /// short of the buttons.
     #[test]
-    fn numbers_grow_into_room_kept_for_them() {
+    fn the_facts_are_one_sentence_and_the_buttons_follow() {
         use crate::state::action::Action;
         let (w, _rx) = crate::workers::Workers::new();
         let ctx = egui::Context::default();
@@ -848,30 +772,31 @@ mod tests {
         state.apply(Action::NewFile, &w);
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
-        let mut shown = |text: &str, cursor: usize| {
-            state.docs.get_mut(doc).unwrap().text = ropey::Rope::from_str(text);
-            state.views.get_mut(&tab).unwrap().set_cursor(cursor, false);
-            let mut out = None;
-            for _ in 0..3 {
-                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0));
-                let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-                out = Some(crate::testing::frame(&ctx, raw, |ui| {
-                    egui::Panel::bottom("bar").exact_size(24.0).show(ui, |ui| super::ui(&state, ui));
-                }));
-            }
-            let words = out.unwrap().shapes.into_iter().filter_map(|shape| match shape.shape {
-                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.x)),
+        state.docs[doc].text = ropey::Rope::from_str("one\ntwo\n");
+        state.docs[doc].git_branch = Some("master".into());
+        state.views.get_mut(&tab).unwrap().set_cursor(5, false);
+        let shown = |state: &crate::state::AppState| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let out = crate::testing::frame(&ctx, raw, |ui| {
+                egui::Panel::bottom("bar").exact_size(24.0).show(ui, |ui| super::ui(state, ui));
+            });
+            let words = out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.x, text.pos.x + text.galley.size().x)),
                 _ => None,
             });
-            words.collect::<Vec<_>>()
+            let mut words = words.collect::<Vec<_>>();
+            words.sort_by(|a, b| a.1.total_cmp(&b.1));
+            words
         };
-        let small = shown("", 0);
-        let text = format!("{}\n", "x".repeat(150)).repeat(1200);
-        let large = shown(&text, 1110 * 151 + 122);
-        assert_eq!((small[0].0.as_str(), large[0].0.as_str()), ("Ln 1, Col 1", "Ln 1111, Col 123"));
-        assert_eq!(small.len(), large.len());
-        for (small, large) in small.iter().zip(&large) {
-            assert!((small.1 - large.1).abs() < 0.6, "{small:?} went to {large:?}");
+        shown(&state);
+        for message in ["Saved".to_string(), "a long story ".repeat(100)] {
+            state.apply(Action::Status(message.clone()), &w);
+            let words = shown(&state);
+            assert_eq!(words[0].0, format!("Ln 2, Col 2, 3 lines, 8 B, {message}"));
+            assert!(words[0].2 < words[1].1, "{words:?}");
+            let branch = words.iter().position(|word| word.0 == "master").unwrap();
+            assert!(words[branch + 1].0.starts_with("Spaces") || words[branch + 1].0.starts_with("Tab Width"), "{words:?}");
         }
     }
 
