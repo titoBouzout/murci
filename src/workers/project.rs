@@ -160,7 +160,7 @@ impl Mark {
 }
 
 fn package_with(text: &str, fields: &[&str]) -> bool {
-    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|package| fields.iter().any(|field| package.get(field).is_some()))
+    crate::user::jsonc::from_str::<serde_json::Value>(text).is_ok_and(|package| fields.iter().any(|field| package.get(field).is_some()))
 }
 
 fn has_workspaces(text: &str) -> bool {
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn the_parts_of_a_workspace_share_it() {
         let root = tree("project-parts", &[
-            ("js/package.json", r#"{"workspaces":["packages/*"]}"#),
+            ("js/package.json", "{ // ours\n\"workspaces\":[\"packages/*\",]}"),
             ("js/packages/a/package.json", PACKAGE),
             ("js/packages/a/esm/package.json", r#"{"type":"module"}"#),
             ("rs/Cargo.toml", "[workspace]\nmembers = []\n"),

@@ -335,7 +335,9 @@ impl Language {
             .to_ascii_lowercase();
         match ext.as_str() {
             "rs" => Language::Rust,
-            "json" | "jsonc" => Language::Json,
+            "json" | "jsonc" | "webmanifest" | "geojson" | "jsonld" | "code-workspace" | "code-snippets" | "avsc" | "gltf" => Language::Json,
+            // Sublime's own files are JSON with comments, but for these.
+            sublime if sublime.starts_with("sublime-") && !matches!(sublime, "sublime-syntax" | "sublime-snippet" | "sublime-package") => Language::Json,
             "js" | "jsx" | "mjs" | "cjs" => Language::JavaScript,
             "ts" | "mts" | "cts" => Language::TypeScript,
             "tsx" => Language::Tsx,
@@ -356,6 +358,7 @@ impl Language {
             "yml" | "yaml" => Language::Yaml,
             _ => match path.file_name().and_then(|n| n.to_str()) {
                 Some("Cargo.lock") => Language::Toml,
+                Some(".babelrc" | ".swcrc" | ".jshintrc" | ".jscsrc" | "bun.lock" | "Pipfile.lock" | "composer.lock" | "flake.lock") => Language::Json,
                 Some("Gemfile" | "Rakefile") => Language::Ruby,
                 Some(".bashrc" | ".bash_profile" | ".zshrc" | ".profile") => Language::Bash,
                 _ => Language::PlainText,
@@ -554,6 +557,17 @@ mod tests {
 
     fn stack(text: &str) -> Box<[Scope]> {
         Box::from(text.parse::<syntect::parsing::ScopeStack>().unwrap().as_slice())
+    }
+
+    /// JSON goes by many names, and is asked about as JSON under all of them.
+    #[test]
+    fn json_by_any_name_is_json() {
+        for name in ["a.jsonc", "tsconfig.json", "my.code-workspace", ".babelrc", "bun.lock", "Default.sublime-keymap", "app.webmanifest"] {
+            assert_eq!(Language::from_path(Path::new(name)), Language::Json, "{name}");
+        }
+        for name in ["JSON.sublime-syntax", "a.sublime-snippet", "yarn.lock", ".prettierrc"] {
+            assert_ne!(Language::from_path(Path::new(name)), Language::Json, "{name}");
+        }
     }
 
     fn red() -> Style {
