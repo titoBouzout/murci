@@ -443,8 +443,13 @@ fn id_of(spec: &ServerSpec) -> ServerId {
 
 /// The server a language is served by, as everything here is keyed by it. Read
 /// on the UI thread, like [`serves`].
-pub fn server_of(language: Language) -> Option<ServerId> {
+fn server_of(language: Language) -> Option<ServerId> {
     specs_for(language).first().map(id_of)
+}
+
+/// The one server that has the files of a language in a project.
+pub fn key_of(language: Language, root: &Root) -> Option<Key> {
+    Some((server_of(language)?, root.clone()))
 }
 
 /// Every language's servers, worked out once when the worker starts: the

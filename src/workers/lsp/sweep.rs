@@ -299,8 +299,10 @@ pub(super) fn heard(server: &mut Server, run: u64, about: &Path, found: Found, n
             done_with(server, about);
         }
         Found::Nothing(_) => {
-            sweep.held.clear();
+            // What it said of the file before it gave up on it still stands.
+            let held = std::mem::take(&mut sweep.held);
             sweep.missed += 1;
+            report(server, about, held);
             done_with(server, about);
         }
     }

@@ -7365,8 +7365,9 @@
     /// one made up.
     fn server(state: &AppState, doc: DocId) -> crate::workers::lsp::Key {
         let doc = &state.docs[doc];
-        let of = crate::workers::lsp::server_of(doc.language).or_else(|| crate::workers::lsp::server_of(Language::Rust));
-        (of.expect("rust has one"), state.served_root(doc))
+        let root = state.served_root(doc);
+        let of = |language| crate::workers::lsp::key_of(language, &root);
+        of(doc.language).or_else(|| of(Language::Rust)).expect("rust has one")
     }
 
     fn with_a_file() -> (AppState, Workers, TabId) {
@@ -12727,7 +12728,8 @@ fn main(el: DOMElement)
         let source = state.views[&tab].doc;
         state.apply(Action::ShowOutline(tab), &w);
         let outline = state.docs.iter().find(|(_, d)| d.outline.is_some()).map(|(id, _)| id).unwrap();
-        let request = state.docs[outline].outline.as_ref().unwrap().asked.expect("it asks");
+        let asking = |state: &AppState| state.asks.iter().find(|(_, ask)| ask.kind == Ask::Symbols).map(|(request, _)| *request);
+        let request = asking(&state).expect("it asks");
         let symbol = |name: &str, line, end_line, depth| crate::workers::lsp::Symbol {
             name: name.into(),
             detail: String::new(),
@@ -12756,7 +12758,54 @@ fn main(el: DOMElement)
         // Typed into, the source is asked about again.
         state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
         state.sync_outlines(&w);
-        assert_ne!(state.docs[outline].outline.as_ref().unwrap().asked, Some(request));
+        let again = asking(&state).expect("it asks again");
+        assert_ne!(again, request);
+        state.apply(Action::LspNotOpened(state.docs[source].path.clone().unwrap()), &w);
+        state.apply(Action::LspReply { request: again, reply: LspReply::Empty }, &w);
+        state.sync_outlines(&w);
+        assert_eq!(asking(&state), None, "once is enough of the same text");
+
+        // A server that has read more of the project may say more of the file.
+        state.apply(Action::LspDecorationsStale, &w);
+        state.sync_outlines(&w);
+        assert!(asking(&state).is_some());
+    }
+
+    /// An outline asked for before its file's project is known waits for it,
+    /// and its answer is its rows and no palette.
+    #[test]
+    fn an_outline_waits_for_its_project() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = &state.docs[state.views[&tab].doc];
+        let (path, language) = (doc.path.clone().unwrap(), doc.language);
+        state.projects.clear();
+        state.apply(Action::ShowOutline(tab), &w);
+        state.sync_outlines(&w);
+        assert!(state.asks.is_empty() && state.unasked.len() == 1);
+        let outline = state.docs.iter().find(|(_, d)| d.outline.is_some()).map(|(id, _)| id).unwrap();
+        assert!(state.docs[outline].outline.as_ref().unwrap().listed.is_none(), "nothing is known of it yet");
+        state.apply(Action::ProjectFound { path, language, root: None }, &w);
+        let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Symbols).expect("it asks").0;
+        let main = crate::workers::lsp::Symbol { name: "main".into(), detail: String::new(), kind: 12, line: 0, character: 0, end_line: 0, end_character: 12, depth: 0 };
+        state.apply(Action::LspReply { request, reply: LspReply::Symbols(vec![main]) }, &w);
+        assert!(state.win().palette.is_none());
+        assert_eq!(state.docs[outline].text.to_string(), "fn main\n");
+    }
+
+    /// The parameters of a call go when what is typed next is in none.
+    #[test]
+    fn a_signature_box_goes_with_its_call() {
+        let (mut state, w, tab) = with_a_file();
+        let signature = |state: &mut AppState, reply: LspReply| {
+            state.refresh_signature(tab, &EditOp::Insert("(".into()), &w);
+            let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Signature).expect("it asks").0;
+            state.apply(Action::LspReply { request, reply }, &w);
+            state.win().popups.len()
+        };
+        let said = crate::workers::lsp::Signature { label: "main(a)".into(), active: None, doc: String::new(), index: 0, count: 1 };
+        assert_eq!(signature(&mut state, LspReply::Signature(said)), 1);
+        assert_eq!(signature(&mut state, LspReply::Failed("busy".into())), 1);
+        assert_eq!(signature(&mut state, LspReply::Empty), 0);
     }
 
     /// Go To Anything lists what a walk found for the name, and Enter goes to
@@ -17036,8 +17085,7 @@ fn main(el: DOMElement)
             let status = LspStatus::Running("rust-analyzer".into());
             state.apply(Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status }, &w);
         }
-        let server = crate::workers::lsp::server_of(Language::Rust).unwrap();
-        state.apply(Action::LspRetired((server, gone.clone())), &w);
+        state.apply(Action::LspRetired(crate::workers::lsp::key_of(Language::Rust, &gone).unwrap()), &w);
         assert_eq!(state.lsp_status(Language::Rust, &gone), LspStatus::NotConfigured);
         assert!(matches!(state.lsp_status(Language::Rust, &kept), LspStatus::Running(_)));
     }

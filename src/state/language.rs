@@ -483,12 +483,12 @@ impl AppState {
         let palette::Kind::ProjectSymbol { view, asked } = &palette.kind else { return };
         let (view, query) = (*view, palette.query().to_string());
         let answered = |by: &Key| asked.iter().any(|answer| answer.by == *by && answer.sent == query);
-        let own = self.served(view).and_then(|(language, root)| Some((crate::workers::lsp::server_of(language)?, root)));
+        let own = self.served(view).and_then(|(language, root)| crate::workers::lsp::key_of(language, &root));
         let mut others: Vec<(Key, Language)> = self
             .lsp
             .iter()
             .filter(|(_, status)| matches!(status, LspStatus::Running(_) | LspStatus::Working(_)))
-            .filter_map(|((language, root), _)| Some(((crate::workers::lsp::server_of(*language)?, root.clone()), *language)))
+            .filter_map(|((language, root), _)| Some((crate::workers::lsp::key_of(*language, root)?, *language)))
             .filter(|(by, _)| Some(by) != own.as_ref())
             .collect();
         others.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -787,14 +787,13 @@ impl AppState {
         if ask.chase.is_some() {
             return self.chased(ask, reply, w);
         }
-        // An outline's own question: its rows, not a palette.
-        let outline = self.docs.iter().find(|(_, d)| d.outline.as_ref().is_some_and(|o| o.asked == Some(request)));
-        if let Some(outline) = outline.map(|(id, _)| id) {
+        // Only an outline asks for these unasked: its rows, not a palette.
+        if ask.kind == Ask::Symbols && ask.auto {
             let symbols = match reply {
                 LspReply::Symbols(symbols) => symbols,
                 _ => Vec::new(),
             };
-            return self.fill_outline(outline, ask.version, symbols);
+            return self.fill_outline(ask.doc, symbols);
         }
         // Outside a chase, only the project-symbol palette asks for names.
         if ask.kind == Ask::Named {
@@ -833,7 +832,7 @@ impl AppState {
                         // The server that answered. Where it sent us may be a
                         // dependency under no folder on the sidebar, and this
                         // is the only thing that knows about that file.
-                        from: ask.asked.as_ref().and_then(|asked| asked.root.clone()),
+                        from: ask.root(),
                     },
                     w,
                 ),
@@ -850,7 +849,7 @@ impl AppState {
                     // not the window's own, which for a file in another folder
                     // in the sidebar shortened nothing at all.
                     let folders = self.folders();
-                    let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
+                    let from = ask.root();
                     self.win_mut().palette =
                         Some(palette::Palette::locations(&locations, &folders, from.as_deref()));
                 }
@@ -858,7 +857,7 @@ impl AppState {
             // The same, each with the name of what is there.
             LspReply::Related(related) => {
                 let folders = self.folders();
-                let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
+                let from = ask.root();
                 self.win_mut().palette = Some(palette::Palette::related(&related, &folders, from.as_deref()));
             }
             LspReply::Link(target) => match (crate::state::paths::file_uri(&target), crate::state::paths::is_url(&target)) {
@@ -1037,7 +1036,13 @@ impl AppState {
             // The one question nobody asked out loud that opens a box: there
             // is nothing to say about the call the caret is in, so nothing is
             // said — never the status line, which would report on typing.
-            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Signature && ask.auto => {}
+            // A box about a call the caret has left goes, though.
+            LspReply::Empty if ask.kind == Ask::Signature && ask.auto => {
+                if self.box_showing(ask.view) {
+                    self.close_popup(w);
+                }
+            }
+            LspReply::Failed(_) if ask.kind == Ask::Signature && ask.auto => {}
             // A server with nothing to say about a word is not the end of it:
             // the word may be under a squiggle, and that complaint is the
             // answer. `open_hover` falls back to the status line when there is
@@ -1187,16 +1192,15 @@ impl AppState {
         // A signature box that is up is one this typing opened: it is
         // transient, so it belongs to the pointer or to the typing and is
         // nobody's to keep.
-        let showing = self
-            .win()
-            .popups
-            .last()
-            .is_some_and(|popup| popup.origin == view && popup.transient);
         match typed {
-            ')' if showing => self.close_popup(w),
+            ')' if self.box_showing(view) => self.close_popup(w),
             _ if asks => self.ask_signature(view, w),
             _ => {}
         }
+    }
+
+    fn box_showing(&self, view: TabId) -> bool {
+        self.win().popups.last().is_some_and(|popup| popup.origin == view && popup.transient)
     }
 
     fn ask_signature(&mut self, view: TabId, w: &Workers) {
@@ -1637,7 +1641,7 @@ impl AppState {
     pub fn checks_project(&self, view: TabId) -> Option<bool> {
         let doc = self.doc_of(view)?;
         self.able_of(doc).filter(|able| able.check && doc.lsp_open && doc.lsp_root.is_some())?;
-        let by = (crate::workers::lsp::server_of(doc.language)?, doc.lsp_root.clone());
+        let by = crate::workers::lsp::key_of(doc.language, &doc.lsp_root)?;
         Some(self.checked.get(&by) == Some(&true))
     }
 
@@ -2778,10 +2782,7 @@ impl AppState {
 
     pub(super) fn toggle_file_checked(&mut self, view: TabId, w: &Workers) {
                 self.win_mut().report = None;
-                let path = self
-                    .views
-                    .get(&view)
-                    .and_then(|v| self.docs.get(v.doc))
+                let path = self.doc_of(view)
                     .and_then(|d| d.path.clone());
                 // A buffer with no file has no name to write down; there is
                 // nothing to remember it by and nothing to put in the file.
@@ -2805,10 +2806,7 @@ impl AppState {
                 // The syntax that coloured it, which is the name the entry is
                 // written under. A document nothing has coloured yet has no
                 // name to give, and there is nothing to write down for it.
-                let syntax = self
-                    .views
-                    .get(&view)
-                    .and_then(|v| self.docs.get(v.doc))
+                let syntax = self.doc_of(view)
                     .and_then(|d| d.syntax.clone());
                 let Some(syntax) = syntax else {
                     self.set_status("nothing has coloured this buffer yet");
@@ -2967,8 +2965,15 @@ impl AppState {
     }
 }
 
+impl PendingAsk {
+    /// The project whose server was asked.
+    fn root(&self) -> Root {
+        self.asked.as_ref()?.root.clone()
+    }
+}
+
 /// The server a question went to.
 fn answerer(ask: &PendingAsk) -> Option<Key> {
     let asked = ask.asked.as_ref()?;
-    Some((crate::workers::lsp::server_of(asked.language)?, asked.root.clone()))
+    crate::workers::lsp::key_of(asked.language, &asked.root)
 }

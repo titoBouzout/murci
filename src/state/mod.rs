@@ -1954,8 +1954,8 @@ impl AppState {
         doc.outline = Some(Box::new(document::Outline {
             source,
             symbols: Vec::new(),
-            version: None,
             asked: None,
+            listed: None,
             followed: None,
         }));
         let id = self.docs.insert(doc);
@@ -1963,13 +1963,17 @@ impl AppState {
         self.sync_outlines(w);
     }
 
-    /// An outline's answer, for the source at `version`.
-    fn fill_outline(&mut self, id: DocId, version: u64, symbols: Vec<crate::workers::lsp::Symbol>) {
-        let Some(doc) = self.docs.get_mut(id) else { return };
+    /// What a source declares, for the outline of it, if that is still up.
+    fn fill_outline(&mut self, source: DocId, symbols: Vec<crate::workers::lsp::Symbol>) {
+        let Some((id, doc)) = self.docs.iter_mut().find(|(_, d)| d.outline.as_ref().is_some_and(|o| o.source == source)) else { return };
         let Some(outline) = doc.outline.as_mut() else { return };
+        let known = outline.listed.is_some() && outline.symbols == symbols;
+        outline.listed = outline.asked;
+        // Said again, it moves nobody who is reading it.
+        if known {
+            return;
+        }
         outline.symbols = symbols;
-        outline.version = Some(version);
-        outline.asked = None;
         outline.followed = None;
         let text = outline.text();
         doc.refill(Rope::from_str(&text));
@@ -1978,36 +1982,35 @@ impl AppState {
         }
     }
 
+    fn standing(&self, doc: DocId) -> Option<document::Standing> {
+        self.docs.get(doc).map(|doc| (doc.version, self.decoration_epoch))
+    }
+
+    /// Whether somebody's question about what a document declares is out, or
+    /// waits for its project to be known.
+    fn listing_symbols(&self, doc: DocId) -> bool {
+        let of_doc = |view: &TabId| self.views.get(view).is_some_and(|view| view.doc == doc);
+        self.asks.values().any(|ask| ask.kind == Ask::Symbols && ask.doc == doc)
+            || self.unasked.iter().any(|unasked| unasked.question.kind == Ask::Symbols && of_doc(&unasked.view))
+    }
+
     /// Keep every outline about its source as it stands, and on the row the
-    /// source's caret is in. One question per outline in flight; a source
-    /// with no server is answered once, with nothing.
+    /// source's caret is in. One question per outline in flight, and none over
+    /// one somebody asked, which it would call off; a source with no server is
+    /// answered once, with nothing.
     pub fn sync_outlines(&mut self, w: &Workers) {
-        let outlines: Vec<(DocId, DocId, Option<u64>, Option<u64>)> = self
-            .docs
-            .iter()
-            .filter_map(|(id, d)| d.outline.as_ref().map(|o| (id, o.source, o.version, o.asked)))
-            .collect();
-        for (id, source, version, asked) in outlines {
-            let Some(now) = self.docs.get(source).map(|d| d.version) else { continue };
-            let view = self.views.iter().find(|(_, v)| v.doc == source).map(|(view, _)| *view);
-            // Not over a question somebody asked of the same view: asking
-            // again would call theirs off.
-            let busy = |state: &AppState| {
-                asked.is_some_and(|r| state.asks.contains_key(&r))
-                    || state.asks.values().any(|a| a.kind == Ask::Symbols && Some(a.view) == view)
-            };
-            if version != Some(now) && !busy(self) {
-                let Some(view) = view else { continue };
-                let before = self.next_ask;
+        let outlines: Vec<(DocId, DocId, Option<document::Standing>)> =
+            self.docs.iter().filter_map(|(id, d)| d.outline.as_ref().map(|o| (id, o.source, o.listed))).collect();
+        for (id, source, listed) in outlines {
+            if listed != self.standing(source) && !self.listing_symbols(source) {
+                let Some(view) = self.views.iter().find(|(_, v)| v.doc == source).map(|(view, _)| *view) else { continue };
+                let asked = self.standing(source);
+                if let Some(outline) = self.docs.get_mut(id).and_then(|d| d.outline.as_mut()) {
+                    outline.asked = asked;
+                }
                 self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Symbols) }, w);
-                let filed = self.asks.keys().copied().filter(|r| *r >= before).max();
-                match filed {
-                    Some(request) => {
-                        if let Some(o) = self.docs.get_mut(id).and_then(|d| d.outline.as_mut()) {
-                            o.asked = Some(request);
-                        }
-                    }
-                    None => self.fill_outline(id, now, Vec::new()),
+                if !self.listing_symbols(source) {
+                    self.fill_outline(source, Vec::new());
                 }
             }
             self.follow_outline(id, source);
@@ -3606,15 +3609,15 @@ impl AppState {
             }
             Action::LspStatusChanged { language, root, status } => {
                 if !matches!(status, LspStatus::Running(_) | LspStatus::Working(_))
-                    && let Some(server) = crate::workers::lsp::server_of(language)
+                    && let Some(by) = crate::workers::lsp::key_of(language, &root)
                 {
-                    self.forget_elsewhere(&(server, root.clone()));
+                    self.forget_elsewhere(&by);
                 }
                 self.lsp.insert((language, root), status);
             }
-            Action::LspRetired((server, root)) => {
-                self.forget_elsewhere(&(server.clone(), root.clone()));
-                self.lsp.retain(|(language, of), _| *of != root || crate::workers::lsp::server_of(*language).as_ref() != Some(&server));
+            Action::LspRetired(by) => {
+                self.forget_elsewhere(&by);
+                self.lsp.retain(|(language, root), _| crate::workers::lsp::key_of(*language, root).as_ref() != Some(&by));
             }
             Action::ProjectFound { path, language, root } => self.project_found(path, language, root, w),
             Action::LspAble { language, root, able } => {

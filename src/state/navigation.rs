@@ -963,10 +963,7 @@ impl AppState {
     }
 
     pub(super) fn goto_line(&mut self, tab: TabId, line: usize) {
-                let pos = self
-                    .views
-                    .get(&tab)
-                    .and_then(|v| self.docs.get(v.doc))
+                let pos = self.doc_of(tab)
                     .map(|d| d.line_range(line).0);
                 if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
                     view.set_cursor(pos, false);

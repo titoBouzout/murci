@@ -257,79 +257,52 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
             continue;
         }
         // `${1}`, `${1:default}` and `${1|one,two|}`, the last of which offers
-        // a choice and is written out as the first of them.
-        if chars.peek() != Some(&'{') {
+        // a choice and is written out as the first of them. A name in place of
+        // the number is a variable nothing here knows the worth of: what it is
+        // by default, or nothing.
+        if chars.next_if_eq(&'{').is_none() {
             out.push(ch);
             count += 1;
             continue;
         }
-        chars.next();
-        let mut number = 0u32;
-        let mut digits = false;
-        while let Some(digit) = chars.peek().and_then(|c| c.to_digit(10)) {
-            number = number.saturating_mul(10).saturating_add(digit);
-            digits = true;
-            chars.next();
-        }
-        if !digits {
-            // `${name}` — a variable, not a stop. Nothing here knows what
-            // `TM_FILENAME` is worth, and a name in braces is better dropped
-            // than typed out.
-            for c in chars.by_ref() {
-                if c == '}' {
-                    break;
-                }
-            }
-            continue;
-        }
-        let mut body = String::new();
-        match chars.peek() {
-            Some(':') => {
-                chars.next();
-                // Nested stops inside a default are flattened by the same
-                // rules, which is what the recursion is for.
-                let mut depth = 0usize;
+        let name: String = std::iter::from_fn(|| chars.next_if(|c| c.is_alphanumeric() || *c == '_')).collect();
+        let body = match chars.next() {
+            // Nested stops inside a default are flattened by the same rules.
+            Some(':') => flatten(&up_to_brace(&mut chars)).0,
+            Some('|') => {
+                let (mut choice, mut chosen) = (String::new(), false);
                 while let Some(c) = chars.next() {
                     match c {
-                        // What is escaped neither opens nor closes.
-                        '\\' => {
-                            body.push(c);
-                            body.extend(chars.next());
-                            continue;
+                        '|' => {
+                            // The `}` that closes it.
+                            chars.next();
+                            break;
                         }
-                        '{' => depth += 1,
-                        '}' if depth == 0 => break,
-                        '}' => depth -= 1,
-                        _ => {}
+                        ',' => chosen = true,
+                        _ => {
+                            let written = if c == '\\' { chars.next() } else { Some(c) };
+                            choice.extend(written.filter(|_| !chosen));
+                        }
                     }
-                    body.push(c);
                 }
-                body = flatten(&body).0;
+                choice
             }
-            Some('|') => {
-                chars.next();
-                let mut choices = String::new();
-                while let Some(c) = chars.next() {
-                    if c == '|' {
-                        // The `}` that closes it.
-                        chars.next();
-                        break;
-                    }
-                    choices.push(c);
-                }
-                body = choices.split(',').next().unwrap_or_default().to_string();
+            // What it is made into on the way in, which nobody typed yet.
+            Some(c) if c != '}' => {
+                up_to_brace(&mut chars);
+                String::new()
             }
-            _ => {
-                chars.next();
-            }
-        }
+            _ => String::new(),
+        };
         let start = count;
         count += body.chars().count();
         out.push_str(&body);
-        if number == 0 {
-            zero.get_or_insert(start);
-        } else if !body.is_empty() && first.is_none_or(|(n, _, _)| number < n) {
-            first = Some((number, start, count));
+        match name.parse::<u32>() {
+            Ok(0) => {
+                zero.get_or_insert(start);
+            }
+            Ok(number) if !body.is_empty() && first.is_none_or(|(n, _, _)| number < n) => first = Some((number, start, count)),
+            _ => {}
         }
     }
     let select = match (first, zero) {
@@ -338,6 +311,28 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
         (None, None) => None,
     };
     (out, select)
+}
+
+/// What is left of a pair of braces, past the one that closes it. What is
+/// escaped neither opens nor closes, and is still escaped.
+fn up_to_brace(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut body = String::new();
+    let mut depth = 0usize;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                body.push(c);
+                body.extend(chars.next());
+                continue;
+            }
+            '{' => depth += 1,
+            '}' if depth == 0 => break,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        body.push(c);
+    }
+    body
 }
 
 /// A completion's text as it goes in at one place: the lines after its first
@@ -437,6 +432,10 @@ mod tests {
         assert_eq!(flatten("\\$$1x"), ("$x".into(), None));
         // A variable nobody here can answer is dropped, not typed out.
         assert_eq!(flatten("// ${TM_FILENAME}"), ("// ".into(), None));
+        assert_eq!(flatten("${TM_SELECTED_TEXT:it} = ${1:x}"), ("it = x".into(), Some((5, 6))), "but for what it says to say instead");
+        // A comma that is part of a choice, and one changed as it goes in.
+        assert_eq!(flatten(r"${1|a\,b,c|}!"), ("a,b!".into(), Some((0, 3))));
+        assert_eq!(flatten("${1/(.*)/${1:/upcase}/}!"), ("!".into(), None));
         // Text with nothing in it is text.
         assert_eq!(flatten("plain"), ("plain".into(), None));
     }

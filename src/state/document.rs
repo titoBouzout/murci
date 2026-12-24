@@ -824,15 +824,19 @@ pub enum LinkTarget {
     Symbol(usize),
 }
 
+/// What a server's word on a document hangs on: its text, and how often what
+/// servers say went stale, a new one coming up included.
+pub type Standing = (u64, u64);
+
 /// What an outline tab lists: the symbols of another document, and the version
 /// of it they describe.
 pub struct Outline {
     pub source: DocId,
     pub symbols: Vec<crate::workers::lsp::Symbol>,
-    /// The source's version the symbols are of; `None` before the first answer.
-    pub version: Option<u64>,
-    /// The request out for them, if any.
-    pub asked: Option<u64>,
+    /// What the source was when it was last asked about, and what it was for
+    /// the symbols there are; `None` before the first answer.
+    pub asked: Option<Standing>,
+    pub listed: Option<Standing>,
     /// The caret and version the row was last picked for, so an unmoved caret
     /// costs nothing.
     pub followed: Option<(usize, u64)>,
@@ -1469,8 +1473,8 @@ impl Document {
     }
 
     /// Whether this server is the one this document was announced to.
-    pub fn is_served_by(&self, (server, root): &crate::workers::lsp::Key) -> bool {
-        self.lsp_open && self.lsp_root == *root && crate::workers::lsp::server_of(self.language).as_ref() == Some(server)
+    pub fn is_served_by(&self, by: &crate::workers::lsp::Key) -> bool {
+        self.lsp_open && crate::workers::lsp::key_of(self.language, &self.lsp_root).as_ref() == Some(by)
     }
 
     /// No server has this document any more: where the one that had it was.

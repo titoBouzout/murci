@@ -615,15 +615,6 @@ pub(super) fn run(
                             reply(&actions, request, found.map_or_else(|why| LspReply::Failed(why.to_string()), LspReply::Builtins));
                             continue;
                         }
-                        // A question about a file it has never been told about
-                        // is a question about nothing, and the nothing comes
-                        // back as an empty answer: this is where a declaration
-                        // in a `.d.ts` nobody has open stops being unanswerable.
-                        // `workspace/symbol` is the exception — it names a file
-                        // only to say which server to ask.
-                        if (kind != Ask::Named || detail == Detail::Builtins) && !server.open.contains_key(&path) && !server.reading.contains_key(&path) {
-                            borrow(server, &key, &path, numbers.next().unwrap_or_default(), &self_tx);
-                        }
                         // A question it said it does not answer is a round trip
                         // to be told so. Only once it has said — before that
                         // the question waits with the rest.
@@ -648,6 +639,15 @@ pub(super) fn run(
                         if server.initialized && !provides(&server.caps, kind, &detail) {
                             reply(&actions, request, LspReply::Failed(server.refusal(kind)));
                             continue;
+                        }
+                        // A question about a file it has never been told about
+                        // is a question about nothing, and the nothing comes
+                        // back as an empty answer: this is where a declaration
+                        // in a `.d.ts` nobody has open stops being unanswerable.
+                        // `workspace/symbol` is the exception — it names a file
+                        // only to say which server to ask.
+                        if (kind != Ask::Named || detail == Detail::Builtins) && !server.open.contains_key(&path) && !server.reading.contains_key(&path) {
+                            borrow(server, &key, &path, numbers.next().unwrap_or_default(), &self_tx);
                         }
                         let complaints = server.complaints.get(&path);
                         let params = query_params(&path, kind, line, character, &detail, complaints);

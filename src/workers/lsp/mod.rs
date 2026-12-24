@@ -25,7 +25,7 @@ mod transport;
 pub mod typescript;
 
 pub use install::{install_plans, Plan};
-pub use registry::{candidates, serves, server_of};
+pub use registry::{candidates, key_of, serves};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -2808,7 +2808,7 @@ while True:
         handle.did_open(path.clone(), Language::CSharp, None, 1, Rope::from_str("x\n"));
         hover(1, "opened 1 args 1");
 
-        let named = server_of(Language::CSharp).expect("the stand-in");
+        let (named, _) = key_of(Language::CSharp, &None).expect("the stand-in");
         let command = named.split_whitespace().next().unwrap_or_default().to_string();
         let args = vec![path.with_file_name("server.py").display().to_string(), "more".into()];
         let mine = crate::user::lsp::Server { args, ..Default::default() };
@@ -3039,6 +3039,37 @@ while True:
         change(3);
         assert!(matches!(ask(3), LspReply::AskAgain), "it lost track");
         assert_eq!(lengths(ask(4)), [2, 2], "so all of them are asked for");
+        handle.shutdown();
+    }
+
+    /// What does not parse in a file is told of though the rest of the answer
+    /// about it never came.
+    #[test]
+    fn a_file_half_checked_keeps_the_half() {
+        const HALVES: &str = r#"
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'executeCommandProvider': {'commands': ['typescript.tsserverRequest']}}}})
+    elif method == 'workspace/executeCommand':
+        what, about = params['arguments'][0], params['arguments'][1]
+        if what == 'projectInfo': send({'id': id, 'result': {'body': {'fileNames': [about['file'].replace('open', 'half')]}}})
+        elif what.startswith('syntactic'): send({'id': id, 'result': {'body': [{'start': {'line': 1, 'offset': 1}, 'end': {'line': 1, 'offset': 2}, 'text': 'half', 'category': 'error'}]}})
+        else: send({'id': id, 'error': {'code': 1, 'message': 'no'}})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+        let body = answering(HALVES);
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((handle, dir, wait)) = stand_in(Language::Html, "murci-lsp-halves", &body) else { return };
+        let home = dir.parent().map(Path::to_path_buf);
+        let path = dir.with_file_name("open.html");
+        handle.did_open(path.clone(), Language::Html, home.clone(), 1, Rope::from_str("a"));
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
+        handle.check(path, Language::Html, home, Vec::new());
+        let said = wait(10_000, &|a| matches!(a, Action::Diagnostics { .. } | Action::ProjectChecked { checking: Checking::Over(_), .. }));
+        let Some(Action::Diagnostics { path, items, .. }) = said else { panic!("nothing was said of it") };
+        assert_eq!((path.file_name().and_then(|name| name.to_str()), items[0].message.as_str()), (Some("half.html"), "half"));
+        let over = wait(10_000, &|a| matches!(a, Action::ProjectChecked { checking: Checking::Over(_), .. }));
+        assert!(matches!(over, Some(Action::ProjectChecked { checking: Checking::Over(Ended::Whole { missed: 1 }), .. })));
         handle.shutdown();
     }
 }

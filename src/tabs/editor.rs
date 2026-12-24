@@ -3415,12 +3415,7 @@ fn occurrence_watch(cx: &Ctx<'_>, ui: &egui::Ui, id: egui::Id, tab: TabId) -> Ve
     }
     // The text the clock is about: an edit is a new question, even when the
     // caret ends up inside a run of the same characters.
-    let version = state
-        .views
-        .get(&tab)
-        .and_then(|view| state.docs.get(view.doc))
-        .map(|doc| doc.version)
-        .unwrap_or(0);
+    let version = state.doc_of(tab).map_or(0, |doc| doc.version);
     let now = ui.input(|i| i.time);
     let previous: Option<Standing> = ui.data(|d| d.get_temp(id));
     let mut standing = match previous {
