@@ -24,6 +24,13 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Whether it lands in the editor's own folder, and nowhere else.
+    pub fn is_ours(&self) -> bool {
+        let root = self.root.to_string_lossy();
+        let mut said = self.steps.iter().flat_map(|step| step.argv.iter().chain(step.env.iter().map(|(_, value)| value)));
+        said.any(|word| word.contains(&*root))
+    }
+
     /// Every language the installed server answers for: one install of
     /// `typescript-language-server` is JavaScript's, TypeScript's and TSX's.
     pub fn languages(&self) -> Vec<Language> {

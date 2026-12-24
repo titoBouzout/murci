@@ -1308,6 +1308,16 @@ mod tests {
         });
         assert!(said.is_some_and(|why| why.contains("server_memory_percent")));
 
+        // One with nothing to choose is something said, and answered at once.
+        let (mut ears, _heard, actions_rx, _w) = plumbing(41);
+        let (written, answered) = crossbeam_channel::unbounded();
+        ears.writer = Writer(written);
+        let body = json!({ "jsonrpc": "2.0", "id": "q0", "method": "window/showMessageRequest", "params": { "type": 1, "message": "No toolchain" } }).to_string();
+        let msg = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        read_loop(std::io::Cursor::new(msg.into_bytes()), ears);
+        assert!(actions_rx.try_iter().any(|action| matches!(action, Action::LspSaid { text, .. } if text.contains("No toolchain"))));
+        assert!(answered.try_iter().any(|said| said.contains("\"q0\"")));
+
         // A question for the user goes to the state with the process that
         // asked it, which is the only one its answer may go back to.
         let (ears, _heard, actions_rx, _w) = plumbing(41);
@@ -2539,7 +2549,9 @@ while True:
             assert_eq!(plan.root, root);
             // rustup is the one documented exception: a toolchain component
             // belongs to the toolchain, and rustup is already per-user.
-            if plan.steps.iter().any(|s| s.argv[0] == "rustup") {
+            let elsewhere = plan.steps.iter().any(|s| s.argv[0] == "rustup");
+            assert_eq!(plan.is_ours(), !elsewhere);
+            if elsewhere {
                 continue;
             }
             for step in &plan.steps {

@@ -2371,8 +2371,10 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // Our own bin directories come first on the child's PATH, so a server
-        // that shells out to a sibling finds the one installed beside it.
-        let path = std::env::var_os("PATH").unwrap_or_default();
+        // that shells out to a sibling finds the one installed beside it. Then
+        // what `lsp.json` says it is, else the editor's own.
+        let theirs = said.and_then(|said| said.env.get("PATH")).map(std::ffi::OsString::from);
+        let path = theirs.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
         let dirs = crate::user::server_bin_dirs();
         if let Ok(joined) = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&path)))
         {
@@ -2394,7 +2396,18 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
             }
             // Name every server that was tried, not just the first: "install
             // this one" is bad advice when any of three would have done.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // It is what the system says of a script too, when what the
+                // script is written for is missing. Another install mends nothing.
+                let program = Path::new(command.get_program());
+                let there = match program.parent().is_some_and(|dir| !dir.as_os_str().is_empty()) {
+                    true => program.is_file().then(|| program.to_path_buf()),
+                    false => crate::workers::program::on_path(&spec.command),
+                };
+                if let Some(there) = there {
+                    return Err(LspStatus::Failed(format!("{} is there, but what runs it was not found", there.display())));
+                }
+            }
             Err(e) => return Err(LspStatus::Failed(e.to_string())),
         }
     }
@@ -2744,4 +2757,40 @@ fn welcome(
             heard,
             next_id: 100,
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn told(command: &str, args: &[&str]) -> Vec<ServerSpec> {
+        let args = args.iter().map(|arg| arg.to_string()).collect();
+        vec![ServerSpec { command: command.into(), args, env: Vec::new(), found: Found::Told }]
+    }
+
+    /// The `PATH` somebody wrote for a server is the one it has.
+    #[test]
+    fn a_server_runs_with_the_path_it_was_given() {
+        let env = [("PATH".to_string(), "/murci-somewhere:/usr/bin:/bin".to_string())].into();
+        let servers = Arc::new([("sh".to_string(), crate::user::lsp::Server { env, ..Default::default() })].into());
+        let tuning = Tuning { servers, ..Default::default() };
+        let mut started = launch(&told("sh", &["-c", "echo $PATH"]), None, &[], tuning).expect("runs");
+        let mut said = String::new();
+        started.child.stdout.take().expect("piped").read_to_string(&mut said).expect("text");
+        started.child.wait().expect("ends");
+        assert!(said.trim().ends_with("/murci-somewhere:/usr/bin:/bin"), "{said}");
+    }
+
+    /// A script whose interpreter is missing is installed all the same.
+    #[test]
+    fn a_server_that_is_there_is_not_said_to_be_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let script = crate::testing::temp_root().join("murci-no-interpreter");
+        std::fs::write(&script, "#!/murci/no/such/node\n").expect("write");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        let outcome = |command: &str| launch(&told(command, &[]), None, &[], Tuning::default()).err();
+        let why = outcome(&script.to_string_lossy());
+        assert!(matches!(&why, Some(LspStatus::Failed(why)) if why.contains("is there")), "{why:?}");
+        assert!(matches!(outcome("/murci/no/such/server"), Some(LspStatus::NotInstalled(_))));
+    }
 }

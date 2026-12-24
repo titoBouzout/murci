@@ -490,15 +490,16 @@ impl Listener {
             // Errors and warnings are the user's business — a project that
             // will not load, a toolchain that is missing; `info` and `log` are
             // the server talking to its own developers, and go nowhere.
-            "window/showMessage" => {
-                let params = tree(params);
-                let level = params.get("type").and_then(Value::as_u64);
-                let text = params.get("message").and_then(Value::as_str).unwrap_or_default().trim();
-                if matches!(level, Some(1 | 2)) && !text.is_empty() {
-                    self.act(Action::LspSaid { by: self.ears.key.clone(), text: format!("{}: {text}", self.ears.command) });
-                }
-            }
+            "window/showMessage" => self.shown(&tree(params)),
             _ => {}
+        }
+    }
+
+    fn shown(&self, params: &Value) {
+        let level = params.get("type").and_then(Value::as_u64);
+        let text = params.get("message").and_then(Value::as_str).unwrap_or_default().trim();
+        if matches!(level, Some(1 | 2)) && !text.is_empty() {
+            self.act(Action::LspSaid { by: self.ears.key.clone(), text: format!("{}: {text}", self.ears.command) });
         }
     }
 
@@ -521,13 +522,18 @@ impl Listener {
             "window/showMessageRequest" => {
                 let params = tree(params);
                 let message = params.get("message").and_then(Value::as_str).unwrap_or_default().trim().to_string();
-                let choices = params
+                let choices: Vec<String> = params
                     .get("actions")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
                     .filter_map(|item| item.get("title")?.as_str().map(str::to_string))
                     .collect();
+                // With nothing to choose it is only something said.
+                if choices.is_empty() {
+                    self.answer(id, Value::Null);
+                    return self.shown(&params);
+                }
                 self.act(Action::LspQuestion { asked: self.asked(id), message, choices });
             }
             // Answered by the supervisor, which is where what the user said

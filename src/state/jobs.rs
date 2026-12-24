@@ -294,7 +294,10 @@ impl AppState {
                 prose(
                     &mut text,
                     &mut segments,
-                    &format!("\nAn install goes into the editor's own folder\n{}\n", plan.root.display()),
+                    &match plan.is_ours() {
+                        true => format!("\nAn install goes into the editor's own folder\n{}\n", plan.root.display()),
+                        false => format!("\nAn install {}\n", plan.needs),
+                    },
                 );
                 for plan in &plans {
                     prose(
@@ -321,6 +324,7 @@ impl AppState {
                     &mut text,
                     &mut segments,
                     match plans.len() {
+                        1 if !plan.is_ours() => "\nPress Install above to run it.\n",
                         1 => "\nPress Install above to run it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
                         _ => "\nPick one above and press Install. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
                     },
@@ -392,7 +396,10 @@ impl AppState {
             };
             let mut button = shelf::Button::new(caption, Command::RunShelf);
             if let Some(plan) = &plan {
-                button = button.hinted(format!("into {}", plan.root.display()));
+                button = button.hinted(match plan.is_ours() {
+                    true => format!("into {}", plan.root.display()),
+                    false => plan.needs.to_string(),
+                });
             }
             buttons.push(button);
         }
