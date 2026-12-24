@@ -1676,6 +1676,10 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].name.as_str(), out[0].line, out[0].depth), ("main", 9, 0));
 
+        // One that writes out what it leaves empty.
+        let empty = json!([{ "name": "main", "kind": 12, "selectionRange": null, "range": range(9, 3, 7) }]);
+        assert_eq!(parse_symbols(&empty)[0].line, 9);
+
         // Anything else is no symbols rather than a panic.
         assert!(parse_symbols(&Value::Null).is_empty());
     }
@@ -1786,6 +1790,8 @@ mod tests {
         };
         assert_eq!(signature(0), Some((4, 6)));
         assert_eq!(signature(1), Some((8, 9)));
+        let empty = json!({ "activeParameter": 1, "signatures": [{ "label": "f(a, b)", "activeParameter": null, "parameters": [{ "label": "a" }, { "label": "b" }] }] });
+        assert_eq!(parse_signature(&empty).and_then(|s| s.active), Some((5, 6)), "left empty is not said");
     }
 
     /// Three shapes of `Hover.contents`, one markdown string out. Servers in

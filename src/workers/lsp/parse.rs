@@ -371,9 +371,8 @@ pub(super) fn parse_symbols(result: &Value) -> Vec<Symbol> {
             // declaration where it does not, and a `SymbolInformation`'s
             // `location.range` when it is one of those. What this is for is
             // landing the caret on the name, so the narrowest range wins.
-            let range = item
-                .get("selectionRange")
-                .or_else(|| item.get("range"))
+            let range = given(item, "selectionRange")
+                .or_else(|| given(item, "range"))
                 .or_else(|| item.get("location").and_then(|l| l.get("range")));
             let Span { line, character, end_line, end_character } = range.and_then(parse_span).unwrap_or_default();
             out.push(Symbol {
@@ -854,8 +853,7 @@ pub(super) fn parse_signature(result: &Value) -> Option<Signature> {
         .unwrap_or_default();
     // The signature's own idea of which argument is active beats the reply's,
     // which is what the protocol says and what an overloaded call needs.
-    let active = signature
-        .get("activeParameter")
+    let active = given(signature, "activeParameter")
         .or_else(|| result.get("activeParameter"))
         .and_then(|i| i.as_u64())
         .map(|i| i as usize);
@@ -963,7 +961,7 @@ pub(super) fn parse_related(result: &Value, kind: Ask) -> Vec<super::Declared> {
         // `fromRanges` are places in the caller, whichever way round was asked.
         let calls = entry.get("fromRanges").filter(|_| kind == Ask::Callers).map(parse_ranges).unwrap_or_default();
         let places = match calls.is_empty() {
-            true => item.get("selectionRange").or_else(|| item.get("range")).and_then(parse_span).into_iter().collect(),
+            true => given(item, "selectionRange").or_else(|| item.get("range")).and_then(parse_span).into_iter().collect(),
             false => calls,
         };
         out.extend(places.into_iter().map(|span| super::Declared {
@@ -991,8 +989,8 @@ pub(super) fn is_page(uri: &str) -> bool {
 pub(super) fn parse_locations(result: &Value) -> Vec<Loc> {
     // A LocationLink spells its target differently; prefer the selection range,
     // which is the name rather than the whole body.
-    let one = |value: &Value| match value.get("targetUri") {
-        Some(uri) => place_in(Some(uri), value.get("targetSelectionRange").or_else(|| value.get("targetRange"))),
+    let one = |value: &Value| match given(value, "targetUri") {
+        Some(uri) => place_in(Some(uri), given(value, "targetSelectionRange").or_else(|| given(value, "targetRange"))),
         None => place_in(value.get("uri"), value.get("range")),
     };
     match result {

@@ -9129,6 +9129,30 @@ fn main() { pri
         assert_eq!(state.completions().map(|list| list.shown.len()), Some(3));
     }
 
+    /// Taken back to less than a list was asked for, the server is asked again:
+    /// it may have sent only the names that went on from there.
+    #[test]
+    fn a_list_is_asked_for_again_behind_where_it_was() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("pri\n");
+        state.docs[doc].version += 1;
+        state.views.get_mut(&tab).unwrap().set_cursor(3, false);
+        let request = complete(&mut state, tab, 3);
+        let items = vec![completion("print", "print")];
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }, &w);
+        let asking = |state: &AppState| state.asks.values().any(|ask| ask.kind == Ask::Complete);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("n".into()) }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        assert!(!asking(&state), "back where it was asked, the list is whole");
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        assert!(asking(&state));
+        assert!(state.completions().is_some(), "what there is stays until then");
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        assert!(state.win().completion.is_none(), "nothing is left of the word");
+    }
+
     /// A name with a separator in it is typed through to its end, and what is
     /// typed at the carets above does not lose the list its place.
     #[test]
@@ -12550,7 +12574,10 @@ fn main(el: DOMElement)
     fn a_servers_log_is_one_tab_however_often_it_is_read() {
         let (mut state, w, _) = with_a_file();
         let tabs = state.win().tabs.len();
-        for log in ["first\n", "second\n"] {
+        for log in ["the first, which is longer\n", "second\n"] {
+            if let Some(view) = state.active_tab_id().filter(|_| state.win().tabs.len() > tabs) {
+                state.views.get_mut(&view).unwrap().set_cursor(20, false);
+            }
             state.apply(
                 Action::LspLog { server: "rust-analyzer".into(), language: Language::Rust, root: None, log: Some(log.into()) },
                 &w,
@@ -12559,6 +12586,7 @@ fn main(el: DOMElement)
         assert_eq!(state.win().tabs.len(), tabs + 1);
         let view = state.active_tab_id().unwrap();
         assert_eq!(state.docs[state.views[&view].doc].text.to_string(), "second\n");
+        assert_eq!(state.views[&view].cursor(), 0, "a caret is never past the end of the new one");
         // From the log itself, the server's commands mean that server.
         use crate::keymap::{command::Target, Command};
         assert!(matches!(
@@ -17176,6 +17204,24 @@ fn main(el: DOMElement)
         state.docs[two].read_only = false;
         assert!(state.apply_fixes(fixes(vec![(span(0, 3), "x".into())]), &Footing::Alone, &w));
         assert_eq!(state.docs[two].text.to_string(), "xdef\n");
+    }
+
+    /// A file named twice in one answer is edited once, every place read off the
+    /// text the server had.
+    #[test]
+    fn a_file_named_twice_is_edited_once() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("abcdef\n");
+        let path = state.docs[doc].path.clone().unwrap();
+        let fix = |a, b, text: &str| {
+            let span = crate::workers::lsp::Span { line: 0, character: a, end_line: 0, end_character: b };
+            Fix::Edit { path: path.clone(), version: None, edits: vec![(span, text.into())] }
+        };
+        assert!(state.apply_fixes(vec![fix(0, 1, "long"), fix(3, 4, "X")], &Footing::Alone, &w));
+        assert_eq!(state.docs[doc].text.to_string(), "longbcXef\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "abcdef\n", "one step");
     }
 
     /// A file its server can be asked these things about.

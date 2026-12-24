@@ -455,9 +455,7 @@ impl AppState {
         let showing = self.docs.iter().find(|(_, d)| d.path.is_none() && d.label.as_deref() == Some(title.as_str()));
         let id = match showing.map(|(id, _)| id) {
             Some(id) => {
-                if let Some(doc) = self.docs.get_mut(id) {
-                    doc.refill(Rope::from_str(&patch));
-                }
+                self.refill(id, Rope::from_str(&patch));
                 self.focus_doc(id);
                 id
             }

@@ -305,6 +305,8 @@ pub enum LineEnding {
     Cr,
 }
 
+pub const BYTE_ORDER_MARK: char = '\u{feff}';
+
 /// A server's edits as runs of `text`, top to bottom, their lines ended as the
 /// text's are. `None` when two of them want the same run: all of them or none.
 pub fn placed(text: &Rope, ending: LineEnding, edits: &[(crate::workers::lsp::Span, String)]) -> Option<Vec<(usize, usize, String)>> {
@@ -315,10 +317,13 @@ pub fn placed(text: &Rope, ending: LineEnding, edits: &[(crate::workers::lsp::Sp
         let parts = at > 0 && text.get_char(at - 1) == Some('\r') && text.get_char(at) == Some('\n');
         at - usize::from(parts)
     };
+    // What goes in at the top goes in after a byte order mark, which is one
+    // nowhere else.
+    let marked = text.get_char(0) == Some(BYTE_ORDER_MARK);
     let mut runs: Vec<(usize, usize, String)> = edits
         .iter()
         .map(|(span, new)| {
-            let start = place(span.line, span.character);
+            let start = place(span.line, span.character).max(usize::from(marked && !new.starts_with(BYTE_ORDER_MARK)));
             (start, place(span.end_line, span.end_character).max(start), ending.applied(new))
         })
         .collect();
@@ -2118,6 +2123,12 @@ mod tests {
         assert_eq!(runs, [(1, 1, "n\r\n".to_string()), (1, 2, "X".to_string())]);
         let twice = [(span(0, 0, 0, 2), "X".to_string()), (span(0, 1, 1, 0), String::new())];
         assert!(placed(&text, LineEnding::Crlf, &twice).is_none());
+        // The mark a file begins with stays what it begins with.
+        let marked = Rope::from_str("\u{feff}using B;\n");
+        let top = [(span(0, 0, 0, 0), "using A;\n".to_string())];
+        assert_eq!(placed(&marked, LineEnding::Lf, &top).unwrap(), [(1, 1, "using A;\n".to_string())]);
+        let whole = [(span(0, 0, 1, 0), "\u{feff}using A;\n".to_string())];
+        assert_eq!(placed(&marked, LineEnding::Lf, &whole).unwrap()[0].0, 0, "said again, it is not there twice");
     }
 
     /// A lone CR ends a line, in the text and for the marks under it.

@@ -2698,7 +2698,7 @@ impl Matcher {
 /// not open means: there is nothing in memory to splice. It is bounded by the
 /// files a rename actually touches, and each of them once.
 fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Option<SystemTime>, actions: &Sender<Action>) {
-    use crate::state::document::{placed, LineEnding};
+    use crate::state::document::{placed, LineEnding, BYTE_ORDER_MARK};
     let failed = |why: String| {
         let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
     };
@@ -2713,6 +2713,11 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Opt
         Ok(text) => Rope::from_str(&text),
         Err(e) => return failed(e.to_string()),
     };
+    // Not a column of the first line, to a server that read the file itself.
+    let marked = text.get_char(0) == Some(BYTE_ORDER_MARK);
+    if marked {
+        text.remove(..1);
+    }
     let ending = LineEnding::detect(&text);
     let Some(runs) = placed(&text, ending, edits) else {
         return failed("the server's edits overlap".into());
@@ -2721,6 +2726,9 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Opt
     for (from, to, replacement) in runs.iter().rev() {
         text.remove(*from..*to);
         text.insert(*from, replacement);
+    }
+    if marked && text.get_char(0) != Some(BYTE_ORDER_MARK) {
+        text.insert_char(0, BYTE_ORDER_MARK);
     }
     match crate::disk::replace(path, |to| text.write_to(to)) {
         Ok(()) => notify_parent(actions, path, Touch::Changed),
@@ -3081,6 +3089,11 @@ mod tests {
         splice(&path, &edits, Some(SystemTime::UNIX_EPOCH), &actions);
         assert_eq!(std::fs::read(&path).unwrap(), was);
         assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
+        // A byte order mark is no column of the first line, and stays first.
+        std::fs::write(&path, "\u{feff}use a;\n").unwrap();
+        let edits = [(span(0, 0, 0, 0), "use b;\n".to_string()), (span(0, 4, 0, 5), "c".to_string())];
+        splice(&path, &edits, None, &actions);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "\u{feff}use b;\nuse c;\n");
         let _ = delete::file(&path);
     }
 

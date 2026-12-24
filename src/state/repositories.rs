@@ -625,18 +625,15 @@ impl AppState {
             .or_else(|| self.git_doc_showing(run));
         let id = match existing {
             Some(id) => {
-                if let Some(document) = self.docs.get_mut(id) {
-                    document.refill(Rope::from_str(&header));
-                    document.label = Some(run.title.clone());
-                    document.syntax_choice = run.syntax.map(std::sync::Arc::from);
-                    document.git = Some(Box::new(run.clone()));
-                }
                 // Where you were reading, as far as the new answer reaches: a
                 // re-run of `status` after a commit should not throw the view
                 // back to the top of a long diff. The scroll is in lines, so
                 // it survives the buffer being emptied and refilled.
-                for view in self.views.values_mut().filter(|v| v.doc == id) {
-                    view.clamp(0);
+                self.refill(id, Rope::from_str(&header));
+                if let Some(document) = self.docs.get_mut(id) {
+                    document.label = Some(run.title.clone());
+                    document.syntax_choice = run.syntax.map(std::sync::Arc::from);
+                    document.git = Some(Box::new(run.clone()));
                 }
                 self.focus_doc(id);
                 id

@@ -1976,7 +1976,14 @@ impl AppState {
         outline.symbols = symbols;
         outline.followed = None;
         let text = outline.text();
-        doc.refill(Rope::from_str(&text));
+        self.refill(id, Rope::from_str(&text));
+    }
+
+    /// New text in a composed document, in place of what it held. Its views
+    /// stay scrolled where they are, as far as the new text reaches.
+    fn refill(&mut self, id: DocId, text: Rope) {
+        let Some(doc) = self.docs.get_mut(id) else { return };
+        doc.refill(text);
         for view in self.views.values_mut().filter(|v| v.doc == id) {
             view.clamp(0);
         }

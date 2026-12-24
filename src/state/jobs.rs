@@ -43,17 +43,10 @@ impl AppState {
             self.views.get(&view).map(|v| v.doc).map(|doc| (view, doc))
         }) {
             Some((view, doc)) => {
+                self.refill(doc, document.text);
                 if let Some(existing) = self.docs.get_mut(doc) {
-                    existing.text = document.text;
                     existing.segments = document.segments;
                     existing.label = document.label;
-                    existing.version += 1;
-                    existing.dirty.everything_from(0);
-                    // The output that was there described the last run. There
-                    // is nothing in here anybody typed, so there is nothing to
-                    // undo back to.
-                    existing.history.forget();
-                    existing.highlights.stale();
                 }
                 // Back to the top, not merely clamped. A git re-run keeps
                 // where you were reading because the answer is the same
@@ -63,7 +56,6 @@ impl AppState {
                 // past the end of it shows a blank tab that nothing arrives to
                 // correct.
                 for view in self.views.values_mut().filter(|v| v.doc == doc) {
-                    view.clamp(0);
                     view.scroll_y = 0.0;
                     view.scroll_row = 0;
                 }
@@ -231,7 +223,7 @@ impl AppState {
             .map(|(id, _)| id);
         let id = match showing {
             Some(id) => {
-                self.docs[id].refill(text);
+                self.refill(id, text);
                 self.focus_doc(id);
                 id
             }

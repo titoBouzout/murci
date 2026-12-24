@@ -58,6 +58,9 @@ pub struct Session {
     /// and it is dropped rather than drawn.
     pub version: u64,
     pub at: usize,
+    /// The caret the server answered about: it was told of what is typed up to
+    /// there, and may have left out the names that do not go on from it.
+    pub answered_at: usize,
     /// What accepts a row that does not say for itself, where the list did.
     pub commits: Option<Vec<char>>,
     /// The page about each row rested on so far, by its place in `items`: a
@@ -213,17 +216,23 @@ pub fn score(prefix: &str, name: &str) -> Option<i32> {
 /// still worth is its *shape*, so `map(${1:f})` goes in as `map(f)` with `f`
 /// selected, and the next thing typed replaces it. The stops after the first
 /// are flattened to their defaults and left as ordinary text, which is what
-/// they would have become anyway.
+/// they would have become anyway. One with nothing in it is a place to type.
 ///
 /// `$0`, where the server says the caret finally belongs, wins when there is
-/// no placeholder to select — that is a snippet whose shape is "put me here",
-/// like a pair of brackets to type between.
+/// no other stop — that is a snippet whose shape is "put me here", like a pair
+/// of brackets to type between.
 pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
     let mut out = String::new();
     // Characters, not bytes: what comes back from here is a span for a caret.
     let mut count = 0usize;
-    // The lowest-numbered placeholder with something to select, and `$0`.
+    // The lowest-numbered stop, where it has something to select if it has that
+    // anywhere, and `$0`.
     let mut first: Option<(u32, usize, usize)> = None;
+    let stop = |first: &mut Option<(u32, usize, usize)>, number: u32, start: usize, end: usize| {
+        if first.is_none_or(|(n, from, to)| number < n || (number == n && from == to && start < end)) {
+            *first = Some((number, start, end));
+        }
+    };
     let mut zero: Option<usize> = None;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -251,8 +260,9 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
                 number = number.saturating_mul(10).saturating_add(digit);
                 chars.next();
             }
-            if number == 0 {
-                zero.get_or_insert(count);
+            match number {
+                0 => _ = zero.get_or_insert(count),
+                _ => stop(&mut first, number, count, count),
             }
             continue;
         }
@@ -266,6 +276,8 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
             continue;
         }
         let name: String = std::iter::from_fn(|| chars.next_if(|c| c.is_alphanumeric() || *c == '_')).collect();
+        // One that only repeats another, changed, is nowhere to type.
+        let repeats = chars.peek() == Some(&'/');
         let body = match chars.next() {
             // Nested stops inside a default are flattened by the same rules.
             Some(':') => flatten(&up_to_brace(&mut chars)).0,
@@ -301,7 +313,7 @@ pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
             Ok(0) => {
                 zero.get_or_insert(start);
             }
-            Ok(number) if !body.is_empty() && first.is_none_or(|(n, _, _)| number < n) => first = Some((number, start, count)),
+            Ok(number) if !repeats => stop(&mut first, number, start, count),
             _ => {}
         }
     }
@@ -427,9 +439,11 @@ mod tests {
         assert_eq!(flatten("${1|pub,pub(crate)|} fn"), ("pub fn".into(), Some((0, 3))));
         // With nothing to select, `$0` says where the caret goes.
         assert_eq!(flatten("println!($0)"), ("println!()".into(), Some((9, 9))));
-        // Bare stops leave nothing behind, and an escaped dollar is a dollar.
-        assert_eq!(flatten("assert!($1)"), ("assert!()".into(), None));
-        assert_eq!(flatten("\\$$1x"), ("$x".into(), None));
+        // A bare stop is a place to type, before the one to end at, and an
+        // escaped dollar is a dollar.
+        assert_eq!(flatten("log($1, $2)$0"), ("log(, )".into(), Some((4, 4))));
+        assert_eq!(flatten("\\$$1x"), ("$x".into(), Some((1, 1))));
+        assert_eq!(flatten("$1 = ${1:a}"), (" = a".into(), Some((3, 4))), "the one of the two with something in it");
         // A variable nobody here can answer is dropped, not typed out.
         assert_eq!(flatten("// ${TM_FILENAME}"), ("// ".into(), None));
         assert_eq!(flatten("${TM_SELECTED_TEXT:it} = ${1:x}"), ("it = x".into(), Some((5, 6))), "but for what it says to say instead");

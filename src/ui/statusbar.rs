@@ -734,7 +734,7 @@ fn lsp(
     // the sidebar no longer carries a list of servers this is the only place
     // that offers it: not a dim fact you may click, but a button saying what
     // it would install, in the colour the rest of the line uses for "there is
-    // something here". It resolves the same command the Code menu does, and
+    // something here". It does what the command of that name does, and
     // shows what would run before running anything.
     //
     // Only `NotInstalled`, which is the server having been looked for and not

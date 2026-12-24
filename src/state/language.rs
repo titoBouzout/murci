@@ -17,6 +17,31 @@ const WIDEN_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200
 /// then what lays the result out.
 const BEFORE_A_SAVE: [Ask; 4] = [Ask::FixAll, Ask::OrganizeImports, Ask::BeforeSave, Ask::Format];
 
+/// One edit a file: what is said of it more than once was all worked out from
+/// the same text. Not across a file being moved, made or deleted in between.
+fn gathered(fixes: Vec<Fix>) -> Vec<Fix> {
+    let mut out: Vec<Fix> = Vec::with_capacity(fixes.len());
+    // Where in `out` each file edited since the last of those is.
+    let mut places: HashMap<PathBuf, usize> = HashMap::new();
+    for fix in fixes {
+        let Fix::Edit { path, version, edits } = fix else {
+            places.clear();
+            out.push(fix);
+            continue;
+        };
+        if let Some(Fix::Edit { version: known, edits: before, .. }) = places.get(&path).and_then(|at| out.get_mut(*at))
+            && (known.is_none() || version.is_none() || *known == version)
+        {
+            *known = known.or(version);
+            before.extend(edits);
+            continue;
+        }
+        places.insert(path.clone(), out.len());
+        out.push(Fix::Edit { path, version, edits });
+    }
+    out
+}
+
 impl AppState {
     /// What the server a document is announced to can be asked unasked.
     pub(super) fn able_of(&self, doc: &Document) -> Option<&crate::workers::lsp::Abilities> {
@@ -1443,7 +1468,7 @@ impl AppState {
     /// in the wrong places is worse than either. Whether the text is now what
     /// they make of it, which it may have been already.
     pub(super) fn apply_fixes(&mut self, fixes: Vec<Fix>, footing: &Footing, w: &Workers) -> bool {
-        let fixes = self.before_moves(fixes);
+        let fixes = gathered(self.before_moves(fixes));
         let stale = fixes.iter().any(|fix| {
             let Fix::Edit { path, version, .. } = fix else { return false };
             let Some(id) = self.doc_by_path(path) else { return false };
@@ -1591,7 +1616,8 @@ impl AppState {
     /// is made. Asked, because files nobody has open have no undo.
     fn offer_to_follow(&mut self, at: usize) {
         let Some(moves) = self.moves.get_mut(at).filter(|moves| moves.left.is_empty() && !moves.fixes.is_empty()) else { return };
-        let mut fixes = std::mem::take(&mut moves.fixes);
+        // Every server had its say, and two of them may be about one file.
+        let mut fixes = gathered(std::mem::take(&mut moves.fixes));
         let (asked, files) = (moves.asked, moves.files.clone());
         // A file that is gone has nothing to change in it.
         let gone = |path: &Path| files.iter().any(|(from, to)| to.is_none() && path.starts_with(from));
@@ -2062,6 +2088,7 @@ impl AppState {
             incomplete,
             version: doc.version,
             at: caret,
+            answered_at: caret,
             commits,
             described: HashMap::new(),
         };
@@ -2222,6 +2249,12 @@ impl AppState {
             // A separator typed since is the word having ended, unless a name
             // on offer has it right there: a property of CSS, a macro of Rust.
             let since = self.win().completion.as_ref().map_or(start, |c| c.at.clamp(start, caret));
+            // Taken back past what it answers, it may be missing names; and
+            // with nothing left of the word there is nothing to ask about.
+            let short = self.win().completion.as_ref().is_some_and(|c| caret < c.answered_at);
+            if short && prefix.is_empty() {
+                return self.close_completions_of(view, w);
+            }
             let ends = |c: char| !word(c) && (c.is_whitespace() || !self.offers_on(&prefix));
             if text.slice(since..caret).chars().any(ends) {
                 return self.close_completions_of(view, w);
@@ -2235,7 +2268,7 @@ impl AppState {
             // The server said its list was partial, so a longer prefix is a
             // different list and only it knows what is in it. What there is
             // stays up until it says.
-            if self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
+            if short || self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
                 return self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
             }
             // Narrowed to nothing: the word being typed is not one the server
@@ -2385,13 +2418,12 @@ impl AppState {
         // what these are written in. One that would land inside what a caret
         // is replacing is dropped — two edits over the same run is a mangled
         // buffer, and this side is the one the user is looking at.
-        let mut ranges: Vec<(usize, usize, String, Option<usize>)> = extra
-            .iter()
-            .map(|(span, text)| {
-                let start = document.char_of_lsp(span.line, span.character);
-                let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
-                (start, end, document.line_ending.applied(text), None)
-            })
+        let elsewhere = document::placed(&document.text, document.line_ending, &extra);
+        let refused = elsewhere.is_none();
+        let mut ranges: Vec<(usize, usize, String, Option<usize>)> = elsewhere
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(start, end, text)| (start, end, text, None))
             .filter(|(start, end, ..)| !targets.iter().any(|(a, b)| start < b && a < end))
             .collect();
         // Under the line each caret is on.
@@ -2478,6 +2510,9 @@ impl AppState {
         }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+        if refused {
+            self.set_status("nothing was imported: the language server's edits overlap");
+        }
         // A name that came with its brackets left the caret inside a call.
         if self.lsp_settings.signature_while_typing && inside_a_call {
             self.ask_signature(view, w);
