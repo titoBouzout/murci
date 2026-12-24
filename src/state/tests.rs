@@ -17103,6 +17103,29 @@ fn main(el: DOMElement)
         assert!(state.is_saving(&path));
     }
 
+    /// A server that sends all of the file back is laying it out as a
+    /// formatter does, and the save waits for what changed to be found.
+    #[test]
+    fn a_layout_of_the_whole_file_goes_the_way_of_a_formatters() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.docs[doc].text = Rope::from_str("a=1\nb = 2\nc = 3\n");
+        let request = ask(&mut state, tab, Ask::Format);
+        state.asks.get_mut(&request).unwrap().save = true;
+        let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 3, end_character: 0 };
+        let edits = vec![(span, "a = 1\nb = 2\nc = 3\n".to_string())];
+        state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![Fix::Edit { path: path.clone(), version: None, edits }]) }, &w);
+        assert!(!state.is_saving(&path) && state.save_waiting(doc));
+        let request = *state.formats.keys().next().expect("being narrowed");
+        state.views.get_mut(&tab).unwrap().set_cursor(8, false);
+        let splice = |at| crate::workers::format::Splice { start: at, end: at, text: " ".into() };
+        state.apply(Action::LaidOut { request, laid: crate::workers::format::Laid::Edits(vec![splice(1), splice(2)]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a = 1\nb = 2\nc = 3\n");
+        assert_eq!(state.views[&tab].cursor(), 10, "the caret is where it was in the text");
+        assert!(state.is_saving(&path));
+    }
+
     /// Saved under another name while the server was at it, the buffer is
     /// still what is laid out, and never the file it used to be.
     #[test]

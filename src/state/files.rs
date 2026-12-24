@@ -616,7 +616,7 @@ impl AppState {
 
     /// Whether a save of this document is waiting on a server or a formatter:
     /// of the document, since two views of a file are one buffer.
-    fn save_waiting(&self, doc: DocId) -> bool {
+    pub(super) fn save_waiting(&self, doc: DocId) -> bool {
         self.asks.values().any(|ask| ask.save && ask.doc == doc) || self.formats.values().any(|job| job.save && job.doc == doc)
     }
 
@@ -808,32 +808,12 @@ impl AppState {
             return;
         }
         let last = document.len_chars();
-        let mut edits: Vec<Edit> = splices
+        let runs = splices
             .iter()
             .filter(|splice| splice.start <= splice.end && splice.end <= last)
-            .map(|splice| Edit {
-                start: splice.start,
-                removed: document.text.slice(splice.start..splice.end).to_string(),
-                inserted: splice.text.clone(),
-            })
-            .filter(|edit| edit.removed != edit.inserted)
+            .map(|splice| (splice.start, splice.end, splice.text.clone()))
             .collect();
-        // Back to front, so every `start` is still true when its splice runs.
-        edits.sort_by_key(|edit| edit.start);
-        edits.reverse();
-        if edits.is_empty() {
-            return;
-        }
-        let Some(document) = self.docs.get_mut(doc_id) else { return };
-        document.apply_edits(&edits);
-        self.follow_edits(None, doc_id, &edits);
-        self.record(
-            doc_id,
-            Transaction::new(Carets::Nobodys, edits),
-            history::Grouping::Alone,
-        );
-        self.request_highlight(doc_id, w);
-        self.notify_lsp_change(doc_id, w);
+        self.replace_runs(doc_id, runs, w);
     }
 
     /// What saving does to the text first: trailing blanks off, and a final

@@ -91,6 +91,30 @@ pub fn lay_out(actions: &Sender<Action>, request: u64, job: Job) {
     });
 }
 
+/// Find what really changes in runs a language server rewrote whole, on a
+/// thread of its own. Several answer with all of the file, and a caret in it
+/// has nowhere to stay.
+pub fn narrow(actions: &Sender<Action>, request: u64, text: ropey::Rope, runs: Vec<(usize, usize, String)>) {
+    let actions = actions.clone();
+    std::thread::spawn(move || {
+        let _ = actions.send(Action::LaidOut { request, laid: narrowed(&text, &runs) });
+    });
+}
+
+fn narrowed(text: &ropey::Rope, runs: &[(usize, usize, String)]) -> Laid {
+    let edits: Vec<Splice> = runs
+        .iter()
+        .flat_map(|(from, to, new)| {
+            let within = splices(&text.slice(*from..*to).to_string(), new);
+            within.into_iter().map(move |edit| Splice { start: from + edit.start, end: from + edit.end, ..edit })
+        })
+        .collect();
+    match edits.is_empty() {
+        true => Laid::Unchanged,
+        false => Laid::Edits(edits),
+    }
+}
+
 fn perform(job: &Job) -> Laid {
     let dir = job.path.parent().unwrap_or(std::path::Path::new("."));
     // The first entry whose condition holds *and* whose program is there. A
@@ -493,6 +517,16 @@ fn trimmed(start: usize, removed: String, text: String) -> Splice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All of a file sent back is only what changed in it.
+    #[test]
+    fn a_file_rewritten_whole_is_narrowed_to_what_changed() {
+        let text = ropey::Rope::from_str("# é\na=1\nb = 2\nc=3\n");
+        let spaced = |at| Splice { start: at, end: at + 1, text: " = ".into() };
+        let Laid::Edits(edits) = narrowed(&text, &[(4, 18, "a = 1\nb = 2\nc = 3\n".into())]) else { panic!("it changed") };
+        assert_eq!(edits, [spaced(5), spaced(15)]);
+        assert!(matches!(narrowed(&text, &[(0, 18, text.to_string())]), Laid::Unchanged));
+    }
 
     /// A program left running behind the formatter holds its output open. The
     /// budget is over that as well.

@@ -981,6 +981,7 @@ impl AppState {
                     self.save_on(ask.view, Some(ask.kind), w);
                 }
             }
+            LspReply::Edits(fixes) if ask.kind == Ask::Format && self.lay_out_narrowly(&ask, &fixes, w) => {}
             LspReply::Edits(mut fixes) => {
                 // Saved under another name since: the buffer was asked about,
                 // and the old file is not it any more.
@@ -1815,6 +1816,23 @@ impl AppState {
             }
         }
         fixes
+    }
+
+    /// A layout that rewrites lines whole goes the way of a formatter's: what
+    /// changed in them is found off this thread, and the save waits for it.
+    /// Whether it does.
+    fn lay_out_narrowly(&mut self, ask: &PendingAsk, fixes: &[Fix], w: &Workers) -> bool {
+        let [Fix::Edit { edits, .. }] = fixes else { return false };
+        if !edits.iter().any(|(span, _)| span.end_line > span.line + 1) {
+            return false;
+        }
+        let Some(doc) = self.docs.get(ask.doc).filter(|doc| doc.version == ask.version && !doc.read_only) else { return false };
+        let Some(runs) = document::placed(&doc.text, doc.line_ending, edits) else { return false };
+        let text = doc.text.clone();
+        let request = self.next_request();
+        self.formats.insert(request, PendingFormat { view: ask.view, doc: ask.doc, version: ask.version, save: ask.save });
+        crate::workers::format::narrow(&w.actions, request, text, runs);
+        true
     }
 
     /// Splice a server's edits into one open document, as one undo step.
