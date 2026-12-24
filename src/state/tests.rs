@@ -9227,6 +9227,26 @@ na
         state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
     }
 
+    /// What is waited for is said until it is there, and no longer.
+    #[test]
+    fn the_status_line_waits_no_longer_than_the_answer() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        let path = state.docs[doc].path.clone().unwrap();
+        let places = [0, 1].map(|character| crate::workers::lsp::Loc { path: path.clone(), line: 0, character });
+        let refer = || Action::LspQuery { view: tab, kind: Ask::References, at: None, auto: false };
+        state.apply(refer(), &w);
+        assert!(state.win().status.contains(Ask::References.label()), "{}", state.win().status);
+        let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::References).expect("asked").0;
+        state.apply(Action::LspReply { request, reply: LspReply::Locations(places.to_vec()) }, &w);
+        assert!(state.win().palette.is_some());
+        assert_eq!(state.win().status, "");
+        // Something else said meanwhile is not its to take down.
+        state.apply(refer(), &w);
+        state.set_status("saved");
+        state.call_off(|_, ask| ask.kind == Ask::References, &w);
+        assert_eq!(state.win().status, "saved");
+    }
+
     /// Places outside the file, or that end before they start, are taken as the
     /// nearest there is: a server that has lost its place takes nothing with it.
     #[test]

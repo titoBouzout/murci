@@ -88,6 +88,11 @@ fn asked_of_a_block(kind: Ask) -> bool {
     )
 }
 
+/// What the status line says until the answer comes.
+fn waiting_for(kind: Ask) -> String {
+    format!("{}…", kind.label())
+}
+
 impl AppState {
     /// The block of code at a place of a file, where there is a server for what
     /// it is written in.
@@ -363,7 +368,15 @@ impl AppState {
         };
         w.lsp.query(request, kind, path, language, root, line, character, detail, patience);
         if !auto {
-            self.set_status(format!("{}…", kind.label()));
+            self.set_status(waiting_for(kind));
+        }
+    }
+
+    /// Take down that a question is waited for, where that is still what is said.
+    fn waited(&mut self, ask: &PendingAsk) {
+        let said = waiting_for(ask.kind);
+        for window in self.windows.iter_mut().filter(|window| !ask.auto && window.status == said) {
+            window.status.clear();
         }
     }
 
@@ -388,6 +401,7 @@ impl AppState {
     pub(super) fn call_off(&mut self, like: impl Fn(u64, &PendingAsk) -> bool, w: &Workers) {
         let off: Vec<(u64, PendingAsk)> = self.asks.extract_if(|id, ask| like(*id, ask)).collect();
         for (id, ask) in off {
+            self.waited(&ask);
             self.save_anyway(&ask, w);
             w.lsp.cancel(id);
         }
@@ -937,6 +951,7 @@ impl AppState {
         let Some(mut ask) = self.asks.remove(&request) else {
             return;
         };
+        self.waited(&ask);
         let reply = self.out_of_block(&ask, reply);
         // About the text before the name went in, which has moved on by design.
         if ask.kind == Ask::Resolve {
