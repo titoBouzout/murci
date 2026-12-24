@@ -91,6 +91,7 @@ pub(super) struct Ears {
     pub(super) writer: Writer,
     pub(super) logs: Logs,
     pub(super) pending: Pending,
+    pub(super) at_work: AtWork,
     /// Set by every message: a server that says anything is not wedged.
     pub(super) heard: Arc<AtomicBool>,
     /// Told once where the server runs is settled, and nothing where it is
@@ -201,14 +202,20 @@ impl Progress {
 // Any reader, so the loop can be tested with a pipe of bytes.
 pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
     let mut stdout = BufReader::new(stdout);
-    let mut listener = Listener { ears, said: Value::Null, since: Vec::new(), legend: Legend::default(), progress: Progress::default() };
+    let mut listener = Listener { ears, said: Value::Null, since: Vec::new(), legend: Legend::default(), progress: Progress::default(), hollow: None };
     // One buffer for every message this server ever sends, rather than one
     // allocation per message: a server publishing diagnostics as a project
     // builds sends thousands of them.
     let mut body: Vec<u8> = Vec::new();
     let why = loop {
         match read_message(&mut stdout, &mut body) {
-            Ok(true) => listener.hear(&body),
+            Ok(true) => {
+                listener.hear(&body);
+                // Nothing it says from here on is an answer.
+                if let Some(why) = listener.hollow.take() {
+                    break Lost::Hollow(why);
+                }
+            }
             Ok(false) => {}
             Err(why) => break why,
         }
@@ -219,7 +226,7 @@ pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
         }
     };
     let why = match why {
-        Lost::Garbled(why) => why,
+        Lost::Garbled(why) | Lost::Hollow(why) => why,
         // Its own last words say more than ours, once the stderr drain has
         // had a moment to catch them.
         Lost::Ended(_) if listener.ears.starved.recv().is_ok_and(|starved| starved()) => {
@@ -231,12 +238,15 @@ pub(super) fn read_loop(stdout: impl Read, ears: Ears) {
             tail.lines().rev().map(str::trim).find(|line| !line.is_empty()).map_or(why, str::to_string)
         }
     };
-    listener.tell(Said::Exited(why));
+    let over = listener.ears.at_work.oldest();
+    listener.tell(Said::Exited { why, over });
 }
 
 enum Lost {
     Ended(String),
     Garbled(String),
+    /// It runs on without the process that did its work.
+    Hollow(String),
 }
 
 /// One message into `body`. `false` for headers that promise none.
@@ -283,6 +293,8 @@ struct Listener {
     /// What the numbers of a semantic token mean, out of the two.
     legend: Legend,
     progress: Progress,
+    /// Why it is no use any more, once it has said so.
+    hollow: Option<String>,
 }
 
 impl Listener {
@@ -337,7 +349,9 @@ impl Listener {
     /// A response to a query of ours. Anything we did not ask for is not ours
     /// to answer, and the map is what tells the two apart.
     fn replied(&self, id: &Value, message: &Envelope) {
-        let owed = id.as_i64().and_then(|id| self.ears.pending.lock().ok()?.remove(&id));
+        let Some(id) = id.as_i64() else { return };
+        self.ears.at_work.answered(id);
+        let owed = self.ears.pending.lock().ok().and_then(|mut pending| pending.remove(&id));
         let Some(Owed { request, kind, about, version, detail, task }) = owed else { return };
         if kind == Ask::Pull {
             let outcome = match &message.error {
@@ -535,7 +549,14 @@ impl Listener {
             // will not load, a toolchain that is missing; `info` and `log` are
             // the server talking to its own developers, and go in its log.
             "window/showMessage" => self.shown(&tree(params)),
-            "window/logMessage" => self.noted(&tree(params)),
+            "window/logMessage" => {
+                let params = tree(params);
+                self.noted(&params);
+                let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
+                if typescript::lost_its_compiler(&self.ears.command, text) {
+                    self.hollow = Some(typescript::why_lost(&read_log(&self.ears.logs.noted)));
+                }
+            }
             _ => {}
         }
     }

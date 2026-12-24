@@ -384,7 +384,13 @@ fn put(server: &mut Server, run: u64, step: Step, path: &Path) {
         Step::Meaning => to_tsserver("semanticDiagnosticsSync", path, json!({})),
         Step::File => pull_params(&server.caps, path),
     };
-    ask(server, run, Ask::Check, path, Detail::Check(step), &params, None, None);
+    if !ask(server, run, Ask::Check, path, Detail::Check(step), &params, None, None)
+        && let Some(sweep) = &server.sweep
+    {
+        let found = Found::Nothing(format!("{} died of it before", server.command));
+        let said = Said::Checked { run, about: path.to_path_buf(), found };
+        let _ = sweep.supervisor.send(LspMessage::Internal(sweep.key.clone(), server.pid(), said));
+    }
 }
 
 #[cfg(test)]

@@ -13,6 +13,21 @@ pub(super) fn is_install(name: &str) -> bool {
     matches!(name, "node_modules" | "package-lock.json" | "npm-shrinkwrap.json" | "yarn.lock" | "pnpm-lock.yaml" | "bun.lock" | "bun.lockb")
 }
 
+/// Whether what `typescript-language-server` just logged is that the `tsserver`
+/// under it is gone. Killed by a signal, that is all it does about it: it goes
+/// on running, and answers everything with nothing.
+pub(super) fn lost_its_compiler(command: &str, logged: &str) -> bool {
+    super::registry::name_of(command) == "typescript-language-server" && logged.contains("[tsserver] Exited")
+}
+
+/// Why, by what it logged on the way there.
+pub(super) fn why_lost(log: &str) -> String {
+    match log.contains("heap out of memory") {
+        true => "tsserver ran out of memory (maxTsServerMemory in lsp.json)".into(),
+        false => "tsserver ended (its log says more)".into(),
+    }
+}
+
 const MANIFEST: &str = "package.json";
 
 /// Our own copy's folder under `servers/`. Apart from the other npm packages,

@@ -976,8 +976,8 @@ pub enum Said {
     /// is wedged: a cold rust-analyzer indexing looks exactly like one that
     /// has stopped answering, but for this.
     Busy,
-    /// Its process ended, and why.
-    Exited(String),
+    /// Its process ended, or is no use any more: why, and what it was at.
+    Exited { why: String, over: Option<Asked> },
     /// The code actions it just offered, exactly as it wrote them. See
     /// [`Server::offered`].
     Offered(u64, Vec<Value>),
@@ -1286,6 +1286,7 @@ mod tests {
                 writer: Writer(writer),
                 logs: Logs::default(),
                 pending: Arc::new(Mutex::new(HashMap::new())),
+                at_work: AtWork::default(),
                 heard: Arc::default(),
                 starved: crossbeam_channel::bounded(0).1,
             };
@@ -1297,7 +1298,7 @@ mod tests {
         let (ears, heard, _a, _w) = plumbing(0);
         read_loop(std::io::Cursor::new(b"Content-Length: 1125899906842624\r\n\r\n".to_vec()), ears);
         let said = heard.try_iter().find_map(|msg| match msg {
-            LspMessage::Internal(_, _, Said::Exited(why)) => Some(why),
+            LspMessage::Internal(_, _, Said::Exited { why, .. }) => Some(why),
             _ => None,
         });
         let said = said.expect("the reader gave up on it");
@@ -1353,7 +1354,7 @@ mod tests {
         ears.starved = starved;
         read_loop(std::io::empty(), ears);
         let said = heard.try_iter().find_map(|msg| match msg {
-            LspMessage::Internal(_, _, Said::Exited(why)) => Some(why),
+            LspMessage::Internal(_, _, Said::Exited { why, .. }) => Some(why),
             _ => None,
         });
         assert!(said.is_some_and(|why| why.contains("server_memory_percent")));
@@ -3223,6 +3224,67 @@ while True:
         }
         assert!(wait(5_000, &|a| matches!(a, Action::LspServerLost { .. })).is_some(), "never given up on");
         handle.shutdown();
+    }
+
+    /// What a server dies of is not asked of the next one, however often it is
+    /// wanted, and everything else is: called off or not, and in that file only.
+    #[test]
+    fn what_kills_a_server_is_dropped_and_the_rest_goes_on() {
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // It dies of hints about `x`, a moment after it is asked for them.
+        let body = FAKE_SERVER.replace("    elif method == 'textDocument/hover':", concat!(
+            "    elif method == 'textDocument/inlayHint':\n",
+            "        if msg['params']['textDocument']['uri'].endswith('x'): import time; time.sleep(0.3); sys.exit(1)\n",
+            "        send({'jsonrpc': '2.0', 'id': id, 'result': []})\n",
+            "    elif method == 'textDocument/hover':",
+        )).replace("'capabilities': {}", "'capabilities': {'inlayHintProvider': True}");
+        let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-fatal", &body) else { return };
+        let run = |line| Detail::Run(Span { line, character: 0, end_line: line + 1, end_character: 0 });
+        let ask = |request, kind, path: &PathBuf, detail| handle.query(request, kind, path.clone(), Language::Html, None, 0, 0, detail, None);
+        let reply = |request| match wait(10_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)) {
+            Some(Action::LspReply { reply, .. }) => reply,
+            _ => panic!("{request} was never answered"),
+        };
+        let other = path.with_file_name("other");
+        let open = || {
+            for path in [&path, &other] {
+                handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\nb\n"));
+            }
+        };
+        open();
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
+        ask(1, Ask::Hints, &path, run(0));
+        handle.cancel(1);
+        ask(2, Ask::Hover, &path, Detail::None);
+        assert!(matches!(reply(2), LspReply::Failed(_)), "it went down with the server");
+        let Some(Action::LspSaid { text, .. }) = wait(5_000, &|a| matches!(a, Action::LspSaid { .. })) else { panic!("nothing said") };
+        assert!(text.contains("inlay hints of x"), "{text}");
+        open();
+        for round in 0..u64::from(MAX_CRASHES) + 2 {
+            ask(10 + 2 * round, Ask::Hints, &path, run(round as usize));
+            assert!(matches!(reply(10 + 2 * round), LspReply::Failed(why) if why.contains("died of this")));
+            ask(11 + 2 * round, Ask::Hover, &path, Detail::None);
+            assert!(matches!(reply(11 + 2 * round), LspReply::Hover(_)), "the rest is not answered");
+        }
+        ask(50, Ask::Hints, &other, run(0));
+        assert!(matches!(reply(50), LspReply::Hints(_)), "another file lost its hints");
+        // Opened again, it is asked again.
+        handle.did_close(path.clone(), Language::Html, None);
+        open();
+        ask(60, Ask::Hints, &path, run(0));
+        assert!(matches!(reply(60), LspReply::Failed(why) if !why.contains("died of this")));
+        handle.shutdown();
+    }
+
+    /// `typescript-language-server` outlives the process that knows anything,
+    /// and says so only in its log.
+    #[test]
+    fn a_server_without_its_compiler_is_a_server_that_ended() {
+        let logged = "[lspserver] [tsclient] [tsserver] Exited. Code: null. Signal: SIGABRT";
+        assert!(typescript::lost_its_compiler("/x/typescript-language-server", logged));
+        assert!(!typescript::lost_its_compiler("other", logged));
+        assert!(!typescript::lost_its_compiler("typescript-language-server", "[tsserver] Started"));
+        assert!(typescript::why_lost("FATAL ERROR: JavaScript heap out of memory").contains("maxTsServerMemory"));
     }
 
     /// An announcement made to a server that has been given up on is not taken,

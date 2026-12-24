@@ -1,7 +1,8 @@
 //! The supervisor thread: one loop owning every running server.
 
 use super::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
 use serde::{Serialize, Serializer};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use crate::state::action::Action;
 use crate::state::progress::{Ended, Reporter};
@@ -51,6 +53,62 @@ impl Owed {
     }
 }
 
+/// What was asked of a server, to know it by should the server die of it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Asked {
+    pub(super) kind: Ask,
+    pub(super) about: PathBuf,
+    /// Which question of its kind about that file. None for a kind asked again
+    /// and again as the file is read and typed in: that one goes as a whole.
+    exactly: Option<u64>,
+}
+
+impl Asked {
+    pub(super) fn of(kind: Ask, about: &Path, version: u64, params: &str) -> Asked {
+        let exactly = (!DRAWN.contains(&kind) && kind != Ask::Pull).then(|| {
+            let mut hasher = rustc_hash::FxHasher::default();
+            (version, params).hash(&mut hasher);
+            hasher.finish()
+        });
+        Asked { kind, about: about.to_path_buf(), exactly }
+    }
+
+    fn is_all_of_its_kind(&self) -> bool {
+        self.exactly.is_none()
+    }
+}
+
+/// What a server was sent and has not answered, by the protocol's id. Called
+/// off or given up on, a question stays: it may be what the server is stuck in.
+/// The oldest is what it is taken to have died of.
+#[derive(Clone, Default)]
+pub(super) struct AtWork(Arc<Mutex<BTreeMap<i64, Asked>>>);
+
+impl AtWork {
+    /// More than a server has at once, but for one that never answers what was
+    /// called off.
+    const KEPT: usize = 64;
+
+    pub(super) fn begin(&self, id: i64, asked: Asked) {
+        if let Ok(mut asked_of) = self.0.lock() {
+            asked_of.insert(id, asked);
+            if asked_of.len() > Self::KEPT {
+                asked_of.pop_first();
+            }
+        }
+    }
+
+    pub(super) fn answered(&self, id: i64) {
+        if let Ok(mut asked_of) = self.0.lock() {
+            asked_of.remove(&id);
+        }
+    }
+
+    pub(super) fn oldest(&self) -> Option<Asked> {
+        self.0.lock().ok()?.first_key_value().map(|(_, asked)| asked.clone())
+    }
+}
+
 /// When a question stops being worth waiting for.
 struct Waiting {
     at: Instant,
@@ -65,7 +123,7 @@ struct Waiting {
 /// be read: whether it is answered at all is only known once it has started.
 struct HeldQuery {
     id: i64,
-    about: PathBuf,
+    asked: Asked,
     body: String,
 }
 
@@ -174,6 +232,9 @@ pub(super) struct Server {
     /// The files being read to be lent, by the number of the read.
     pub(super) reading: HashMap<PathBuf, u64>,
     pending: Pending,
+    at_work: AtWork,
+    /// What the processes before this one died of, which it is not asked.
+    fatal: HashSet<Asked>,
     /// What the server said it can do, from its `initialize` reply. Empty
     /// until then, which is why nothing that reads it happens before.
     pub(super) caps: Value,
@@ -411,6 +472,8 @@ pub(super) fn run(
     // dying. One entry per language/root that has ever crashed, which is
     // bounded by the servers there are, not by the crashes.
     let mut crashes: HashMap<Key, (Instant, u32)> = HashMap::new();
+    // What each server that died had died of, until its replacement has it.
+    let mut fatal: HashMap<Key, HashSet<Asked>> = HashMap::new();
     // The end of what each server wrote, about [`LOG_KEEP`] bytes of each kind.
     // Under the command that wrote it. Outlives the process, because a server that died is the one whose log
     // is worth reading; bounded by the servers there are, like `crashes`.
@@ -495,6 +558,7 @@ pub(super) fn run(
                         // Given up on in a folder that has gone, it is tried
                         // again when the folder is back.
                         crashes.retain(|(_, root), _| kept(root));
+                        fatal.retain(|(_, root), _| kept(root));
                         for key in dead {
                             let had_files = stop(&mut servers, &mut starting, &mut pending, &key, &actions);
                             logs.remove(&key);
@@ -527,6 +591,7 @@ pub(super) fn run(
                         // Asked for by name, so the strikes against it are
                         // forgiven: a restart is somebody trying again.
                         crashes.remove(&key);
+                        fatal.remove(&key);
                         // A restart says nothing here: the files it hands back
                         // start the replacement, and that says `Starting`.
                         if op == ServerOp::Stop {
@@ -721,7 +786,9 @@ pub(super) fn run(
                             Some(whole) if !resolves || given(&whole, "documentation").is_some() => {
                                 reply(&actions, request, parse_described(&whole).map_or(LspReply::Empty, LspReply::Described));
                             }
-                            _ if resolves => ask(server, request, kind, &path, Detail::None, &row, tuning.timeout, None),
+                            _ if resolves => {
+                                ask(server, request, kind, &path, Detail::None, &row, tuning.timeout, None);
+                            }
                             _ => reply(&actions, request, LspReply::Empty),
                         }
                     }
@@ -827,6 +894,8 @@ pub(super) fn run(
                         pending.remove(&path);
                         if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
                             close(server, &path);
+                            // Opened again, it is given another chance.
+                            server.fatal.retain(|asked| asked.about != path);
                             server.used = Instant::now();
                         }
                     }
@@ -852,6 +921,7 @@ pub(super) fn run(
                         match started {
                             Ok(mut server) => {
                                 server.on_its_way = task;
+                                server.fatal = fatal.remove(&key).unwrap_or_default();
                                 servers.insert(key, server);
                                 for (_, message) in held {
                                     let _ = again_tx.send(message);
@@ -1007,7 +1077,10 @@ pub(super) fn run(
                         server.lenses = Some(Lenses { request, items, owed: bare.len() });
                         for (index, lens) in &bare {
                             let detail = Detail::Offer { answer: request, index: *index };
-                            ask(server, request, Ask::Fill, &about, detail, lens, tuning.timeout, None);
+                            if !ask(server, request, Ask::Fill, &about, detail, lens, tuning.timeout, None) {
+                                let filled = Said::Filled { request, index: *index, item: None };
+                                let _ = self_tx.send(LspMessage::Internal(key.clone(), server.pid(), filled));
+                            }
                         }
                         list_lenses(server, &actions);
                     }
@@ -1253,7 +1326,14 @@ pub(super) fn run(
                         server.writer.answer(&id, Value::Array(answer));
                     }
 
-                    LspMessage::Internal(key, _, Said::Exited(why)) => {
+                    LspMessage::Internal(key, _, Said::Exited { why, over }) => {
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        let command = server.command.clone();
+                        let mut deadly = std::mem::take(&mut server.fatal);
+                        // What it died of is not put to the next one, so that
+                        // everything else it answers goes on being answered.
+                        let over = over.filter(|asked| deadly.insert(asked.clone()));
+                        fatal.insert(key.clone(), deadly);
                         // A reader that gave up on a garbled stream leaves the
                         // process running, and nothing else would ever end it.
                         let had_files = end(&mut servers, &mut pending, &key, &actions, &why, false);
@@ -1265,13 +1345,21 @@ pub(super) fn run(
                         // moment we hand it back, and a respawn loop is worse
                         // than no server at all.
                         let now = Instant::now();
+                        // No strike where a whole kind of question goes with
+                        // it: there are only so many, and it may be cured.
+                        let strike = u32::from(!over.as_ref().is_some_and(Asked::is_all_of_its_kind));
                         let strikes = match crashes.get(&key) {
-                            Some((at, n)) if now.duration_since(*at) < CRASH_WINDOW => n + 1,
-                            _ => 1,
+                            Some((at, n)) if now.duration_since(*at) < CRASH_WINDOW => n + strike,
+                            _ => strike,
                         };
                         crashes.insert(key.clone(), (now, strikes));
                         registry.announce(&actions, &key, LspStatus::Failed(why));
                         registry.lost(&actions, &key, had_files && strikes <= MAX_CRASHES);
+                        if let Some(asked) = over.filter(Asked::is_all_of_its_kind) {
+                            let file = asked.about.file_name().unwrap_or_default().to_string_lossy();
+                            let text = format!("{} died working on the {} of {file}: they are off there until the file is opened again or the server restarted", name_of(&command), asked.kind.label());
+                            let _ = actions.send(Action::LspSaid { by: key, text });
+                        }
                     }
                 }
             }
@@ -1585,7 +1673,8 @@ fn unsaid(section: &str) -> Value {
     }
 }
 
-/// Put a question to a server, or hold it for one still starting.
+/// Put a question to a server, or hold it for one still starting. `false` for
+/// one it has died of, which fails here, but for whoever waits in the worker.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ask(
     server: &mut Server,
@@ -1596,12 +1685,21 @@ pub(super) fn ask(
     params: &impl Serialize,
     timeout: Option<Duration>,
     patience: Option<Duration>,
-) {
+) -> bool {
     let id = server.next_id;
     server.next_id += 1;
-    let message = Question { jsonrpc: "2.0", id, method: kind.method(&detail), params };
-    let Some(body) = written(&message) else { return };
+    let Some(params) = written(params).and_then(|params| RawValue::from_string(params).ok()) else { return true };
     let version = server.open.get(about).copied().unwrap_or(0);
+    let asked = Asked::of(kind, about, version, params.get());
+    if server.fatal.contains(&asked) {
+        if !kind.is_own() && kind != Ask::Fill {
+            let why = format!("{} died of this question: restart it to ask again", server.command);
+            reply(&server.actions, request, LspReply::Failed(why));
+        }
+        return false;
+    }
+    let message = Question { jsonrpc: "2.0", id, method: kind.method(&detail), params };
+    let Some(body) = written(&message) else { return true };
     let task = (kind != Ask::Check).then(|| {
         let mut work = work(&server.command, kind.label(), server.language, &server.root);
         if !kind.is_own() {
@@ -1619,10 +1717,12 @@ pub(super) fn ask(
     if let Some(wait) = patience.or(timeout) {
         server.waiting.push(Waiting { at: Instant::now() + wait, id, patience: wait, extends: patience.is_none() });
     }
+    let query = HeldQuery { id, asked, body };
     match server.initialized && !server.reading.contains_key(about) {
-        true => server.writer.send_text(body),
-        false => server.queued_queries.push(HeldQuery { id, about: about.to_path_buf(), body }),
+        true => server.put(query),
+        false => server.queued_queries.push(query),
     }
+    true
 }
 
 /// Do what an offer says: its edit goes back to be made, else its command is
@@ -1731,7 +1831,7 @@ fn release(server: &mut Server, actions: &Sender<Action>) {
         return;
     }
     for held in std::mem::take(&mut server.queued_queries) {
-        if server.reading.contains_key(&held.about) {
+        if server.reading.contains_key(&held.asked.about) {
             server.queued_queries.push(held);
             continue;
         }
@@ -1743,7 +1843,7 @@ fn release(server: &mut Server, actions: &Sender<Action>) {
             Err(_) => None,
         };
         let Some(owed) = refused else {
-            server.writer.send_text(held.body);
+            server.put(held);
             continue;
         };
         server.waiting.retain(|waiting| waiting.id != held.id);
@@ -1781,7 +1881,11 @@ fn pull(server: &mut Server, path: &Path, timeout: Option<Duration>) {
     if let Some(last) = &state.last {
         params["previousResultId"] = json!(last);
     }
-    ask(server, 0, Ask::Pull, path, Detail::None, &params, timeout, None);
+    if !ask(server, 0, Ask::Pull, path, Detail::None, &params, timeout, None)
+        && let Some(state) = server.pulls.get_mut(path)
+    {
+        state.inflight = false;
+    }
 }
 
 /// Bounded by the files this server has open.
@@ -1813,6 +1917,11 @@ impl Server {
         for waiting in self.waiting.iter_mut().filter(|waiting| waiting.extends) {
             waiting.at = now + waiting.patience;
         }
+    }
+
+    fn put(&self, query: HeldQuery) {
+        self.at_work.begin(query.id, query.asked);
+        self.writer.send_text(query.body);
     }
 
     /// Nobody is waiting for this one any more. Still held here, it never goes;
@@ -2787,6 +2896,7 @@ fn welcome(
         drop((what, memory, settled));
     });
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+    let at_work = AtWork::default();
     let heard = Arc::new(AtomicBool::new(false));
     let ears = Ears {
         key: key.clone(),
@@ -2798,6 +2908,7 @@ fn welcome(
         writer: writer.clone(),
         logs: written,
         pending: Arc::clone(&pending),
+        at_work: at_work.clone(),
         heard: Arc::clone(&heard),
         starved,
     };
@@ -2851,6 +2962,8 @@ fn welcome(
             borrowed: std::collections::VecDeque::new(),
             reading: HashMap::new(),
             pending,
+            at_work,
+            fatal: HashSet::new(),
             caps: Value::Null,
             complaints: HashMap::new(),
             pulls: HashMap::new(),
