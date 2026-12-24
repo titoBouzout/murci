@@ -43,6 +43,50 @@
 
   // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before.
   "servers": {
+    "gopls": {
+      "args": [],
+      "env": {},
+      "initialization_options": {
+        "hints": {
+          "assignVariableTypes": true,
+          "rangeVariableTypes": true
+        },
+        "semanticTokens": true
+      },
+      "settings": null
+    },
+    "jdtls": {
+      "args": [],
+      "env": {},
+      "initialization_options": null,
+      "settings": {
+        "java": {
+          "inlayHints": {
+            "parameterNames": {
+              "enabled": "none"
+            },
+            "variableTypes": {
+              "enabled": true
+            }
+          }
+        }
+      }
+    },
+    "lua-language-server": {
+      "args": [],
+      "env": {},
+      "initialization_options": null,
+      "settings": {
+        "Lua": {
+          "hint": {
+            "arrayIndex": "Disable",
+            "enable": true,
+            "paramName": "Disable",
+            "semicolon": "Disable"
+          }
+        }
+      }
+    },
     "rust-analyzer": {
       "args": [],
       "env": {},

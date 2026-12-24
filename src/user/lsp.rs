@@ -268,6 +268,19 @@ fn default_servers() -> BTreeMap<String, Server> {
         "includeInlayVariableTypeHints": true,
         "includeInlayFunctionLikeReturnTypeHints": true,
     } });
+    // The same hints of the others that keep them to themselves: types nobody
+    // wrote, and no names of parameters.
+    let go = serde_json::json!({ "hints": { "assignVariableTypes": true, "rangeVariableTypes": true }, "semanticTokens": true });
+    let lua = serde_json::json!({ "Lua": { "hint": {
+        "enable": true,
+        "paramName": "Disable",
+        "arrayIndex": "Disable",
+        "semicolon": "Disable",
+    } } });
+    let java = serde_json::json!({ "java": { "inlayHints": {
+        "variableTypes": { "enabled": true },
+        "parameterNames": { "enabled": "none" },
+    } } });
     // Asked to format or it says that it cannot.
     let formats = serde_json::json!({ "provideFormatter": true });
     // What the files every project has may say. Neither server knows of any by
@@ -310,6 +323,10 @@ fn default_servers() -> BTreeMap<String, Server> {
                 ..Server::default()
             },
         ),
+        // It says at the start whether it colours, so it is told by then.
+        ("gopls".to_string(), Server { initialization_options: go, ..Server::default() }),
+        ("lua-language-server".to_string(), Server { settings: lua, ..Server::default() }),
+        ("jdtls".to_string(), Server { settings: java, ..Server::default() }),
         (
             "rust-analyzer".to_string(),
             Server {
