@@ -688,23 +688,26 @@ fn lsp(
     }
 
     // Counted when the server answered, not here. Nothing until it has said
-    // something about this file, and then the zeroes too: "no errors" is news.
+    // something about this file, and then a dim mark for none: "no errors" is news.
     if let Some(items) = doc.diagnostics.get() {
         // Each count is the way to the thing it counts: a click goes to the
         // next one, round and round. It resolves the command rather than the
         // action, so the chord, the palette and this are one path.
-        for (severity, hint) in [
-            (Severity::Info, "notices in this file: click to go to the next one"),
-            (Severity::Warning, "warnings in this file: click to go to the next one"),
-            (Severity::Error, "errors in this file: click to go to the next one"),
+        for (severity, none, some) in [
+            (Severity::Info, "no notices in this file", "notices in this file: click to go to the next one"),
+            (Severity::Warning, "no warnings in this file", "warnings in this file: click to go to the next one"),
+            (Severity::Error, "no errors in this file", "errors in this file: click to go to the next one"),
         ] {
             let n = items.count(severity);
             // Most files have no notices for want of a server that gives any.
             if n == 0 && severity == Severity::Info {
                 continue;
             }
-            let color = if n == 0 { theme.text_dim } else { theme.severity(severity) };
-            let response = item(state, ui, Look::Link, Some(super::icon::severity(severity)), &n.to_string(), color);
+            let (said, color, hint) = match n {
+                0 => (String::new(), theme.text_dim, none),
+                _ => (n.to_string(), theme.severity(severity), some),
+            };
+            let response = item(state, ui, Look::Link, Some(super::icon::severity(severity)), &said, color);
             super::tooltip::on(state, &response, hint);
             if response.clicked() {
                 actions.push(Action::RunCommand(Command::NextDiagnostic { severity: Some(severity), back: false }));
@@ -885,8 +888,8 @@ mod tests {
         }
     }
 
-    /// A file its server has spoken about says how many errors and warnings it
-    /// has, none included, and its notices where there are any.
+    /// A file its server has spoken about has a mark for its errors and one for its
+    /// warnings, with how many where there are any, and for notices only then.
     #[test]
     fn the_problems_are_counted_on_the_line() {
         use crate::state::action::Action;
@@ -915,7 +918,7 @@ mod tests {
         let counts = |said: &[String]| -> Vec<(String, String)> {
             said.windows(2)
                 .filter(|pair| [ERROR, WARNING, INFO].contains(&pair[0].as_str()))
-                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .map(|pair| (pair[0].clone(), pair[1].chars().filter(char::is_ascii_digit).collect()))
                 .collect()
         };
         let pair = |icon: &str, n: &str| (icon.to_string(), n.to_string());
@@ -923,7 +926,7 @@ mod tests {
         assert!(counts(&said(&state)).is_empty(), "nothing before a server has spoken");
         let version = state.docs[doc].version;
         state.docs[doc].diagnostics.accept(version, Vec::new().into());
-        assert_eq!(counts(&said(&state)), [pair(WARNING, "0"), pair(ERROR, "0")]);
+        assert_eq!(counts(&said(&state)), [pair(WARNING, ""), pair(ERROR, "")]);
         let at = |severity| Diagnostic {
             said: Default::default(),
             line: 0,
@@ -940,7 +943,7 @@ mod tests {
         };
         let items = vec![at(Severity::Error), at(Severity::Info), at(Severity::Hint)];
         state.docs[doc].diagnostics.accept(version, items.into());
-        assert_eq!(counts(&said(&state)), [pair(INFO, "2"), pair(WARNING, "0"), pair(ERROR, "1")]);
+        assert_eq!(counts(&said(&state)), [pair(INFO, "2"), pair(WARNING, ""), pair(ERROR, "1")]);
     }
 
     /// A size is read at a glance or it is not read at all.
