@@ -1473,13 +1473,19 @@ impl Document {
         self.lsp_open && self.lsp_root == *root && crate::workers::lsp::server_of(self.language).as_ref() == Some(server)
     }
 
+    /// No server has this document any more: where the one that had it was.
+    pub fn unannounced(&mut self) -> crate::workers::lsp::Root {
+        self.lsp_open = false;
+        self.lsp_root.take()
+    }
+
     /// Take this document off the server it was announced to, along with what
     /// that server said about it.
     pub fn withdraw(&mut self, w: &crate::workers::Workers) {
-        if !std::mem::take(&mut self.lsp_open) {
+        if !self.lsp_open {
             return;
         }
-        let root = self.lsp_root.take();
+        let root = self.unannounced();
         if let Some(path) = self.path.clone() {
             w.lsp.did_close(path, self.language, root);
         }

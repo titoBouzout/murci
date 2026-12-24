@@ -25,6 +25,11 @@ impl Writer {
         self.send_text(msg.to_string());
     }
 
+    /// The answer to something the server asked.
+    pub(super) fn answer(&self, id: &Value, result: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
     /// A message already written out. The channel closes only when the writer
     /// thread has, which is the process gone, and its reader is what says so.
     pub(super) fn send_text(&self, body: String) {
@@ -259,7 +264,7 @@ impl Listener {
     }
 
     fn answer(&self, id: &Value, result: Value) {
-        self.ears.writer.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        self.ears.writer.answer(id, result);
     }
 
     fn asked(&self, id: &Value) -> ServerQuestion {

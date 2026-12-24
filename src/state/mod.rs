@@ -172,18 +172,6 @@ struct Chase {
     named: bool,
 }
 
-/// Why a file on disk carries our fingerprints — the two are not the same
-/// question when the watcher reports it back.
-///
-/// A `Buffer` write is a rope going to disk: whatever is showing that file
-/// already holds exactly those bytes, so reading them back would cost the undo
-/// history for nothing. A `Config` write is the editor writing one of its own
-/// files — a scope switched off in a report popup lands in
-/// `language-tool.json` — behind the back of anything showing it. The state
-/// derived from that file is already right and must not be re-read (sixth
-/// rule), but a *tab* open on it is now a frame behind the disk, and a tab
-/// that does not know it has been overwritten will write its stale text back
-/// over the change on the next save.
 /// Who a question about a *place* is being asked for: where its answer would
 /// hang, and whether it is a step of a chase or the end of one.
 ///
@@ -299,6 +287,26 @@ struct PendingAsk {
     footing: Footing,
 }
 
+impl PendingAsk {
+    /// One somebody asked, and nothing more to it.
+    fn new(kind: Ask, view: TabId, anchor: usize, doc: DocId, version: u64) -> PendingAsk {
+        PendingAsk {
+            kind,
+            view,
+            anchor,
+            doc,
+            version,
+            auto: false,
+            argument: None,
+            save: false,
+            chase: None,
+            asked: None,
+            hovered: None,
+            footing: Footing::Alone,
+        }
+    }
+}
+
 /// What an answer that changes text rests on, beyond the document asked about.
 #[derive(Clone, Default)]
 enum Footing {
@@ -382,12 +390,10 @@ enum Response {
 impl Refusal {
     fn response(self, kind: Ask, auto: bool, save: bool) -> Response {
         // Some questions are not asked *by* anybody: the underlines under the
-        // name the caret is in, the list a typed letter opens, the call a
-        // bracket is inside, and a save that was to be formatted first. A
-        // file with no server must not answer any of those back.
-        let quiet = matches!(kind, Ask::Occurrences | Ask::Hints | Ask::Tokens)
-            || (auto && matches!(kind, Ask::Complete | Ask::Signature))
-            || save;
+        // name the caret is in, the list a typed letter opens, an outline, and
+        // a save that was to be formatted first. A file with no server must
+        // not answer any of those back. The pointer is somebody.
+        let quiet = matches!(kind, Ask::Occurrences | Ask::Hints | Ask::Tokens) || (auto && kind != Ask::Hover) || save;
         match self {
             _ if quiet => Response::Clear,
             Refusal::NoFile => Response::Redirect,
@@ -1013,9 +1019,6 @@ pub struct AppState {
     /// project configured for a tool nobody installed would otherwise say so
     /// on every save, which is the status line reporting on Ctrl+S.
     format_complaints: std::collections::HashSet<String>,
-    /// When we last wrote a file ourselves, and which kind of write it was.
-    /// The watcher reports our own saves like anyone else's, and reloading a
-    /// file we just wrote would throw away its undo history for nothing.
     /// What each of the editor's own files held when the editor last wrote or
     /// read it. The watcher is about to report those writes, and this is how
     /// they are recognised: by what is in the file, not by how long ago it was.
@@ -1738,8 +1741,7 @@ impl AppState {
                 }
                 return;
             };
-            self.asks.remove(&waiting);
-            w.lsp.cancel(waiting);
+            self.call_off(|id, _| id == waiting, w);
             self.widen(view, Vec::new());
         }
         self.grow_selection(view);
@@ -3603,18 +3605,12 @@ impl AppState {
                 self.set_status(format!("not checking {term}"));
             }
             Action::LspStatusChanged { language, root, status } => {
-                // One that has just come up has been asked nothing, or was
-                // given up on while it did.
-                let ready = matches!(status, LspStatus::Running(_));
                 if !matches!(status, LspStatus::Running(_) | LspStatus::Working(_))
                     && let Some(server) = crate::workers::lsp::server_of(language)
                 {
                     self.forget_elsewhere(&(server, root.clone()));
                 }
-                let was = self.lsp.insert((language, root), status);
-                if ready && matches!(was, Some(LspStatus::Starting(_))) {
-                    self.decoration_epoch += 1;
-                }
+                self.lsp.insert((language, root), status);
             }
             Action::LspRetired((server, root)) => {
                 self.forget_elsewhere(&(server.clone(), root.clone()));
@@ -3793,8 +3789,6 @@ impl AppState {
         }
     }
 
-    /// Ask for a name in the given folder, then create a file or a directory.
-    /// The dialog blocks, so it never runs on this thread.
     /// Ask before a paste lands in the tree, naming everything it brings. A
     /// paste meant for the text that reached the sidebar instead is the case
     /// this is for, so Enter is Cancel (the tenth rule).
@@ -4685,17 +4679,6 @@ impl AppState {
         })
     }
 
-    /// The folder a path is actually *inside*, deepest one wins — and nothing
-    /// when it is inside none of them.
-    ///
-    /// The difference from [`folder_for`] is the guess: a file under no folder
-    /// at all gets its own dirname there, which is the right answer when the
-    /// file is being opened and needs somewhere to be, and the wrong one every
-    /// time afterwards. Anything re-deciding where a file already lives asks
-    /// this, so a folder closing or opening moves only the files it actually
-    /// contains.
-    ///
-    /// [`folder_for`]: Self::folder_for
     /// Every folder this window is working in: the sidebar's roots, in the
     /// order the user put them in.
     ///
@@ -4707,6 +4690,17 @@ impl AppState {
         self.tree().roots().to_vec()
     }
 
+    /// The folder a path is actually *inside*, deepest one wins — and nothing
+    /// when it is inside none of them.
+    ///
+    /// The difference from [`folder_for`] is the guess: a file under no folder
+    /// at all gets its own dirname there, which is the right answer when the
+    /// file is being opened and needs somewhere to be, and the wrong one every
+    /// time afterwards. Anything re-deciding where a file already lives asks
+    /// this, so a folder closing or opening moves only the files it actually
+    /// contains.
+    ///
+    /// [`folder_for`]: Self::folder_for
     pub fn folder_containing(&self, path: &Path) -> Option<PathBuf> {
         self.windows
             .iter()
@@ -4997,9 +4991,7 @@ impl AppState {
         // one is a popup nobody can read. So the box is measured around the
         // *code* (see `ui::popup`), and the prose wraps into whatever that
         // comes to.
-        view.prefs.word_wrap = Some(true);
-        // Nothing to point at in a composed document, and no room to spare.
-        view.prefs.minimap = Some(false);
+        view.prefs = composed_prefs(true);
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
         let opening = Opening {
@@ -5545,8 +5537,7 @@ impl AppState {
         let mut popup_view = self.new_view(popup_doc);
         // A scope name is one token with dots in it. Wrapping one would break it
         // where nothing breaks.
-        popup_view.prefs.word_wrap = Some(false);
-        popup_view.prefs.minimap = Some(false);
+        popup_view.prefs = composed_prefs(false);
         let opening = Opening {
             origin: view,
             anchor: at,
@@ -8712,6 +8703,12 @@ fn closer_of(open: char) -> Option<char> {
         '"' | '\'' | '`' => Some(open),
         _ => None,
     }
+}
+
+/// What a view of composed text is drawn with: nothing to point at in one, and
+/// no room to spare.
+fn composed_prefs(wrap: bool) -> crate::user::session::ViewPrefs {
+    crate::user::session::ViewPrefs { word_wrap: Some(wrap), minimap: Some(false), ..Default::default() }
 }
 
 fn single_char(text: &str) -> Option<char> {

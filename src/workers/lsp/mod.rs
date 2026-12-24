@@ -1,7 +1,7 @@
 //! Language-server client.
 //!
-//! One subprocess per language, supervised on its own thread. Adding a server
-//! is data (`SERVERS`), not code. Everything the UI thread does here is a
+//! One subprocess per server and project, supervised on one thread. Adding a
+//! server is data ([`candidates`]), not code. Everything the UI thread does here is a
 //! channel push; everything that comes back is an `Action`. A server that is
 //! missing, slow, or wedged degrades the diagnostics layer and nothing else.
 
@@ -234,9 +234,8 @@ pub enum Ask {
 
 /// What a question needs beyond the character it is asked at.
 ///
-/// Three of the questions need something more, and it lives here rather than
-/// in [`Ask`] for the reason that type's comment gives. Everything else
-/// answers `None`, which is most of them: a position is the whole question.
+/// Here rather than in [`Ask`] for the reason that type's comment gives. Most
+/// answer `None`: a position is the whole question.
 ///
 /// A command the server offered is not here, and deliberately: running one
 /// means handing the offer back exactly as it arrived, which is a thing the
@@ -426,7 +425,7 @@ pub struct Loc {
 /// [`Loc`] uses: a document turns them into offsets, and the document is not
 /// here. No path, because the question it answers never leaves the file it was
 /// asked about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
     pub character: usize,
@@ -491,12 +490,11 @@ pub struct Declared {
 /// reason: the document is what turns a line and a UTF-16 column into an
 /// offset, and the document is not here.
 ///
-/// Everything a *list* needs and nothing more. There is no documentation field,
-/// and only the row accepted is resolved (`completionItem/resolve`), for the
-/// import it needs: a paragraph about the
-/// thing under the caret is what the hover is for, and asking for one per row
-/// is a round trip per arrow key. `detail` is the one line servers already
-/// send with the row — a signature, a type — and it is drawn beside the name.
+/// Everything a *list* needs and nothing more. The rest of a row is asked for
+/// one at a time (`completionItem/resolve`): its import once it is accepted,
+/// its documentation once the pick has rested on it. `detail` is the one line
+/// servers already send with the row — a signature, a type — and it is drawn
+/// beside the name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     /// What the row says, and what most servers also mean to insert.
@@ -1396,6 +1394,69 @@ mod tests {
         assert_eq!(sync_kind(&json!({ "textDocumentSync": 1 })), 1);
         assert_eq!(sync_kind(&json!({})), 1);
         assert_eq!(sync_kind(&Value::Null), 1);
+    }
+
+    /// One that says which text it takes says there whether it wants saves.
+    #[test]
+    fn a_server_hears_of_saves_unless_it_left_them_out() {
+        for caps in [Value::Null, json!({}), json!({ "textDocumentSync": 1 }), json!({ "textDocumentSync": { "save": true } }), json!({ "textDocumentSync": { "save": {} } })] {
+            assert!(hears_of_saves(&caps), "{caps}");
+        }
+        for caps in [json!({ "textDocumentSync": { "change": 2 } }), json!({ "textDocumentSync": { "save": false } })] {
+            assert!(!hears_of_saves(&caps), "{caps}");
+        }
+    }
+
+    #[test]
+    fn a_server_named_by_where_it_is_goes_by_its_name() {
+        assert_eq!(name_of("/opt/bin/rust-analyzer"), "rust-analyzer");
+        assert_eq!(name_of("/opt/v1.2/zls-0.13"), "zls-0.13");
+        assert_eq!(name_of("vscode-css-language-server"), "vscode-css-language-server");
+    }
+
+    /// A row of a list that is never answered is left out of it, and a list
+    /// nobody waits for has none of its questions left at the server.
+    #[test]
+    fn a_list_does_not_wait_for_a_row_that_never_comes() {
+        const STUCK: &str = r#"
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': {'openClose': True, 'change': 2}, 'codeLensProvider': {'resolveProvider': True},
+            'executeCommandProvider': {'commands': ['go']}}}})
+    elif method == 'textDocument/didOpen':
+        uri = params['textDocument']['uri']
+    elif method == 'textDocument/codeLens':
+        send({'id': id, 'result': [{'range': ranged(5, 0, 1), 'data': 1}, {'range': ranged(6, 0, 1), 'data': 2}]})
+    elif method == 'codeLens/resolve':
+        if params['data'] == 1: send({'id': id, 'result': dict(params, command={'title': 'run', 'command': 'go'})})
+        else: send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri, 'diagnostics': [{'range': ranged(0, 0, 1), 'message': 'held %d' % id}]}})
+    elif method in ('$/cancelRequest', 'textDocument/didSave'):
+        send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri, 'diagnostics': [{'range': ranged(0, 0, 1), 'message': '%s %s' % (method, params.get('id'))}]}})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
+        let body = format!("{before}{}", STUCK.trim_start_matches('\n'));
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-stuck", &body) else { return };
+        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
+        let ask = |request| handle.query(request, Ask::Lenses, path.clone(), Language::Html, None, 0, 0, Detail::None, None);
+        let said = |start: &str| match wait(10_000, &|a| matches!(a, Action::Diagnostics { items, .. } if items.iter().any(|item| item.message.starts_with(start)))) {
+            Some(Action::Diagnostics { items, .. }) => items[0].message.clone(),
+            _ => panic!("never said: {start}"),
+        };
+        ask(1);
+        let held = said("held ");
+        handle.did_save(path.clone(), Language::Html, None, Rope::from_str("a\n"));
+        handle.cancel(1);
+        assert_eq!(said("$/cancelRequest").rsplit(' ').next(), held.rsplit(' ').next(), "called off, and no word of the save before it");
+
+        handle.settings(300, Default::default(), crate::user::lsp::Lsp::default().server_memory_percent, Default::default());
+        ask(2);
+        let answer = wait(10_000, &|a| matches!(a, Action::LspReply { request: 2, .. }));
+        let Some(Action::LspReply { reply: LspReply::Actions(lenses), .. }) = answer else { panic!("no list") };
+        assert_eq!(lenses.iter().map(|lens| lens.title.as_str()).collect::<Vec<_>>(), ["run"]);
+        handle.shutdown();
     }
 
     /// A question a server said it does not answer is not worth a round trip.
@@ -2447,6 +2508,9 @@ while True:
         }
     }
 
+    /// Held by the tests that run a stand-in for the same language.
+    static HTML: Mutex<()> = Mutex::new(());
+
     /// A stand-in run for `language`, and what waits for something from it.
     #[allow(clippy::type_complexity)]
     fn stand_in(language: Language, name: &str, body: &str) -> Option<(LspHandle, PathBuf, impl Fn(u64, &dyn Fn(&Action) -> bool) -> Option<Action>)> {
@@ -2724,6 +2788,7 @@ while True:
     /// process on top of what the disk holds.
     #[test]
     fn an_announcement_nobody_takes_is_said() {
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-dying", "exit(1)\n") else { return };
         let open = || handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
         for _ in 0..=MAX_CRASHES {

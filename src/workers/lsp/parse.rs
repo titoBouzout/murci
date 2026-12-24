@@ -49,6 +49,12 @@ struct Range {
     end: At,
 }
 
+impl From<Range> for Span {
+    fn from(Range { start, end }: Range) -> Span {
+        Span { line: start.line, character: start.character, end_line: end.line, end_character: end.character }
+    }
+}
+
 /// Either shape of an edit in place: `range`, or the two an
 /// `InsertReplaceEdit` offers, of which `insert` is the one taken — `replace`
 /// covers the rest of the word the caret is standing in, and eating text to
@@ -152,15 +158,7 @@ pub(super) fn parse_completions(result: &str) -> (Vec<Completion>, bool, Option<
                     .additional_text_edits
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|TextEdit { range: Range { start, end }, new_text }| {
-                        let span = Span {
-                            line: start.line,
-                            character: start.character,
-                            end_line: end.line,
-                            end_character: end.character,
-                        };
-                        (span, new_text)
-                    })
+                    .map(|TextEdit { range, new_text }| (range.into(), new_text))
                     .collect(),
                 preselect: row.preselect == Some(true),
                 resolvable: row.data.is_some(),
@@ -364,18 +362,6 @@ pub(super) fn parse_hover(result: &Value) -> Option<String> {
 /// its length: a file of ten thousand functions is ten thousand siblings at
 /// depth zero.
 pub(super) fn parse_symbols(result: &Value) -> Vec<Symbol> {
-    fn point(value: Option<&Value>) -> (usize, usize) {
-        let line = value
-            .and_then(|p| p.get("line"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
-        let character = value
-            .and_then(|p| p.get("character"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
-        (line, character)
-    }
-
     fn walk(items: &[Value], depth: usize, out: &mut Vec<Symbol>) {
         for item in items {
             let Some(name) = item.get("name").and_then(Value::as_str) else {
@@ -389,16 +375,11 @@ pub(super) fn parse_symbols(result: &Value) -> Vec<Symbol> {
                 .get("selectionRange")
                 .or_else(|| item.get("range"))
                 .or_else(|| item.get("location").and_then(|l| l.get("range")));
-            let (line, character) = point(range.and_then(|r| r.get("start")));
-            let (end_line, end_character) = point(range.and_then(|r| r.get("end")));
+            let Span { line, character, end_line, end_character } = range.and_then(parse_span).unwrap_or_default();
             out.push(Symbol {
                 name: name.to_string(),
-                detail: item
-                    .get("detail")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                kind: item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u32,
+                detail: word(item, "detail"),
+                kind: kind_of(item),
                 line,
                 character,
                 end_line,
@@ -437,16 +418,38 @@ pub(super) fn parse_ranges(result: &Value) -> Vec<Span> {
     out
 }
 
+/// What a field says, and nothing where it is not there.
+fn word(item: &Value, field: &str) -> String {
+    item.get(field).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// The `SymbolKind` of an item, by its number.
+fn kind_of(item: &Value) -> u32 {
+    item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u32
+}
+
+/// Whether a field says more than no: a provider is a boolean, or its options.
+pub(super) fn says(caps: &Value, at: &str) -> bool {
+    caps.pointer(at).is_some_and(|said| *said != Value::Bool(false) && !said.is_null())
+}
+
+/// Where a file named by its uri has something. One with no range is pointed at
+/// the top of the file, which is most of the answer.
+fn place_in(uri: Option<&Value>, range: Option<&Value>) -> Option<Loc> {
+    let path = uri?.as_str().and_then(uri_to_path)?;
+    let (line, character) = range.and_then(|range| range.get("start")).map(point).unwrap_or_default();
+    Some(Loc { path, line, character })
+}
+
 /// One protocol range, in the coordinates everything here is written in.
 pub(super) fn parse_span(range: &Value) -> Option<Span> {
-    let number = |at: &Value, field: &str| at.get(field).and_then(Value::as_u64).unwrap_or(0) as usize;
-    let (start, end) = (range.get("start")?, range.get("end")?);
-    Some(Span {
-        line: number(start, "line"),
-        character: number(start, "character"),
-        end_line: number(end, "line"),
-        end_character: number(end, "character"),
-    })
+    let ((line, character), (end_line, end_character)) = (point(range.get("start")?), point(range.get("end")?));
+    Some(Span { line, character, end_line, end_character })
+}
+
+fn point(at: &Value) -> (usize, usize) {
+    let number = |field: &str| at.get(field).and_then(Value::as_u64).unwrap_or(0) as usize;
+    (number("line"), number("character"))
 }
 
 /// A list of `TextEdit`s for one file.
@@ -484,36 +487,22 @@ pub(super) fn parse_workspace_edit(edit: &Value) -> Vec<Fix> {
     let ordered = edit.get("documentChanges").and_then(Value::as_array);
     if let Some(changes) = ordered.filter(|changes| !changes.is_empty()) {
         for change in changes {
+            let path = |at: &str| change.pointer(at).and_then(Value::as_str).and_then(uri_to_path);
             match change.get("kind").and_then(|k| k.as_str()) {
                 Some("rename") => {
-                    let from = change.get("oldUri").and_then(|u| u.as_str()).and_then(uri_to_path);
-                    let to = change.get("newUri").and_then(|u| u.as_str()).and_then(uri_to_path);
-                    if let (Some(from), Some(to)) = (from, to) {
+                    if let (Some(from), Some(to)) = (path("/oldUri"), path("/newUri")) {
                         out.push(Fix::Moved { from, to });
                     }
                 }
-                Some("create") => {
-                    if let Some(path) = change.get("uri").and_then(|u| u.as_str()).and_then(uri_to_path) {
-                        out.push(Fix::Create(path));
-                    }
-                }
-                Some("delete") => {
-                    if let Some(path) = change.get("uri").and_then(|u| u.as_str()).and_then(uri_to_path) {
-                        out.push(Fix::Delete(path));
-                    }
-                }
+                Some("create") => out.extend(path("/uri").map(Fix::Create)),
+                Some("delete") => out.extend(path("/uri").map(Fix::Delete)),
                 // No `kind` is a `TextDocumentEdit`: the file it is about is
                 // inside, and its version is the server saying which text it
                 // computed against.
                 _ => {
-                    let uri = change
-                        .get("textDocument")
-                        .and_then(|d| d.get("uri"))
-                        .and_then(|u| u.as_str())
-                        .and_then(uri_to_path);
                     let version = change.pointer("/textDocument/version").and_then(Value::as_u64);
                     let edits = change.get("edits").map(parse_edits).unwrap_or_default();
-                    if let (Some(path), false) = (uri, edits.is_empty()) {
+                    if let (Some(path), false) = (path("/textDocument/uri"), edits.is_empty()) {
                         out.push(Fix::Edit { path, version, edits });
                     }
                 }
@@ -542,11 +531,7 @@ pub(super) fn parse_workspace_edit(edit: &Value) -> Vec<Fix> {
 pub(super) fn parse_naming(result: &Value) -> Option<(Span, String)> {
     if let Some(range) = result.get("range") {
         let span = parse_span(range)?;
-        let text = result
-            .get("placeholder")
-            .and_then(|p| p.as_str())
-            .unwrap_or_default();
-        return Some((span, text.to_string()));
+        return Some((span, word(result, "placeholder")));
     }
     let span = parse_span(result)?;
     Some((span, String::new()))
@@ -566,22 +551,13 @@ pub(super) fn parse_code_actions(result: &Value) -> (Vec<CodeAction>, Vec<Value>
     for item in items {
         // A bare `Command` is still a row: servers that predate code action
         // literals answer with them, and one of them is "organize imports".
-        let title = item
-            .get("title")
-            .and_then(|t| t.as_str())
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let title = word(item, "title").trim().to_string();
         if title.is_empty() {
             continue;
         }
         rows.push(CodeAction {
             title,
-            kind: item
-                .get("kind")
-                .and_then(|k| k.as_str())
-                .unwrap_or_default()
-                .to_string(),
+            kind: word(item, "kind"),
             preferred: item
                 .get("isPreferred")
                 .and_then(|p| p.as_bool())
@@ -803,7 +779,7 @@ pub(super) fn capable_of(said: &Value, since: &[Registration]) -> Value {
 
 /// The part of that somebody typing or saving is served by.
 pub(super) fn abilities_of(caps: &Value) -> Abilities {
-    let says = |at: &str| caps.pointer(at).is_some_and(|said| *said != Value::Bool(false) && !said.is_null());
+    let says = |at: &str| says(caps, at);
     let characters = |at: &str| characters(caps.pointer(at).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
     let typing = "/documentOnTypeFormattingProvider";
     let first = caps.pointer(&format!("{typing}/firstTriggerCharacter")).and_then(|text| text.as_str()?.chars().next_back());
@@ -962,37 +938,9 @@ pub(super) fn parse_named(result: &Value) -> Vec<super::Declared> {
         let Some(name) = item.get("name").and_then(|n| n.as_str()) else {
             continue;
         };
-        let Some(location) = item.get("location") else {
-            continue;
-        };
-        let Some(path) = location
-            .get("uri")
-            .and_then(|u| u.as_str())
-            .and_then(uri_to_path)
-        else {
-            continue;
-        };
-        let start = location.get("range").and_then(|r| r.get("start"));
-        out.push(super::Declared {
-            name: name.to_string(),
-            kind: item.get("kind").and_then(|k| k.as_u64()).unwrap_or(0) as u32,
-            container: item
-                .get("containerName")
-                .and_then(|c| c.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            loc: Loc {
-                path,
-                line: start
-                    .and_then(|s| s.get("line"))
-                    .and_then(|l| l.as_u64())
-                    .unwrap_or(0) as usize,
-                character: start
-                    .and_then(|s| s.get("character"))
-                    .and_then(|c| c.as_u64())
-                    .unwrap_or(0) as usize,
-            },
-        });
+        let Some(location) = item.get("location") else { continue };
+        let Some(loc) = place_in(location.get("uri"), location.get("range")) else { continue };
+        out.push(super::Declared { name: name.to_string(), kind: kind_of(item), container: word(item, "containerName"), loc });
     }
     out
 }
@@ -1018,8 +966,8 @@ pub(super) fn parse_related(result: &Value, kind: Ask) -> Vec<super::Declared> {
         };
         out.extend(places.into_iter().map(|span| super::Declared {
             name: name.to_string(),
-            kind: item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u32,
-            container: item.get("detail").and_then(Value::as_str).unwrap_or_default().to_string(),
+            kind: kind_of(item),
+            container: word(item, "detail"),
             loc: Loc { path: path.clone(), line: span.line, character: span.character },
         }));
     }
@@ -1039,52 +987,16 @@ pub(super) fn is_page(uri: &str) -> bool {
 
 /// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.
 pub(super) fn parse_locations(result: &Value) -> Vec<Loc> {
-    fn one(value: &Value, out: &mut Vec<Loc>) {
-        // A LocationLink spells its target differently; prefer the selection
-        // range, which is the name rather than the whole body.
-        let (uri, range) = match value.get("targetUri") {
-            Some(uri) => (
-                uri,
-                value
-                    .get("targetSelectionRange")
-                    .or_else(|| value.get("targetRange")),
-            ),
-            None => (
-                match value.get("uri") {
-                    Some(uri) => uri,
-                    None => return,
-                },
-                value.get("range"),
-            ),
-        };
-        let Some(path) = uri.as_str().and_then(uri_to_path) else {
-            return;
-        };
-        let start = range.and_then(|r| r.get("start"));
-        out.push(Loc {
-            path,
-            line: start
-                .and_then(|s| s.get("line"))
-                .and_then(|l| l.as_u64())
-                .unwrap_or(0) as usize,
-            character: start
-                .and_then(|s| s.get("character"))
-                .and_then(|c| c.as_u64())
-                .unwrap_or(0) as usize,
-        });
-    }
-
-    let mut out = Vec::new();
+    // A LocationLink spells its target differently; prefer the selection range,
+    // which is the name rather than the whole body.
+    let one = |value: &Value| match value.get("targetUri") {
+        Some(uri) => place_in(Some(uri), value.get("targetSelectionRange").or_else(|| value.get("targetRange"))),
+        None => place_in(value.get("uri"), value.get("range")),
+    };
     match result {
-        Value::Array(items) => {
-            for item in items {
-                one(item, &mut out);
-            }
-        }
-        Value::Object(_) => one(result, &mut out),
-        _ => {}
+        Value::Array(items) => items.iter().filter_map(one).collect(),
+        other => one(other).into_iter().collect(),
     }
-    out
 }
 
 pub(super) fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Option<u64>, Vec<Diagnostic>)> {
@@ -1132,8 +1044,7 @@ pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
                     .flatten()
                     .filter_map(|related| {
                         let place = parse_locations(related.get("location")?).pop()?;
-                        let said = related.get("message").and_then(Value::as_str).unwrap_or_default();
-                        Some((place, said.to_string()))
+                        Some((place, word(related, "message")))
                     })
                     .collect(),
             })

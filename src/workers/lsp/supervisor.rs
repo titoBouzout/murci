@@ -289,6 +289,20 @@ pub(super) struct Batch {
     changes: Option<Vec<Change>>,
 }
 
+impl Batch {
+    /// The edits after these. The splices are *appended* rather than replaced,
+    /// and one lot arriving without them makes the batch textual for good: half
+    /// a description of how a file got here is worse than none.
+    fn take_in(&mut self, later: Batch) {
+        self.version = later.version;
+        self.text = later.text;
+        match (self.changes.as_mut(), later.changes) {
+            (Some(held), Some(more)) => held.extend(more),
+            _ => self.changes = None,
+        }
+    }
+}
+
 /// What the worker's half of `lsp.json` comes to. Not the whole of it: the
 /// hover delay is the widget's and the popup width is the formatter's.
 #[derive(Clone, PartialEq)]
@@ -324,12 +338,10 @@ impl Default for Tuning {
 impl Tuning {
     /// What was said about the server started as `command`, if anything.
     ///
-    /// By the name in the registry — `rust-analyzer`, `pylsp` — which is what
-    /// a person writing the file knows it as, and not the absolute path it may
-    /// have resolved to on this machine.
+    /// By its name ([`name_of`]), which is what a person writing the file knows
+    /// it as.
     fn of(&self, command: &str) -> Option<&crate::user::lsp::Server> {
-        // Named by its path in `MURCI_LSP_*`, it is still that server.
-        self.servers.get(command).or_else(|| self.servers.get(Path::new(command).file_stem()?.to_str()?))
+        self.servers.get(name_of(command))
     }
 
     /// Whether a server started as `command` would be started the same way.
@@ -411,7 +423,7 @@ pub(super) fn run(
                     if starts && !starting.contains_key(&key) && !servers.contains_key(&key) && !given_up(&crashes, &key) {
                         let attempt = numbers.next().unwrap_or_default();
                         let specs = registry.specs(language).to_vec();
-                        registry.announce(&actions, &key, LspStatus::Starting(specs[0].command.clone()));
+                        registry.announce(&actions, &key, LspStatus::Starting(specs[0].name().to_string()));
                         starting.insert(key.clone(), Starting { attempt, ..Default::default() });
                         begin(key.clone(), attempt, specs, on_show.clone(), tuning.clone(), &self_tx);
                     }
@@ -434,17 +446,14 @@ pub(super) fn run(
                         // refers to. Declared rather than diffed, so no call
                         // site can leak one by forgetting to pair a close with
                         // an open.
-                        let dead: Vec<Key> = servers
-                            .keys()
-                            .chain(starting.keys())
-                            // One in a folder on show stays a while without
-                            // files: see [`IDLE`].
-                            .filter(|(_, root)| !roots.contains(root) && !root.as_deref().is_some_and(|root| on_sidebar(root, &on_show)))
-                            .cloned()
-                            .collect();
+                        //
+                        // One in a folder on show stays a while without files:
+                        // see [`IDLE`].
+                        let kept = |root: &Root| roots.contains(root) || root.as_deref().is_some_and(|root| on_sidebar(root, &on_show));
+                        let dead: Vec<Key> = servers.keys().chain(starting.keys()).filter(|(_, root)| !kept(root)).cloned().collect();
                         // Given up on in a folder that has gone, it is tried
                         // again when the folder is back.
-                        crashes.retain(|(_, root), _| roots.contains(root) || root.as_deref().is_some_and(|root| on_sidebar(root, &on_show)));
+                        crashes.retain(|(_, root), _| kept(root));
                         for key in dead {
                             let had_files = stop(&mut servers, &mut starting, &key, &actions);
                             pending.retain(|_, batch| batch.key != key);
@@ -459,13 +468,7 @@ pub(super) fn run(
                             // pointing at a killed server is the same silence,
                             // whichever of us was wrong about the root.
                             if had_files {
-                                for language in registry.languages(&key.0) {
-                                    let _ = actions.send(Action::LspServerLost {
-                                        language,
-                                        root: key.1.clone(),
-                                        reopen: true,
-                                    });
-                                }
+                                registry.lost(&actions, &key, true);
                             }
                         }
                     }
@@ -475,7 +478,7 @@ pub(super) fn run(
                         if op == ServerOp::Log {
                             let (server, log) = match logs.get(&key) {
                                 Some((command, log)) => (command.clone(), Some(read_log(log))),
-                                None => (registry.specs(language)[0].command.clone(), None),
+                                None => (registry.specs(language)[0].name().to_string(), None),
                             };
                             let _ = actions.send(Action::LspLog { server, language, root: key.1.clone(), log });
                             continue;
@@ -494,35 +497,16 @@ pub(super) fn run(
                         // with files or without: one whose server had given up
                         // has files announced nowhere, waiting for exactly this.
                         if had_files || op == ServerOp::Restart {
-                            for language in registry.languages(&key.0) {
-                                let _ = actions.send(Action::LspServerLost {
-                                    language,
-                                    root: key.1.clone(),
-                                    reopen: op == ServerOp::Restart,
-                                });
-                            }
+                            registry.lost(&actions, &key, op == ServerOp::Restart);
                         }
                     }
 
                     LspMessage::Answer { asked, choice } => {
-                        // Only to the process that asked: a server restarted
-                        // since then is not waiting, and never sent that id.
-                        let server = servers
-                            .get(&(asked.server, asked.root))
-                            .filter(|server| server.child.id() == asked.pid);
-                        if let Some(server) = server {
-                            let result = choice.map_or(Value::Null, |title| json!({ "title": title }));
-                            server.writer.send(json!({ "jsonrpc": "2.0", "id": asked.id, "result": result }));
-                        }
+                        answer(&servers, asked, choice.map_or(Value::Null, |title| json!({ "title": title })));
                     }
 
                     LspMessage::Applied { asked, applied } => {
-                        let server = servers
-                            .get(&(asked.server, asked.root))
-                            .filter(|server| server.child.id() == asked.pid);
-                        if let Some(server) = server {
-                            server.writer.send(json!({ "jsonrpc": "2.0", "id": asked.id, "result": { "applied": applied } }));
-                        }
+                        answer(&servers, asked, json!({ "applied": applied }));
                     }
 
                     LspMessage::DidOpen { path, language, root, version, text } => {
@@ -560,25 +544,11 @@ pub(super) fn run(
                     }
 
                     LspMessage::DidChange { path, language, root, version, text, changes } => {
-                        // Coalesced, but the splices are *appended* rather than
-                        // replaced: the newest text is the whole answer only if
-                        // the whole batch is going as text. One of them arriving
-                        // without splices makes the batch textual for good —
-                        // half a description of how a file got here is worse
-                        // than none.
                         let Some(key) = registry.key(language, root) else { continue };
+                        let batch = Batch { key, version, text, changes };
                         match pending.get_mut(&path) {
-                            Some(batch) if batch.key == key => {
-                                batch.version = version;
-                                batch.text = text;
-                                match (batch.changes.as_mut(), changes) {
-                                    (Some(held), Some(more)) => held.extend(more),
-                                    _ => batch.changes = None,
-                                }
-                            }
-                            _ => {
-                                pending.insert(path, Batch { key, version, text, changes });
-                            }
+                            Some(held) if held.key == batch.key => held.take_in(batch),
+                            _ => drop(pending.insert(path, batch)),
                         }
                         // The first change of a batch decides when the batch
                         // goes; the ones after it ride along with it.
@@ -592,22 +562,11 @@ pub(super) fn run(
                         for waits in starting.values_mut() {
                             waits.held.retain(|(_, held)| !matches!(held, LspMessage::Query { request: r, .. } if *r == request));
                         }
+                        // One may be several: a question put to every server
+                        // concerned, a list whose rows are asked about.
                         for server in servers.values_mut() {
-                            let found = server.pending.lock().ok().and_then(|mut map| {
-                                let id = map.iter().find(|(_, owed)| owed.request == request && !owed.kind.is_own()).map(|(id, _)| *id)?;
-                                map.remove(&id);
-                                Some(id)
-                            });
-                            let Some(id) = found else { continue };
-                            server.waiting.retain(|waiting| waiting.id != id);
-                            // Still held for a server that is starting: it never
-                            // goes, so there is nothing to call off there.
-                            let held = server.queued_queries.len();
-                            server.queued_queries.retain(|query| query.id != id);
-                            if server.queued_queries.len() == held {
-                                server.cancel(id);
-                            }
-                            break;
+                            server.call_off(|owed| owed.request == request && !owed.kind.is_own());
+                            server.lenses.take_if(|lenses| lenses.request == request);
                         }
                     }
 
@@ -819,11 +778,13 @@ pub(super) fn run(
                     LspMessage::DidSave { path, language, root, text } => {
                         flush_one(&mut servers, &mut pending, &path, tuning.timeout);
                         if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
-                            let wanted = server.caps.pointer("/textDocumentSync/save/includeText") == Some(&Value::Bool(true));
-                            notify(server, "textDocument/didSave", Saved {
-                                text_document: Named { uri: file_uri(&path) },
-                                text: wanted.then_some(Text(&text)),
-                            });
+                            if hears_of_saves(&server.caps) {
+                                let wanted = server.caps.pointer("/textDocumentSync/save/includeText") == Some(&Value::Bool(true));
+                                notify(server, "textDocument/didSave", Saved {
+                                    text_document: Named { uri: file_uri(&path) },
+                                    text: wanted.then_some(Text(&text)),
+                                });
+                            }
                             // What is on disk is what another file's
                             // diagnostics may be read from, where the server
                             // says they are.
@@ -905,9 +866,7 @@ pub(super) fn run(
                         pending.retain(|_, batch| batch.key != key);
                         crashes.insert(key.clone(), (Instant::now(), MAX_CRASHES + 1));
                         registry.announce(&actions, &key, LspStatus::Failed(why));
-                        for language in registry.languages(&key.0) {
-                            let _ = actions.send(Action::LspServerLost { language, root: key.1.clone(), reopen: false });
-                        }
+                        registry.lost(&actions, &key, false);
                     }
 
                     LspMessage::Internal(key, _, Said::Initialized(Ok(caps))) => {
@@ -921,11 +880,7 @@ pub(super) fn run(
                             server.starting = None;
                             server.incremental = sync_kind(&caps) == 2;
                             server.caps = caps;
-                            server.writer.send(json!({
-                                "jsonrpc": "2.0",
-                                "method": "initialized",
-                                "params": {},
-                            }));
+                            notify(server, "initialized", json!({}));
                             // What `lsp.json` says this one is to be
                             // configured with, pushed at it now that it is
                             // listening. Servers are split about half and half
@@ -934,11 +889,7 @@ pub(super) fn run(
                             // place — so saying it is never wrong, and not
                             // saying it leaves the pushers on their defaults.
                             if let Some(settings) = tuning.settings_of(&server.command) {
-                                server.writer.send(json!({
-                                    "jsonrpc": "2.0",
-                                    "method": "workspace/didChangeConfiguration",
-                                    "params": { "settings": settings },
-                                }));
+                                notify(server, "workspace/didChangeConfiguration", json!({ "settings": settings }));
                             }
                             for msg in std::mem::take(&mut server.queued) {
                                 server.writer.send_text(msg);
@@ -957,6 +908,8 @@ pub(super) fn run(
                             release(server, &actions);
                             pull_all(server, tuning.timeout);
                             registry.announce(&actions, &key, LspStatus::Running(server.command.clone()));
+                            // Asked nothing until now, or given up on.
+                            let _ = actions.send(Action::LspDecorationsStale);
                         }
                     }
 
@@ -1050,6 +1003,8 @@ pub(super) fn run(
                         server.silent = 0;
                         let status = match what {
                             Some(what) => LspStatus::Working(what),
+                            // Some report on getting ready to answer at all.
+                            None if !server.initialized => LspStatus::Starting(server.command.clone()),
                             None => LspStatus::Running(server.command.clone()),
                         };
                         registry.announce(&actions, &key, status);
@@ -1253,7 +1208,7 @@ pub(super) fn run(
 
                     LspMessage::Internal(key, _, Said::Configure(id, sections)) => {
                         let Some(server) = servers.get(&key) else { continue };
-                        let settings = tuning.of(&server.command).map(|s| &s.settings);
+                        let settings = tuning.settings_of(&server.command);
                         let answer: Vec<Value> = sections
                             .iter()
                             .map(|section| match (settings, section) {
@@ -1268,11 +1223,7 @@ pub(super) fn run(
                                 (None, None) => Value::Null,
                             })
                             .collect();
-                        server.writer.send(json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": Value::Array(answer),
-                        }));
+                        server.writer.answer(&id, Value::Array(answer));
                     }
 
                     LspMessage::Internal(key, _, Said::Exited(why)) => {
@@ -1294,13 +1245,7 @@ pub(super) fn run(
                         };
                         crashes.insert(key.clone(), (now, strikes));
                         registry.announce(&actions, &key, LspStatus::Failed(why));
-                        for language in registry.languages(&key.0) {
-                            let _ = actions.send(Action::LspServerLost {
-                                language,
-                                root: key.1.clone(),
-                                reopen: had_files && strikes <= MAX_CRASHES,
-                            });
-                        }
+                        registry.lost(&actions, &key, had_files && strikes <= MAX_CRASHES);
                     }
                 }
             }
@@ -1355,8 +1300,10 @@ pub(super) fn run(
                         // reply: the reader takes it out of the map as it lands,
                         // which is the one place the two threads meet.
                         let Some(owed) = server.pending.lock().ok().and_then(|mut m| m.remove(&id)) else { continue };
+                        // Nobody is waiting for it now, and it may be the work
+                        // that is keeping the server from everything else.
+                        let sent = server.call_back(id);
                         if owed.kind == Ask::Pull {
-                            server.cancel(id);
                             if let Some(state) = server.pulls.get_mut(&owed.about) {
                                 state.inflight = false;
                                 if std::mem::take(&mut state.dirty) {
@@ -1365,9 +1312,6 @@ pub(super) fn run(
                             }
                             continue;
                         }
-                        let held = server.queued_queries.len();
-                        server.queued_queries.retain(|query| query.id != id);
-                        let sent = server.queued_queries.len() == held;
                         // A short wait somebody asked for says nothing about
                         // the server, nor does one the last silence was part of.
                         let asked = at.checked_sub(patience);
@@ -1375,10 +1319,11 @@ pub(super) fn run(
                             server.silent += 1;
                             server.silent_at = Some(now);
                         }
-                        // Nobody is waiting for it now, and it may be the work
-                        // that is keeping the server from everything else.
-                        if sent {
-                            server.cancel(id);
+                        // One row of a list, which is listed without it.
+                        if let (Ask::Fill, Detail::Offer { answer, index }) = (owed.kind, &owed.detail) {
+                            let filled = Said::Filled { request: *answer, index: *index, item: None };
+                            let _ = self_tx.send(LspMessage::Internal(key.clone(), server.pid(), filled));
+                            continue;
                         }
                         let why = match sent {
                             true => format!("{} did not answer the {}", server.command, owed.kind.label()),
@@ -1440,11 +1385,19 @@ pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMa
     // Nothing for a file it was never given: a change that crossed the news of
     // a crash is for the server that went. Nor for one read off the disk to
     // answer a question, which is not the text the change was made to.
-    let given = |server: &&mut Server| server.open.contains_key(path) && !server.borrowed.iter().any(|held| held == path);
-    if let Some(server) = servers.get_mut(&batch.key).filter(given) {
+    if let Some(server) = servers.get_mut(&batch.key).filter(|server| server.is_edited(path)) {
         server.open.insert(path.to_path_buf(), batch.version);
         send_change(server, path, batch);
         pull(server, path, timeout);
+    }
+}
+
+/// What a server asked, answered: only to the process that did, since one
+/// started since then is not waiting, and never sent that id.
+fn answer(servers: &HashMap<Key, Server>, asked: ServerQuestion, result: Value) {
+    let ServerQuestion { server, root, pid, id, .. } = asked;
+    if let Some(server) = servers.get(&(server, root)).filter(|server| server.pid() == pid) {
+        server.writer.answer(&id, result);
     }
 }
 
@@ -1468,14 +1421,7 @@ fn flush_server(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBu
 pub(super) fn send_change(server: &mut Server, path: &Path, batch: Batch) {
     if !server.initialized {
         match server.held.get_mut(path) {
-            Some(held) => {
-                held.version = batch.version;
-                held.text = batch.text;
-                match (held.changes.as_mut(), batch.changes) {
-                    (Some(ours), Some(more)) => ours.extend(more),
-                    _ => held.changes = None,
-                }
-            }
+            Some(held) => held.take_in(batch),
             None => {
                 server.held.insert(path.to_path_buf(), batch);
             }
@@ -1780,7 +1726,7 @@ fn pull(server: &mut Server, path: &Path, timeout: Option<Duration>) {
         return;
     }
     // Nobody is looking at one opened only to answer a question from.
-    if !server.initialized || !server.open.contains_key(path) || server.borrowed.iter().any(|held| held == path) {
+    if !server.initialized || !server.is_edited(path) {
         return;
     }
     let state = server.pulls.entry(path.to_path_buf()).or_default();
@@ -1828,9 +1774,17 @@ impl Server {
         }
     }
 
-    /// Tell it nobody is waiting for this one any more.
-    fn cancel(&self, id: i64) {
-        self.writer.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": id } }));
+    /// Nobody is waiting for this one any more. Still held here, it never goes;
+    /// else the server is told, and this says so.
+    fn call_back(&mut self, id: i64) -> bool {
+        self.waiting.retain(|waiting| waiting.id != id);
+        let held = self.queued_queries.len();
+        self.queued_queries.retain(|query| query.id != id);
+        let sent = self.queued_queries.len() == held;
+        if sent {
+            self.writer.send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": id } }));
+        }
+        sent
     }
 
     pub(super) fn pid(&self) -> u32 {
@@ -1842,28 +1796,21 @@ impl Server {
         self.open.contains_key(path) && !self.borrowed.iter().any(|held| held == path)
     }
 
-    /// Take back every question of a kind.
-    pub(super) fn call_off(&mut self, kind: Ask) {
-        let mut off = Vec::new();
-        if let Ok(mut owed) = self.pending.lock() {
-            owed.retain(|id, owed| {
-                if owed.kind == kind {
-                    off.push(*id);
-                }
-                owed.kind != kind
-            });
-        }
+    /// Take back every question like this.
+    pub(super) fn call_off(&mut self, like: impl Fn(&Owed) -> bool) {
+        let off: Vec<i64> = match self.pending.lock() {
+            Ok(mut owed) => owed.extract_if(|_, owed| like(owed)).map(|(id, _)| id).collect(),
+            Err(_) => return,
+        };
         for id in off {
-            let held = self.queued_queries.len();
-            self.queued_queries.retain(|query| query.id != id);
-            if self.queued_queries.len() == held {
-                self.cancel(id);
-            }
+            self.call_back(id);
         }
     }
 
     fn refusal(&self, kind: Ask) -> String {
-        format!("{} does not answer {}", self.command, kind.label())
+        // Asked where there was no definition, which it was not refused.
+        let what = if kind == Ask::Link { "links" } else { kind.label() };
+        format!("{} does not answer {what}", self.command)
     }
 
     /// Ask it to go, the way the protocol does it: `exit` follows its answer
@@ -1886,9 +1833,15 @@ pub(super) fn sync_kind(caps: &Value) -> u64 {
     }
 }
 
+/// Whether a server wants to hear that a file was saved, by the same two
+/// spellings. Saying which text it takes and nothing of this is a no.
+pub(super) fn hears_of_saves(caps: &Value) -> bool {
+    !matches!(caps.get("textDocumentSync"), Some(Value::Object(_))) || says(caps, "/textDocumentSync/save")
+}
+
 /// The `params` of one question.
 ///
-/// Every one of them names the file; most add the position, and the four that
+/// Every one of them names the file; most add the position, and the ones that
 /// need more read it out of the [`Detail`] they were given. `complaints` are
 /// the server's own last words about this file, which only a code action asks
 /// for — the protocol says the context of one is the diagnostics *it*
@@ -1992,20 +1945,11 @@ pub(super) fn query_params(
 /// Whether a protocol range overlaps a span of ours. Line and column, in the
 /// coordinates both are already written in.
 pub(super) fn overlaps(range: &Value, span: &Span) -> bool {
-    let point = |field: &str| -> Option<(usize, usize)> {
-        let at = range.get(field)?;
-        Some((
-            at.get("line")?.as_u64()? as usize,
-            at.get("character")?.as_u64()? as usize,
-        ))
-    };
-    let (Some(start), Some(end)) = (point("start"), point("end")) else {
-        return false;
-    };
+    let Some(range) = parse_span(range) else { return false };
     let asked = ((span.line, span.character), (span.end_line, span.end_character));
     // Touching at a point counts: the caret sitting at the first character of
     // a squiggle is the caret on the squiggle.
-    start <= asked.1 && asked.0 <= end
+    (range.line, range.character) <= asked.1 && asked.0 <= (range.end_line, range.end_character)
 }
 
 /// Whether a server answers this kind of question at all, by what it said in
@@ -2018,7 +1962,7 @@ pub(super) fn overlaps(range: &Value, span: &Span) -> bool {
 /// server that has said it does not do this, and that is the one this skips;
 /// anything else comes back empty or as an error, which is answered already.
 pub(super) fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
-    let says = |at: &str| caps.pointer(at).is_some_and(|p| *p != Value::Bool(false) && !p.is_null());
+    let says = |at: &str| says(caps, at);
     let field = match kind {
         Ask::Hover => "hoverProvider",
         Ask::Definition => "definitionProvider",
@@ -2251,9 +2195,7 @@ fn renew(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batc
     let Some(server) = servers.remove(key) else { return };
     retire(server, actions, "the language server was started again", true);
     pending.retain(|_, batch| batch.key != *key);
-    for language in registry.languages(&key.0) {
-        let _ = actions.send(Action::LspServerLost { language, root: key.1.clone(), reopen: true });
-    }
+    registry.lost(actions, key, true);
 }
 
 /// Have a server take in what may have changed on disk where nobody watched,
@@ -2414,7 +2356,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
     let servers_dir = crate::user::servers_dir();
     let basis = basis(specs, root, servers_dir.as_deref(), tuning.native_typescript);
     let launches = launches(specs, root, servers_dir.as_deref(), tuning.native_typescript);
-    let not_installed = || LspStatus::NotInstalled(specs.iter().map(|s| s.command.as_str()).collect::<Vec<_>>().join(", "));
+    let not_installed = || LspStatus::NotInstalled(specs.iter().map(ServerSpec::name).collect::<Vec<_>>().join(", "));
 
     // Down the list until one of them is installed. Only "not found" moves on:
     // a server that exists and failed for its own reasons is the answer, and
@@ -2464,7 +2406,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
                 let missing = tuning.native_typescript == NativeTypescript::Always
                     && is_typescript(specs)
                     && !launches.iter().any(|launch| launch.spec.found == Found::Typescript);
-                let command = spec.command.clone();
+                let command = spec.name().to_string();
                 let note = missing.then(|| {
                     format!("TypeScript's own server is not installed, so {command} answers: Install Language Server has it, as tsc")
                 });
@@ -2477,6 +2419,205 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         }
     }
     Err(not_installed())
+}
+
+/// What this client understands, as every server is told it.
+fn client_capabilities() -> Value {
+    // Every kind there is: unsaid, a server keeps to the first it ever had.
+    let symbol_kinds: Vec<u32> = (1..=26).collect();
+    let completion_kinds: Vec<u32> = (1..=25).collect();
+    let text_document = json!({
+                    // Not dynamic: which files a server is told of is settled
+                    // by the time it could say otherwise.
+                    "synchronization": {
+                        "didSave": true, "willSave": true, "willSaveWaitUntil": true, "dynamicRegistration": false,
+                    },
+                    "publishDiagnostics": {
+                        "relatedInformation": true,
+                        "versionSupport": true,
+                        "codeDescriptionSupport": true,
+                        "tagSupport": { "valueSet": [1, 2] },
+                    },
+                    // Some servers publish nothing to a client that can ask.
+                    "diagnostic": { "dynamicRegistration": true, "relatedDocumentSupport": false },
+                    "inlayHint": { "dynamicRegistration": true },
+                    "semanticTokens": {
+                        "dynamicRegistration": true,
+                        // The whole file is asked for only where a range is
+                        // not answered.
+                        "requests": { "range": true, "full": { "delta": true } },
+                        "tokenTypes": [
+                            "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+                            "parameter", "variable", "property", "enumMember", "function", "method", "macro",
+                        ],
+                        "tokenModifiers": ["readonly"],
+                        "formats": ["relative"],
+                        "overlappingTokenSupport": false,
+                        "multilineTokenSupport": false,
+                        "augmentsSyntaxTokens": true,
+                    },
+                    // Markdown, because the popup parses it: a signature in a
+                    // fenced block is what gets syntax highlighting.
+                    "hover": { "dynamicRegistration": true, "contentFormat": ["markdown", "plaintext"] },
+                    // `linkSupport` off: a plain `Location` is all the popup
+                    // needs, and it is the one shape every server can produce.
+                    "definition": { "dynamicRegistration": true, "linkSupport": false },
+                    "typeDefinition": { "dynamicRegistration": true, "linkSupport": false },
+                    "implementation": { "dynamicRegistration": true, "linkSupport": false },
+                    "declaration": { "dynamicRegistration": true, "linkSupport": false },
+                    "references": { "dynamicRegistration": true },
+                    // What could be typed here. `snippetSupport` is on because
+                    // several servers offer a bare name without it and the
+                    // call with its arguments with it, and the arguments are
+                    // most of the answer — `state::completion` flattens the
+                    // tab stops it cannot honour and selects the first of
+                    // them, which is what makes the placeholder something to
+                    // type over.
+                    "completion": {
+                        "dynamicRegistration": true,
+                        "completionItemKind": { "valueSet": completion_kinds },
+                        // No `contextSupport`, so no `context` is sent with
+                        // the request. It would say which character set the
+                        // list off, and every server treats a request without
+                        // one as the user having asked for it outright — which
+                        // is the answer that is never wrong. What the trigger
+                        // characters are actually *for* here is deciding
+                        // whether to ask at all, and that is this side's
+                        // question: see `Abilities`.
+                        "contextSupport": false,
+                        "completionList": { "itemDefaults": ["commitCharacters"] },
+                        "completionItem": {
+                            "snippetSupport": true,
+                            "deprecatedSupport": true,
+                            "preselectSupport": true,
+                            // The two ranges of an `InsertReplaceEdit`, of
+                            // which this client takes the insert half: see
+                            // `parse_completions`.
+                            "insertReplaceSupport": true,
+                            "commitCharactersSupport": true,
+                            "labelDetailsSupport": true,
+                            "tagSupport": { "valueSet": [1] },
+                            // What is worth a second question: the import of
+                            // the row accepted, without which rust-analyzer
+                            // offers nothing that needs one, and what is said
+                            // about the row rested on. Both are left out of the
+                            // list for it.
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
+                        },
+                    },
+                    // The call you are typing inside. Markdown for the same
+                    // reason the hover asks for it: what is said about an
+                    // argument arrives fenced as often as not.
+                    "signatureHelp": {
+                        "dynamicRegistration": true,
+                        "signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            // Which argument is active is a property of the
+                            // signature, not of the reply, whenever an
+                            // overloaded call is involved — and only a client
+                            // that says this gets told.
+                            "parameterInformation": { "labelOffsetSupport": true },
+                            "activeParameterSupport": true,
+                        },
+                    },
+                    // `prepareSupport` is the question asked before the field
+                    // opens: what, exactly, is the name here. Without it the
+                    // field would open on this editor's idea of a word, which
+                    // is right for `foo` and wrong for every language where a
+                    // name is not one.
+                    "rename": { "dynamicRegistration": true, "prepareSupport": true },
+                    // A tree, or what a name is inside of is lost.
+                    "documentSymbol": {
+                        "dynamicRegistration": true,
+                        "hierarchicalDocumentSymbolSupport": true,
+                        "symbolKind": { "valueSet": symbol_kinds },
+                    },
+                    "documentHighlight": { "dynamicRegistration": true },
+                    // What can be done here. The literal support is what turns
+                    // the answer from a list of opaque commands into a list of
+                    // titles with kinds — which is what makes it a list worth
+                    // reading. The edit may come later, for the one picked:
+                    // some servers offer nothing they would have to work out
+                    // for a client that cannot ask again.
+                    "codeAction": {
+                        "dynamicRegistration": true,
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                        "dataSupport": true,
+                        "resolveSupport": { "properties": ["edit", "command"] },
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": {
+                                "valueSet": [
+                                    "", "quickfix", "refactor", "refactor.extract",
+                                    "refactor.inline", "refactor.rewrite", "source",
+                                    "source.organizeImports", "source.fixAll",
+                                ],
+                            },
+                        },
+                    },
+                    "formatting": { "dynamicRegistration": true },
+                    "rangeFormatting": { "dynamicRegistration": true },
+                    "callHierarchy": { "dynamicRegistration": true },
+                    "typeHierarchy": { "dynamicRegistration": true },
+                    "codeLens": { "dynamicRegistration": true },
+                    "documentLink": { "dynamicRegistration": true, "tooltipSupport": false },
+                    "onTypeFormatting": { "dynamicRegistration": true },
+                    "selectionRange": { "dynamicRegistration": true },
+                    // Bounded, because all of it is kept.
+                    "foldingRange": { "dynamicRegistration": true, "lineFoldingOnly": true, "rangeLimit": 5000 },
+                    "colorProvider": { "dynamicRegistration": true },
+                });
+    json!({
+                "textDocument": text_document,
+                "workspace": {
+                    "workspaceFolders": true,
+                    "configuration": true,
+                    // The server changing the user's files: what a code action
+                    // that runs a command comes back as. Saying so is what
+                    // makes those actions work at all — a server told the
+                    // client cannot apply edits will offer the fix and then
+                    // have nowhere to put it.
+                    "applyEdit": true,
+                    "workspaceEdit": {
+                        // The ordered shape, which is the only one that can
+                        // move a file — and renaming a Rust module moves one.
+                        "documentChanges": true,
+                        "resourceOperations": ["create", "rename", "delete"],
+                        // What to do when part of an edit cannot be applied.
+                        // `abort` is the honest answer here: this client
+                        // applies what it can to the buffers it holds and says
+                        // what it did not do, and claiming transactional
+                        // undo it does not have would be worse.
+                        "failureHandling": "abort",
+                    },
+                    "executeCommand": { "dynamicRegistration": true },
+                    "symbol": { "dynamicRegistration": true, "symbolKind": { "valueSet": symbol_kinds } },
+                    "didChangeConfiguration": { "dynamicRegistration": false },
+                    // We tell servers what the watcher already saw. Not
+                    // dynamic: what is watched is what is on screen (the
+                    // sidebar's open folders), which is not a thing a server
+                    // gets to ask for — it would be asking for a recursive
+                    // watch on the project, and there is not one to give.
+                    "didChangeWatchedFiles": { "dynamicRegistration": false },
+                    "fileOperations": { "dynamicRegistration": true, "willRename": true, "didRename": true, "didCreate": true, "willDelete": true, "didDelete": true },
+                    "diagnostics": { "refreshSupport": true },
+                    "inlayHint": { "refreshSupport": true },
+                    "foldingRange": { "refreshSupport": true },
+                    "semanticTokens": { "refreshSupport": true },
+                },
+                // Without it a server says nothing of being busy, and one
+                // indexing a project looks exactly like one that is wedged.
+                "window": { "workDoneProgress": true, "showDocument": { "support": true } },
+                // Every position in every message here — a caret, a splice, a
+                // squiggle — is counted in UTF-16 code units, because that is
+                // what the protocol counted before it offered a choice. Saying
+                // so is the whole point: a 3.17 server that would rather use
+                // UTF-8 now knows not to, instead of assuming.
+                "general": { "positionEncodings": ["utf-16"] },
+                // rust-analyzer lists only the lenses its client can open.
+                "experimental": { "commands": { "commands": ["rust-analyzer.showReferences"] } },
+            })
 }
 
 /// Take on a process that has started: listen to it, and introduce ourselves.
@@ -2492,7 +2633,7 @@ fn welcome(
     let Started { mut child, command: spec_command, basis, tuning: with, note } = started;
     let root = key.1.as_deref();
     // Said when it was asked for, by the name of the first to be tried.
-    if registry.languages(&key.0).next().is_some_and(|language| registry.specs(language)[0].command != spec_command) {
+    if registry.languages(&key.0).next().is_some_and(|language| registry.specs(language)[0].name() != spec_command) {
         registry.announce(actions, key, LspStatus::Starting(spec_command.clone()));
     }
     if let Some(note) = note {
@@ -2580,187 +2721,7 @@ fn welcome(
             "initializationOptions": options,
             "rootUri": root_uri,
             "workspaceFolders": root.map(workspace_folders),
-            "capabilities": {
-                "textDocument": {
-                    // Not dynamic: which files a server is told of is settled
-                    // by the time it could say otherwise.
-                    "synchronization": {
-                        "didSave": true, "willSave": true, "willSaveWaitUntil": true, "dynamicRegistration": false,
-                    },
-                    "publishDiagnostics": {
-                        "relatedInformation": true,
-                        "versionSupport": true,
-                        "codeDescriptionSupport": true,
-                        "tagSupport": { "valueSet": [1, 2] },
-                    },
-                    // Some servers publish nothing to a client that can ask.
-                    "diagnostic": { "dynamicRegistration": true, "relatedDocumentSupport": false },
-                    "inlayHint": { "dynamicRegistration": true },
-                    "semanticTokens": {
-                        "dynamicRegistration": true,
-                        // The whole file is asked for only where a range is
-                        // not answered.
-                        "requests": { "range": true, "full": { "delta": true } },
-                        "tokenTypes": [
-                            "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
-                            "parameter", "variable", "property", "enumMember", "function", "method", "macro",
-                        ],
-                        "tokenModifiers": ["readonly"],
-                        "formats": ["relative"],
-                        "overlappingTokenSupport": false,
-                        "multilineTokenSupport": false,
-                        "augmentsSyntaxTokens": true,
-                    },
-                    // Markdown, because the popup parses it: a signature in a
-                    // fenced block is what gets syntax highlighting.
-                    "hover": { "dynamicRegistration": true, "contentFormat": ["markdown", "plaintext"] },
-                    // `linkSupport` off: a plain `Location` is all the popup
-                    // needs, and it is the one shape every server can produce.
-                    "definition": { "dynamicRegistration": true, "linkSupport": false },
-                    "typeDefinition": { "dynamicRegistration": true, "linkSupport": false },
-                    "implementation": { "dynamicRegistration": true, "linkSupport": false },
-                    "declaration": { "dynamicRegistration": true, "linkSupport": false },
-                    "references": { "dynamicRegistration": true },
-                    // What could be typed here. `snippetSupport` is on because
-                    // several servers offer a bare name without it and the
-                    // call with its arguments with it, and the arguments are
-                    // most of the answer — `state::completion` flattens the
-                    // tab stops it cannot honour and selects the first of
-                    // them, which is what makes the placeholder something to
-                    // type over.
-                    "completion": {
-                        "dynamicRegistration": true,
-                        // No `contextSupport`, so no `context` is sent with
-                        // the request. It would say which character set the
-                        // list off, and every server treats a request without
-                        // one as the user having asked for it outright — which
-                        // is the answer that is never wrong. What the trigger
-                        // characters are actually *for* here is deciding
-                        // whether to ask at all, and that is this side's
-                        // question: see `Abilities`.
-                        "contextSupport": false,
-                        "completionList": { "itemDefaults": ["commitCharacters"] },
-                        "completionItem": {
-                            "snippetSupport": true,
-                            "deprecatedSupport": true,
-                            "preselectSupport": true,
-                            // The two ranges of an `InsertReplaceEdit`, of
-                            // which this client takes the insert half: see
-                            // `parse_completions`.
-                            "insertReplaceSupport": true,
-                            "commitCharactersSupport": true,
-                            "labelDetailsSupport": true,
-                            "tagSupport": { "valueSet": [1] },
-                            // What is worth a second question: the import of
-                            // the row accepted, without which rust-analyzer
-                            // offers nothing that needs one, and what is said
-                            // about the row rested on. Both are left out of the
-                            // list for it.
-                            "documentationFormat": ["markdown", "plaintext"],
-                            "resolveSupport": { "properties": ["additionalTextEdits", "documentation"] },
-                        },
-                    },
-                    // The call you are typing inside. Markdown for the same
-                    // reason the hover asks for it: what is said about an
-                    // argument arrives fenced as often as not.
-                    "signatureHelp": {
-                        "dynamicRegistration": true,
-                        "signatureInformation": {
-                            "documentationFormat": ["markdown", "plaintext"],
-                            // Which argument is active is a property of the
-                            // signature, not of the reply, whenever an
-                            // overloaded call is involved — and only a client
-                            // that says this gets told.
-                            "parameterInformation": { "labelOffsetSupport": true },
-                            "activeParameterSupport": true,
-                        },
-                    },
-                    // `prepareSupport` is the question asked before the field
-                    // opens: what, exactly, is the name here. Without it the
-                    // field would open on this editor's idea of a word, which
-                    // is right for `foo` and wrong for every language where a
-                    // name is not one.
-                    "rename": { "dynamicRegistration": true, "prepareSupport": true },
-                    // What can be done here. The literal support is what turns
-                    // the answer from a list of opaque commands into a list of
-                    // titles with kinds — which is what makes it a list worth
-                    // reading. The edit may come later, for the one picked:
-                    // some servers offer nothing they would have to work out
-                    // for a client that cannot ask again.
-                    "codeAction": {
-                        "dynamicRegistration": true,
-                        "isPreferredSupport": true,
-                        "disabledSupport": true,
-                        "dataSupport": true,
-                        "resolveSupport": { "properties": ["edit", "command"] },
-                        "codeActionLiteralSupport": {
-                            "codeActionKind": {
-                                "valueSet": [
-                                    "", "quickfix", "refactor", "refactor.extract",
-                                    "refactor.inline", "refactor.rewrite", "source",
-                                    "source.organizeImports", "source.fixAll",
-                                ],
-                            },
-                        },
-                    },
-                    "formatting": { "dynamicRegistration": true },
-                    "rangeFormatting": { "dynamicRegistration": true },
-                    "callHierarchy": { "dynamicRegistration": true },
-                    "typeHierarchy": { "dynamicRegistration": true },
-                    "codeLens": { "dynamicRegistration": true },
-                    "documentLink": { "dynamicRegistration": true, "tooltipSupport": false },
-                    "onTypeFormatting": { "dynamicRegistration": true },
-                    "selectionRange": { "dynamicRegistration": true },
-                    // Bounded, because all of it is kept.
-                    "foldingRange": { "dynamicRegistration": true, "lineFoldingOnly": true, "rangeLimit": 5000 },
-                    "colorProvider": { "dynamicRegistration": true },
-                },
-                "workspace": {
-                    "workspaceFolders": true,
-                    "configuration": true,
-                    // The server changing the user's files: what a code action
-                    // that runs a command comes back as. Saying so is what
-                    // makes those actions work at all — a server told the
-                    // client cannot apply edits will offer the fix and then
-                    // have nowhere to put it.
-                    "applyEdit": true,
-                    "workspaceEdit": {
-                        // The ordered shape, which is the only one that can
-                        // move a file — and renaming a Rust module moves one.
-                        "documentChanges": true,
-                        "resourceOperations": ["create", "rename", "delete"],
-                        // What to do when part of an edit cannot be applied.
-                        // `abort` is the honest answer here: this client
-                        // applies what it can to the buffers it holds and says
-                        // what it did not do, and claiming transactional
-                        // undo it does not have would be worse.
-                        "failureHandling": "abort",
-                    },
-                    "executeCommand": { "dynamicRegistration": true },
-                    "didChangeConfiguration": { "dynamicRegistration": false },
-                    // We tell servers what the watcher already saw. Not
-                    // dynamic: what is watched is what is on screen (the
-                    // sidebar's open folders), which is not a thing a server
-                    // gets to ask for — it would be asking for a recursive
-                    // watch on the project, and there is not one to give.
-                    "didChangeWatchedFiles": { "dynamicRegistration": false },
-                    "fileOperations": { "dynamicRegistration": true, "willRename": true, "didRename": true, "didCreate": true, "willDelete": true, "didDelete": true },
-                    "diagnostics": { "refreshSupport": true },
-                    "inlayHint": { "refreshSupport": true },
-                    "semanticTokens": { "refreshSupport": true },
-                },
-                // Without it a server says nothing of being busy, and one
-                // indexing a project looks exactly like one that is wedged.
-                "window": { "workDoneProgress": true, "showDocument": { "support": true } },
-                // Every position in every message here — a caret, a splice, a
-                // squiggle — is counted in UTF-16 code units, because that is
-                // what the protocol counted before it offered a choice. Saying
-                // so is the whole point: a 3.17 server that would rather use
-                // UTF-8 now knows not to, instead of assuming.
-                "general": { "positionEncodings": ["utf-16"] },
-                // rust-analyzer lists only the lenses its client can open.
-                "experimental": { "commands": { "commands": ["rust-analyzer.showReferences"] } },
-            },
+            "capabilities": client_capabilities(),
         }
     }));
 

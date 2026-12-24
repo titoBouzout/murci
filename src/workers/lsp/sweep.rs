@@ -79,7 +79,7 @@ pub(super) fn builtins_beside(program: &Path) -> std::io::Result<Vec<PathBuf>> {
 pub(super) fn way(command: &str, caps: &Value) -> Option<Way> {
     if caps.pointer("/diagnosticProvider/workspaceDiagnostics") == Some(&Value::Bool(true)) {
         Some(Way::Workspace)
-    } else if Path::new(command).file_stem().is_some_and(|name| name == "rust-analyzer") {
+    } else if name_of(command) == "rust-analyzer" {
         Some(Way::Compiler)
     } else if relays_to_tsserver(caps) {
         Some(Way::TypeScript)
@@ -257,7 +257,7 @@ pub(super) fn stop(server: &mut Server) {
     if server.sweep.is_none() {
         return;
     }
-    server.call_off(Ask::Check);
+    server.call_off(|owed| owed.kind == Ask::Check);
     end(server, Ended::Stopped);
 }
 

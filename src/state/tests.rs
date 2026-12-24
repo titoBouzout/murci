@@ -6726,25 +6726,8 @@
         // Where the first line is on screen, in the editor's own geometry: a
         // hover popup anchored to a character hangs just under its row, so the
         // row is just above the popup and the text starts at its left edge.
-        let request = state.next_ask;
-        state.next_ask += 1;
-        state.asks.insert(
-            request,
-            PendingAsk {
-                hovered: None,
-                footing: Footing::Alone,
-                kind: Ask::Hover,
-                view: tab,
-                anchor: 1,
-                doc,
-                version: state.docs[doc].version,
-                auto: true,
-                argument: None,
-                save: false,
-                chase: None,
-                asked: None,
-            },
-        );
+        let version = state.docs[doc].version;
+        let request = state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Hover, tab, 1, doc, version) });
         state.apply(
             Action::LspReply { request, reply: LspReply::Hover("what it is".into()) },
             &workers,
@@ -9038,26 +9021,8 @@ fn main() { pri
     /// A question about what could be typed at `at`, as `lsp_query` files one.
     fn complete(state: &mut AppState, view: TabId, at: usize) -> u64 {
         let doc = state.views[&view].doc;
-        let request = state.next_ask;
-        state.next_ask += 1;
-        state.asks.insert(
-            request,
-            PendingAsk {
-                hovered: None,
-                footing: Footing::Alone,
-                kind: Ask::Complete,
-                view,
-                anchor: at,
-                doc,
-                version: state.docs[doc].version,
-                auto: true,
-                argument: None,
-                save: false,
-                chase: None,
-                asked: None,
-            },
-        );
-        request
+        let version = state.docs[doc].version;
+        state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
     }
 
     /// The import a server works out for the row accepted lands in the text
@@ -9136,6 +9101,33 @@ fn main() { pri
         assert_eq!((shown.shown.len(), shown.at, shown.start), (1, 3, 0));
     }
 
+    /// A partial list stays up, narrowed, while the server is asked for the
+    /// longer name, and what was picked in it meanwhile stays picked.
+    #[test]
+    fn a_partial_list_is_kept_while_the_next_one_comes() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("p\n");
+        state.docs[doc].version += 1;
+        state.views.get_mut(&tab).unwrap().set_cursor(1, false);
+        let request = complete(&mut state, tab, 1);
+        let rows = |names: &[&str]| names.iter().map(|name| completion(name, name)).collect::<Vec<_>>();
+        let reply = |request, names: &[&str]| Action::LspReply {
+            request,
+            reply: LspReply::Completions { items: rows(names), incomplete: true, commits: None },
+        };
+        state.apply(reply(request, &["print", "prune", "pop"]), &w);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("r".into()) }, &w);
+        assert_eq!(state.completions().expect("still up").shown.len(), 2);
+        state.apply(Action::MoveCompletion { by: 1 }, &w);
+        let picked = |state: &AppState| state.completions().and_then(|list| list.item()).map(|item| item.label.clone());
+        let before = picked(&state).expect("a pick");
+        let request = complete(&mut state, tab, 2);
+        state.apply(reply(request, &["proc", "prune", "print"]), &w);
+        assert_eq!(picked(&state), Some(before));
+        assert_eq!(state.completions().map(|list| list.shown.len()), Some(3));
+    }
+
     /// Edits worked out against a text that has changed are not made, in any
     /// of the files they touch.
     #[test]
@@ -9157,6 +9149,10 @@ fn main() { pri
         assert!(state.apply_fixes(vec![fix(&path, Some(version))], &moved_on, &w), "the server's word goes first");
         assert_ne!(state.docs[doc].text.to_string(), was);
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "main\n");
+        // One that leaves the text as it is has been made; one refused has not.
+        let same = Fix::Edit { path: path.clone(), version: None, edits: vec![(span, "pu".into())] };
+        assert!(state.apply_fixes(vec![same], &Footing::Alone, &w));
+        assert!(!state.apply_fixes(vec![Fix::Create(elsewhere)], &Footing::Alone, &w));
     }
 
     /// A server's "to the end": of a line, whatever column it says, and of the
@@ -9691,28 +9687,7 @@ fn main() { pri
             character: 3,
             language: state.docs[doc].language,
         });
-        let request = state.next_ask;
-        state.next_ask += 1;
-        state.asks.insert(
-            request,
-            PendingAsk {
-                footing: Footing::Alone,
-                kind,
-                view,
-                anchor: 3,
-                doc,
-                version,
-                auto: false,
-                // The tests hand a reply straight in; the formatter round trip
-                // is a worker, and not what any of them are about.
-                argument: None,
-                save: false,
-                chase: None,
-                asked,
-                hovered: None,
-            },
-        );
-        request
+        state.file(PendingAsk { asked, ..PendingAsk::new(kind, view, 3, doc, version) })
     }
 
     /// What TypeScript leaves out of a hover is read from the comment above the
@@ -12064,25 +12039,8 @@ fn main(el: DOMElement)
         // under its row, which is geometry the editor computed rather than
         // geometry this test guessed.
         let anchor = state.docs[doc].line_range(3).0 + 4;
-        let request = state.next_ask;
-        state.next_ask += 1;
-        state.asks.insert(
-            request,
-            PendingAsk {
-                hovered: None,
-                footing: Footing::Alone,
-                kind: Ask::Hover,
-                view: tab,
-                anchor,
-                doc,
-                version: state.docs[doc].version,
-                auto: true,
-                argument: None,
-                save: false,
-                chase: None,
-                asked: None,
-            },
-        );
+        let version = state.docs[doc].version;
+        let request = state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Hover, tab, anchor, doc, version) });
         state.apply(
             Action::LspReply {
                 request,
@@ -12192,25 +12150,8 @@ fn main(el: DOMElement)
         let inside = text.find("total").unwrap() + 2;
         state.views.get_mut(&tab).unwrap().set_cursor(inside, false);
 
-        let request = state.next_ask;
-        state.next_ask += 1;
-        state.asks.insert(
-            request,
-            PendingAsk {
-                hovered: None,
-                footing: Footing::Alone,
-                kind: Ask::Occurrences,
-                view: tab,
-                anchor: inside,
-                doc,
-                version: state.docs[doc].version,
-                auto: true,
-                argument: None,
-                save: false,
-                chase: None,
-                asked: None,
-            },
-        );
+        let version = state.docs[doc].version;
+        let request = state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Occurrences, tab, inside, doc, version) });
         state.apply(
             Action::LspReply {
                 request,
@@ -12277,25 +12218,8 @@ fn main(el: DOMElement)
         // this test's arithmetic: a popup anchored to it hangs just under its
         // row, so the row is just above the popup.
         let point_of = |state: &mut AppState, anchor: usize| {
-            let request = state.next_ask;
-            state.next_ask += 1;
-            state.asks.insert(
-                request,
-                PendingAsk {
-                    hovered: None,
-                    footing: Footing::Alone,
-                    kind: Ask::Hover,
-                    view: tab,
-                    anchor,
-                    doc,
-                    version: state.docs[doc].version,
-                    auto: true,
-                    argument: None,
-                    save: false,
-                    chase: None,
-                    asked: None,
-                },
-            );
+            let version = state.docs[doc].version;
+        let request = state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Hover, tab, anchor, doc, version) });
             state.apply(
                 Action::LspReply { request, reply: LspReply::Hover("what it is".into()) },
                 &workers,
@@ -12455,6 +12379,7 @@ fn main(el: DOMElement)
             assert_eq!(why.response(Ask::Complete, true, false), Clear);
             assert_eq!(why.response(Ask::Signature, true, false), Clear);
             assert_eq!(why.response(Ask::Format, false, true), Clear);
+            assert_eq!(why.response(Ask::Symbols, true, false), Clear);
         }
         // Asked by name, the list is a question like any other.
         assert_eq!(rust.response(Ask::Complete, false, false), Explain);

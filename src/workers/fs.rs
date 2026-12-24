@@ -402,12 +402,6 @@ impl FsHandle {
             version,
         });
     }
-    /// Ask what branch the repository holding this folder is on. On the tree
-    /// thread with the listings: it is a handful of `metadata` calls and a
-    /// two-line file, and the status line is waiting for it.
-    /// Down `io`: it is a read of a file that may be megabytes, and the user
-    /// pressing Ctrl+Z can wait for it far more happily than an expanding
-    /// folder can wait behind it.
     /// Look for `word` in the lines at `from` in a file nobody has open. Down
     /// `io`: it is a read, and the pointer resting on a word can wait behind a
     /// save far more happily than a save can wait behind it.
@@ -421,6 +415,9 @@ impl FsHandle {
     pub fn comment_above(&self, request: u64, path: PathBuf, line: usize, character: usize) {
         let _ = self.io.send(FsRequest::CommentAbove { request, path, line, character });
     }
+    /// Down `io`: it is a read of a file that may be megabytes, and the user
+    /// pressing Ctrl+Z can wait for it far more happily than an expanding
+    /// folder can wait behind it.
     pub fn undo_history(&self) {
         let _ = self.io.send(FsRequest::UndoHistory);
     }
@@ -430,6 +427,9 @@ impl FsHandle {
     pub fn companion(&self, from: PathBuf, candidates: Vec<PathBuf>) {
         let _ = self.tree.send(FsRequest::Companion { from, candidates });
     }
+    /// Ask what branch the repository holding this folder is on. On the tree
+    /// thread with the listings: it is a handful of `metadata` calls and a
+    /// two-line file, and the status line is waiting for it.
     pub fn git_head(&self, dir: PathBuf) {
         let _ = self.tree.send(FsRequest::GitHead(dir));
     }

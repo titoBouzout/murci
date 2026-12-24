@@ -682,8 +682,7 @@ impl AppState {
         });
         let version = doc.version;
         if let Some(job) = dispatch {
-            let request = self.next_ask;
-            self.next_ask += 1;
+            let request = self.next_request();
             self.formats
                 .insert(request, PendingFormat { view: tab, doc: doc_id, version, save });
             crate::workers::format::lay_out(&w.actions, request, job);

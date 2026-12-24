@@ -159,27 +159,11 @@ impl AppState {
         // arrival — but the server is still working on it, and for the servers
         // that hurt, the work *is* the memory. So it is called off rather than
         // merely ignored.
-        let superseded: Vec<u64> = self
-            .asks
-            .iter()
-            .filter(|(_, ask)| ask.kind == kind && ask.view == view)
-            // Each server is asked for its own part of what is declared.
-            .filter(|(_, ask)| kind != Ask::Named || ask.asked.as_ref().is_none_or(|asked| asked.root == root))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in superseded {
-            // A question let go of may have had a save waiting on it. The
-            // second one is answered and its own save happens then; this one
-            // has to be written now, or a Ctrl+S has quietly done nothing.
-            let dropped = self.asks.remove(&id);
-            if let Some(dropped) = dropped {
-                self.save_anyway(&dropped, w);
-            }
-            w.lsp.cancel(id);
-        }
+        //
+        // Each server is asked for its own part of what is declared.
+        let elsewhere = |ask: &PendingAsk| kind == Ask::Named && ask.asked.as_ref().is_some_and(|asked| asked.root != root);
+        self.call_off(|_, ask| ask.kind == kind && ask.view == view && !elsewhere(ask), w);
 
-        let request = self.next_ask;
-        self.next_ask += 1;
         // The root goes with the question, because the answer keeps it: a popup
         // remembers the question it answered, down to which server was asked
         // (see [`popup::Asked`]).
@@ -197,40 +181,13 @@ impl AppState {
                 _ => Footing::Alone,
             },
         };
-        self.asks.insert(
-            request,
-            PendingAsk {
-                footing,
-                kind,
-                view,
-                anchor: pos,
-                doc: doc_id,
-                version,
-                auto,
-                argument: None,
-                save,
-                chase,
-                asked: Some(sent),
-                hovered: None,
-            },
-        );
+        let asked = Some(sent);
+        let request = self.file(PendingAsk { footing, auto, save, chase, asked, ..PendingAsk::new(kind, view, pos, doc_id, version) });
         // A server that never answers must not leave a growing map behind.
         // Only the newest few can still be interesting — and the ones let go
         // of here are let go of at the server too. Never one somebody asked:
         // there is one of a kind per view, and they are waiting for it.
-        let stale: Vec<u64> = self
-            .asks
-            .iter()
-            .filter(|(id, ask)| ask.auto && **id + 32 <= request)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in stale {
-            let dropped = self.asks.remove(&id);
-            if let Some(dropped) = dropped {
-                self.save_anyway(&dropped, w);
-            }
-            w.lsp.cancel(id);
-        }
+        self.call_off(|id, ask| ask.auto && id + 32 <= request, w);
         let patience = match kind {
             Ask::Widen => Some(WIDEN_PATIENCE),
             _ => self.patience(save),
@@ -238,6 +195,32 @@ impl AppState {
         w.lsp.query(request, kind, path, language, root, line, character, detail, patience);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
+        }
+    }
+
+    /// The id the next question goes out under.
+    pub(super) fn next_request(&mut self) -> u64 {
+        let request = self.next_ask;
+        self.next_ask += 1;
+        request
+    }
+
+    /// Write a question in the book, to be found again by its answer.
+    pub(super) fn file(&mut self, ask: PendingAsk) -> u64 {
+        let request = self.next_request();
+        self.asks.insert(request, ask);
+        request
+    }
+
+    /// Let go of every question like this, here and at the server.
+    ///
+    /// One may have had a save waiting on it, which has to happen now, or a
+    /// Ctrl+S has quietly done nothing.
+    pub(super) fn call_off(&mut self, like: impl Fn(u64, &PendingAsk) -> bool, w: &Workers) {
+        let off: Vec<(u64, PendingAsk)> = self.asks.extract_if(|id, ask| like(*id, ask)).collect();
+        for (id, ask) in off {
+            self.save_anyway(&ask, w);
+            w.lsp.cancel(id);
         }
     }
 
@@ -370,19 +353,8 @@ impl AppState {
         // hover at the end of one. A question somebody asked out loud from
         // this popup (the row of asks under it) is still theirs, and moving
         // the pointer afterwards must not call it off.
-        let stale: Vec<u64> = self
-            .asks
-            .iter()
-            .filter(|(_, a)| {
-                a.chase.as_ref().is_some_and(|c| c.view == view)
-                    || (a.view == view && a.kind == Ask::Hover)
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        for id in stale {
-            self.asks.remove(&id);
-            w.lsp.cancel(id);
-        }
+        let started = |ask: &PendingAsk| ask.chase.as_ref().is_some_and(|c| c.view == view) || (ask.view == view && ask.kind == Ask::Hover);
+        self.call_off(|_, ask| started(ask), w);
         self.chases.retain(|_, c| c.view != view);
         let chase = Chase {
             word,
@@ -624,8 +596,7 @@ impl AppState {
 
     /// Hold a chase while a file is read for it.
     fn keep_chase(&mut self, chase: Chase) -> u64 {
-        let request = self.next_ask;
-        self.next_ask += 1;
+        let request = self.next_request();
         // A read that never comes back must not leave a growing map behind,
         // and only the newest few can still be about a popup that is up.
         self.chases.retain(|id, _| id + 32 > request);
@@ -759,26 +730,8 @@ impl AppState {
     pub(super) fn file_ask(&mut self, kind: Ask, sent: &popup::Asked, about: Asking, auto: bool) -> u64 {
         let Asking { view, anchor, doc, chase } = about;
         let version = self.docs.get(doc).map(|d| d.version).unwrap_or_default();
-        let request = self.next_ask;
-        self.next_ask += 1;
-        self.asks.insert(
-            request,
-            PendingAsk {
-                footing: Footing::Alone,
-                kind,
-                view,
-                anchor,
-                doc,
-                version,
-                auto,
-                argument: None,
-                save: false,
-                chase,
-                asked: Some(sent.clone()),
-                hovered: None,
-            },
-        );
-        request
+        let asked = Some(sent.clone());
+        self.file(PendingAsk { auto, chase, asked, ..PendingAsk::new(kind, view, anchor, doc, version) })
     }
 
     /// What a server said, if it is still about the text that was asked about.
@@ -1116,9 +1069,7 @@ impl AppState {
     fn hold(&mut self, mut ask: PendingAsk, markdown: String, kind: Ask, at: popup::Asked, w: &Workers) {
         ask.hovered = Some(markdown);
         ask.asked = Some(at.clone());
-        let request = self.next_ask;
-        self.next_ask += 1;
-        self.asks.insert(request, ask);
+        let request = self.file(ask);
         w.lsp.query(request, kind, at.path, at.language, at.root, at.line, at.character, Detail::None, None);
     }
 
@@ -1166,9 +1117,7 @@ impl AppState {
             return self.open_hover(ask, markdown, crate::syntax::jsdoc::above(&text), w);
         }
         ask.hovered = Some(markdown);
-        let request = self.next_ask;
-        self.next_ask += 1;
-        self.asks.insert(request, ask);
+        let request = self.file(ask);
         w.fs.comment_above(request, place.path, place.line, place.character);
     }
 
@@ -1202,25 +1151,9 @@ impl AppState {
             Some((from, Footing::Texts(texts))) if *from == answer => texts.clone(),
             _ => Vec::new(),
         };
-        let request = self.next_ask;
-        self.next_ask += 1;
-        self.asks.insert(
-            request,
-            PendingAsk {
-                footing: Footing::Offer { answer, index, texts },
-                kind,
-                view,
-                anchor: anchor.min(doc.len_chars()),
-                doc: doc_id,
-                version,
-                auto: save,
-                argument: None,
-                save,
-                chase: None,
-                asked: None,
-                hovered: None,
-            },
-        );
+        let anchor = anchor.min(doc.len_chars());
+        let footing = Footing::Offer { answer, index, texts };
+        let request = self.file(PendingAsk { footing, auto: save, save, ..PendingAsk::new(kind, view, anchor, doc_id, version) });
         let root = self.query_root(doc_id, &path, language);
         w.lsp.invoke(request, answer, index, edited, path, language, root, self.patience(save));
     }
@@ -1241,10 +1174,7 @@ impl AppState {
             return;
         }
         let typed = match op {
-            EditOp::Insert(text) => {
-                let mut chars = text.chars();
-                chars.next().filter(|_| chars.next().is_none())
-            }
+            EditOp::Insert(text) => single_char(text),
             _ => None,
         };
         let Some(typed) = typed else { return };
@@ -1469,8 +1399,7 @@ impl AppState {
         }
         let doc = self.docs.insert(composed);
         let mut view = self.new_view(doc);
-        view.prefs.word_wrap = Some(true);
-        view.prefs.minimap = Some(false);
+        view.prefs = composed_prefs(true);
         // Transient whenever the typing asked for it: it must not take the
         // keyboard from the arguments being typed into, and it goes when the
         // caret leaves the call.
@@ -1502,7 +1431,8 @@ impl AppState {
     ///
     /// And none of them is, when a file they touch has moved on from the text
     /// they were worked out against: half a rename is worse than none, and one
-    /// in the wrong places is worse than either. Whether they were made.
+    /// in the wrong places is worse than either. Whether the text is now what
+    /// they make of it, which it may have been already.
     pub(super) fn apply_fixes(&mut self, fixes: Vec<Fix>, footing: &Footing, w: &Workers) -> bool {
         let fixes = self.before_moves(fixes);
         let stale = fixes.iter().any(|fix| {
@@ -1579,7 +1509,7 @@ impl AppState {
                 said.join(", ")
             )),
         }
-        !said.is_empty()
+        !said.is_empty() || refused == 0
     }
 
     /// The version of every open document.
@@ -1610,8 +1540,7 @@ impl AppState {
 
     /// Hold what the servers will say about files on their way.
     fn expect(&mut self, files: Vec<(PathBuf, Option<PathBuf>)>) -> u64 {
-        let request = self.next_ask;
-        self.next_ask += 1;
+        let request = self.next_request();
         // Whether anything comes of one is never said, so the oldest go.
         if self.moves.len() == SERVER_QUESTIONS {
             self.moves.remove(0);
@@ -1698,7 +1627,6 @@ impl AppState {
         );
     }
 
-    /// Forget what a server said about files it was not told of.
     /// The server that can look through the project a view's file is in, and
     /// whether it is at it.
     pub fn checks_project(&self, view: TabId) -> Option<bool> {
@@ -1759,6 +1687,7 @@ impl AppState {
         })
     }
 
+    /// Forget what a server said about files it was not told of.
     pub(super) fn forget_elsewhere(&mut self, by: &Key) {
         self.elsewhere.retain(|_, (whose, _)| whose != by);
     }
@@ -2128,11 +2057,19 @@ impl AppState {
             described: HashMap::new(),
         };
         session.refilter(&prefix);
+        let Some(window) = self.window_of_view(ask.view) else { return };
+        // Walked while a longer answer was coming: the pick stays on its name.
+        let before = self.win_by(window).and_then(|win| win.completion.as_ref());
+        let walked = before.filter(|list| list.view == ask.view && (list.version, list.at) == (session.version, caret) && list.selected > 0);
+        if let Some(label) = walked.and_then(completion::Session::item).map(|item| &item.label)
+            && let Some(at) = session.shown.iter().position(|row| session.items[*row as usize].label == *label)
+        {
+            session.selected = at;
+        }
         // A list with nothing in it is not a list. It is also not a message:
         // the user is typing, and the answer to "nothing matches what you have
         // typed" is the text they are typing.
         let list = Some(session).filter(|session| !session.shown.is_empty());
-        let Some(window) = self.window_of_view(ask.view) else { return };
         self.end_completions(|win| win.id == window, w);
         if let Some(window) = self.win_by_mut(window) {
             window.completion = list;
@@ -2233,10 +2170,7 @@ impl AppState {
         // somebody working towards a name, and text arriving from anywhere but
         // the keyboard has no reason to open a list over the top of it.
         let typed = match op {
-            EditOp::Insert(text) => {
-                let mut chars = text.chars();
-                chars.next().filter(|_| chars.next().is_none())
-            }
+            EditOp::Insert(text) => single_char(text),
             _ => None,
         };
         let Some(editor) = self.views.get(&view) else {
@@ -2273,21 +2207,18 @@ impl AppState {
             if prefix.chars().any(|c| !word(c)) {
                 return self.close_completions_of(view, w);
             }
-            // The server said its list was partial, so a longer prefix is a
-            // different list and only it knows what is in it.
-            if self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
-                return self.lsp_query(
-                    view,
-                    Question { auto: true, ..Question::about(Ask::Complete) },
-                    w,
-                );
-            }
             if let Some(session) = self.win_mut().completion.as_mut() {
                 session.refilter(&prefix);
                 session.version = version;
                 session.at = caret;
             }
             self.close_popups_of_pages(w);
+            // The server said its list was partial, so a longer prefix is a
+            // different list and only it knows what is in it. What there is
+            // stays up until it says.
+            if self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
+                return self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
+            }
             // Narrowed to nothing: the word being typed is not one the server
             // offered, and a list of no rows would hang there saying so.
             if self.win().completion.as_ref().is_some_and(|c| c.shown.is_empty()) {
@@ -2546,25 +2477,8 @@ impl AppState {
         let document = self.docs.get(doc).filter(|doc| doc.lsp_open)?;
         let (path, language, root) = (document.path.clone()?, document.language, document.lsp_root.clone());
         let version = document.version;
-        let request = self.next_ask;
-        self.next_ask += 1;
-        self.asks.insert(
-            request,
-            PendingAsk {
-                kind,
-                view,
-                anchor: 0,
-                doc,
-                version,
-                auto: true,
-                argument: None,
-                save: false,
-                chase: None,
-                asked: None,
-                hovered: None,
-                footing: Footing::Row { answer, index },
-            },
-        );
+        let footing = Footing::Row { answer, index };
+        let request = self.file(PendingAsk { footing, auto: true, ..PendingAsk::new(kind, view, 0, doc, version) });
         w.lsp.resolve(request, kind, answer, index, path, language, root);
         Some(request)
     }
@@ -2579,11 +2493,7 @@ impl AppState {
         if !row.documented && !row.resolvable {
             return self.keep_description(answer, sent, None, w);
         }
-        let before: Vec<u64> = self.asks.iter().filter(|(_, ask)| ask.kind == Ask::Describe && ask.view == view).map(|(id, _)| *id).collect();
-        for id in before {
-            self.asks.remove(&id);
-            w.lsp.cancel(id);
-        }
+        self.call_off(|_, ask| ask.kind == Ask::Describe && ask.view == view, w);
         self.ask_of_row(view, Ask::Describe, answer, sent, w);
     }
 
@@ -2613,8 +2523,7 @@ impl AppState {
             let doc = self.docs.insert(page);
             let mut view = self.new_view(doc);
             // As a hover is: the prose wraps in the box, and nothing is beside it.
-            view.prefs.word_wrap = Some(true);
-            view.prefs.minimap = Some(false);
+            view.prefs = composed_prefs(true);
             let id = self.next_tab();
             self.views.insert(id, view);
             (id, doc)
@@ -2680,20 +2589,7 @@ impl AppState {
         if diagnostics_markdown(document, anchor).0.is_empty() {
             return false;
         }
-        let ask = PendingAsk {
-            kind: Ask::Hover,
-            view,
-            anchor,
-            doc,
-            version,
-            auto,
-            argument: None,
-            save: false,
-            chase: None,
-            asked: None,
-            hovered: None,
-            footing: Footing::Alone,
-        };
+        let ask = PendingAsk { auto, ..PendingAsk::new(Ask::Hover, view, anchor, doc, version) };
         self.open_hover(ask, String::new(), None, w);
         true
     }
@@ -3008,8 +2904,7 @@ impl AppState {
     /// Nobody took the announcement: the next question makes it again.
     pub(super) fn lsp_not_opened(&mut self, path: &Path) {
         if let Some(doc) = self.doc_by_path(path).and_then(|id| self.docs.get_mut(id)) {
-            doc.lsp_open = false;
-            doc.lsp_root = None;
+            doc.unannounced();
         }
     }
 
@@ -3030,8 +2925,7 @@ impl AppState {
                 self.undecorate(&lost);
                 for id in &lost {
                     if let Some(doc) = self.docs.get_mut(*id) {
-                        doc.lsp_open = false;
-                        doc.lsp_root = None;
+                        doc.unannounced();
                         // Its squiggles were that server's opinion of a file
                         // it no longer has.
                         doc.forget_diagnostics();

@@ -21,6 +21,20 @@ pub struct ServerSpec {
     pub found: Found,
 }
 
+impl ServerSpec {
+    /// What it is called wherever it is spoken of.
+    pub(super) fn name(&self) -> &str {
+        name_of(&self.command)
+    }
+}
+
+/// What a server is called, however it was named: `MURCI_LSP_*` may say where
+/// it is, and it is still that server.
+pub(super) fn name_of(command: &str) -> &str {
+    let file = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    ENDINGS.iter().find_map(|ending| file.strip_suffix(ending)).filter(|name| !name.is_empty()).unwrap_or(file)
+}
+
 /// Where a server's executable is looked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -69,7 +83,7 @@ const PIP: &str = if cfg!(windows) { "{root}/venv/Scripts/pip" } else { "{root}/
 ///
 /// A list rather than a single row because one language has several equally
 /// normal servers and which one a machine has is not something the editor can
-/// know: `ensure` tries them in order and keeps the first that is actually
+/// know: [`launch`] tries them in order and keeps the first that is actually
 /// installed. Adding a language is still data, and still one row.
 pub fn candidates(language: Language) -> &'static [Known] {
     macro_rules! step {
@@ -470,6 +484,14 @@ impl Registry {
             .iter()
             .filter(move |(_, (served, _))| served == id)
             .map(|(language, _)| *language)
+    }
+
+    /// Say a server is gone, for the files of every language it answered for:
+    /// `reopen` has them announced again.
+    pub(super) fn lost(&self, actions: &Sender<Action>, key: &Key, reopen: bool) {
+        for language in self.languages(&key.0) {
+            let _ = actions.send(Action::LspServerLost { language, root: key.1.clone(), reopen });
+        }
     }
 
     /// Say the same thing about every language this server answers for, in

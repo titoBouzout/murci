@@ -3060,8 +3060,6 @@ struct Leaving {
     since: f64,
 }
 
-/// How long a hover survives the pointer leaving the word, in milliseconds.
-///
 /// What a chord means over the line numbers rather than over the text.
 ///
 /// The gutter is a column of lines, not of characters: there is no column to
@@ -3080,6 +3078,8 @@ fn gutter(command: &crate::keymap::Command) -> crate::keymap::Command {
     }
 }
 
+/// How long a hover survives the pointer leaving the word, in milliseconds.
+///
 /// Leaving the word is how you dismiss a hover, and it is also the only way to
 /// *reach* one: the popup hangs under the character it is about, so the pointer
 /// has to cross the gap to get there. Closing the instant the word is behind it
@@ -3512,9 +3512,6 @@ fn decoration_watch(
     actions
 }
 
-/// Underline a character range, one segment per visual row it covers — a
-/// wrapped link is still one link. Bounded by the rows on screen, like
-/// everything else here.
 /// The part of a complaint's range that belongs on one visual row, in
 /// characters of its line — `None` when none of it does.
 ///
@@ -3537,6 +3534,9 @@ fn mark_on_row(
     (end > start).then_some((start, end))
 }
 
+/// Underline a character range, one segment per visual row it covers — a
+/// wrapped link is still one link. Bounded by the rows on screen, like
+/// everything else here.
 fn underline(
     painter: &egui::Painter,
     m: &Metrics,
