@@ -43,6 +43,20 @@
 
   // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before.
   "servers": {
+    "rust-analyzer": {
+      "args": [],
+      "env": {},
+      "initialization_options": {
+        "workspace": {
+          "symbol": {
+            "search": {
+              "kind": "all_symbols"
+            }
+          }
+        }
+      },
+      "settings": null
+    },
     "taplo": {
       "args": [],
       "env": {},

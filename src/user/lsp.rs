@@ -310,6 +310,14 @@ fn default_servers() -> BTreeMap<String, Server> {
                 ..Server::default()
             },
         ),
+        (
+            "rust-analyzer".to_string(),
+            Server {
+                // Or a function is not found while a type has a name like it.
+                initialization_options: serde_json::json!({ "workspace": { "symbol": { "search": { "kind": "all_symbols" } } } }),
+                ..Server::default()
+            },
+        ),
         ("vscode-css-language-server".to_string(), Server { initialization_options: formats.clone(), ..Server::default() }),
         (
             "typescript-language-server".to_string(),
