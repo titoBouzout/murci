@@ -17,11 +17,8 @@ use crate::workers::lsp::LspStatus;
 /// them there are.
 ///
 /// One rhythm holds across all of it: every item — a fact, a button, a count —
-/// is drawn through `item`, one
-/// `statusbar_gap` of air stands between any two of them, and a divider stands
-/// only where one *group* of items ends and the next begins. Groups, not
-/// items: the caret's three numbers read as one thing, so do the file's, and so
-/// does everything the language server has to say.
+/// is drawn through `item`, and one `statusbar_gap` of air stands between any
+/// two of them, with no line drawn anywhere.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
@@ -65,7 +62,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view()))
         else {
             fact(state, ui, "no document");
-            divider(ui, pad);
             actions.extend(news(state, ui));
             return;
         };
@@ -88,7 +84,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             count(state, ui, &format!("{} carets", view.carets().len()), "0000 carets");
         }
 
-        divider(ui, pad);
         // How many lines there are, and — while something is selected — how
         // many of them the selection reaches into. It belongs beside the total
         // rather than beside the caret: it is the same subject, read as a
@@ -160,9 +155,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             |ui| {
                 let mut actions = Vec::new();
                 actions.extend(syntax_button(state, ui, doc));
-                divider(ui, pad);
                 actions.extend(indent_button(state, ui, doc));
-                divider(ui, pad);
                 actions.extend(lsp(state, ui, doc));
                 actions
             },
@@ -176,7 +169,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         if left.width() > 0.0 {
             let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
             ui.scope_builder(builder, |ui| {
-                divider(ui, pad);
                 actions.extend(news(state, ui));
             });
         }
@@ -368,16 +360,6 @@ pub(super) fn one_line(text: &str) -> String {
         out.push_str(part);
     }
     out
-}
-
-/// Where one group of items ends and the next begins.
-///
-/// The line is painted in the middle of the width the separator is given, so
-/// two paddings' worth of it puts the line one `statusbar_gap` from the text on
-/// either side — the same distance two items keep from each other, rather than
-/// egui's default six points on top of whatever the spacing happens to be.
-fn divider(ui: &mut egui::Ui, pad: f32) {
-    ui.add(egui::Separator::default().spacing(pad * 2.0));
 }
 
 /// The most room [`size`] takes: bytes go up to four digits, and no unit is wider.
@@ -831,6 +813,7 @@ mod tests {
             let mut edges = egui::Rangef::NOTHING;
             let mut said = Vec::new();
             for shape in out.unwrap().shapes {
+                assert!(!matches!(shape.shape, egui::Shape::LineSegment { .. }), "a line between two items");
                 let egui::Shape::Text(text) = shape.shape else { continue };
                 let icon = [crate::ui::icon::BRANCH, crate::ui::icon::PROGRESS].contains(&text.galley.text());
                 let middle = match icon {
