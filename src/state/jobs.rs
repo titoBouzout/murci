@@ -249,7 +249,8 @@ impl AppState {
         // about the offer rather than about anything anybody is editing. The
         // same fallback the status line reports through, and for the same
         // reason — see `reported_doc_id`.
-        let Some(language) = self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.language) else {
+        let block = self.block_under(view).map(|(block, _)| block.language);
+        let Some(language) = block.or_else(|| self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.language)) else {
             return;
         };
         let servers = crate::workers::lsp::candidates(language);

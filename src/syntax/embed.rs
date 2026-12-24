@@ -245,6 +245,42 @@ fn fence(text: &str) -> Option<(u8, usize, &str)> {
     (len >= 3 && !inline).then(|| (mark, len, &text[len..]))
 }
 
+/// How many lines from a place its fences are looked for: what is asked on the
+/// UI thread never reads a whole file.
+const BLOCK_LINES: usize = 1000;
+
+/// A block of code between two fences of a Markdown file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub language: super::Language,
+    /// The lines between the fences.
+    pub lines: std::ops::Range<usize>,
+}
+
+/// The block of code a line of Markdown is in, where its fence names a language.
+pub fn block_at(text: &ropey::Rope, line: usize) -> Option<Block> {
+    let fence_on = |n: usize| {
+        let line = text.get_line(n)?;
+        line.chars().find(|c| !matches!(c, ' ' | '\t')).filter(|c| matches!(c, '`' | '~'))?;
+        fence(line.to_string().trim_end()).map(|(mark, len, info)| (mark, len, info.to_string()))
+    };
+    if fence_on(line).is_some() {
+        return None;
+    }
+    // One that closes a block names nothing, and neither is this line in one then.
+    let (open, (mark, len, info)) = (0..line).rev().take(BLOCK_LINES).find_map(|n| Some((n, fence_on(n)?)))?;
+    let language = super::Language::from_id(super::markdown::fence_tag(&info))?;
+    let last = text.len_lines();
+    let closes = |n: &usize| fence_on(*n).is_some_and(|(with, long, rest)| with == mark && long >= len && rest.trim().is_empty());
+    let end = match (line + 1..last).take(BLOCK_LINES).find(closes) {
+        Some(end) => end,
+        // Being typed, with no end yet.
+        None if last - line <= BLOCK_LINES => last,
+        None => return None,
+    };
+    Some(Block { language, lines: open + 1..end })
+}
+
 /// What a run of a line is, as far as strings go.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -1005,6 +1041,21 @@ pub fn overlay(host: &[Span], inner: &[Span], mut combine: impl FnMut(u32, u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_markdown_is_in_the_block_around_it() {
+        use crate::syntax::Language;
+        let text = ropey::Rope::from_str("a\n```js x=1\none\n\ntwo\n```\nprose\n```\nplain\n```\n- b\n  ~~~~py\n  ```\n  c\n  ~~~~\n```rust\nopen\n");
+        let at = |line| block_at(&text, line).map(|block| (block.language, block.lines));
+        assert_eq!(at(0), None);
+        assert_eq!(at(1), None, "the fence is not the code");
+        assert_eq!([at(2), at(3), at(4)], [Some((Language::JavaScript, 2..5)), Some((Language::JavaScript, 2..5)), Some((Language::JavaScript, 2..5))]);
+        assert_eq!([at(5), at(6), at(8)], [None, None, None]);
+        assert_eq!(at(16), Some((Language::Rust, 16..18)), "no end yet");
+        for language in Language::ALL {
+            assert_eq!(Language::from_path(std::path::Path::new(&format!("a.b.{}", language.extension()))), *language);
+        }
+    }
 
     fn span(start: u32, end: u32, scope: u32) -> Span {
         Span { start, end, scope }

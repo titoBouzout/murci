@@ -363,6 +363,33 @@ impl Language {
         }
     }
 
+    /// What a file of it is called, after the dot: read back by `from_path`.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Language::PlainText => "txt",
+            Language::Rust => "rs",
+            Language::Json => "json",
+            Language::JavaScript => "js",
+            Language::TypeScript => "ts",
+            Language::Tsx => "tsx",
+            Language::Python => "py",
+            Language::Toml => "toml",
+            Language::Html => "html",
+            Language::Css => "css",
+            Language::Markdown => "md",
+            Language::C => "c",
+            Language::Cpp => "cpp",
+            Language::Go => "go",
+            Language::Java => "java",
+            Language::CSharp => "cs",
+            Language::Ruby => "rb",
+            Language::Php => "php",
+            Language::Lua => "lua",
+            Language::Bash => "sh",
+            Language::Yaml => "yaml",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Language::PlainText => "Plain Text",

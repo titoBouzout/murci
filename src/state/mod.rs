@@ -2525,6 +2525,9 @@ impl AppState {
         if let Some((_, language, root)) = own.and_then(|d| d.server_log.clone()) {
             return Some((language, root));
         }
+        if let Some((block, root)) = self.block_under(view) {
+            return Some((block.language, root));
+        }
         let doc = self.served_doc(view).and_then(|d| self.docs.get(d))?;
         crate::workers::lsp::serves(doc.language).then(|| (doc.language, self.served_root(doc)))
     }
@@ -4749,6 +4752,7 @@ impl AppState {
                     .filter(|doc| doc.lsp_open)
                     .map(|doc| doc.lsp_root.clone()),
             )
+            .chain(self.docs.values().filter_map(|doc| doc.embedded.as_ref()).map(|told| told.root.clone()))
             .collect();
         roots.sort();
         roots.dedup();
@@ -5399,13 +5403,15 @@ impl AppState {
             win.jumps
                 .remap(|view, pos| carried.contains(&view).then(|| pos.min(len)));
         }
-        if let Some(doc) = self.docs.remove(stale)
-            && let Some(path) = doc.path {
+        if let Some(mut doc) = self.docs.remove(stale) {
+            doc.withdraw_embedded(w);
+            if let Some(path) = doc.path {
                 w.ipc.retract(path.clone());
                 if doc.lsp_open {
                     w.lsp.did_close(path, doc.language, doc.lsp_root.clone());
                 }
             }
+        }
         w.highlight.drop_doc(stale);
         w.prose.drop_doc(stale);
     }
@@ -5750,6 +5756,7 @@ impl AppState {
             // What was done in it is not over because the tab is: the file
             // opened again gets its history back.
             self.keep_history(&document);
+            document.withdraw_embedded(w);
             if let Some(linked) = document.linked.take() {
                 self.drop_links(*linked, false, w);
             }

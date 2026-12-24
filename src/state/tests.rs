@@ -9019,6 +9019,65 @@ fn main() { pri
         }
     }
 
+    /// A block of code in a Markdown file is asked about at its own server, at
+    /// the same place, and what is said of it is about the file it is in.
+    #[test]
+    fn a_block_of_code_in_markdown_is_asked_about_as_its_language() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].language = Language::Markdown;
+        state.docs[doc].text = Rope::from_str("prose\n\n```js\nconst n = 1;\nn;\n```\n\n```js\nm\n```\n");
+        let own = state.docs[doc].path.clone().unwrap();
+        known_project(&mut state, own.clone(), Language::Markdown, None);
+        let at = |state: &AppState, line| state.docs[doc].text.line_to_char(line);
+        let query = |state: &mut AppState, kind, line| {
+            let at = Some(at(state, line));
+            state.apply(Action::LspQuery { view: tab, kind, at, auto: false }, &w);
+        };
+        query(&mut state, Ask::Hover, 4);
+        assert!(state.docs[doc].embedded.is_none(), "its project comes first");
+        state.apply(Action::ProjectFound { path: own.clone(), language: Language::JavaScript, root: Some("/js".into()) }, &w);
+        let sent = |state: &AppState, kind| state.asks.iter().find(|(_, ask)| ask.kind == kind).map(|(id, ask)| (*id, ask.asked.clone().unwrap())).unwrap();
+        let mut named = own.clone().into_os_string();
+        named.push(".js");
+        let named = PathBuf::from(named);
+        let (_, asked) = sent(&state, Ask::Hover);
+        assert_eq!((&asked.path, asked.language, asked.line, asked.character), (&named, Language::JavaScript, 4, 0));
+        assert_eq!(asked.root, Some("/js".into()));
+        assert_eq!(state.docs[doc].embedded.as_ref().unwrap().lines, 3..5);
+
+        // Where it is declared is in this file, and no other is opened.
+        query(&mut state, Ask::Definition, 4);
+        let (request, _) = sent(&state, Ask::Definition);
+        let place = crate::workers::lsp::Loc { path: named.clone(), line: 3, character: 6 };
+        state.apply(Action::LspReply { request, reply: LspReply::Locations(vec![place]) }, &w);
+        assert_eq!(state.docs.values().filter(|doc| doc.path.is_some()).count(), 1);
+        assert_eq!(state.views[&tab].cursor(), at(&state, 3) + 6);
+
+        // An import goes at the top of the block, not of the file.
+        let after = at(&state, 4) + 1;
+        state.views.get_mut(&tab).unwrap().set_cursor(after, false);
+        state.apply(Action::LspQuery { view: tab, kind: Ask::Complete, at: None, auto: false }, &w);
+        let (request, _) = sent(&state, Ask::Complete);
+        let row = crate::workers::lsp::Completion { extra: vec![(replaced(0, 0), "import name\n".into())], ..completion("name", "name") };
+        state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row], incomplete: false, commits: None } }, &w);
+        state.apply(Action::AcceptCompletion { index: None }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "prose\n\n```js\nimport name\nconst n = 1;\nname;\n```\n\n```js\nm\n```\n");
+
+        // Complaints about an example are not listed as the project's.
+        let by = crate::workers::lsp::key_of(Language::JavaScript, &Some("/js".into())).unwrap();
+        state.diagnostics(&by, named.clone(), None, document::Channel::Pushed, vec![complaint(4, Severity::Error, "bad")]);
+        assert!(state.elsewhere.is_empty());
+
+        // Another block is told in the place of this one, and prose is prose.
+        query(&mut state, Ask::Hover, 9);
+        assert_eq!(state.docs[doc].embedded.as_ref().unwrap().lines, 9..10);
+        query(&mut state, Ask::Hover, 0);
+        assert_eq!(sent(&state, Ask::Hover).1.path, own);
+        state.apply(Action::LspServerLost { language: Language::JavaScript, root: Some("/js".into()), reopen: false }, &w);
+        assert!(state.docs[doc].embedded.is_none());
+    }
+
     /// What a row on the first line says it replaces.
     fn replaced(character: usize, end_character: usize) -> crate::workers::lsp::Span {
         crate::workers::lsp::Span { line: 0, character, end_line: 0, end_character }

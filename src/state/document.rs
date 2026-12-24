@@ -995,6 +995,8 @@ pub struct Document {
     /// The root of the server that sent somebody to this file, which has it
     /// already: see [`AppState::root_of`](super::AppState::root_of).
     pub lsp_sender: Option<std::path::PathBuf>,
+    /// The block of code in this Markdown file last asked about.
+    pub embedded: Option<Embedded>,
     /// Edited since the last `didChange` was sent.
     pub lsp_dirty: bool,
     /// The splices the server has not been told about yet, in the coordinates
@@ -1155,6 +1157,7 @@ impl Document {
             chosen: Chosen::default(),
             lsp_open: false,
             lsp_root: None,
+            embedded: None,
             lsp_sender: None,
             lsp_dirty: false,
             lsp_changes: Vec::new(),
@@ -1493,6 +1496,7 @@ impl Document {
     /// Take this document off the server it was announced to, along with what
     /// that server said about it.
     pub fn withdraw(&mut self, w: &crate::workers::Workers) {
+        self.withdraw_embedded(w);
         if !self.lsp_open {
             return;
         }
@@ -1501,6 +1505,51 @@ impl Document {
             w.lsp.did_close(path, self.language, root);
         }
         self.forget_diagnostics();
+    }
+
+    /// Whether text in this language could only be a block of code in this file.
+    pub fn hosts(&self, language: Language) -> bool {
+        self.language == Language::Markdown && language != Language::Markdown
+    }
+
+    /// What the block of code asked about is called at its server: a file beside
+    /// this one, of its own language, that is nowhere on the disk.
+    pub fn embedded_path(&self) -> Option<std::path::PathBuf> {
+        let mut name = self.path.clone()?.into_os_string();
+        name.push(".");
+        name.push(self.embedded.as_ref()?.language.extension());
+        Some(name.into())
+    }
+
+    /// Tell a server of the block of code about to be asked about, as it is now.
+    /// Whether it had to be announced.
+    pub fn tell_embedded(&mut self, block: crate::syntax::embed::Block, root: crate::workers::lsp::Root, w: &crate::workers::Workers) -> bool {
+        let crate::syntax::embed::Block { language, lines } = block;
+        if self.embedded.as_ref().is_some_and(|told| told.language != language || told.root != root) {
+            self.withdraw_embedded(w);
+        }
+        let before = self.embedded.take();
+        let same = before.as_ref().is_some_and(|told| told.version == self.version && told.lines == lines);
+        let sent = before.as_ref().map_or(0, |told| told.sent) + u64::from(!same);
+        // Blank lines for what is above, so that a place is the same in both.
+        let to = self.text.line_to_char(lines.end.min(self.text.len_lines()));
+        let code = self.text.slice(self.text.line_to_char(lines.start)..to);
+        let text = (!same).then(|| Rope::from_str(&format!("{}{code}", "\n".repeat(lines.start))));
+        self.embedded = Some(Embedded { language, root: root.clone(), lines, version: self.version, sent });
+        if let (Some(text), Some(path)) = (text, self.embedded_path()) {
+            match before.is_some() {
+                true => w.lsp.did_change(path, language, root, sent, text, None),
+                false => w.lsp.did_open(path, language, root, sent, text),
+            }
+        }
+        before.is_none()
+    }
+
+    pub fn withdraw_embedded(&mut self, w: &crate::workers::Workers) {
+        let path = self.embedded_path();
+        if let (Some(path), Some(told)) = (path, self.embedded.take()) {
+            w.lsp.did_close(path, told.language, told.root);
+        }
     }
 
     /// What was said about this file goes with whoever said it. Nothing said,
@@ -2030,6 +2079,34 @@ impl Splices {
             Some(after) => last.new + last.inserted + after,
             None => last.new,
         }
+    }
+}
+
+/// A block of code in a Markdown file as its server was last told of it: one at
+/// a time, and only when something is asked of it.
+#[derive(Debug)]
+pub struct Embedded {
+    pub language: Language,
+    pub root: crate::workers::lsp::Root,
+    pub lines: std::ops::Range<usize>,
+    /// The version of the document it was read from.
+    version: u64,
+    /// How many times it was sent, which is its version at the server.
+    sent: u64,
+}
+
+impl Embedded {
+    /// A run of the block. An import goes at the top of a file, which is here
+    /// the top of the block.
+    pub fn within(&self, span: crate::workers::lsp::Span) -> crate::workers::lsp::Span {
+        let hold = |line: usize, character: usize| match line {
+            line if line < self.lines.start => (self.lines.start, 0),
+            line if line >= self.lines.end => (self.lines.end, 0),
+            _ => (line, character),
+        };
+        let (line, character) = hold(span.line, span.character);
+        let (end_line, end_character) = hold(span.end_line, span.end_character);
+        crate::workers::lsp::Span { line, character, end_line, end_character }
     }
 }
 

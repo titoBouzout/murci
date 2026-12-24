@@ -56,7 +56,100 @@ pub(super) fn gathered(fixes: Vec<Fix>) -> Vec<Fix> {
     out
 }
 
+/// What is asked of a block of code in a Markdown file: what is about one place
+/// in it. The rest is about a whole file, which is the Markdown server's.
+fn asked_of_a_block(kind: Ask) -> bool {
+    matches!(
+        kind,
+        Ask::Hover
+            | Ask::Definition
+            | Ask::TypeDefinition
+            | Ask::Implementation
+            | Ask::Declaration
+            | Ask::References
+            | Ask::Occurrences
+            | Ask::Complete
+            | Ask::Signature
+            | Ask::Naming
+            | Ask::Rename
+    )
+}
+
 impl AppState {
+    /// The block of code at a place of a Markdown file, where there is a server
+    /// for what it is written in.
+    fn block_at(&self, doc: &Document, pos: usize) -> Option<crate::syntax::embed::Block> {
+        if doc.language != Language::Markdown || doc.path.is_none() {
+            return None;
+        }
+        crate::syntax::embed::block_at(&doc.text, doc.line_of(pos))
+            .filter(|block| block.language != Language::Markdown && crate::workers::lsp::serves(block.language))
+    }
+
+    /// The block the caret of a view is in, and the project its server is of.
+    /// The primary caret, as with every question.
+    pub(super) fn block_under(&self, view: TabId) -> Option<(crate::syntax::embed::Block, Root)> {
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let block = self.block_at(doc, editor.cursor())?;
+        let root = self.query_root(editor.doc, doc.path.as_deref()?, block.language);
+        Some((block, root))
+    }
+
+    /// What the server asked about the caret can be asked.
+    fn able_here(&self, view: TabId) -> Option<&crate::workers::lsp::Abilities> {
+        match self.block_under(view) {
+            Some((block, root)) => self.able.get(&(block.language, root)).map(|able| &**able),
+            None => self.able(view),
+        }
+    }
+
+    /// The Markdown file whose block of code a server knows by this name.
+    fn host_of(&self, path: &Path) -> Option<DocId> {
+        let id = self.doc_by_path(&path.with_extension(""))?;
+        self.docs.get(id).filter(|doc| doc.embedded_path().as_deref() == Some(path)).map(|_| id)
+    }
+
+    /// The buffer a server's word for a file is about.
+    fn doc_named(&self, path: &Path) -> Option<DocId> {
+        self.doc_by_path(path).or_else(|| self.host_of(path))
+    }
+
+    /// An answer about a block of code, as one about the file it is in.
+    fn out_of_block(&self, ask: &PendingAsk, mut reply: LspReply) -> LspReply {
+        let host = |path: &Path| self.docs.get(self.host_of(path)?).and_then(|doc| Some((doc.path.clone()?, doc.embedded.as_ref()?)));
+        // What is still being followed is asked on where it was answered.
+        let followed = ask.chase.is_some() || ask.hovered.is_some();
+        let named = |loc: &mut crate::workers::lsp::Loc| {
+            if let Some((path, _)) = host(&loc.path) {
+                loc.path = path;
+            }
+        };
+        let hold = |edits: &mut Vec<(crate::workers::lsp::Span, String)>| {
+            if let Some((_, block)) = ask.asked.as_ref().and_then(|asked| host(&asked.path)) {
+                edits.iter_mut().for_each(|(span, _)| *span = block.within(*span));
+            }
+        };
+        match &mut reply {
+            LspReply::Locations(places) if !followed => places.iter_mut().for_each(named),
+            LspReply::Related(related) => related.iter_mut().for_each(|declared| named(&mut declared.loc)),
+            LspReply::Completions { items, .. } => items.iter_mut().for_each(|item| hold(&mut item.extra)),
+            LspReply::Resolved(edits) => hold(edits),
+            LspReply::Edits(fixes) => {
+                for fix in fixes {
+                    if let Fix::Edit { path, version, edits } = fix
+                        && let Some((own, block)) = host(path)
+                    {
+                        edits.iter_mut().for_each(|(span, _)| *span = block.within(*span));
+                        (*path, *version) = (own, None);
+                    }
+                }
+            }
+            _ => {}
+        }
+        reply
+    }
+
     /// What the server a document is announced to can be asked unasked.
     pub(super) fn able_of(&self, doc: &Document) -> Option<&crate::workers::lsp::Abilities> {
         let served = doc.lsp_open.then(|| (doc.language, doc.lsp_root.clone()))?;
@@ -150,6 +243,7 @@ impl AppState {
         };
         let pos = cursor.min(doc.len_chars());
         let version = doc.version;
+        let block = asked_of_a_block(kind).then(|| self.block_at(doc, pos)).flatten();
         // Which file, and where in it, the question is about. A document with
         // a file of its own answers for itself.
         //
@@ -162,7 +256,7 @@ impl AppState {
         let place = match doc.path.clone() {
             Some(path) => {
                 let (line, character) = doc.lsp_position(pos);
-                Some((path, doc.language, line, character))
+                Some((path, block.as_ref().map_or(doc.language, |block| block.language), line, character))
             }
             None => linked_place(doc, pos),
         };
@@ -170,7 +264,7 @@ impl AppState {
         // not wait for that, no more than for a server that is starting.
         if let Some((path, language, ..)) = &place
             && crate::workers::lsp::serves(*language)
-            && self.asked_of(doc_id, path).is_none()
+            && self.asked_of(doc_id, path, *language).is_none()
             && !self.project_known(path, *language, w)
         {
             if save {
@@ -200,6 +294,10 @@ impl AppState {
         // announced already and this does nothing; after a server crashed it
         // is how the file gets back onto its replacement.
         self.notify_lsp_open(doc_id, w);
+        let path = match block {
+            Some(block) => self.tell_embedded(doc_id, block, root.clone(), w).unwrap_or(path),
+            None => path,
+        };
 
         // The same question, asked again about somewhere else: the pointer has
         // moved off the word, or the caret has. Its answer would be dropped on
@@ -447,10 +545,32 @@ impl AppState {
     fn page_asked(&self, page: TabId) -> Option<popup::Asked> {
         let list = self.windows.iter().filter_map(|win| win.completion.as_ref()).find(|list| list.pages().any(|id| id == page))?;
         let doc = self.docs.get(list.doc)?;
-        let path = doc.path.clone()?;
-        let (line, character) = doc.lsp_position(list.start.min(doc.len_chars()));
-        let root = self.query_root(list.doc, &path, doc.language);
-        Some(popup::Asked { path, line, character, language: doc.language, root })
+        self.asked_about(list.doc, list.start.min(doc.len_chars()))
+    }
+
+    /// A place of a document, as whoever is asked about it was told of it.
+    fn asked_about(&self, id: DocId, pos: usize) -> Option<popup::Asked> {
+        let doc = self.docs.get(id)?;
+        let (line, character) = doc.lsp_position(pos);
+        let told = doc.embedded.as_ref().filter(|told| told.lines.contains(&line) && self.block_at(doc, pos).is_some());
+        let (path, language, root) = match told {
+            Some(told) => (doc.embedded_path()?, told.language, told.root.clone()),
+            None => {
+                let path = doc.path.clone()?;
+                let root = self.query_root(id, &path, doc.language);
+                (path, doc.language, root)
+            }
+        };
+        Some(popup::Asked { path, line, character, language, root })
+    }
+
+    /// Have the server of a block of code know it as it is, and what it knows
+    /// it by.
+    fn tell_embedded(&mut self, id: DocId, block: crate::syntax::embed::Block, root: Root, w: &Workers) -> Option<PathBuf> {
+        if self.docs.get_mut(id)?.tell_embedded(block, root, w) {
+            self.sync_lsp_roots(w);
+        }
+        self.docs.get(id)?.embedded_path()
     }
 
     /// Whether a popup was opened from a completion's page, however far down.
@@ -623,7 +743,7 @@ impl AppState {
     /// so the rope answers when there is one, and the filesystem worker reads
     /// the window of lines when there is not.
     pub(super) fn locate_word(&mut self, loc: crate::workers::lsp::Loc, chase: Chase, w: &Workers) {
-        let open = self.doc_by_path(&loc.path).and_then(|id| self.docs.get(id));
+        let open = self.doc_named(&loc.path).and_then(|id| self.docs.get(id));
         if let Some(doc) = open {
             let lines = doc.text.len_lines();
             let from = loc.line.min(lines);
@@ -797,6 +917,7 @@ impl AppState {
         let Some(mut ask) = self.asks.remove(&request) else {
             return;
         };
+        let reply = self.out_of_block(&ask, reply);
         // About the text before the name went in, which has moved on by design.
         if ask.kind == Ask::Resolve {
             return self.complete_the_rest(&ask, reply, w);
@@ -1169,7 +1290,7 @@ impl AppState {
             _ => None,
         };
         let Some(place) = place else { return self.show_answer(ask, markdown, w) };
-        if let Some(doc) = self.doc_by_path(&place.path).and_then(|id| self.docs.get(id)) {
+        if let Some(doc) = self.doc_named(&place.path).and_then(|id| self.docs.get(id)) {
             let to = doc.char_of_lsp(place.line, place.character);
             let first = doc.line_of(to).saturating_sub(crate::syntax::jsdoc::LINES_ABOVE);
             let text = doc.text.slice(doc.text.line_to_char(first)..to).to_string();
@@ -1244,7 +1365,7 @@ impl AppState {
             }
             return;
         };
-        let asks = matches!(typed, '(' | ',') || self.able(view).is_some_and(|able| able.signature.contains(&typed));
+        let asks = matches!(typed, '(' | ',') || self.able_here(view).is_some_and(|able| able.signature.contains(&typed));
         let ended = typed == ')' && self.box_showing(view);
         if ended {
             self.close_popup_of(view, w);
@@ -1961,11 +2082,11 @@ impl AppState {
     /// A path that is *not* this document is a place linked from an answer: it
     /// is asked of the server whose answer that was, which named it.
     pub(super) fn query_root(&self, doc: DocId, path: &Path, language: Language) -> Root {
-        self.asked_of(doc, path).unwrap_or_else(|| {
+        self.asked_of(doc, path, language).unwrap_or_else(|| {
             let open = self.doc_by_path(path).and_then(|id| self.docs.get(id));
             match open {
-                Some(document) => self.served_root(document),
-                None => self.project_of(path, language).cloned().flatten().or_else(|| self.folder_for(path)),
+                Some(document) if !document.hosts(language) => self.served_root(document),
+                _ => self.project_of(path, language).cloned().flatten().or_else(|| self.folder_for(path)),
             }
         })
     }
@@ -1973,8 +2094,8 @@ impl AppState {
     /// The server a question about `path` belongs to whatever its project is:
     /// the one it is announced to, or the one whose answer, with no file of its
     /// own, `doc` is.
-    fn asked_of(&self, doc: DocId, path: &Path) -> Option<Root> {
-        if let Some(document) = self.doc_by_path(path).and_then(|id| self.docs.get(id)).filter(|document| document.lsp_open) {
+    fn asked_of(&self, doc: DocId, path: &Path, language: Language) -> Option<Root> {
+        if let Some(document) = self.doc_by_path(path).and_then(|id| self.docs.get(id)).filter(|document| document.lsp_open && !document.hosts(language)) {
             return Some(document.lsp_root.clone());
         }
         if self.docs.get(doc).is_none_or(|doc| doc.path.is_some()) {
@@ -2268,7 +2389,7 @@ impl AppState {
             return false;
         };
         let Some(row) = list.item() else { return false };
-        let able = self.able(view).map(|able| &able.commit);
+        let able = self.able_here(view).map(|able| &able.commit);
         if !row.commits.as_ref().or(list.commits.as_ref()).or(able).is_some_and(|commits| commits.contains(&typed)) {
             return false;
         }
@@ -2313,12 +2434,11 @@ impl AppState {
         // The rope, so the borrow of `self` ends here: what follows both reads
         // the text and takes the list down. A clone of a rope is an `Arc`
         // bump, not a copy of the file.
-        let served = (doc.language, doc.lsp_root.clone());
         let (version, caret) = (doc.version, caret.min(doc.len_chars()));
         let text = doc.text.clone();
         let word = |c: char| is_word_char(c, &separators);
         let trigger = typed.is_some_and(|c| {
-            self.able.get(&served).is_some_and(|able| able.complete.contains(&c))
+            self.able_here(view).is_some_and(|able| able.complete.contains(&c))
         });
         // The list that is up, if it is still about this view and this word.
         // Deleting back past where it started is leaving the word it is about.
@@ -2628,12 +2748,13 @@ impl AppState {
 
     /// Ask more about one row of the list `answer` was.
     fn ask_of_row(&mut self, view: TabId, kind: Ask, answer: u64, index: usize, w: &Workers) -> Option<u64> {
-        let doc = self.views.get(&view)?.doc;
-        let document = self.docs.get(doc).filter(|doc| doc.lsp_open)?;
-        let (path, language, root) = (document.path.clone()?, document.language, document.lsp_root.clone());
-        let version = document.version;
+        let editor = self.views.get(&view)?;
+        let doc = editor.doc;
+        let asked = self.asked_about(doc, editor.cursor())?;
+        let version = self.docs.get(doc).filter(|doc| doc.lsp_open || doc.embedded.is_some())?.version;
+        let popup::Asked { path, language, root, .. } = asked.clone();
         let footing = Footing::Row { answer, index };
-        let request = self.file(PendingAsk { footing, auto: true, ..PendingAsk::new(kind, view, 0, doc, version) });
+        let request = self.file(PendingAsk { footing, auto: true, asked: Some(asked), ..PendingAsk::new(kind, view, 0, doc, version) });
         w.lsp.resolve(request, kind, answer, index, path, language, root);
         Some(request)
     }
@@ -2862,7 +2983,9 @@ impl AppState {
                         if self.elsewhere.get(&path).is_some_and(|(whose, _)| whose == by) {
                             self.elsewhere.remove(&path);
                         }
-                    } else if said == document::Channel::Pushed {
+                    } else if said == document::Channel::Pushed && self.host_of(&path).is_none() {
+                        // Not of a block of code in Markdown: half of an
+                        // example is no mistake.
                         self.elsewhere.insert(path, (by.clone(), items));
                     }
     }
@@ -3055,6 +3178,8 @@ impl AppState {
     pub(super) fn lsp_not_opened(&mut self, path: &Path) {
         if let Some(doc) = self.doc_by_path(path).and_then(|id| self.docs.get_mut(id)) {
             doc.unannounced();
+        } else if let Some(doc) = self.host_of(path).and_then(|id| self.docs.get_mut(id)) {
+            doc.embedded = None;
         }
     }
 
@@ -3072,6 +3197,9 @@ impl AppState {
                     .filter(|(_, doc)| doc.lsp_open && doc.language == language && doc.lsp_root == root)
                     .map(|(id, _)| id)
                     .collect();
+                for doc in self.docs.values_mut() {
+                    doc.embedded.take_if(|told| told.language == language && told.root == root);
+                }
                 self.undecorate(&lost);
                 for id in &lost {
                     if let Some(doc) = self.docs.get_mut(*id) {
