@@ -225,6 +225,7 @@ struct Opening {
     /// pointer does. See [`popup::Popup::transient`].
     transient: bool,
     asked: Option<popup::Asked>,
+    overloads: Option<popup::Others>,
 }
 
 /// A document being laid out by a formatter of the project's: what it was
@@ -261,9 +262,6 @@ struct PendingAsk {
     /// Asked by the pointer resting, not by the user: the answer appears
     /// without taking the keyboard, and leaves when the pointer does.
     auto: bool,
-    /// The signature this was answered with and the argument the caret is in,
-    /// as characters of it: found again once the signature is laid out.
-    argument: Option<(String, (usize, usize))>,
     /// The file is to be saved once this has been answered: what
     /// `format.on_save` comes to when the language server is the one laying
     /// the file out, and only ever set on a formatting question.
@@ -299,7 +297,6 @@ impl PendingAsk {
             doc,
             version,
             auto: false,
-            argument: None,
             save: false,
             chase: None,
             asked: None,
@@ -3176,6 +3173,7 @@ impl AppState {
                     popup.transient = false;
                 }
             }
+            Action::TurnOverload { view, back } => self.turn_overload(view, back, w),
             Action::ResizePopup { view, w, h, above } => {
                 if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| p.id == view) {
                     popup.width = w.or(popup.width);
@@ -4922,14 +4920,6 @@ impl AppState {
 
     // ---- language-server queries and the popups that carry their answers ---
 
-    /// The popup itself, of whichever kind was asked for.
-    fn show_answer(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
-        match ask.kind {
-            Ask::Signature => self.open_signature(&ask, markdown, w),
-            _ => self.open_hover(ask, markdown, None, w),
-        }
-    }
-
     /// Build the popup a hover answer becomes.
     ///
     /// The document can have moved on while the server was thinking.
@@ -4956,6 +4946,7 @@ impl AppState {
             self.nothing_to_say(&ask);
             return;
         }
+        let overloads = self.unread_overloads(&ask, &markdown);
         let markdown = format!("{complaint}{markdown}");
         // A hover reply is markdown, and the popup shows what markdown means:
         // the fenced code coloured by its own grammar, the emphasis drawn
@@ -5010,6 +5001,7 @@ impl AppState {
             anchor: ask.anchor,
             kind: PopupKind::Hover,
             transient: ask.auto,
+            overloads,
             asked: ask.asked,
         };
         self.open_popup(view, opening, w);
@@ -5555,6 +5547,7 @@ impl AppState {
             origin: view,
             anchor: at,
             kind: PopupKind::Info,
+            overloads: None,
             transient: false,
             asked: None,
         };
@@ -5618,7 +5611,7 @@ impl AppState {
     /// replaces the first, and takes down everything that was opened from it —
     /// a chain of stale windows pointing at a question nobody asked.
     fn open_popup(&mut self, view: EditorView, opening: Opening, w: &Workers) {
-        let Opening { origin, anchor, kind, transient, asked } = opening;
+        let Opening { origin, anchor, kind, transient, asked, overloads } = opening;
         // A popup hangs off a view, and a view is in a window: a server's
         // answer about a file in the other window opens *there*, however long
         // it took to arrive and wherever the user has moved to since.
@@ -5642,6 +5635,7 @@ impl AppState {
             kind,
             transient,
             asked,
+            overloads,
             width: None,
             above: None,
         });

@@ -2,12 +2,25 @@
 
 use super::*;
 use super::found::plural;
-use crate::workers::lsp::Key;
+use crate::workers::lsp::{Key, Overloads, Signature};
+use popup::Others;
 
 /// Whether an answer is TypeScript not saying what a type is. It does so for
 /// one in a JSDoc comment of a file it has not had a reason to check yet.
 fn unresolved(markdown: &str) -> bool {
     markdown.contains("/*unresolved*/")
+}
+
+/// How many overloads a hover says there are besides the one it shows:
+/// TypeScript's `(+2 overloads)`.
+fn more_overloads(markdown: &str) -> Option<usize> {
+    let (before, _) = markdown.split_once(" overload")?;
+    before.rsplit_once("(+")?.1.parse().ok()
+}
+
+/// `by` steps on from `at` in a ring of `count`.
+fn around(at: usize, by: isize, count: usize) -> usize {
+    (at as isize + by).rem_euclid(count.max(1) as isize) as usize
 }
 
 /// How long a selection waits to be told what holds it before it grows by what
@@ -991,6 +1004,14 @@ impl AppState {
         {
             view.decorated.answered(ask.kind);
         }
+        // Nothing to turn to after all: the arrows that asked go.
+        if ask.kind == Ask::Signature
+            && matches!(reply, LspReply::Empty | LspReply::Failed(_))
+            && let Some((window, index)) = self.popup_at(|popup| popup.origin == ask.view)
+            && let Some(popup) = self.windows.iter_mut().find(|win| win.id == window).and_then(|win| win.popups.get_mut(index))
+        {
+            popup.overloads.take_if(|others| matches!(others, Others::Unread { .. }));
+        }
         match reply {
             LspReply::Hover(markdown) => self.look_for_comment(ask, markdown, w),
             LspReply::Locations(locations) => match locations.as_slice() {
@@ -1083,11 +1104,7 @@ impl AppState {
                 let palette = palette::Palette::actions(ask.view, request, &offers);
                 self.win_mut().palette = Some(palette);
             }
-            LspReply::Signature(signature) => {
-                ask.argument = signature.active.map(|run| (signature.label.clone(), run));
-                let markdown = self.signature_markdown(&ask, signature);
-                self.show_answer(ask, markdown, w)
-            }
+            LspReply::Signature(calls) => self.open_signature(&ask, calls, w),
             // A rename's answer, a formatter's, or a fix's: all three are a
             // list of changes to make, and there is one place that makes them.
             // About this file and no other, and nobody asked for it by name:
@@ -1257,7 +1274,7 @@ impl AppState {
     /// where it is written.
     fn hover_type(&mut self, ask: PendingAsk, held: String, places: Vec<crate::workers::lsp::Loc>, w: &Workers) {
         let (Some(place), Some(asked)) = (places.into_iter().next(), ask.asked.clone()) else {
-            return self.show_answer(ask, held, w);
+            return self.open_hover(ask, held, None, w);
         };
         let at = popup::Asked { path: place.path, line: place.line, character: place.character, ..asked };
         let at = self.addressed(at, w);
@@ -1283,7 +1300,7 @@ impl AppState {
         };
         match (next.filter(|_| script), ask.asked.clone()) {
             (Some(kind), Some(at)) => self.hold(ask, markdown, kind, at, w),
-            _ => self.show_answer(ask, markdown, w),
+            _ => self.open_hover(ask, markdown, None, w),
         }
     }
 
@@ -1294,7 +1311,7 @@ impl AppState {
             LspReply::Locations(places) => places.into_iter().next(),
             _ => None,
         };
-        let Some(place) = place else { return self.show_answer(ask, markdown, w) };
+        let Some(place) = place else { return self.open_hover(ask, markdown, None, w) };
         if let Some(doc) = self.doc_named(&place.path).and_then(|id| self.docs.get(id)) {
             let to = doc.char_of_lsp(place.line, place.character);
             let first = doc.line_of(to).saturating_sub(crate::syntax::jsdoc::LINES_ABOVE);
@@ -1574,45 +1591,42 @@ impl AppState {
         self.lsp_query(view, Question { at: Some(at), ..Question::about(Ask::Naming) }, w);
     }
 
-    /// What the popup for the call the caret is inside says, as markdown.
-    ///
-    /// Markdown because a hover is markdown, and this is the same kind of
-    /// thing said about the same place, composed into the same kind of popup. The signature goes in a fenced
-    /// block so it is coloured by its own grammar, and whatever is said about
-    /// the active argument below it; the argument itself is marked where it is,
-    /// once the signature has been laid out (`open_signature`).
-    pub(super) fn signature_markdown(&self, ask: &PendingAsk, signature: crate::workers::lsp::Signature) -> String {
-        let language = self.language_of(ask);
-        let mut markdown = String::new();
-        if signature.count > 1 {
-            markdown.push_str(&format!("{} of {}\n\n", signature.index + 1, signature.count));
-        }
+    /// The page of the popup about a call: one signature of it, in a fenced
+    /// block so its own grammar colours it, with the argument the caret is at
+    /// marked and what is said about that below.
+    fn signature_page(&self, language: Language, signature: &Signature) -> Option<Document> {
         // JavaScript's are written in types, which its own grammar does not read.
         let written_in = if language == Language::JavaScript { Language::TypeScript } else { language };
-        markdown.push_str(&format!("```{}\n{}\n```\n", written_in.lsp_id(), signature.label));
-        if !signature.doc.trim().is_empty() {
-            markdown.push_str(&format!("\n{}\n", signature.doc.trim()));
+        let markdown = format!("```{}\n{}\n```\n\n{}\n", written_in.lsp_id(), signature.label, signature.doc.trim());
+        let rendered = crate::syntax::markdown::render(&markdown, language, Some(self.lsp_settings.popup_code_width));
+        if rendered.text.trim().is_empty() {
+            return None;
         }
-        markdown
+        let mut page = Document::rendered(Ask::Signature.label().to_string(), rendered, language);
+        if let Some(run) = signature.active {
+            page.mark_argument(&signature.label, run);
+        }
+        Some(page)
     }
 
-    /// The popup a signature is shown in, once there is nothing left to do to
-    /// the markdown.
-    pub(super) fn open_signature(&mut self, ask: &PendingAsk, markdown: String, w: &Workers) {
-        let language = self.language_of(ask);
-        let rendered = crate::syntax::markdown::render(
-            &markdown,
-            language,
-            Some(self.lsp_settings.popup_code_width),
-        );
-        if rendered.text.trim().is_empty() {
-            return;
-        }
-        let mut composed = Document::rendered(ask.kind.label().to_string(), rendered, language);
-        if let Some((label, run)) = &ask.argument {
-            composed.mark_argument(label, *run);
-        }
-        let doc = self.docs.insert(composed);
+    /// The popup about the call an answer is about, or the new page of the
+    /// hover whose arrow asked.
+    fn open_signature(&mut self, ask: &PendingAsk, mut calls: Overloads, w: &Workers) {
+        let before = self.all_popups().find(|popup| popup.origin == ask.view).map(|popup| (popup.id, popup.overloads.clone()));
+        let chosen = match before {
+            Some((id, Some(Others::Unread { at, turned, .. }))) if at == ask.anchor && turned != 0 => {
+                calls.shown = around(calls.shown, turned, calls.all.len());
+                return self.show_overload(id, calls, w);
+            }
+            // Asked again for the next argument, what was turned to stays.
+            Some((_, Some(Others::Read { calls: had, chosen: true }))) if had.all.iter().map(|one| &one.label).eq(calls.all.iter().map(|one| &one.label)) => {
+                calls.shown = had.shown;
+                true
+            }
+            _ => false,
+        };
+        let Some(page) = calls.all.get(calls.shown).and_then(|one| self.signature_page(self.language_of(ask), one)) else { return };
+        let doc = self.docs.insert(page);
         let mut view = self.new_view(doc);
         view.prefs = composed_prefs(true);
         // Transient whenever the typing asked for it: it must not take the
@@ -1624,8 +1638,66 @@ impl AppState {
             kind: PopupKind::Signature,
             transient: ask.auto,
             asked: ask.asked.clone(),
+            overloads: (calls.all.len() > 1).then_some(Others::Read { calls, chosen }),
         };
         self.open_popup(view, opening, w);
+    }
+
+    /// The popup whose overloads a chord goes through: the innermost with any.
+    pub fn overloaded(&self) -> Option<TabId> {
+        self.win().popups.iter().rev().find(|popup| popup.overloads.is_some()).map(|popup| popup.id)
+    }
+
+    pub(super) fn turn_overload(&mut self, view: TabId, back: bool, w: &Workers) {
+        let by = if back { -1 } else { 1 };
+        let Some((window, index)) = self.popup_at(|popup| popup.id == view) else { return };
+        let Some(popup) = self.windows.iter_mut().find(|win| win.id == window).and_then(|win| win.popups.get_mut(index)) else { return };
+        match &mut popup.overloads {
+            Some(Others::Unread { at, turned, .. }) => {
+                *turned += by;
+                let (origin, at) = (popup.origin, *at);
+                // Pressed, it is no longer the pointer passing over.
+                popup.transient = false;
+                if !self.asks.values().any(|ask| ask.kind == Ask::Signature && ask.view == origin && ask.anchor == at) {
+                    self.lsp_query(origin, Question { at: Some(at), ..Question::about(Ask::Signature) }, w);
+                }
+            }
+            Some(Others::Read { calls, .. }) => {
+                let mut calls = calls.clone();
+                calls.shown = around(calls.shown, by, calls.all.len());
+                self.show_overload(view, calls, w);
+            }
+            None => {}
+        }
+    }
+
+    /// Put another signature in a popup that stays where it is.
+    fn show_overload(&mut self, id: TabId, calls: Overloads, w: &Workers) {
+        let Some((window, index)) = self.popup_at(|popup| popup.id == id) else { return };
+        let language = self.popup_asked(id).map(|asked| asked.language).unwrap_or_default();
+        let Some(page) = calls.all.get(calls.shown).and_then(|one| self.signature_page(language, one)) else { return };
+        // What was opened from the page that goes has nothing to hang from.
+        self.close_popup_of(id, w);
+        let doc = self.docs.insert(page);
+        let mut view = self.new_view(doc);
+        view.prefs = composed_prefs(true);
+        self.release_view(id, w);
+        self.views.insert(id, view);
+        if let Some(popup) = self.windows.iter_mut().find(|win| win.id == window).and_then(|win| win.popups.get_mut(index)) {
+            popup.kind = PopupKind::Signature;
+            popup.overloads = Some(Others::Read { calls, chosen: true });
+        }
+        self.request_highlight(doc, w);
+    }
+
+    /// The overloads a hover says there are and does not show, where it is of a
+    /// call in a file: a signature is only told from inside one.
+    pub(super) fn unread_overloads(&self, ask: &PendingAsk, markdown: &str) -> Option<Others> {
+        let more = more_overloads(markdown)?;
+        let doc = self.docs.get(ask.doc).filter(|doc| doc.path.is_some())?;
+        let name = doc.text.get_chars_at(ask.anchor)?.take_while(|&c| c.is_alphanumeric() || matches!(c, '_' | '$')).count();
+        let at = ask.anchor + name + 1;
+        (doc.text.get_char(at - 1) == Some('(')).then_some(Others::Unread { at, more, turned: 0 })
     }
 
     /// Make the changes a server asked for.

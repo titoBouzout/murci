@@ -17,6 +17,7 @@
 
 use crate::state::tab::TabId;
 use crate::tabs::TabContent;
+use crate::workers::lsp::Overloads;
 
 pub struct Popup {
     /// Its own view id, exactly as a tab has one.
@@ -48,6 +49,8 @@ pub struct Popup {
     /// `None` for the popups that are not a server's answer — a scope name, an
     /// offer to install something — which have nothing to be asked about.
     pub asked: Option<Asked>,
+    /// The other ways to call what it is about, where there are any.
+    pub overloads: Option<Others>,
     /// The width the user dragged it to, in points. `None` until then: a popup
     /// sizes itself around what it shows, and stops doing so the moment
     /// somebody says otherwise.
@@ -202,6 +205,26 @@ pub struct Asked {
     pub character: usize,
     pub language: crate::syntax::Language,
     pub root: crate::workers::lsp::Root,
+}
+
+/// The overloads the arrows of a popup go through.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Others {
+    /// A hover only says how many `more` there are. They are asked for at `at`,
+    /// inside the call, once an arrow has been pressed: `turned` is by how much.
+    Unread { at: usize, more: usize, turned: isize },
+    /// `chosen` is whether one was turned to by hand, which is then kept.
+    Read { calls: Overloads, chosen: bool },
+}
+
+impl Others {
+    /// What is written between the arrows.
+    pub fn label(&self) -> String {
+        match self {
+            Others::Unread { more, .. } => format!("+{more}"),
+            Others::Read { calls, .. } => format!("{} of {}", calls.shown + 1, calls.all.len()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

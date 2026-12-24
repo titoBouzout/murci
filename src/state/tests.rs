@@ -10289,6 +10289,7 @@ fn main(el: DOMElement)
             ));
             let view = state.new_view(doc);
             let opening = Opening {
+                overloads: None,
                 origin,
                 anchor: 3,
                 kind: PopupKind::Hover,
@@ -10472,6 +10473,7 @@ fn main(el: DOMElement)
         ));
         let view = state.new_view(doc);
         let opening = Opening {
+            overloads: None,
             origin: tab,
             anchor: 3,
             kind: PopupKind::Info,
@@ -13022,6 +13024,70 @@ fn main(el: DOMElement)
         assert_eq!(state.docs[outline].text.to_string(), "fn main\n");
     }
 
+    /// What a server says of a call there is one way to make.
+    fn one_way(label: &str) -> crate::workers::lsp::Overloads {
+        ways(&[label], 0)
+    }
+
+    fn ways(labels: &[&str], shown: usize) -> crate::workers::lsp::Overloads {
+        let all = labels.iter().map(|label| crate::workers::lsp::Signature { label: label.to_string(), active: None, doc: String::new() });
+        crate::workers::lsp::Overloads { all: all.collect(), shown }
+    }
+
+    /// The text of the popup that is up, and what is between its arrows.
+    fn popped(state: &AppState) -> (String, Option<String>) {
+        let popup = &state.win().popups[0];
+        let text = state.docs[state.views[&popup.id].doc].text.to_string();
+        (text.trim().to_string(), popup.overloads.as_ref().map(|others| others.label()))
+    }
+
+    /// The arrows go through the overloads and around, in the box that is up,
+    /// and what was turned to is kept for the next argument.
+    #[test]
+    fn the_arrows_go_through_the_overloads() {
+        let (mut state, w, tab) = with_a_file();
+        let say = |state: &mut AppState, shown| {
+            state.refresh_signature(tab, &EditOp::Insert("(".into()), &w);
+            let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Signature).expect("it asks").0;
+            state.apply(Action::LspReply { request, reply: LspReply::Signature(ways(&["f(a)", "f(b)", "f(c)"], shown)) }, &w);
+        };
+        say(&mut state, 1);
+        assert_eq!(popped(&state), ("f(b)".into(), Some("2 of 3".into())));
+        let view = state.win().popups[0].id;
+        assert_eq!(state.overloaded(), Some(view));
+        state.apply(Action::TurnOverload { view, back: false }, &w);
+        assert_eq!(popped(&state), ("f(c)".into(), Some("3 of 3".into())));
+        state.apply(Action::TurnOverload { view, back: false }, &w);
+        assert_eq!(popped(&state), ("f(a)".into(), Some("1 of 3".into())));
+        assert_eq!(state.win().popups[0].id, view);
+        assert!(state.win().popups[0].is_of_typing(), "still the caret's");
+        say(&mut state, 1);
+        assert_eq!(popped(&state), ("f(a)".into(), Some("1 of 3".into())), "kept");
+    }
+
+    /// A hover only counts them: an arrow asks for them inside the call, and
+    /// goes where the call has none to tell.
+    #[test]
+    fn the_arrows_of_a_hover_ask_for_the_overloads() {
+        for found in [true, false] {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = Rope::from_str("a, g(1)");
+            let request = ask(&mut state, tab, Ask::Hover);
+            state.apply(Action::LspReply { request, reply: LspReply::Hover("function g(a): 1 (+2 overloads)".into()) }, &w);
+            assert_eq!(popped(&state).1.as_deref(), Some("+2"));
+            let view = state.win().popups[0].id;
+            state.apply(Action::TurnOverload { view, back: false }, &w);
+            state.apply(Action::TurnOverload { view, back: false }, &w);
+            let asked: Vec<_> = state.asks.iter().filter(|(_, ask)| ask.kind == Ask::Signature).map(|(id, ask)| (*id, ask.anchor)).collect();
+            let [(request, 5)] = asked[..] else { panic!("{asked:?}") };
+            let reply = if found { LspReply::Signature(ways(&["g(a)", "g(b)", "g(c)"], 0)) } else { LspReply::Empty };
+            state.apply(Action::LspReply { request, reply }, &w);
+            assert_eq!(state.win().popups[0].id, view);
+            assert_eq!(popped(&state).1.as_deref(), found.then_some("3 of 3"));
+        }
+    }
+
     /// The parameters of a call go when what is typed next is in none.
     #[test]
     fn a_signature_box_goes_with_its_call() {
@@ -13032,14 +13098,14 @@ fn main(el: DOMElement)
             state.apply(Action::LspReply { request, reply }, &w);
             state.win().popups.len()
         };
-        let said = crate::workers::lsp::Signature { label: "main(a)".into(), active: None, doc: String::new(), index: 0, count: 1 };
+        let said = one_way("main(a)");
         assert_eq!(signature(&mut state, LspReply::Signature(said)), 1);
         assert_eq!(signature(&mut state, LspReply::Failed("busy".into())), 1);
         assert_eq!(signature(&mut state, LspReply::Empty), 0);
 
         // A call inside another: its bracket is its end, typed or stepped over,
         // and what is asked then is about the one around it.
-        let said = |label: &str| crate::workers::lsp::Signature { label: label.into(), active: None, doc: String::new(), index: 0, count: 1 };
+        let said = one_way;
         for text in ["f(g(", "f(g()"] {
             let doc = state.views[&tab].doc;
             state.docs[doc].text = Rope::from_str(text);
@@ -13058,7 +13124,7 @@ fn main(el: DOMElement)
     fn a_signature_box_stays_while_the_caret_is_in_the_call() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        let said = || crate::workers::lsp::Signature { label: "f(a, b)".into(), active: None, doc: String::new(), index: 0, count: 1 };
+        let said = || one_way("f(a, b)");
         for (to, stays) in [(8, true), (6, true), (10, true), (4, false), (13, false)] {
             state.docs[doc].text = Rope::from_str("let f(a, [b]);\nx");
             state.views.get_mut(&tab).unwrap().set_cursor(7, false);
@@ -13089,7 +13155,8 @@ fn main(el: DOMElement)
             let doc = state.views[&tab].doc;
             state.docs[doc].language = language;
             let request = ask(&mut state, tab, Ask::Signature);
-            let signature = crate::workers::lsp::Signature { label: "main(a, b)".into(), active: Some((5, 6)), doc: "What a is.".into(), index: 1, count: 2 };
+            let mut signature = one_way("main(a, b)");
+            signature.all[0].active = Some((5, 6));
             state.apply(Action::LspReply { request, reply: LspReply::Signature(signature) }, &w);
             let shown = state.views[&state.win().popups[0].id].doc;
             assert_eq!(state.docs[shown].emphasis.len(), 1, "{language:?}");

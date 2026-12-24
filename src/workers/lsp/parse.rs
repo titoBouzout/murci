@@ -860,17 +860,17 @@ pub(super) fn hears_of(caps: &Value, operation: &str, path: &Path) -> bool {
 /// protocol says in either of two ways: a pair of UTF-16 offsets into the
 /// label, or the parameter's text to be found in it. Both come out as a run of
 /// *chars*, because what reads it next is a string this side owns.
-pub(super) fn parse_signature(result: &Value) -> Option<Signature> {
+pub(super) fn parse_signature(result: &Value) -> Option<Overloads> {
     let signatures = result.get("signatures")?.as_array()?;
-    if signatures.is_empty() {
-        return None;
-    }
-    let index = result
-        .get("activeSignature")
-        .and_then(|i| i.as_u64())
-        .unwrap_or(0) as usize;
-    let index = index.min(signatures.len() - 1);
-    let signature = &signatures[index];
+    let shown = signatures.get(result.get("activeSignature").and_then(Value::as_u64).unwrap_or(0) as usize).or(signatures.last())?;
+    let shown = parse_overload(shown, result)?;
+    let all: Vec<Signature> = signatures.iter().filter_map(|signature| parse_overload(signature, result)).collect();
+    let shown = all.iter().position(|signature| *signature == shown)?;
+    Some(Overloads { all, shown })
+}
+
+/// One of them, with the argument `result` says the caret is at.
+fn parse_overload(signature: &Value, result: &Value) -> Option<Signature> {
     let label = signature.get("label")?.as_str()?.to_string();
     let parameters = signature
         .get("parameters")
@@ -928,8 +928,6 @@ pub(super) fn parse_signature(result: &Value) -> Option<Signature> {
         label,
         active: run,
         doc,
-        index,
-        count: signatures.len(),
     })
 }
 

@@ -702,6 +702,8 @@ pub enum Action {
     /// Keep a popup the pointer opened: clicking in one means it is being
     /// read, not passed over.
     PinPopup { view: TabId },
+    /// Show the next overload of what a popup is about, or the one before.
+    TurnOverload { view: TabId, back: bool },
     /// What a popup was dragged to: the width it now is, and the tallest one
     /// may be. `above` is which side of its word it is on, which it keeps.
     ResizePopup { view: TabId, w: Option<f32>, h: Option<f32>, above: bool },

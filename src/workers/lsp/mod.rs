@@ -626,11 +626,13 @@ pub struct Signature {
     /// What the server says about that argument, or about the signature when
     /// it says nothing about the argument. Markdown, like a hover.
     pub doc: String,
-    /// Which of the overloads this is, and how many there are: `2 of 5` is the
-    /// difference between a signature that looks wrong and one that is the
-    /// second of five.
-    pub index: usize,
-    pub count: usize,
+}
+
+/// Every way what is called may be called, and which of them is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overloads {
+    pub all: Vec<Signature>,
+    pub shown: usize,
 }
 
 /// One thing the server would write into a line (`textDocument/inlayHint`).
@@ -707,7 +709,7 @@ pub enum LspReply {
     /// [`LspMessage::Invoke`].
     Actions(Vec<CodeAction>),
     /// The call the caret is inside and which argument it is at.
-    Signature(Signature),
+    Signature(Overloads),
     /// The run `prepareRename` says is the name here, and what it reads now:
     /// where the field goes and what it opens on.
     Naming { span: Span, placeholder: String },
@@ -1630,7 +1632,7 @@ mod tests {
             "documentation": "What it does.",
             "parameters": [{ "label": "a", "documentation": { "kind": "markdown", "value": "" } }],
         }], "activeParameter": 0 }));
-        assert_eq!(signature.map(|signature| signature.doc).as_deref(), Some("What it does."));
+        assert_eq!(signature.map(|said| said.all[said.shown].doc.clone()).as_deref(), Some("What it does."));
     }
 
     /// A question a server said it does not answer is not worth a round trip.
@@ -1719,7 +1721,7 @@ mod tests {
             }],
         });
         let found = parse_signature(&by_text).expect("a signature");
-        let (from, to) = found.active.expect("an argument");
+        let (from, to) = found.all[0].active.expect("an argument");
         assert_eq!(&label.chars().skip(from).take(to - from).collect::<String>(), "scale: f32");
 
         // The same argument, named by where it starts and ends in UTF-16.
@@ -1732,7 +1734,7 @@ mod tests {
         });
         let found = parse_signature(&by_offsets).expect("a signature");
         assert_eq!(
-            found.active,
+            found.all[0].active,
             Some((chars, chars + 10)),
             "chars, not code units"
         );
@@ -1900,12 +1902,25 @@ mod tests {
                 "activeParameter": active,
                 "signatures": [{ "label": "map(ab, a)", "parameters": [{ "label": "ab" }, { "label": "a" }] }],
             }))
-            .and_then(|s| s.active)
+            .and_then(|said| said.all[said.shown].active)
         };
         assert_eq!(signature(0), Some((4, 6)));
         assert_eq!(signature(1), Some((8, 9)));
         let empty = json!({ "activeParameter": 1, "signatures": [{ "label": "f(a, b)", "activeParameter": null, "parameters": [{ "label": "a" }, { "label": "b" }] }] });
-        assert_eq!(parse_signature(&empty).and_then(|s| s.active), Some((5, 6)), "left empty is not said");
+        assert_eq!(parse_signature(&empty).and_then(|said| said.all[said.shown].active), Some((5, 6)), "left empty is not said");
+    }
+
+    /// Every overload is kept, each with its own argument, and the one the
+    /// server is at is shown.
+    #[test]
+    fn every_overload_of_a_call_is_read() {
+        let said = parse_signature(&json!({ "activeSignature": 1, "activeParameter": 0, "signatures": [
+            { "label": "f(a)", "parameters": [{ "label": "a" }] },
+            { "label": "f(long)", "parameters": [{ "label": "long" }] },
+        ] })).expect("signatures");
+        assert_eq!(said.shown, 1);
+        assert_eq!(said.all.iter().map(|one| one.active).collect::<Vec<_>>(), [Some((2, 3)), Some((2, 6))]);
+        assert!(parse_signature(&json!({ "signatures": [] })).is_none());
     }
 
     /// Three shapes of `Hover.contents`, one markdown string out. Servers in

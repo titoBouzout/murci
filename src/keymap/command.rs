@@ -460,6 +460,8 @@ pub enum Command {
     /// picks the errors, the warnings or the notices alone, which is what each
     /// count on the status line is about; `None` takes them all.
     NextDiagnostic { severity: Option<Severity>, back: bool },
+    /// Show another way to call what the popup up is about.
+    TurnOverload { back: bool },
     /// List what the servers complain about, in the files open and the rest.
     ShowProblems,
     /// Look for them in the whole project this file is in, or stop looking.
@@ -1120,6 +1122,8 @@ impl Command {
             ("Show Type".into(), Command::Hover),
             ("Autocomplete".into(), Command::Complete),
             ("Signature Help".into(), Command::SignatureHelp),
+            ("Next Overload".into(), Command::TurnOverload { back: false }),
+            ("Previous Overload".into(), Command::TurnOverload { back: true }),
             ("Rename Symbol".into(), Command::RenameSymbol),
             ("What Can Be Done Here".into(), Command::CodeActions),
             ("Format".into(), Command::Format),
@@ -1760,6 +1764,8 @@ impl Command {
             "prev_diagnostic" | "prev_problem" => {
                 Command::NextDiagnostic { severity: None, back: true }
             }
+            "next_overload" => Command::TurnOverload { back: false },
+            "prev_overload" => Command::TurnOverload { back: true },
             "next_error" => Command::NextDiagnostic { severity: Some(Severity::Error), back: false },
             "prev_error" => Command::NextDiagnostic { severity: Some(Severity::Error), back: true },
             "next_warning" => {
@@ -2617,6 +2623,7 @@ impl Command {
                 severity: *severity,
                 back: *back,
             },
+            Command::TurnOverload { back } => Action::TurnOverload { view: state.overloaded()?, back: *back },
             Command::ShowProblems => Action::ShowProblems,
             Command::CheckProject => {
                 let view = view?;

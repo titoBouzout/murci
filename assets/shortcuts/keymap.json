@@ -145,6 +145,9 @@
   { "keys": "alt+enter", "command": "code_actions" },
   { "keys": "primary+shift+i", "command": "format" },
   { "keys": "primary+shift+space", "command": "signature_help" },
+  // Through the other ways to call it, while a popup shows one of them.
+  { "keys": "alt+pagedown", "command": "next_overload" },
+  { "keys": "alt+pageup", "command": "prev_overload" },
 
   { "keys": "primary+.", "command": "show_report" },
   { "keys": "primary+shift+.", "command": "apply_correction", "args": { "index": 0 } },

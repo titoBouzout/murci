@@ -122,7 +122,13 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         true => 0.0,
         false => ask_button_h + m.popup_padding.vertical(),
     };
-    let chrome_h = ask_h;
+    // The arrows are on the side of the word, which is the edge that stays put
+    // when the next overload is taller: they do not move from under the pointer.
+    let turn_h = match popup.overloads.is_some() {
+        true => ask_button_h + pad.top,
+        false => 0.0,
+    };
+    let chrome_h = ask_h + turn_h;
     // Room for the gutter and a little air, then clamped both ways. A popup
     // dragged by its corner keeps what it was dragged to instead: measuring it
     // again would undo the drag every frame.
@@ -285,6 +291,9 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                             },
                             (size.y - chrome_h - taken).max(row_h),
                         );
+                        if !flip {
+                            actions.extend(turn_bar(state, ui, popup, turn_h, pad.top));
+                        }
                         egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
                             ui.allocate_ui(body, |ui| {
                                 ui.set_min_size(body);
@@ -299,11 +308,42 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                         if !asks.is_empty() {
                             actions.extend(ask_bar(cx, ui, popup, &asks, ask_h));
                         }
+                        if flip {
+                            actions.extend(turn_bar(state, ui, popup, turn_h, 0.0));
+                        }
                     });
                 });
             actions.extend(resize_grips(ui, popup, size, &m, Drag { flip, whole, tallest, shortest: row_h + chrome_h }));
         });
 
+    actions
+}
+
+/// The arrows to the other overloads, with which this is between them. `above`
+/// is the air over the row, whose other side has the text's own.
+fn turn_bar(state: &AppState, ui: &mut egui::Ui, popup: &Popup, height: f32, above: f32) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let Some(others) = &popup.overloads else { return actions };
+    let theme = state.theme();
+    let pad = theme.metrics.popup_padding;
+    let (strip, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+    let row = Rect::from_min_size(Pos2::new(strip.left() + pad.left, strip.top() + above), Vec2::new(strip.width(), height - pad.top));
+    let font = egui::FontId::proportional(state.ui_font_size());
+    let label = ui.painter().layout_no_wrap(others.label(), font, theme.text_dim);
+    let arrow = Vec2::new(theme.metrics.icon_button, row.height());
+    let left = Rect::from_min_size(row.min, arrow);
+    let words = Rect::from_min_size(left.right_top(), Vec2::new(label.size().x + ASK_PADDING.x * 2.0, row.height()));
+    let right = Rect::from_min_size(words.right_top(), arrow);
+    let at = Pos2::new(words.left() + ASK_PADDING.x, words.center().y - label.size().y / 2.0);
+    ui.painter().galley(at, label, theme.text_dim);
+    for (rect, glyph, tip, back) in [
+        (left, crate::ui::icon::CHEVRON_LEFT, "Previous overload", true),
+        (right, crate::ui::icon::CHEVRON_RIGHT, "Next overload", false),
+    ] {
+        if crate::ui::button::icon_at(state, ui, rect, ui.scope_id().with(tip), glyph, tip).clicked() {
+            actions.push(Action::TurnOverload { view: popup.id, back });
+        }
+    }
     actions
 }
 
