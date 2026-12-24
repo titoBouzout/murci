@@ -889,8 +889,10 @@ impl Palette {
             })
             .collect();
         // The server's own pick is where the list opens, so Enter on it is the
-        // fix it would have chosen. Nothing preferred opens at the top.
-        let selected = offers.iter().position(|offer| offer.preferred).unwrap_or(0);
+        // fix it would have chosen. Nothing preferred opens at the top, and
+        // neither opens on one that cannot be done.
+        let first = |pick: fn(&crate::workers::lsp::CodeAction) -> bool| offers.iter().position(|offer| offer.disabled.is_none() && pick(offer));
+        let selected = first(|offer| offer.preferred).or_else(|| first(|_| true)).unwrap_or(0);
         Palette::new(Kind::Actions, rows, String::new(), selected, None)
     }
 

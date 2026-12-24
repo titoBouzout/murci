@@ -9438,6 +9438,9 @@ fn main() { pri
         assert_eq!(palette.rows().len(), 2);
         assert_eq!(palette.rows()[1].caption, "quickfix: import HashMap");
         assert_eq!(palette.selected, 1, "the server's own pick is where it opens");
+        let refused = crate::workers::lsp::CodeAction { disabled: Some("no".into()), ..offer("inline", "refactor.inline", true) };
+        let opened = palette::Palette::actions(tab, 0, &[refused, offer("extract", "refactor.extract", false)]);
+        assert_eq!(opened.selected, 1, "never on one it says it cannot do");
         match palette.rows()[1].action() {
             Action::LspInvoke { answer, index, .. } => {
                 assert_eq!((answer, index), (request, 1), "the offer it came in, by number");
@@ -9570,6 +9573,35 @@ fn main() { pri
         state.apply(Action::Save { format: true }, &w);
         state.apply(Action::Save { format: true }, &w);
         assert_eq!(state.formats.len(), 1, "one job, not two");
+        assert!(state.saving.is_empty(), "and nothing written before it is laid out");
+
+        // Laid out by name when Ctrl+S came: written once that is done.
+        let (mut state, w, tab) = with_a_file();
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format { on_save: true, ..Default::default() });
+        state.apply(Action::LayOut { view: tab }, &w);
+        state.apply(Action::Save { format: true }, &w);
+        assert!(state.formats.len() == 1 && state.saving.is_empty());
+        let request = *state.formats.keys().next().unwrap();
+        state.apply(Action::LaidOut { request, laid: crate::workers::format::Laid::Unchanged }, &w);
+        assert_eq!(state.saving.len(), 1);
+    }
+
+    /// What a server has nothing against, another may still complain of.
+    #[test]
+    fn a_server_takes_back_only_its_own_complaints() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = crate::testing::temp_path("shared-by-two.ts");
+        let by = |name: &str| (name.to_string(), None);
+        let say = |state: &mut AppState, name: &str, items: Vec<document::Diagnostic>| {
+            let said = document::Channel::Pushed;
+            state.apply(Action::Diagnostics { by: by(name), path: path.clone(), version: None, said, items }, &w);
+            state.elsewhere.len()
+        };
+        let item = complaint(0, Severity::Error, "wrong");
+        assert_eq!(say(&mut state, "one", vec![item]), 1);
+        assert_eq!(say(&mut state, "two", Vec::new()), 1);
+        assert_eq!(say(&mut state, "one", Vec::new()), 0);
     }
 
     /// Two views of one file are one buffer (the fourth rule), so two of them

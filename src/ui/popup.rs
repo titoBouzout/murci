@@ -114,7 +114,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // rather than being guessed at here.
     let bare = popup.content.chrome().is_bare();
     // What a hover offers to ask next, along the bottom.
-    let asks = asks_for(state, popup);
+    let asks = asks_for(popup);
     // A button is its word plus its own padding; the strip is that plus the
     // popup's, top and bottom, so the row sits in the same air the text does.
     let ask_button_h = state.ui_font_size() + 4.0 + ASK_PADDING.y * 2.0;
@@ -320,7 +320,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
 ///
 /// Empty for every other kind of popup: a list of places, an install offer and
 /// a scope name are not things a language server has a definition of.
-fn asks_for(state: &crate::state::AppState, popup: &Popup) -> Vec<(&'static str, Ask)> {
+fn asks_for(popup: &Popup) -> Vec<(&'static str, Ask)> {
     if !matches!(popup.kind, PopupKind::Hover) {
         return Vec::new();
     }
@@ -328,16 +328,9 @@ fn asks_for(state: &crate::state::AppState, popup: &Popup) -> Vec<(&'static str,
     // is explained — the prose checker's, in a file no language server has ever
     // heard of — and offering to go to the definition of a misspelling is a row
     // of four buttons that can only say no.
-    // The language of the file the answer came out of — which is the popup's
-    // own record of it where it has one, since the view it hangs off may be
-    // another popup with no file behind it at all.
-    let language = popup.asked.as_ref().map(|asked| asked.language).or_else(|| {
-        state
-            .view(popup.origin)
-            .and_then(|v| state.docs.get(v.doc))
-            .map(|d| d.language)
-    });
-    match language.is_some_and(crate::workers::lsp::serves) {
+    // They are asked where the popup's own question was, so one that is no
+    // server's answer has nowhere to ask them.
+    match popup.asked.as_ref().is_some_and(|asked| crate::workers::lsp::serves(asked.language)) {
         true => vec![
             ("definition", Ask::Definition),
             ("type", Ask::TypeDefinition),

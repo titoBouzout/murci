@@ -604,22 +604,20 @@ impl AppState {
         // moment before it. A round trip stands between any two of them, and
         // `save` on the question is what carries the save across it — every
         // way one of those can end goes on to the next.
-        match format && !self.formatting_to_save(tab) {
-            true => self.save_on(tab, None, w),
-            false => self.write_now(tab, w),
+        if !format {
+            return self.write_now(tab, w);
+        }
+        // Two Ctrl+S in the time one round trip takes is one save: written now,
+        // the file would be the text the first one was waiting to have laid out.
+        if !self.save_waiting(doc_id) {
+            self.save_on(tab, None, w);
         }
     }
 
-    /// Whether this view already has a save waiting on the formatter.
-    ///
-    /// Two Ctrl+S in the time one round trip takes is one save, not two: the
-    /// second would ask again, and `lsp_query` would let the first question go
-    /// — which writes the file at once, from the text as it stands, which is
-    /// the thing the first Ctrl+S was waiting to have formatted.
-    pub(super) fn formatting_to_save(&self, view: TabId) -> bool {
-        self.asks
-            .values()
-            .any(|ask| ask.save && ask.view == view)
+    /// Whether a save of this document is waiting on a server or a formatter:
+    /// of the document, since two views of a file are one buffer.
+    fn save_waiting(&self, doc: DocId) -> bool {
+        self.asks.values().any(|ask| ask.save && ask.doc == doc) || self.formats.values().any(|job| job.save && job.doc == doc)
     }
 
     /// Whether this *document* already has a formatter running over it.

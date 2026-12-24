@@ -284,6 +284,8 @@ struct PendingAsk {
     /// The answer to a hover, held while more is found out about it, and shown
     /// as it is if nothing is.
     hovered: Option<String>,
+    /// What a Go To Anything `@` typed, for the symbol list to open on.
+    narrowed: Option<String>,
     footing: Footing,
 }
 
@@ -302,6 +304,7 @@ impl PendingAsk {
             chase: None,
             asked: None,
             hovered: None,
+            narrowed: None,
             footing: Footing::Alone,
         }
     }
@@ -766,8 +769,6 @@ pub struct AppState {
     pub language_tool: std::sync::Arc<crate::user::language_tool::LanguageTool>,
     /// Where to go in a file Go To Anything opened, once it is in front.
     goto_after: Option<(Option<PathBuf>, anything::Rest)>,
-    /// What a Go To Anything `@` typed, for the symbol list to open on.
-    symbol_query: Option<String>,
     /// Everything the status line has said, for the Log tab.
     log: log::Log,
     /// What the language server is asked, and how its answers are shown:
@@ -1290,7 +1291,6 @@ impl Default for AppState {
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
             log: log::Log::default(),
             goto_after: None,
-            symbol_query: None,
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
             git_settings: std::sync::Arc::new(crate::user::git::Git::default()),
             find_settings: std::sync::Arc::new(crate::user::find::Find::default()),
@@ -1907,8 +1907,7 @@ impl AppState {
         let Some((_, rest)) = self.goto_after.take() else { return };
         match rest {
             anything::Rest::Symbol(query) => {
-                self.symbol_query = Some(query);
-                self.apply(Action::LspQuery { view, kind: Ask::Symbols, at: None, auto: false }, w);
+                self.lsp_query(view, Question { detail: Detail::Name(query), ..Question::about(Ask::Symbols) }, w);
             }
             anything::Rest::Text(text) => self.find_in_view(view, &text),
             anything::Rest::Line(..) | anything::Rest::None => {}

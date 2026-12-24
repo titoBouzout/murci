@@ -1833,7 +1833,7 @@ fn read_around(path: &Path, line: usize) -> Option<Around> {
 /// Where a declaration file declares a name at its outermost level: the line
 /// and the column of the name.
 fn declared_in(text: &str, word: &str) -> Option<(usize, usize)> {
-    const KINDS: [&str; 9] = ["interface ", "type ", "class ", "abstract class ", "var ", "let ", "const ", "function ", "enum "];
+    const KINDS: &[&str] = &["interface ", "type ", "class ", "namespace ", "abstract class ", "var ", "let ", "const ", "function ", "enum "];
     text.lines().enumerate().find_map(|(row, line)| {
         let bare = line.strip_prefix("export ").unwrap_or(line);
         let bare = bare.strip_prefix("declare ").unwrap_or(bare);
@@ -4097,5 +4097,6 @@ mod resolve_tests {
         assert_eq!(declared_in(lib, "Map"), Some((5, 12)));
         assert_eq!(declared_in(lib, "run"), Some((6, 24)));
         assert_eq!(declared_in(lib, "MapConstructor"), None);
+        assert_eq!(declared_in("declare namespace Intl {\n", "Intl"), Some((0, 18)));
     }
 }

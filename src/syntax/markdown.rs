@@ -298,6 +298,9 @@ struct Page {
     styles: Vec<Style>,
     /// Between a `<code>` and its end.
     code_tag: bool,
+    /// A block of HTML so far, which arrives a line at a time and has tags and
+    /// comments that go over them.
+    html_block: Option<String>,
     /// An image whose words are not worth showing.
     hidden: usize,
     /// The code of a block, and the tag it carried.
@@ -344,7 +347,10 @@ impl Page {
                 Some(head) => self.write(head.trim_end(), None),
                 None => self.code_run(code),
             },
-            Event::Html(html) | Event::InlineHtml(html) => self.html(html),
+            Event::Html(html) | Event::InlineHtml(html) => match &mut self.html_block {
+                Some(block) => block.push_str(html),
+                None => self.html(html),
+            },
             Event::SoftBreak => match self.line.as_ref().is_some_and(|(line, _)| line.len >= MAX_PARAGRAPH) {
                 true => self.end_line(),
                 false => self.text(" "),
@@ -380,7 +386,10 @@ impl Page {
                 self.block(true);
                 self.styles.push(Style::Heading);
             }
-            Tag::HtmlBlock => self.block(true),
+            Tag::HtmlBlock => {
+                self.block(true);
+                self.html_block = Some(String::new());
+            }
             Tag::BlockQuote(_) => {
                 self.block(true);
                 self.around.push(Around::Quote);
@@ -443,6 +452,9 @@ impl Page {
     fn end(&mut self, tag: &TagEnd) {
         match tag {
             TagEnd::Paragraph | TagEnd::HtmlBlock => {
+                if let Some(block) = self.html_block.take() {
+                    self.html(&block);
+                }
                 self.end_line();
                 if self.comment {
                     self.end_prose();
@@ -689,7 +701,8 @@ impl Page {
         }
         if tag == COMMENT_FENCE {
             self.end_prose();
-            self.lines.extend(code.lines().map(str::to_string));
+            let room = MAX_LINES.saturating_sub(self.lines.len());
+            self.lines.extend(code.lines().take(room).map(str::to_string));
             self.comment = true;
             self.end_prose();
             self.comment = false;
@@ -1277,4 +1290,13 @@ mod tests {
         let shown = render(&markdown, Language::TypeScript, Some(60)).text;
         assert_eq!(shown, format!("1 of 2\n\nf(\n    a: 1,\n    b: 2,\n    c: 3\n)\n\nSay:\n\n{code}"));
     }
+
+    /// A block of HTML is read whole: a comment or a tag may go over lines.
+    #[test]
+    fn a_comment_over_lines_is_not_shown() {
+        let said = |markdown: &str| render(markdown, Language::Rust, None).text;
+        assert_eq!(said("One\n\n<!-- not\nfor anybody\n-->\n\nTwo"), "One\n\nTwo");
+        assert_eq!(said("<div>\n<img\n  src=\"a\">\nwords</div>").matches("src").count(), 0);
+    }
+
 }

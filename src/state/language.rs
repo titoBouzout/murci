@@ -84,7 +84,15 @@ impl AppState {
             _ => {
                 let syntax = self.syntax_of(id);
                 let not_here = syntax.is_some_and(|s| settings.not_on_save.iter().any(|n| n == s));
-                return settings.on_save && !not_here && !self.laying_out(id) && self.lay_out_with(view, true, w);
+                if !settings.on_save || not_here {
+                    return false;
+                }
+                // Already being laid out, by name: the save is what comes after.
+                if let Some(job) = self.formats.values_mut().find(|job| job.doc == id) {
+                    job.save = true;
+                    return true;
+                }
+                return self.lay_out_with(view, true, w);
             }
         };
         if wanted {
@@ -207,7 +215,11 @@ impl AppState {
             },
         };
         let asked = Some(sent);
-        let request = self.file(PendingAsk { footing, auto, save, chase, asked, ..PendingAsk::new(kind, view, pos, doc_id, version) });
+        let narrowed = match &detail {
+            Detail::Name(query) if kind == Ask::Symbols => Some(query.clone()),
+            _ => None,
+        };
+        let request = self.file(PendingAsk { footing, auto, save, chase, asked, narrowed, ..PendingAsk::new(kind, view, pos, doc_id, version) });
         // A server that never answers must not leave a growing map behind.
         // Only the newest few can still be interesting — and the ones let go
         // of here are let go of at the server too. Never one somebody asked:
@@ -905,7 +917,7 @@ impl AppState {
                     .map(|d| d.lsp_position(ask.anchor.min(d.len_chars())));
                 if let (Some(path), Some(caret)) = (path, caret) {
                     let mut palette = palette::Palette::symbols(path, &symbols, caret);
-                    if let Some(query) = self.symbol_query.take() {
+                    if let Some(query) = ask.narrowed.take() {
                         palette.set_query(query);
                     }
                     self.win_mut().palette = Some(palette);
@@ -2757,7 +2769,10 @@ impl AppState {
                         doc.accept_diagnostics(version.unwrap_or(doc.version), said, items);
                         self.elsewhere.remove(&path);
                     } else if items.is_empty() {
-                        self.elsewhere.remove(&path);
+                        // Only its own words are its to take back.
+                        if self.elsewhere.get(&path).is_some_and(|(whose, _)| whose == by) {
+                            self.elsewhere.remove(&path);
+                        }
                     } else if said == document::Channel::Pushed {
                         self.elsewhere.insert(path, (by.clone(), items));
                     }
