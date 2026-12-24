@@ -381,8 +381,12 @@ impl Listener {
             Ask::Symbols => some(parse_symbols(result), LspReply::Symbols),
             Ask::Occurrences => some(parse_ranges(result), LspReply::Ranges),
             Ask::Signature => parse_signature(result).map_or(LspReply::Empty, LspReply::Signature),
-            Ask::Naming => parse_naming(result)
-                .map_or(LspReply::Empty, |(span, placeholder)| LspReply::Naming { span, placeholder }),
+            Ask::Naming => match parse_naming(result) {
+                Some((span, placeholder)) => LspReply::Naming { span, placeholder },
+                // Whatever the editor takes for a word.
+                None if result.get("defaultBehavior") == Some(&Value::Bool(true)) => LspReply::Empty,
+                None => LspReply::Failed("there is nothing to rename here".into()),
+            },
             // A rename and a code action carrying an edit are the same
             // answer: a `WorkspaceEdit`.
             Ask::Rename | Ask::Moving | Ask::Deleting => some(parse_workspace_edit(result), LspReply::Edits),

@@ -9408,7 +9408,7 @@ fn main() { pri
         );
     }
 
-    /// A server that will not say what a name is here is not the end of the
+    /// A server that leaves what a name is to the editor is not the end of the
     /// rename: the field opens on the word under the caret, which is what a
     /// client without the question would always have done.
     #[test]
@@ -9418,17 +9418,20 @@ fn main() { pri
         state.apply(
             Action::LspReply {
                 request,
-                reply: LspReply::Failed("rust-analyzer does not answer rename".into()),
+                reply: LspReply::Empty,
             },
             &w,
         );
         let palette = state.win().palette.as_ref().expect("the field opened anyway");
         // `ask` anchors at character 3, which is inside `main`.
         assert_eq!(palette.query(), "main");
-        assert!(
-            !state.win().status.contains("does not answer"),
-            "and the question nobody asked out loud stays quiet"
-        );
+        state.win_mut().palette = None;
+
+        // One that says it cannot be renamed says so before a name is typed.
+        let request = ask(&mut state, tab, Ask::Naming);
+        state.apply(Action::LspReply { request, reply: LspReply::Failed("You cannot rename this element.".into()) }, &w);
+        assert!(state.win().palette.is_none());
+        assert!(state.win().status.contains("cannot rename"), "{}", state.win().status);
     }
 
     /// What can be done here is a list to pick from, so it is the palette —

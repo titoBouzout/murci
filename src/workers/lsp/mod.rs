@@ -1476,6 +1476,40 @@ mod tests {
         handle.shutdown();
     }
 
+    /// What a rename opens on is the server's to refuse, and the editor's to
+    /// decide only where the server cannot be asked or says so.
+    #[test]
+    fn a_name_is_refused_by_a_server_and_not_by_one_that_cannot_be_asked() {
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (n, (provider, result, refused)) in [
+            ("True", "None", false),
+            ("False", "None", true),
+            ("{'prepareProvider': True}", "None", true),
+            ("{'prepareProvider': True}", "{'defaultBehavior': True}", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = answering(&format!(
+                r#"
+    if method == 'initialize':
+        send({{'id': id, 'result': {{'capabilities': {{'textDocumentSync': 2, 'renameProvider': {provider}}}}}}})
+    elif id is not None:
+        send({{'id': id, 'result': {result} if method == 'textDocument/prepareRename' else None}})
+"#
+            ));
+            let name = format!("murci-lsp-naming-{n}");
+            let Some((handle, path, wait)) = stand_in(Language::Html, &name, &body) else { return };
+            handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("name\n"));
+            handle.query(1, Ask::Naming, path, Language::Html, None, 0, 0, Detail::None, None);
+            let answer = wait(10_000, &|a| matches!(a, Action::LspReply { request: 1, .. }));
+            let Some(Action::LspReply { reply, .. }) = answer else { panic!("no answer to {n}") };
+            assert_eq!(matches!(reply, LspReply::Failed(_)), refused, "{n}: {reply:?}");
+            assert_eq!(matches!(reply, LspReply::Empty), !refused, "{n}: {reply:?}");
+            handle.shutdown();
+        }
+    }
+
     /// Told that nothing changed, what was said is said again: the marks have
     /// moved with the text since, and one whose words were cut has none.
     #[test]

@@ -637,7 +637,7 @@ pub(super) fn run(
                             (detail, _) => detail,
                         };
                         if server.initialized && !provides(&server.caps, kind, &detail) {
-                            reply(&actions, request, LspReply::Failed(server.refusal(kind)));
+                            reply(&actions, request, server.unasked(kind));
                             continue;
                         }
                         // A question about a file it has never been told about
@@ -1685,7 +1685,7 @@ fn release(server: &mut Server, actions: &Sender<Action>) {
             continue;
         };
         server.waiting.retain(|waiting| waiting.id != held.id);
-        reply(actions, owed.request, LspReply::Failed(server.refusal(owed.kind)));
+        reply(actions, owed.request, server.unasked(owed.kind));
     }
 }
 
@@ -1782,6 +1782,15 @@ impl Server {
         };
         for id in off {
             self.call_back(id);
+        }
+    }
+
+    /// The answer to a question it does not take. One that renames, but cannot
+    /// be asked what the name is, leaves that to the editor.
+    fn unasked(&self, kind: Ask) -> LspReply {
+        match kind == Ask::Naming && says(&self.caps, "/renameProvider") {
+            true => LspReply::Empty,
+            false => LspReply::Failed(self.refusal(kind)),
         }
     }
 

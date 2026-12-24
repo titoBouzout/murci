@@ -1073,12 +1073,9 @@ impl AppState {
             LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Occurrences => {
                 self.mark_occurrences(ask.view, ask.doc, ask.anchor, Vec::new())
             }
-            // A server that will not say what the name here is — because it
-            // does not answer that question at all, or because it thinks this
-            // is not a name — is not the end of the rename: the field opens on
-            // this editor's own idea of the word under the caret, which is
-            // what a client without the question would always have done.
-            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Naming => {
+            // It renames, and leaves what the name is to this editor's idea of
+            // a word. One that refuses says so now, before a name is typed.
+            LspReply::Empty if ask.kind == Ask::Naming => {
                 self.open_rename_on_word(&ask)
             }
             // A file with nothing to lay out differently is a file already
@@ -1503,11 +1500,9 @@ impl AppState {
     /// means — a rename across four open files is four presses to take back,
     /// and saying so on the status line is the honest thing to do.
     ///
-    /// Creating and deleting files is refused. A server may ask for both, and
-    /// this editor does not create or delete the user's files because
-    /// something it talked to said so — but the refusal is *said*, because an
-    /// answer that quietly lost half of itself is worse than one that names
-    /// the half it lost.
+    /// Deleting files is refused, and the refusal is *said*: an answer that
+    /// quietly lost half of itself is worse than one that names the half it
+    /// lost.
     ///
     /// And none of them is, when a file they touch has moved on from the text
     /// they were worked out against: half a rename is worse than none, and one
