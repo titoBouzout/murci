@@ -1841,6 +1841,91 @@ mod tests {
         assert!(parse_symbols(&Value::Null).is_empty());
     }
 
+    /// Every way of spoiling one value of an answer: what is read of it may be
+    /// nothing, and is never the end of the thread that read it.
+    #[test]
+    fn a_spoiled_answer_is_read_without_harm() {
+        fn spots(value: &Value, at: String, out: &mut Vec<String>) {
+            match value {
+                Value::Object(fields) => fields.iter().for_each(|(name, inner)| spots(inner, format!("{at}/{}", name.replace('/', "~1")), out)),
+                Value::Array(items) => items.iter().enumerate().for_each(|(index, inner)| spots(inner, format!("{at}/{index}"), out)),
+                _ => {}
+            }
+            out.push(at);
+        }
+        let range = json!({ "start": { "line": 1, "character": 2 }, "end": { "line": 1, "character": 4 } });
+        let uri = "file:///p/a.rs";
+        let edit = json!({ "range": range, "newText": "a${1:b}\n$0", "insertTextFormat": 2 });
+        let answers = [
+            json!({ "contents": { "kind": "markdown", "value": "x" }, "range": range }),
+            json!([{ "uri": uri, "range": range }, { "targetUri": uri, "targetRange": range, "targetSelectionRange": range }]),
+            json!({ "isIncomplete": true, "itemDefaults": { "commitCharacters": ["."] }, "items": [{
+                "label": "a", "kind": 3, "labelDetails": { "detail": "b" }, "textEdit": { "newText": "a", "insert": range, "replace": range },
+                "additionalTextEdits": [edit], "tags": [1], "command": { "command": "x" }, "documentation": "d",
+            }] }),
+            json!({ "signatures": [{ "label": "f(aé, b)", "parameters": [{ "label": [2, 4] }, { "label": "b" }], "activeParameter": 1 }], "activeSignature": 0, "activeParameter": 1 }),
+            json!([{ "name": "a", "kind": 5, "range": range, "selectionRange": range, "children": [{ "name": "b", "kind": 6, "range": range, "selectionRange": range }] }]),
+            json!([{ "name": "a", "kind": 5, "location": { "uri": uri, "range": range }, "containerName": "c" }]),
+            json!([{ "from": { "name": "a", "kind": 5, "uri": uri, "range": range, "selectionRange": range }, "fromRanges": [range] }]),
+            json!([{ "title": "a", "kind": "quickfix", "command": { "command": "x", "arguments": [] }, "disabled": { "reason": "r" }, "edit": { "changes": { uri: [edit] } } }]),
+            json!({ "edit": { "documentChanges": [{ "textDocument": { "uri": uri, "version": 1 }, "edits": [edit] }, { "kind": "rename", "oldUri": uri, "newUri": uri }] } }),
+            json!({ "documentChanges": [{ "textDocument": { "uri": uri, "version": 1 }, "edits": [edit] }, { "kind": "create", "uri": uri }], "changes": { uri: [edit] } }),
+            json!([{ "position": { "line": 1, "character": 1 }, "label": [{ "value": "x" }], "kind": 1, "paddingLeft": true }]),
+            json!({ "resultId": "1", "data": [1, 2, 3, 0, 1], "edits": [{ "start": 1, "deleteCount": 2, "data": [1] }] }),
+            json!({ "uri": uri, "version": 1, "diagnostics": [{ "range": range, "severity": 1, "code": { "value": 1 }, "message": "m", "tags": [1],
+                "relatedInformation": [{ "location": { "uri": uri, "range": range }, "message": "m" }] }] }),
+            json!([{ "startLine": 1, "endLine": 3 }, { "range": range, "color": { "red": 1, "green": 0.5, "blue": 0, "alpha": 1 } }, { "range": range, "parent": { "range": range } }]),
+            json!({ "placeholder": "x", "range": range }),
+            json!({ "registrations": [{ "id": "1", "method": "textDocument/hover", "registerOptions": {} }], "unregisterations": [{ "id": "1", "method": "x" }] }),
+            json!({ "completionProvider": { "triggerCharacters": ["."] }, "semanticTokensProvider": { "legend": { "tokenTypes": ["type"], "tokenModifiers": ["readonly"] } },
+                "workspace": { "fileOperations": { "willRename": { "filters": [{ "pattern": { "glob": "**", "matches": "file" } }] } } } }),
+        ];
+        let legend = Legend::default();
+        let text = Rope::from_str("fn a() {}\r\n  é😀b\n");
+        let read = |answer: &Value| {
+            let edits = |edits: &[(Span, String)]| _ = crate::state::document::placed(&text, crate::state::document::LineEnding::Crlf, edits);
+            for span in parse_ranges(answer).into_iter().chain(parse_holding(answer)).chain(parse_span(answer)) {
+                edits(&[(span, "x".into())]);
+            }
+            edits(&parse_edits(answer));
+            for fix in parse_workspace_edit(answer) {
+                if let Fix::Edit { edits: made, .. } = fix {
+                    edits(&made);
+                }
+            }
+            for item in parse_completions(&answer.to_string()).0 {
+                edits(&item.extra);
+                edits(&item.over.map(|over| (over, item.insert.clone())).into_iter().collect::<Vec<_>>());
+            }
+            let everything = Span { line: 0, character: 0, end_line: usize::MAX, end_character: 0 };
+            let numbers = token_numbers(answer, &[1, 2, 3, 4, 5]).unwrap_or_default();
+            tokens_on(&parse_tokens(&numbers, &legend), &everything);
+            _ = (parse_hints(answer), parse_hover(answer), parse_symbols(answer), parse_stop(answer), parse_naming(answer));
+            _ = (parse_code_actions(answer, answer), parse_described(answer), parse_blocks(answer), parse_colors(answer), parse_spellings(answer));
+            _ = (parse_signature(answer), parse_named(answer), parse_locations(answer), parse_diagnostics(answer), parse_legend(answer));
+            _ = (parse_related(answer, Ask::Callers), parse_related(answer, Ask::Subtypes), link_at(answer, 1, 1), abilities_of(answer));
+            _ = (capable_of(answer, &parse_registrations(answer)), parse_unregistrations(answer), hears_of(answer, "willRename", Path::new("/a.b")));
+            _ = parse_pulled(answer.clone());
+        };
+        let junk = [Value::Null, json!(-1), json!(u64::MAX), json!(u32::MAX), json!(1.0e300), json!(""), json!("é"), json!([]), json!([[]]), json!({}), json!(true)];
+        let whole_line = json!({ "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": f64::MAX } });
+        let whole_line = [(parse_span(&whole_line).expect("a span"), String::new())];
+        let placed = crate::state::document::placed(&text, crate::state::document::LineEnding::Crlf, &whole_line);
+        assert_eq!(placed, Some(vec![(11, 16, String::new())]), "to the end of the line");
+        for answer in &answers {
+            read(answer);
+            let mut places = Vec::new();
+            spots(answer, String::new(), &mut places);
+            for place in &places {
+                for bad in &junk {
+                    let mut spoiled = answer.clone();
+                    *spoiled.pointer_mut(place).expect("a place in it") = bad.clone();
+                    read(&spoiled);
+                }
+            }
+        }
+    }
+
     /// A property says that its values come next.
     #[test]
     fn a_row_may_say_there_is_more_to_pick() {

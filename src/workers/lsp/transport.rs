@@ -578,7 +578,7 @@ impl Listener {
                 let params = tree(params);
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or_default();
                 let start = params.pointer("/selection/start");
-                let number = |field: &str| start.and_then(|at| at.get(field)).and_then(Value::as_u64).unwrap_or(0) as usize;
+                let number = |field: &str| start.and_then(|at| number(at, field)).unwrap_or(0);
                 let external = params.get("external") == Some(&Value::Bool(true));
                 let shown = match uri_to_path(uri).filter(|_| !external) {
                     Some(path) if start.is_none() => Some(Action::OpenPath(path)),
@@ -601,9 +601,9 @@ impl Listener {
                 self.answer(id, Value::Null);
                 let params = tree(params);
                 let path = params.pointer("/textDocument/uri").and_then(Value::as_str).and_then(uri_to_path);
-                let number = |field: &str| params.pointer("/position").and_then(|at| at.get(field)).and_then(Value::as_u64);
+                let number = |field: &str| params.pointer("/position").and_then(|at| number(at, field));
                 if let (Some(path), Some(line), Some(character)) = (path, number("line"), number("character")) {
-                    self.act(Action::LspRenameAt { path, line: line as usize, character: character as usize });
+                    self.act(Action::LspRenameAt { path, line, character });
                 }
             }
             "workspace/diagnostic/refresh" => {

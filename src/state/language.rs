@@ -1179,7 +1179,8 @@ impl AppState {
             LspReply::Tokens(tokens) => self.keep_tokens(&ask, tokens),
             LspReply::Blocks(blocks) => {
                 if let Some(doc) = self.docs.get_mut(ask.doc) {
-                    doc.blocks = blocks;
+                    let last = doc.text.len_lines() - 1;
+                    doc.blocks = blocks.into_iter().map(|(head, end)| (head, end.min(last))).filter(|(head, end)| end > head).collect();
                 }
             }
             LspReply::Colors(colors) => {

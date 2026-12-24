@@ -9227,6 +9227,54 @@ na
         state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
     }
 
+    /// Places outside the file, or that end before they start, are taken as the
+    /// nearest there is: a server that has lost its place takes nothing with it.
+    #[test]
+    fn places_outside_the_file_do_no_harm() {
+        use crate::workers::lsp::{Hint, Loc, Overloads, Signature, Span, Symbol, Token};
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        let path = state.docs[doc].path.clone().unwrap();
+        for far in [i32::MAX as usize, 3] {
+            for (line, character, end_line, end_character) in [(far, far, far, far), (0, far, 0, far), (0, 0, far, 0), (0, 2, 0, 0), (1, 0, 0, far)] {
+                let span = Span { line, character, end_line, end_character };
+                let fix = || Fix::Edit { path: path.clone(), version: None, edits: vec![(span, "y\n".into())] };
+                let row = crate::workers::lsp::Completion { over: Some(span), extra: vec![(span, "z".into())], ..completion("x", "x${1:y}") };
+                let symbol = Symbol { name: "x".into(), detail: String::new(), kind: 5, line, character, end_line, end_character, whole: span, depth: 0 };
+                let replies = [
+                    (Ask::Hints, LspReply::Hints(vec![Hint { line, character, label: "x".into() }])),
+                    (Ask::Tokens, LspReply::Tokens(vec![Token { line, character, length: u32::MAX as usize, scope: "type" }])),
+                    (Ask::Blocks, LspReply::Blocks(vec![(line.min(end_line), far)])),
+                    (Ask::Colors, LspReply::Colors(vec![(span, [0; 4])])),
+                    (Ask::Occurrences, LspReply::Ranges(vec![span])),
+                    (Ask::Widen, LspReply::Holding(vec![span])),
+                    (Ask::Naming, LspReply::Naming { span, placeholder: "x".into() }),
+                    (Ask::Symbols, LspReply::Symbols(vec![symbol])),
+                    (Ask::Signature, LspReply::Signature(Overloads { all: vec![Signature { label: "f(x)".into(), active: Some((0, 1)), doc: String::new() }], shown: 0 })),
+                    (Ask::Definition, LspReply::Locations(vec![Loc { path: path.clone(), line, character }])),
+                    (Ask::Rename, LspReply::Edits(vec![fix()])),
+                    (Ask::Actions, LspReply::EditsTo(vec![fix()], crate::workers::lsp::Stop { path: path.clone(), span, text: "y\n".into(), run: (0, far), named: false })),
+                    (Ask::Complete, LspReply::Completions { items: vec![row], incomplete: false, commits: None }),
+                ];
+                for (kind, reply) in replies {
+                    let request = ask(&mut state, tab, kind);
+                    state.apply(Action::LspReply { request, reply }, &w);
+                    if kind == Ask::Complete {
+                        state.apply(Action::AcceptCompletion { index: None }, &w);
+                    }
+                    state.apply(Action::Edit { tab, op: EditOp::Newline }, &w);
+                    typed_into(&mut state, &w, tab);
+                    let length = state.docs[doc].len_chars();
+                    assert!(state.views[&tab].carets().iter().all(|caret| caret.cursor <= length && caret.anchor <= length), "{kind:?}");
+                }
+                let mut item = complaint(line, Severity::Error, "x");
+                (item.start_u16, item.end_line, item.end_u16) = (character, end_line, end_character);
+                let by = server(&state, doc);
+                state.apply(Action::Diagnostics { by, path: path.clone(), version: None, said: Default::default(), items: vec![item] }, &w);
+                typed_into(&mut state, &w, tab);
+            }
+        }
+    }
+
     /// A property is accepted and its values are asked for, where the caret is
     /// then.
     #[test]

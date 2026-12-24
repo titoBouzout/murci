@@ -47,8 +47,25 @@ struct LabelDetails {
 
 #[derive(Deserialize)]
 struct At {
+    #[serde(deserialize_with = "near")]
     line: usize,
+    #[serde(deserialize_with = "near")]
     character: usize,
+}
+
+/// The protocol's largest number. What is past it, which some write for the
+/// end of a line, is no place in a file either, and adds up to none.
+const FAR: u64 = i32::MAX as u64;
+
+fn near<'de, D: serde::Deserializer<'de>>(from: D) -> Result<usize, D::Error> {
+    u64::deserialize(from).map(|number| number.min(FAR) as usize)
+}
+
+/// A line or a column. One in JavaScript may write the largest number it has,
+/// which is no integer.
+pub(super) fn number(at: &Value, field: &str) -> Option<usize> {
+    let number = at.get(field)?;
+    number.as_u64().or_else(|| number.as_f64().map(|number| number as u64)).map(|number| number.min(FAR) as usize)
 }
 
 #[derive(Deserialize)]
@@ -209,8 +226,8 @@ pub(super) fn parse_hints(result: &Value) -> Vec<Hint> {
             // written against it.
             let apart = item.get("paddingLeft") == Some(&Value::Bool(true)) && !label.is_empty() && !label.starts_with(':');
             Some(Hint {
-                line: at.get("line")?.as_u64()? as usize,
-                character: at.get("character")?.as_u64()? as usize,
+                line: number(at, "line")?,
+                character: number(at, "character")?,
                 label: if apart { format!(" {label}") } else { label },
             })
         })
@@ -481,7 +498,7 @@ pub(super) fn parse_span(range: &Value) -> Option<Span> {
 }
 
 fn point(at: &Value) -> (usize, usize) {
-    let number = |field: &str| at.get(field).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let number = |field: &str| number(at, field).unwrap_or(0);
     (number("line"), number("character"))
 }
 
@@ -713,7 +730,7 @@ pub(super) fn parse_blocks(result: &Value) -> Vec<(usize, usize)> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|item| Some((item.get("startLine")?.as_u64()? as usize, item.get("endLine")?.as_u64()? as usize)))
+        .filter_map(|item| Some((number(item, "startLine")?, number(item, "endLine")?)))
         .filter(|(head, end)| end > head)
         .collect();
     out.sort_by_key(|&(head, end)| (head, std::cmp::Reverse(end)));
