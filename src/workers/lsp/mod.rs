@@ -1792,6 +1792,14 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].name.as_str(), out[0].line, out[0].depth), ("main", 9, 0));
 
+        let inside = |name: &str, from: usize, to: usize| {
+            let range = json!({ "start": { "line": from, "character": 0 }, "end": { "line": to, "character": 1 } });
+            json!({ "name": name, "kind": 12, "location": { "uri": "file:///x.sh", "range": range } })
+        };
+        let out = parse_symbols(&json!([inside("greet", 2, 6), inside("who", 3, 3), inside("inner", 4, 5), inside("deep", 5, 5), inside("other", 7, 7)]));
+        let depths: Vec<_> = out.iter().map(|symbol| (symbol.name.as_str(), symbol.depth)).collect();
+        assert_eq!(depths, [("greet", 0), ("who", 1), ("inner", 1), ("deep", 2), ("other", 0)]);
+
         // One that writes out what it leaves empty.
         let empty = json!([{ "name": "main", "kind": 12, "selectionRange": null, "range": range(9, 3, 7) }]);
         assert_eq!(parse_symbols(&empty)[0].line, 9);

@@ -374,8 +374,14 @@ pub(super) fn parse_symbols(result: &Value) -> Vec<Symbol> {
     }
     fn walk(items: &[Value], depth: usize, out: &mut Vec<Symbol>) {
         let mut items: Vec<(Span, &Value)> = items.iter().map(|item| (whole(item).unwrap_or_default(), item)).collect();
-        items.sort_by_key(|(whole, _)| (whole.line, whole.character));
+        items.sort_by_key(|(whole, _)| (whole.line, whole.character, std::cmp::Reverse((whole.end_line, whole.end_character))));
+        // A flat list says no more of what is in what than where each ends.
+        let mut within: Vec<Span> = Vec::new();
         for (whole, item) in items {
+            let flat = item.get("location").is_some();
+            within.retain(|outer| flat && *outer != whole && (whole.line, whole.character) < (outer.end_line, outer.end_character));
+            let depth = depth + within.len();
+            within.push(whole);
             let Some(name) = item.get("name").and_then(Value::as_str) else {
                 continue;
             };
