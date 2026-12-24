@@ -2730,6 +2730,11 @@ fn make(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Se
 /// files a rename actually touches, and each of them once.
 fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Option<SystemTime>, actions: &Sender<Action>) {
     use crate::state::document::{placed, LineEnding, BYTE_ORDER_MARK};
+    // How TypeScript asks for one to be made: text at the top of nothing.
+    let fresh = edits.iter().all(|(span, _)| *span == crate::workers::lsp::Span::default());
+    if fresh && path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return make(path, edits, actions);
+    }
     let failed = |why: String| {
         let _ = actions.send(Action::Error(format!("{}: {why}", path.display())));
     };
@@ -3139,6 +3144,15 @@ mod tests {
         make(&path, &edits("export const a = 1;\n"), &actions);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "export const a = 1;\n");
         assert!(rx.try_iter().any(|action| matches!(action, Action::PathsCreated(_))));
+        // Said as an edit to a file that is not there; any other edit to one is
+        // about a file that has gone.
+        let second = folder.join("second.ts");
+        splice(&second, &edits("let b;\n"), Some(SystemTime::now()), &actions);
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "let b;\n");
+        let span = crate::workers::lsp::Span { line: 3, character: 0, end_line: 3, end_character: 4 };
+        splice(&folder.join("gone.ts"), &[(span, "x".into())], None, &actions);
+        assert!(!folder.join("gone.ts").exists());
+        assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
         make(&path, &edits("other"), &actions);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "export const a = 1;\n");
         assert!(rx.try_iter().any(|action| matches!(action, Action::Error(_))), "refused, and said");
