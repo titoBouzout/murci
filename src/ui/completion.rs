@@ -283,7 +283,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                             // out. In the monospace face because it is code.
                             if !item.detail.is_empty() && right - detail_x > gap {
                                 let mut job = egui::text::LayoutJob::simple_singleline(
-                                    item.detail.clone(),
+                                    item.detail.replace('\n', " "),
                                     mono.clone(),
                                     theme.text_dim,
                                 );

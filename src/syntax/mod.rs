@@ -389,6 +389,11 @@ impl Language {
         }
     }
 
+    /// JavaScript, or TypeScript in either of its spellings.
+    pub fn is_script(self) -> bool {
+        matches!(self, Language::JavaScript | Language::TypeScript | Language::Tsx)
+    }
+
     /// LSP `languageId`.
     pub fn lsp_id(self) -> &'static str {
         match self {

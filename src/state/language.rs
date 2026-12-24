@@ -815,6 +815,11 @@ impl AppState {
         {
             self.window = window;
         }
+        if matches!(reply, LspReply::Hints(_) | LspReply::Tokens(_) | LspReply::Blocks(_) | LspReply::Colors(_))
+            && let Some(view) = self.views.get_mut(&ask.view)
+        {
+            view.decorated.answered();
+        }
         match reply {
             LspReply::Hover(markdown) => self.look_for_comment(ask, markdown, w),
             LspReply::Locations(locations) => match locations.as_slice() {
@@ -1088,7 +1093,7 @@ impl AppState {
     /// TypeScript leaves out some of what the tags in one say.
     fn look_for_comment(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         let script = self.docs.get(ask.doc).is_some_and(|doc| {
-            matches!(doc.language, Language::JavaScript | Language::TypeScript | Language::Tsx)
+            doc.language.is_script()
         });
         let documented = markdown.splitn(3, "```").nth(2).is_some_and(|prose| !prose.trim().is_empty());
         let next = match (unresolved(&markdown), documented) {
@@ -2107,6 +2112,14 @@ impl AppState {
         false
     }
 
+    /// Whether a name in the list that is up goes on from what is typed.
+    fn offers_on(&self, typed: &str) -> bool {
+        self.win().completion.as_ref().is_some_and(|list| {
+            let begins = |name: &str| name.chars().zip(typed.chars()).filter(|(a, b)| a.eq_ignore_ascii_case(b)).count() == typed.chars().count();
+            list.items.iter().any(|item| begins(&item.filter))
+        })
+    }
+
     /// Take down whatever list this view has up.
     pub(super) fn close_completions_of(&mut self, view: TabId, w: &Workers) {
         self.end_completions(|win| win.completion.as_ref().is_some_and(|list| list.view == view), w);
@@ -2202,9 +2215,11 @@ impl AppState {
         if open && !trigger {
             let start = self.win().completion.as_ref().map(|c| c.start).unwrap_or(0);
             let prefix = text.slice(start..caret).to_string();
-            // A separator inside the prefix is the word having ended: the
-            // caret is past a bracket or a space that the list was never about.
-            if prefix.chars().any(|c| !word(c)) {
+            // A separator typed since is the word having ended, unless a name
+            // on offer has it right there: a property of CSS, a macro of Rust.
+            let since = self.win().completion.as_ref().map_or(start, |c| c.at.clamp(start, caret));
+            let ends = |c: char| !word(c) && (c.is_whitespace() || !self.offers_on(&prefix));
+            if text.slice(since..caret).chars().any(ends) {
                 return self.close_completions_of(view, w);
             }
             if let Some(session) = self.win_mut().completion.as_mut() {
@@ -2855,7 +2870,6 @@ impl AppState {
             .collect();
         if let Some(view) = self.views.get_mut(&ask.view) {
             view.hints = kept;
-            view.decorated.answered();
         }
     }
 
@@ -2872,7 +2886,6 @@ impl AppState {
             .collect();
         if let Some(view) = self.views.get_mut(&ask.view) {
             view.meant = kept;
-            view.decorated.answered();
         }
     }
 

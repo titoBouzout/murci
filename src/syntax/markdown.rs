@@ -96,7 +96,7 @@ const MAX_SAID: usize = 60;
 /// makes a list of. What was lost is in the comment, `written`; without it, a
 /// JavaScript signature has the types, which it got from there.
 fn as_commented<'m>(markdown: &'m str, default: Language, width: Option<usize>, written: Option<&[Head]>) -> Cow<'m, str> {
-    let script = matches!(default, Language::JavaScript | Language::TypeScript | Language::Tsx);
+    let script = default.is_script();
     if !script || (written.is_none() && !markdown.contains("*@")) {
         return Cow::Borrowed(markdown);
     }

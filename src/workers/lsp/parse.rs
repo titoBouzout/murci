@@ -418,6 +418,11 @@ pub(super) fn parse_ranges(result: &Value) -> Vec<Span> {
     out
 }
 
+/// A field that is there. Some servers write out the ones they leave empty.
+pub(super) fn given<'a>(item: &'a Value, field: &str) -> Option<&'a Value> {
+    item.get(field).filter(|value| !value.is_null())
+}
+
 /// What a field says, and nothing where it is not there.
 fn word(item: &Value, field: &str) -> String {
     item.get(field).and_then(Value::as_str).unwrap_or_default().to_string()
@@ -722,14 +727,14 @@ pub(super) struct Registration {
 
 /// A `client/registerCapability`'s, all of them.
 pub(super) fn parse_registrations(params: &Value) -> Vec<Registration> {
-    let word = |item: &Value, field: &str| item.get(field).and_then(Value::as_str).map(str::to_string);
     let items = params.get("registrations").and_then(Value::as_array);
     items
         .into_iter()
         .flatten()
-        .filter_map(|item| {
-            let options = item.get("registerOptions").cloned().unwrap_or(Value::Null);
-            Some(Registration { id: word(item, "id")?, method: word(item, "method")?, options })
+        .map(|item| Registration {
+            id: word(item, "id"),
+            method: word(item, "method"),
+            options: item.get("registerOptions").cloned().unwrap_or(Value::Null),
         })
         .collect()
 }
@@ -893,11 +898,8 @@ pub(super) fn parse_signature(result: &Value) -> Option<Signature> {
     // What is said about the argument, or about the signature when nothing is
     // said about the argument: a call with no per-parameter documentation
     // still has a sentence above it worth reading.
-    let doc = parameter
-        .and_then(|p| p.get("documentation"))
-        .or_else(|| signature.get("documentation"))
-        .map(markup_text)
-        .unwrap_or_default();
+    let said = |of: &Value| of.get("documentation").map(markup_text).filter(|doc| !doc.trim().is_empty());
+    let doc = parameter.and_then(said).or_else(|| said(signature)).unwrap_or_default();
     Some(Signature {
         label,
         active: run,
@@ -1078,16 +1080,12 @@ pub(super) fn sort_diagnostics(items: &mut [Diagnostic]) {
 
 pub use crate::state::paths::file_url as file_uri;
 
-pub(super) fn dir_uri(path: &Path) -> String {
-    file_uri(path)
-}
-
 pub(super) use crate::state::paths::of_uri as uri_to_path;
 
 /// `WorkspaceFolder[]` for a server rooted here.
 pub(super) fn workspace_folders(root: &Path) -> Value {
     serde_json::json!([{
-        "uri": dir_uri(root),
+        "uri": file_uri(root),
         "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
     }])
 }

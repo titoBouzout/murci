@@ -9128,6 +9128,38 @@ fn main() { pri
         assert_eq!(state.completions().map(|list| list.shown.len()), Some(3));
     }
 
+    /// A name with a separator in it is typed through to its end, and what is
+    /// typed at the carets above does not lose the list its place.
+    #[test]
+    fn a_list_is_narrowed_past_a_separator_and_at_every_caret() {
+        let open = |text: &str, carets: &[usize], names: &[&str]| {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = Rope::from_str(text);
+            state.docs[doc].version += 1;
+            let at = carets[carets.len() - 1];
+            let caret = |cursor: &usize| Caret { anchor: *cursor, cursor: *cursor, goal_col: None, primary: *cursor == at };
+            state.views.get_mut(&tab).unwrap().set_carets(carets.iter().map(caret).collect());
+            let request = complete(&mut state, tab, at);
+            let items = names.iter().map(|name| completion(name, name)).collect();
+            state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }, &w);
+            (state, w, tab)
+        };
+        let shown = |state: &AppState| state.completions().map(|list| list.shown.len());
+        let (mut state, w, tab) = open("println\n", &[7], &["println!", "println"]);
+        let mut typed = |text: &str| {
+            state.apply(Action::Edit { tab, op: EditOp::Insert(text.into()) }, &w);
+            shown(&state)
+        };
+        assert_eq!(typed("!"), Some(1));
+        assert_eq!(typed("("), None, "no name goes on like that");
+
+        let (mut state, w, tab) = open("p\np\n", &[1, 3], &["print", "prune", "pop"]);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("r".into()) }, &w);
+        let list = state.completions().expect("still up");
+        assert_eq!((list.shown.len(), list.start, list.at), (2, 3, 5));
+    }
+
     /// Edits worked out against a text that has changed are not made, in any
     /// of the files they touch.
     #[test]

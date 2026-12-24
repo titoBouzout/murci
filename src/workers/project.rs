@@ -137,7 +137,7 @@ pub fn of(file: &Path, language: Language) -> Option<PathBuf> {
         }
     })?;
     // A part with a TypeScript of its own is served by that one, so apart.
-    if matches!(language, Language::JavaScript | Language::TypeScript | Language::Tsx)
+    if language.is_script()
         && let Some((dir, version)) = typescript::installed_for(&own)
         && dir != *root
         && dir.starts_with(root)

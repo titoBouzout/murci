@@ -1068,6 +1068,10 @@ impl AppState {
         }
         self.origins_follow(edited, doc, |pos| moved.map(pos).min(len));
         for win in self.windows.iter_mut() {
+            // Moved by what was typed at the carets above.
+            if let Some(list) = win.completion.as_mut().filter(|list| list.doc == doc) {
+                (list.start, list.at) = (moved.map(list.start), moved.map(list.at));
+            }
             win.jumps.remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
         }
         for (id, view) in self.views.iter_mut() {

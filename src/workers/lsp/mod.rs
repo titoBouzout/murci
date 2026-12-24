@@ -116,15 +116,14 @@ pub enum Ask {
     Implementation,
     Declaration,
     References,
-    /// Everything this file *declares*, as the server names it. The one query
-    /// here that is not about a position: it asks about the whole document, so
-    /// there is nothing to point at and the position sent with it is ignored.
+    /// Everything this file *declares*, as the server names it. It asks
+    /// about the whole document, so there is nothing to point at and the
+    /// position sent with it is ignored.
     Symbols,
-    /// What the *project* declares under a name (`workspace/symbol`). The
-    /// other question here that is not about a position — it is about a word,
-    /// which is why it carries one in its [`Detail`] — and the only one asked
-    /// about something the user never pointed at: a type written inside an
-    /// answer, which is text this editor composed and has no file behind it.
+    /// What the *project* declares under a name (`workspace/symbol`). About
+    /// a word, which it carries in its [`Detail`]: one typed into the palette,
+    /// or a type written inside an answer, which is text this editor composed
+    /// and has no file behind it.
     /// A query matches loosely, so the answer comes back with the names the
     /// server matched and the caller keeps the one it asked for.
     Named,
@@ -437,9 +436,8 @@ pub struct Span {
 ///
 /// LSP-native coordinates, like [`Loc`], and for the same reason: the document
 /// is what turns a line and a UTF-16 column into an offset, and the document is
-/// not here. `range` is the whole declaration and `selection` is its *name* —
-/// the run that is the symbol itself, which is what a jump lands on and what
-/// gets marked once it has.
+/// not here. The run is its *name* where the server says where that is, which is
+/// what a jump lands on and what gets marked once it has.
 ///
 /// `depth` is how deeply nested it was in a server that answers with a tree; a
 /// server that answers with a flat list gives everything a depth of zero. It is
@@ -1434,9 +1432,8 @@ mod tests {
     elif method == 'shutdown':
         send({'id': id, 'result': None})
 "#;
-        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
-        let body = format!("{before}{}", STUCK.trim_start_matches('\n'));
         let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let body = answering(STUCK);
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-stuck", &body) else { return };
         handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
@@ -1457,6 +1454,76 @@ mod tests {
         let Some(Action::LspReply { reply: LspReply::Actions(lenses), .. }) = answer else { panic!("no list") };
         assert_eq!(lenses.iter().map(|lens| lens.title.as_str()).collect::<Vec<_>>(), ["run"]);
         handle.shutdown();
+    }
+
+    /// A stand-in's script that answers with `body`, after what every one of
+    /// them starts with.
+    fn answering(body: &str) -> String {
+        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
+        format!("{before}{}", body.trim_start_matches('\n'))
+    }
+
+    /// A save made while a server starts is news of a text it has not been
+    /// told of yet; and a field written out empty is one that is not there.
+    #[test]
+    fn a_save_before_a_server_is_up_and_an_offer_with_nothing_in_it() {
+        const LATE: &str = r#"
+    if method == 'initialize':
+        import time; time.sleep(0.5); seen = []
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'codeActionProvider': {'resolveProvider': True}}}})
+    elif method in ('textDocument/didOpen', 'textDocument/didChange', 'textDocument/didSave'):
+        seen.append(method.split('/')[1])
+        send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': params['textDocument']['uri'], 'diagnostics': [{'range': ranged(0, 0, 1), 'message': ' '.join(seen)}]}})
+    elif method == 'textDocument/codeAction':
+        send({'id': id, 'result': [{'title': 'fix', 'edit': None, 'command': None, 'data': params['textDocument']['uri']}]})
+    elif method == 'codeAction/resolve':
+        send({'id': id, 'result': dict(params, edit={'changes': {params['data']: [{'range': ranged(0, 0, 1), 'newText': 'b'}]}})})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+        let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let body = answering(LATE);
+        let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-saved-early", &body) else { return };
+        let save = || handle.did_save(path.clone(), Language::Html, None, Rope::from_str("ab\n"));
+        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
+        handle.did_change(path.clone(), Language::Html, None, 2, Rope::from_str("ab\n"), None);
+        save();
+        wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
+        save();
+        let saved = wait(10_000, &|a| matches!(a, Action::Diagnostics { items, .. } if items.iter().any(|item| item.message.contains("didSave"))));
+        let Some(Action::Diagnostics { items, .. }) = saved else { panic!("no word of the save") };
+        assert_eq!(items[0].message, "didOpen didChange didSave");
+
+        handle.query(1, Ask::Actions, path.clone(), Language::Html, None, 0, 0, Detail::Run(Span::default()), None);
+        assert!(matches!(wait(10_000, &|a| matches!(a, Action::LspReply { request: 1, .. })), Some(Action::LspReply { reply: LspReply::Actions(_), .. })));
+        handle.invoke(2, 1, 0, false, path.clone(), Language::Html, None, None);
+        let made = wait(10_000, &|a| matches!(a, Action::LspReply { request: 2, .. }));
+        assert!(matches!(made, Some(Action::LspReply { reply: LspReply::Edits(_), .. })), "worked out, and no command after it");
+        handle.shutdown();
+    }
+
+    /// A report says what has changed: the rest is as it was last said.
+    #[test]
+    fn a_report_leaves_what_it_does_not_say() {
+        let mut progress = Progress::default();
+        let mut hear = |value: Value| progress.take(&json!({ "token": 1, "value": value })).flatten();
+        assert_eq!(hear(json!({ "kind": "begin", "title": "Indexing", "message": "core", "percentage": 5 })).as_deref(), Some("Indexing: core 5%"));
+        std::thread::sleep(PROGRESS_EVERY);
+        assert_eq!(hear(json!({ "kind": "report", "percentage": 9 })).as_deref(), Some("Indexing: core 9%"));
+        std::thread::sleep(PROGRESS_EVERY);
+        assert_eq!(hear(json!({ "kind": "report", "message": "std" })).as_deref(), Some("Indexing: std 9%"));
+        assert_eq!(hear(json!({ "kind": "end" })), None);
+    }
+
+    /// An argument documented with nothing is one the signature speaks for.
+    #[test]
+    fn an_argument_with_nothing_said_about_it_leaves_the_signature_to_speak() {
+        let signature = parse_signature(&json!({ "signatures": [{
+            "label": "f(a)",
+            "documentation": "What it does.",
+            "parameters": [{ "label": "a", "documentation": { "kind": "markdown", "value": "" } }],
+        }], "activeParameter": 0 }));
+        assert_eq!(signature.map(|signature| signature.doc).as_deref(), Some("What it does."));
     }
 
     /// A question a server said it does not answer is not worth a round trip.
@@ -2578,8 +2645,7 @@ while True:
 
     #[test]
     fn a_question_in_two_halves_has_one_answer() {
-        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
-        let body = format!("{before}{}", THOROUGH.trim_start_matches('\n'));
+        let body = answering(THOROUGH);
         let Some((handle, dir, wait)) = stand_in(Language::Markdown, "murci-lsp-thorough", &body) else { return };
         let path = dir.with_file_name("x.md");
         handle.did_open(path.clone(), Language::Markdown, None, 1, Rope::from_str("a bcdefgh\n"));
@@ -2669,8 +2735,7 @@ while True:
     elif method == 'shutdown':
         send({'id': id, 'result': None})
 "#;
-        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
-        let body = format!("{before}{}", LATE.trim_start_matches('\n'));
+        let body = answering(LATE);
         let Some((handle, dir, wait)) = stand_in(Language::Cpp, "murci-lsp-late", &body) else { return };
         let path = dir.with_file_name("x.cpp");
         handle.did_open(path.clone(), Language::Cpp, None, 1, Rope::from_str("a bcdefgh\n"));
@@ -2917,8 +2982,7 @@ while True:
     elif method == 'shutdown':
         send({'id': id, 'result': None})
 "#;
-        let (before, _) = NOSY_SERVER.split_once("    if method == 'initialize':").expect("the loop");
-        let body = format!("{before}{}", CHECKER.trim_start_matches('\n'));
+        let body = answering(CHECKER);
         let Some((handle, dir, wait)) = stand_in(Language::Python, "murci-lsp-checker", &body) else { return };
         let root = dir.with_file_name("project");
         std::fs::create_dir_all(root.join("skipped")).unwrap();

@@ -73,7 +73,7 @@ pub(super) const KEEP_BUFFER: usize = 1024 * 1024;
 
 /// How often a server's progress reaches the status line: one indexing a
 /// project reports far faster than anybody reads.
-const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+pub(super) const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 /// What the reader of one server is given.
 pub(super) struct Ears {
@@ -118,34 +118,44 @@ fn tree(raw: Option<&RawValue>) -> Value {
     raw.and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or(Value::Null)
 }
 
+struct Job {
+    token: Value,
+    title: String,
+    /// Each as it was last said: a report leaves out what has not changed.
+    message: Option<String>,
+    percent: Option<u64>,
+}
+
 /// The jobs a server says it is in the middle of (`$/progress`), oldest
 /// first: several run at once, and the end of one is not the end of all.
 #[derive(Default)]
-struct Progress {
-    running: Vec<(Value, String, String)>,
+pub(super) struct Progress {
+    running: Vec<Job>,
     said: Option<Instant>,
 }
 
 impl Progress {
     /// Take one report in, and what the status line should say if it is due.
-    fn take(&mut self, params: &Value) -> Option<Option<String>> {
+    pub(super) fn take(&mut self, params: &Value) -> Option<Option<String>> {
         let token = params.get("token")?;
         let value = params.get("value")?;
         let word = |field: &str| {
             value.get(field).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
         };
-        let message = || {
-            let percent = value.get("percentage").and_then(Value::as_u64).map(|n| format!("{n}%"));
-            [word("message"), percent].into_iter().flatten().collect::<Vec<_>>().join(" ")
-        };
-        let at = self.running.iter().position(|(known, ..)| known == token);
+        let percent = value.get("percentage").and_then(Value::as_u64);
+        let at = self.running.iter().position(|job| job.token == *token);
         match value.get("kind").and_then(Value::as_str)? {
             "begin" => {
-                self.running.retain(|(known, ..)| known != token);
-                self.running.push((token.clone(), word("title").unwrap_or_default(), message()));
+                self.running.retain(|job| job.token != *token);
+                let title = word("title").unwrap_or_default();
+                self.running.push(Job { token: token.clone(), title, message: word("message"), percent });
             }
             "report" => {
-                self.running[at?].2 = message();
+                let job = &mut self.running[at?];
+                if value.get("message").is_some() {
+                    job.message = word("message");
+                }
+                job.percent = percent.or(job.percent);
                 if self.said.is_some_and(|at| at.elapsed() < PROGRESS_EVERY) {
                     return None;
                 }
@@ -156,11 +166,12 @@ impl Progress {
             _ => return None,
         }
         self.said = Some(Instant::now());
-        Some(self.running.last().map(|(_, title, message)| {
-            let said: Vec<&str> = [title.as_str(), message.as_str()].into_iter().filter(|t| !t.is_empty()).collect();
-            match said.is_empty() {
-                true => "working".to_string(),
-                false => said.join(": "),
+        Some(self.running.last().map(|job| {
+            let far = job.message.iter().cloned().chain(job.percent.map(|n| format!("{n}%"))).collect::<Vec<_>>().join(" ");
+            match (job.title.as_str(), far.as_str()) {
+                ("", "") => "working".to_string(),
+                ("", said) | (said, "") => said.to_string(),
+                (title, far) => format!("{title}: {far}"),
             }
         }))
     }
@@ -330,7 +341,7 @@ impl Listener {
         let reply = match &message.error {
             // Dropped because the server has moved on, and it is drawn rather
             // than read: the view asks again once it has rested.
-            Some(error) if matches!(kind, Ask::Hints | Ask::Tokens | Ask::Blocks | Ask::Colors) && worth_asking_again(error) => LspReply::AskAgain,
+            Some(error) if DRAWN.contains(&kind) && worth_asking_again(error) => LspReply::AskAgain,
             // It has forgotten what it said before: asked for all of it.
             Some(_) if matches!(detail, Detail::Changed { .. }) => self.repaint(),
             Some(error) => LspReply::Failed(error_text(error)),
@@ -350,12 +361,6 @@ impl Listener {
 
     /// Nothing where it is half of one, whose other half is still to be asked.
     fn read_reply(&self, request: u64, kind: Ask, about: PathBuf, version: u64, detail: Detail, raw: Option<&RawValue>) -> Option<LspReply> {
-        fn some<T>(items: Vec<T>, reply: impl FnOnce(Vec<T>) -> LspReply) -> LspReply {
-            match items.is_empty() {
-                true => LspReply::Empty,
-                false => reply(items),
-            }
-        }
         // The one answer with thousands of things in it, read without a tree.
         if kind == Ask::Complete {
             let Some(raw) = raw else { return Some(LspReply::Empty) };
@@ -504,10 +509,10 @@ impl Listener {
             // action that runs a command comes to. Answered by the state,
             // which is what knows whether the edits still fit.
             "workspace/applyEdit" => {
-                let fixes = tree(params).get("edit").map(parse_workspace_edit).unwrap_or_default();
-                match fixes.is_empty() {
-                    true => self.answer(id, json!({ "applied": false })),
-                    false => self.tell(Said::Apply(id.clone(), fixes)),
+                // One that changes nothing is made already.
+                match given(&tree(params), "edit").map(parse_workspace_edit) {
+                    Some(fixes) if !fixes.is_empty() => self.tell(Said::Apply(id.clone(), fixes)),
+                    edit => self.answer(id, json!({ "applied": edit.is_some() })),
                 }
             }
             // A question for the user, with the answers it offers: a project
@@ -592,6 +597,18 @@ impl Listener {
         }
     }
 }
+
+/// A list as an answer, which is no answer when it is empty.
+pub(super) fn some<T>(items: Vec<T>, reply: impl FnOnce(Vec<T>) -> LspReply) -> LspReply {
+    match items.is_empty() {
+        true => LspReply::Empty,
+        false => reply(items),
+    }
+}
+
+/// What is drawn rather than read: turned away because the text changed, it is
+/// asked again once that has rested.
+pub(super) const DRAWN: [Ask; 4] = [Ask::Hints, Ask::Tokens, Ask::Blocks, Ask::Colors];
 
 /// The protocol id of `initialize`, the one question that is not a query.
 pub(super) const INITIALIZE: i64 = 1;
