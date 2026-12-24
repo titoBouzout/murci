@@ -375,7 +375,7 @@ impl Ask {
             Ask::Execute => "command",
             Ask::Resolve => "import",
             Ask::Hints => "inlay hints",
-            Ask::Tokens => "semantic colours",
+            Ask::Tokens => "semantic colors",
             Ask::Pull | Ask::Check => "diagnostics",
             Ask::Callers => "callers",
             Ask::Callees => "calls",

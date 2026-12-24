@@ -1771,8 +1771,7 @@ impl AppState {
     ///
     /// Bottom-up, which is the order they are applied in and the order
     /// `map_position` wants. Two edits over the same run is a server
-    /// contradicting itself and the later one is dropped rather than mangling
-    /// the buffer.
+    /// contradicting itself, and none of them is made.
     pub(super) fn apply_lsp_edits(
         &mut self,
         doc_id: DocId,

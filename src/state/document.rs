@@ -1501,10 +1501,11 @@ impl Document {
         self.forget_diagnostics();
     }
 
-    /// What was said about this file goes with whoever said it.
+    /// What was said about this file goes with whoever said it. Nothing said,
+    /// which is not "no errors".
     pub fn forget_diagnostics(&mut self) {
         self.diagnosed = [None; 2];
-        self.diagnostics.accept(self.version, Vec::new().into());
+        self.diagnostics.clear();
     }
 
     /// The first line any edit since `version` changed: everything above it is

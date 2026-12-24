@@ -2359,13 +2359,14 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         };
         // Where it was found, or what we installed for ourselves, else what
         // `PATH` has.
-        let mut command = match program {
-            Some(program) => Command::new(program),
-            None => Command::new(resolve(&spec.command)),
-        };
+        let program = program.clone().unwrap_or_else(|| resolve(&spec.command).into());
+        // Where what was installed with ours is, which one from elsewhere would
+        // look for its own in and not find.
+        let ours = servers_dir.as_ref().is_some_and(|dir| program.starts_with(dir));
+        let mut command = Command::new(&program);
         command
             .args(&args)
-            .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .envs(spec.env.iter().filter(|_| ours).map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(said.into_iter().flat_map(|s| s.env.iter()).map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2399,9 +2400,8 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // It is what the system says of a script too, when what the
                 // script is written for is missing. Another install mends nothing.
-                let program = Path::new(command.get_program());
                 let there = match program.parent().is_some_and(|dir| !dir.as_os_str().is_empty()) {
-                    true => program.is_file().then(|| program.to_path_buf()),
+                    true => program.is_file().then_some(program),
                     false => crate::workers::program::on_path(&spec.command),
                 };
                 if let Some(there) = there {
@@ -2779,6 +2779,12 @@ mod tests {
         started.child.stdout.take().expect("piped").read_to_string(&mut said).expect("text");
         started.child.wait().expect("ends");
         assert!(said.trim().ends_with("/murci-somewhere:/usr/bin:/bin"), "{said}");
+
+        // One that is not ours is not sent to our gems for its own.
+        let mut specs = told("sh", &["-c", "echo gems=$OUR_GEMS"]);
+        specs[0].env = vec![("OUR_GEMS".into(), "ours".into())];
+        let out = launch(&specs, None, &[], Tuning::default()).expect("runs").child.wait_with_output().expect("ends");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "gems=");
     }
 
     /// A script whose interpreter is missing is installed all the same.
