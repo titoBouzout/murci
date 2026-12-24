@@ -1138,7 +1138,7 @@ impl AppState {
                     return match offers.iter().position(|offer| wanted(&offer.kind) && offer.disabled.is_none()) {
                         Some(index) => self.invoke(ask.view, request, index, false, (ask.kind, ask.save), w),
                         None if ask.save => self.save_on(ask.view, Some(ask.kind), w),
-                        None => self.set_status(format!("no {} found", ask.kind.label())),
+                        None => self.nothing_to_say(&ask),
                     };
                 }
                 if offers.iter().all(|offer| offer.disabled.is_some()) {
@@ -1297,9 +1297,9 @@ impl AppState {
                 let detail = Detail::At { line, character };
                 self.lsp_query(ask.view, Question { at: Some(ask.anchor), detail, ..Question::about(Ask::Link) }, w);
             }
-            LspReply::Empty => self.set_status(format!("no {} found", ask.kind.label())),
             // The definition is what was asked for, and there was none.
-            LspReply::Failed(_) if ask.kind == Ask::Link => self.set_status(format!("no {} found", ask.kind.label())),
+            LspReply::Failed(_) if ask.kind == Ask::Link => self.nothing_to_say(&ask),
+            LspReply::Empty => self.nothing_to_say(&ask),
             LspReply::Failed(err) => {
                 if ask.kind == Ask::Hover && self.complain_at(ask.view, ask.anchor, ask.auto, w) {
                     return;
@@ -3079,7 +3079,7 @@ impl AppState {
     /// search count — every time the pointer comes to rest anywhere.
     pub(super) fn nothing_to_say(&mut self, ask: &PendingAsk) {
         if !ask.auto {
-            self.set_status(format!("no {}", ask.kind.label()));
+            self.set_status(format!("no {} found", ask.kind.label()));
         }
     }
 }
