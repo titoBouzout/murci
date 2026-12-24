@@ -9085,6 +9085,18 @@ fn main() { pri
         assert!(state.docs[doc].embedded.is_none());
     }
 
+    /// What was extracted is named next, where it is in the file being typed in.
+    #[test]
+    fn what_a_server_wrote_is_renamed_when_it_asks() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::LspRenameAt { path: "/elsewhere.rs".into(), line: 0, character: 3 }, &w);
+        assert_eq!(asked(&state, Ask::Naming), None);
+        state.apply(Action::LspRenameAt { path, line: 0, character: 3 }, &w);
+        assert!(asked(&state, Ask::Naming).is_some());
+        assert_eq!(state.views[&tab].cursor(), 3);
+    }
+
     /// What a row on the first line says it replaces.
     fn replaced(character: usize, end_character: usize) -> crate::workers::lsp::Span {
         crate::workers::lsp::Span { line: 0, character, end_line: 0, end_character }

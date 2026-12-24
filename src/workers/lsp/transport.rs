@@ -418,7 +418,7 @@ impl Listener {
                 return None;
             }
             Ask::Actions | Ask::OrganizeImports | Ask::FixAll => {
-                let (rows, raw) = parse_code_actions(result);
+                let (rows, raw) = parse_code_actions(result, &capable_of(&self.said, &self.since));
                 // The offers themselves stay with the worker: running one is
                 // handing it back untouched.
                 self.tell(Said::Offered(request, raw));
@@ -580,6 +580,16 @@ impl Listener {
                 self.answer(id, json!({ "success": shown.is_some() }));
                 if let Some(shown) = shown {
                     self.act(shown);
+                }
+            }
+            // What was just extracted has a name nobody chose.
+            "_typescript.rename" => {
+                self.answer(id, Value::Null);
+                let params = tree(params);
+                let path = params.pointer("/textDocument/uri").and_then(Value::as_str).and_then(uri_to_path);
+                let number = |field: &str| params.pointer("/position").and_then(|at| at.get(field)).and_then(Value::as_u64);
+                if let (Some(path), Some(line), Some(character)) = (path, number("line"), number("character")) {
+                    self.act(Action::LspRenameAt { path, line: line as usize, character: character as usize });
                 }
             }
             "workspace/diagnostic/refresh" => {

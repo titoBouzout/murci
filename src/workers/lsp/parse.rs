@@ -556,7 +556,7 @@ pub(super) fn parse_naming(result: &Value) -> Option<(Span, String)> {
 /// The raw items go back to the supervisor to be kept: what *runs* one of
 /// these is the item itself, given back untouched. This is only what the list
 /// says on the screen.
-pub(super) fn parse_code_actions(result: &Value) -> (Vec<CodeAction>, Vec<Value>) {
+pub(super) fn parse_code_actions(result: &Value, caps: &Value) -> (Vec<CodeAction>, Vec<Value>) {
     let Some(items) = result.as_array() else {
         return (Vec::new(), Vec::new());
     };
@@ -567,6 +567,11 @@ pub(super) fn parse_code_actions(result: &Value) -> (Vec<CodeAction>, Vec<Value>
         // literals answer with them, and one of them is "organize imports".
         let title = word(item, "title").trim().to_string();
         if title.is_empty() {
+            continue;
+        }
+        // Nothing but a command that only some other editor has.
+        let more = ["edit", "data"].iter().any(|field| given(item, field).is_some());
+        if !more && command_of(item).is_some_and(|command| !can_run(command, caps)) {
             continue;
         }
         rows.push(CodeAction {
@@ -587,19 +592,30 @@ pub(super) fn parse_code_actions(result: &Value) -> (Vec<CodeAction>, Vec<Value>
     (rows, raw)
 }
 
+/// The command an offer runs, which may be the whole of the offer.
+pub(super) fn command_of(item: &Value) -> Option<&Value> {
+    let command = given(item, "command")?;
+    Some(if command.is_object() { command } else { item })
+}
+
+/// Whether a command is one the server runs, or one there is a way to do here:
+/// what a server names besides is for the editor it was written with.
+pub(super) fn can_run(command: &Value, caps: &Value) -> bool {
+    let runs = caps.pointer("/executeCommandProvider/commands").and_then(Value::as_array);
+    let name = command.get("command");
+    name.is_some_and(|name| runs.is_some_and(|runs| runs.contains(name))) || places_shown(command).is_some_and(|places| !places.is_empty())
+}
+
 /// The lenses a pick can do something about, as offers. One naming a command of
 /// some other editor's is a row that would do nothing.
 pub(super) fn parse_lenses(lenses: &[Value], caps: &Value) -> (Vec<CodeAction>, Vec<Value>) {
-    let runs = caps.pointer("/executeCommandProvider/commands").and_then(Value::as_array);
-    let runs: std::collections::HashSet<&str> = runs.into_iter().flatten().filter_map(Value::as_str).collect();
     let mut rows = Vec::new();
     let mut raw = Vec::new();
     for lens in lenses {
         let Some(command) = lens.get("command") else { continue };
         let Some(title) = command.get("title").and_then(Value::as_str) else { continue };
         let Some(span) = lens.get("range").and_then(parse_span) else { continue };
-        let runs = command.get("command").and_then(Value::as_str).is_some_and(|name| runs.contains(name));
-        if !runs && places_shown(command).is_none_or(|places| places.is_empty()) {
+        if !can_run(command, caps) {
             continue;
         }
         rows.push(CodeAction {

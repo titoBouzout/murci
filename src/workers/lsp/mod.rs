@@ -1473,6 +1473,24 @@ mod tests {
         handle.shutdown();
     }
 
+    /// An offer that is only a command of some other editor's is left out; one
+    /// that does something besides is not.
+    #[test]
+    fn an_offer_nobody_here_can_run_is_not_made() {
+        let caps = json!({ "executeCommandProvider": { "commands": ["ours"] } });
+        let offers = json!([
+            { "title": "bare", "command": "json.sort" },
+            { "title": "theirs", "command": { "title": "", "command": "json.sort" } },
+            { "title": "ours", "command": { "title": "", "command": "ours" } },
+            { "title": "edits", "edit": { "changes": {} }, "command": { "title": "", "command": "json.sort" } },
+            { "title": "later", "data": 1, "command": { "title": "", "command": "json.sort" } },
+            { "title": "resolved" },
+        ]);
+        let (rows, raw) = parse_code_actions(&offers, &caps);
+        assert_eq!(rows.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["ours", "edits", "later", "resolved"]);
+        assert_eq!(raw.len(), rows.len());
+    }
+
     /// Uses are read a file at a time, as they come down it.
     #[test]
     fn uses_are_listed_a_file_at_a_time() {

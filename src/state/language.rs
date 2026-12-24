@@ -1562,6 +1562,18 @@ impl AppState {
         self.win_mut().palette = Some(palette::Palette::rename(view, at, name));
     }
 
+    /// Start renaming what is at a place a server wrote, where that is the file
+    /// being typed in: anywhere else the name can wait.
+    pub(super) fn rename_at(&mut self, path: &Path, line: usize, character: usize, w: &Workers) {
+        let Some(view) = self.active_tab_id() else { return };
+        let Some(doc) = self.doc_of(view).filter(|doc| doc.path.as_deref() == Some(path)) else { return };
+        let at = doc.char_of_lsp(line, character);
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.set_cursor(at, false);
+        }
+        self.lsp_query(view, Question { at: Some(at), ..Question::about(Ask::Naming) }, w);
+    }
+
     /// What the popup for the call the caret is inside says, as markdown.
     ///
     /// Markdown because a hover is markdown, and this is the same kind of

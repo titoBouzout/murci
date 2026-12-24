@@ -3658,6 +3658,7 @@ impl AppState {
             Action::LspNotOpened(path) => self.lsp_not_opened(&path),
             Action::LspServerLost { language, root, reopen } => self.lsp_server_lost(language, root, reopen, w),
             Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),
+            Action::LspRenameAt { path, line, character } => self.rename_at(&path, line, character, w),
             Action::LspRenameTo { view, at, name } => self.lsp_query(
                 view,
                 Question {

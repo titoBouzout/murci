@@ -716,6 +716,8 @@ pub enum Action {
     /// A server's recent stderr, by the name it is started under, asked for
     /// by `ServerOp::Log`; `None` when it has not run in that project.
     LspLog { server: String, language: Language, root: Root, log: Option<String> },
+    /// A server asks for something it wrote to be given a name.
+    LspRenameAt { path: PathBuf, line: usize, character: usize },
     /// A server asking the user something (`window/showMessageRequest`), with
     /// the answers it offers in its order. `id` is the protocol's, handed back.
     LspQuestion { asked: ServerQuestion, message: String, choices: Vec<String> },

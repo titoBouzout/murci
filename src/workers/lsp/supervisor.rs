@@ -1572,7 +1572,7 @@ pub(super) fn ask(
 fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edited: bool, (timeout, patience): (Option<Duration>, Option<Duration>), actions: &Sender<Action>) {
     let reply = |said| reply(actions, request, said);
     let edit = given(item, "edit").filter(|_| !edited).map(parse_workspace_edit).unwrap_or_default();
-    let command = given(item, "command");
+    let command = command_of(item).filter(|command| can_run(command, &server.caps));
     if !edit.is_empty() {
         return reply(match command.is_some() {
             true => LspReply::EditsThen(edit),
@@ -1585,9 +1585,6 @@ fn run_offer(server: &mut Server, request: u64, path: &Path, item: &Value, edite
             None => LspReply::Failed("that offer does nothing".into()),
         });
     };
-    // A `Command` may itself be the whole item, in which case its `command`
-    // field is the name.
-    let command = if command.is_object() { command } else { item };
     // An editor's to do, not the server's.
     if let Some(places) = places_shown(command) {
         return reply(some(places, LspReply::Locations));
