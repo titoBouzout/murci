@@ -59,7 +59,28 @@ pub fn is_url(text: &str) -> bool {
 /// this disk at a line and a column — the editor's, not the desktop's — so a
 /// URL is asked this before it is handed to a browser.
 pub fn file_uri(url: &str) -> Option<Spec> {
-    url.starts_with("file://").then(|| spec(url)).flatten()
+    if !url.starts_with("file://") {
+        return None;
+    }
+    // A `#` in the name of the file is spelled `%23`: what follows one is a
+    // place in it, or a section, which is no place this editor knows.
+    let Some((file, place)) = url.split_once('#') else { return spec(url) };
+    let place = unescape(place).and_then(|place| place_named(place.strip_prefix('L').unwrap_or(&place)));
+    let spec = spec(file)?;
+    Some(match place {
+        Some((line, col)) => Spec { line: Some(line), col, ..spec },
+        None => spec,
+    })
+}
+
+/// The line, and the column where there is one, of `42`, `42,5` and `42C5`.
+/// Of a run of them, where it starts.
+fn place_named(text: &str) -> Option<(usize, Option<usize>)> {
+    let start = text.split_once('-').map_or(text, |(start, _)| start);
+    match start.split_once([',', ':', 'C']) {
+        Some((line, col)) => Some((line.parse().ok()?, col.parse().ok())),
+        None => Some((start.parse().ok()?, None)),
+    }
 }
 
 /// A whole run of text read as one name — a line of a selection, or a line of
@@ -192,19 +213,11 @@ fn spec(raw: &str) -> Option<Spec> {
     // how every compiler, linter and grep in the world writes one.
     let mut line = None;
     let mut col = None;
-    if let Some((head, tail)) = text.rsplit_once("#L") {
-        // `#L42`, and `#L42,5` — how a language server writes the place its
-        // link points at, with the comma percent-encoded until `unescape`
-        // above put it back.
-        let (number, rest) = match tail.split_once([',', ':']) {
-            Some((number, rest)) => (number, Some(rest)),
-            None => (tail, None),
-        };
-        if let Ok(n) = number.parse::<usize>() {
-            line = Some(n);
-            col = rest.and_then(|rest| rest.parse::<usize>().ok());
-            text = head.to_string();
-        }
+    if let Some((head, tail)) = text.rsplit_once("#L")
+        && let Some((number, rest)) = place_named(tail)
+    {
+        (line, col) = (Some(number), rest);
+        text = head.to_string();
     }
     // Twice, so `x.rs:42:5` gives up the column and then the line. A `:` with
     // anything but digits after it is part of the name and stops this. Skipped
@@ -467,6 +480,11 @@ mod tests {
             file_uri("file:///home/somebody/my%20notes.md").map(|s| s.text).as_deref(),
             Some("/home/somebody/my notes.md")
         );
+        let place = |url: &str| file_uri(url).map(|spec| (spec.text, spec.line, spec.col));
+        assert_eq!(place("file:///p/a.json#5,7"), Some(("/p/a.json".into(), Some(5), Some(7))), "a JSON `$ref`");
+        assert_eq!(place("file:///p/a.rs#L10-L20"), Some(("/p/a.rs".into(), Some(10), None)));
+        assert_eq!(place("file:///p/a.html#top"), Some(("/p/a.html".into(), None, None)), "a section");
+        assert_eq!(place("file:///p/c%23.md"), Some(("/p/c#.md".into(), None, None)), "a name with one in it");
         // Everything else stays the desktop's.
         assert_eq!(file_uri("https://example.com/x#L2"), None);
         assert_eq!(file_uri("/plain/path.rs"), None);
