@@ -893,8 +893,11 @@ impl eframe::App for App {
         match focused {
             Some(id) => {
                 state.apply(Action::FocusWindow(id), workers);
-                if away.take().is_some_and(|since| since.elapsed() >= ELSEWHERE) {
-                    state.apply(Action::Returned, workers);
+                if let Some(since) = away.take() {
+                    workers.fs.attend(true);
+                    if since.elapsed() >= ELSEWHERE {
+                        state.apply(Action::Returned, workers);
+                    }
                 }
                 // Here, where the window that has the focus is known.
                 if state.ask_about_disk(workers) {
@@ -902,7 +905,10 @@ impl eframe::App for App {
                 }
             }
             None => {
-                away.get_or_insert_with(std::time::Instant::now);
+                away.get_or_insert_with(|| {
+                    workers.fs.attend(false);
+                    std::time::Instant::now()
+                });
             }
         }
         if dirty {

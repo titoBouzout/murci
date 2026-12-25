@@ -1,0 +1,426 @@
+use super::*;
+use crate::testing::rename;
+use crate::workers::delete;
+use std::fs::{create_dir_all, write};
+
+/// A folder of its own, and a checker told what of it is wanted.
+struct On {
+    root: PathBuf,
+    checker: Checker,
+}
+
+impl On {
+    fn new(name: &str, folders: &[&str], files: &[&str]) -> On {
+        let root = crate::testing::temp_path(name);
+        for dir in folders {
+            create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in files {
+            create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            write(root.join(file), "text").unwrap();
+        }
+        On { root, checker: Checker::default() }
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
+    fn want(&mut self, folders: &[&str], files: &[&str]) {
+        let paths = |of: &[&str]| of.iter().map(|path| self.at(path)).collect::<HashSet<_>>();
+        let (folders, files) = (paths(folders), paths(files));
+        self.checker.want(&folders, &files);
+    }
+
+    fn mv(&self, from: &str, to: &str) {
+        rename(&self.at(from), &self.at(to)).unwrap();
+    }
+
+    /// The rest of the round there is, or the whole of the next.
+    fn round(&mut self) -> Changes {
+        loop {
+            let said = self.checker.step();
+            if !self.checker.is_going() {
+                return said.unwrap_or_default();
+            }
+            assert!(said.is_none(), "said before the round was over");
+        }
+    }
+
+    /// Begin a round with these folders, in this order, and look at the first.
+    fn begin_with(&mut self, order: &[&str]) {
+        let left = order.iter().rev().map(|dir| Look::Folder(self.at(dir))).collect();
+        self.checker.round = Some(Round { left, ..self.checker.start() });
+        assert!(self.checker.step().is_none());
+    }
+
+    #[track_caller]
+    fn assert_touched(&self, changes: &Changes, wanted: &[(&str, Touch)]) {
+        let wanted: BTreeMap<PathBuf, Touch> = wanted.iter().map(|(path, touch)| (self.at(path), *touch)).collect();
+        assert_eq!(changes.touched, wanted);
+    }
+
+    #[track_caller]
+    fn assert_moved(&self, changes: &Changes, wanted: &[(&str, &str)]) {
+        let wanted: Vec<(PathBuf, PathBuf)> = wanted.iter().map(|(from, to)| (self.at(from), self.at(to))).collect();
+        assert_eq!(changes.moved, wanted);
+    }
+}
+
+#[test]
+fn nothing_is_said_of_what_stays_as_it_is() {
+    let mut on = On::new("check-still", &["p/sub"], &["p/a", "q/open"]);
+    on.want(&["p"], &["q/open"]);
+    for _ in 0..3 {
+        assert_eq!(on.round(), Changes::default());
+    }
+}
+
+#[test]
+fn what_comes_goes_and_is_written_to_in_a_shown_folder_is_said_once() {
+    let mut on = On::new("check-shown", &["p/gone-too"], &["p/gone", "p/written", "p/still"]);
+    on.want(&["p"], &[]);
+    delete::file(&on.at("p/gone")).unwrap();
+    delete::empty_dir(&on.at("p/gone-too")).unwrap();
+    write(on.at("p/written"), "more text").unwrap();
+    write(on.at("p/new"), "").unwrap();
+    create_dir_all(on.at("p/made")).unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(
+        &changes,
+        &[
+            ("p/gone", Touch::Deleted),
+            ("p/gone-too", Touch::Deleted),
+            ("p/made", Touch::Created),
+            ("p/new", Touch::Created),
+            ("p/written", Touch::Changed),
+        ],
+    );
+    assert_eq!(on.round(), Changes::default());
+}
+
+/// Only what is directly in it: a folder in it that is shut is not looked into.
+#[test]
+fn a_shut_folder_is_not_looked_into() {
+    let mut on = On::new("check-shut", &["p/shut/deep"], &[]);
+    on.want(&["p"], &[]);
+    write(on.at("p/shut/new"), "").unwrap();
+    write(on.at("p/shut/deep/new"), "").unwrap();
+    assert_eq!(on.round(), Changes::default());
+}
+
+#[test]
+fn an_open_file_is_followed_and_not_what_is_beside_it() {
+    let mut on = On::new("check-open", &[], &["q/open", "q/beside"]);
+    on.want(&[], &["q/open"]);
+    write(on.at("q/beside"), "more text").unwrap();
+    write(on.at("q/new"), "").unwrap();
+    assert_eq!(on.round(), Changes::default());
+    write(on.at("q/open"), "more text").unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("q/open", Touch::Changed)]);
+    delete::file(&on.at("q/open")).unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(&changes, &[("q/open", Touch::Deleted)]);
+    write(on.at("q/open"), "back").unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("q/open", Touch::Created)]);
+}
+
+/// A file being written to through a handle that stays open is what a log is.
+#[test]
+fn an_open_file_is_followed_while_another_program_holds_it() {
+    use std::io::Write;
+    let mut on = On::new("check-held", &[], &["p/log"]);
+    on.want(&["p"], &["p/log"]);
+    let mut held = std::fs::OpenOptions::new().append(true).open(on.at("p/log")).unwrap();
+    held.write_all(b"a line").unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/log", Touch::Changed)]);
+}
+
+#[test]
+fn a_new_name_in_a_shown_folder_is_a_move() {
+    let mut on = On::new("check-renamed", &["p", "q"], &["p/a", "p/across"]);
+    on.want(&["p", "q"], &[]);
+    on.mv("p/a", "p/b");
+    on.mv("p/across", "q/other");
+    let changes = on.round();
+    on.assert_moved(&changes, &[("p/a", "p/b"), ("p/across", "q/other")]);
+    on.assert_touched(
+        &changes,
+        &[
+            ("p/a", Touch::Deleted),
+            ("p/across", Touch::Deleted),
+            ("p/b", Touch::Created),
+            ("q/other", Touch::Created),
+        ],
+    );
+}
+
+/// One folder is looked at before the move and the other after, whichever.
+#[test]
+fn a_move_in_the_middle_of_a_round_is_still_a_move() {
+    for first in ["p", "q"] {
+        let other = if first == "p" { "q" } else { "p" };
+        let mut on = On::new(&format!("check-between-{first}"), &["p/dir", "q"], &[]);
+        on.want(&["p", "q", "p/dir"], &[]);
+        on.begin_with(&[first, other, "p/dir"]);
+        on.mv("p/dir", "q/dir");
+        let mut moved = on.round().moved;
+        moved.extend(on.round().moved);
+        assert_eq!(moved, [(on.at("p/dir"), on.at("q/dir"))], "{first} first");
+        assert_eq!(on.round(), Changes::default());
+    }
+}
+
+/// It is one move, and what is open in it is where it is in the folder.
+#[test]
+fn a_renamed_folder_takes_what_is_in_it_along() {
+    let mut on = On::new("check-folder", &["p/a/b"], &["p/a/open", "p/a/b/deep"]);
+    on.want(&["p", "p/a", "p/a/b"], &["p/a/open", "p/a/b/deep"]);
+    on.mv("p/a", "p/z");
+    // After the move and before anybody knew of it.
+    write(on.at("p/z/open"), "more text").unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[("p/a", "p/z")]);
+    for (path, touch) in [("p/a", Touch::Deleted), ("p/z", Touch::Created), ("p/z/open", Touch::Created), ("p/z/b/deep", Touch::Created)] {
+        assert_eq!(changes.touched.get(&on.at(path)), Some(&touch), "{path}");
+    }
+    // As it is asked for once the move is known.
+    on.want(&["p", "p/z", "p/z/b"], &["p/z/open", "p/z/b/deep"]);
+    assert_eq!(on.round(), Changes::default());
+    write(on.at("p/z/b/new"), "").unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/z/b/new", Touch::Created)]);
+}
+
+/// Saving by putting the old text aside, or by writing beside it and renaming
+/// over it, leaves the file where it was.
+#[test]
+fn a_save_through_another_file_moves_nothing_away() {
+    let mut on = On::new("check-saves", &[], &["p/aside", "p/over"]);
+    on.want(&["p"], &["p/aside", "p/over"]);
+    on.mv("p/aside", "p/aside~");
+    write(on.at("p/aside"), "new text").unwrap();
+    write(on.at("p/over.tmp"), "new text").unwrap();
+    on.mv("p/over.tmp", "p/over");
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(&changes, &[("p/aside", Touch::Changed), ("p/aside~", Touch::Created), ("p/over", Touch::Changed)]);
+}
+
+/// Another name for the same file was there all along: nothing moved to it.
+#[test]
+fn a_deleted_name_of_a_file_with_two_is_deleted() {
+    let mut on = On::new("check-links", &[], &["p/a"]);
+    std::fs::hard_link(on.at("p/a"), on.at("p/b")).unwrap();
+    on.want(&["p"], &["p/a"]);
+    delete::file(&on.at("p/a")).unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    assert_eq!(changes.touched.get(&on.at("p/a")), Some(&Touch::Deleted));
+}
+
+#[test]
+fn a_folder_that_goes_and_comes_back_is_said_and_followed() {
+    let mut on = On::new("check-back", &["p/a"], &["p/a/old"]);
+    on.want(&["p/a", "never"], &[]);
+    on.mv("p/a", "trash");
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(&changes, &[("p/a", Touch::Deleted)]);
+    create_dir_all(on.at("p/a")).unwrap();
+    create_dir_all(on.at("never")).unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("never", Touch::Created), ("p/a", Touch::Created)]);
+    write(on.at("p/a/new"), "").unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/a/new", Touch::Created)]);
+}
+
+/// Another folder under the same name, with nothing seen in between.
+#[test]
+fn a_folder_replaced_at_once_is_said() {
+    let mut on = On::new("check-replaced", &["p/a", "next"], &["p/a/old", "next/new"]);
+    on.want(&["p", "p/a"], &[]);
+    on.mv("p/a", "trash");
+    on.mv("next", "p/a");
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/a", Touch::Changed), ("p/a/new", Touch::Created), ("p/a/old", Touch::Deleted)]);
+}
+
+/// A refusal says nothing of the file, and least of all that it is gone.
+#[test]
+fn a_disk_that_cannot_say_is_not_believed() {
+    use std::io::{Error, ErrorKind};
+    assert!(answered::<()>(Err(Error::from(ErrorKind::PermissionDenied))).is_none());
+    assert!(answered::<()>(Err(Error::from(ErrorKind::TimedOut))).is_none());
+    assert_eq!(answered::<()>(Err(Error::from(ErrorKind::NotFound))), Some(None));
+    assert_eq!(answered(Ok(1)), Some(Some(1)));
+}
+
+#[test]
+fn what_is_no_longer_wanted_is_dropped_in_the_middle_of_a_round() {
+    let mut on = On::new("check-dropped", &["p", "q"], &[]);
+    on.want(&["p", "q"], &[]);
+    on.begin_with(&["p", "q"]);
+    write(on.at("q/new"), "").unwrap();
+    on.want(&["p"], &[]);
+    assert_eq!(on.round(), Changes::default());
+    on.want(&[], &[]);
+    assert_eq!(on.checker.due(), None, "there is nothing to look at");
+}
+
+/// Asking for one thing more does not lose what happened to the others.
+#[test]
+fn what_is_wanted_already_keeps_what_was_seen_of_it() {
+    let mut on = On::new("check-kept", &["p", "q"], &[]);
+    on.want(&["p"], &[]);
+    write(on.at("p/new"), "").unwrap();
+    write(on.at("q/there"), "").unwrap();
+    on.want(&["p", "q"], &[]);
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/new", Touch::Created)]);
+}
+
+#[test]
+fn rounds_are_further_apart_when_slow_or_nobody_is_here() {
+    let mut checker = Checker::default();
+    assert_eq!(checker.rest(Duration::ZERO), HERE);
+    assert_eq!(checker.rest(HERE), HERE * REST);
+    assert_eq!(checker.rest(LONGEST), LONGEST);
+    checker.attend(false);
+    assert_eq!(checker.rest(Duration::ZERO), AWAY);
+}
+
+#[test]
+fn coming_back_looks_at_once() {
+    let mut on = On::new("check-returned", &["p"], &[]);
+    on.want(&["p"], &[]);
+    on.checker.attend(false);
+    on.round();
+    assert!(on.checker.due().unwrap() > Instant::now() + HERE);
+    on.checker.attend(true);
+    assert!(on.checker.due().unwrap() <= Instant::now());
+}
+
+/// More than one buffer of names, and names that are not ASCII: each file is
+/// the same one asked by its folder and asked itself.
+#[test]
+fn a_folder_says_of_each_file_what_the_file_does() {
+    let on = On::new("check-many", &["p/sub"], &[]);
+    let names: Vec<String> = (0..1500).map(|n| format!("{n}-né-日本-{}", "x".repeat(60))).collect();
+    for name in &names {
+        write(on.at("p").join(name), "text").unwrap();
+    }
+    let listing = disk::list(&on.at("p")).unwrap();
+    assert_eq!(listing.entries.len(), names.len() + 1);
+    assert_eq!(listing.id, disk::stamp(&on.at("p")).unwrap().id);
+    for name in names.iter().map(String::as_str).chain(["sub"]) {
+        let asked = disk::stamp(&on.at("p").join(name)).unwrap();
+        assert!(asked.id.is_some());
+        assert_eq!(listing.entries.get(std::ffi::OsStr::new(name)), Some(&asked), "{name}");
+    }
+    let different: HashSet<Id> = listing.entries.values().filter_map(|stamp| stamp.id).collect();
+    assert_eq!(different.len(), listing.entries.len());
+}
+
+/// What this is for. Nothing is open under them between two steps, and a round
+/// is going meanwhile.
+#[test]
+fn shown_folders_can_be_renamed_by_anybody() {
+    let mut on = On::new("check-free", &["p/a/b/c"], &["p/a/b/open"]);
+    on.want(&["p", "p/a", "p/a/b", "p/a/b/c"], &["p/a/b/open"]);
+    on.begin_with(&["p/a/b/c", "p/a/b", "p/a", "p"]);
+    // Not `testing::rename`, which tries again.
+    std::fs::rename(on.at("p/a"), on.at("p/z")).unwrap();
+    std::fs::rename(on.at("p"), on.at("q")).unwrap();
+}
+
+/// Where only Windows can follow a file: to a folder nobody looks at.
+#[cfg(windows)]
+mod elsewhere {
+    use super::*;
+
+    #[test]
+    fn an_open_file_is_followed_anywhere_on_its_disk() {
+        let deep = format!("far/{}/{}", "d".repeat(200), "e".repeat(200));
+        let mut on = On::new("check-anywhere", &[&deep, "p"], &["p/open", "p/a/inside", "p/shut"]);
+        on.want(&["p"], &["p/open", "p/a/inside"]);
+        let to = format!("{deep}/{}", "f".repeat(200));
+        on.mv("p/open", &to);
+        on.mv("p/a", "far/a");
+        on.mv("p/shut", "far/shut");
+        let changes = on.round();
+        // A folder and a file nobody has open are only gone from where they were.
+        on.assert_moved(&changes, &[("p/a/inside", "far/a/inside"), ("p/open", &to)]);
+        assert_eq!(changes.touched.get(&on.at(&to)), Some(&Touch::Created));
+        assert_eq!(changes.touched.get(&on.at("p/shut")), Some(&Touch::Deleted));
+    }
+
+    #[test]
+    fn a_file_in_the_recycle_bin_is_deleted() {
+        let mut on = On::new("check-bin", &["$RECYCLE.BIN/S-1"], &["p/open"]);
+        on.want(&[], &["p/open"]);
+        on.mv("p/open", "$RECYCLE.BIN/S-1/$R1");
+        let changes = on.round();
+        on.assert_moved(&changes, &[]);
+        on.assert_touched(&changes, &[("p/open", Touch::Deleted)]);
+    }
+
+    #[test]
+    fn a_file_with_another_name_is_not_followed_to_it() {
+        let mut on = On::new("check-other-name", &["far"], &["p/open"]);
+        std::fs::hard_link(on.at("p/open"), on.at("far/twin")).unwrap();
+        on.want(&[], &["p/open"]);
+        delete::file(&on.at("p/open")).unwrap();
+        let changes = on.round();
+        on.assert_moved(&changes, &[]);
+    }
+}
+
+/// What a round costs, with the folders a sidebar may have open. The numbers
+/// are for `HERE` and `REST`, and only those of a Windows are.
+#[test]
+#[ignore = "a measurement: `make bench-check`"]
+fn what_a_check_costs() {
+    const EACH: usize = 50;
+    println!("folders of {EACH} files; the first look, then a round (median of 21)");
+    for folders in [10, 100, 500] {
+        let root = crate::testing::temp_path("check-cost");
+        let wanted: HashSet<PathBuf> = (0..folders).map(|n| root.join(format!("folder-{n}"))).collect();
+        for dir in &wanted {
+            create_dir_all(dir).unwrap();
+            for file in 0..EACH {
+                write(dir.join(format!("file-{file}.rs")), "text").unwrap();
+            }
+        }
+        let open: HashSet<PathBuf> = wanted.iter().take(20).map(|dir| dir.join("file-0.rs")).collect();
+        let mut on = On { root, checker: Checker::default() };
+        let started = Instant::now();
+        on.checker.want(&wanted, &open);
+        let first = started.elapsed();
+        let mut rounds: Vec<Duration> = (0..21)
+            .map(|_| {
+                let started = Instant::now();
+                assert_eq!(on.round(), Changes::default());
+                started.elapsed()
+            })
+            .collect();
+        rounds.sort();
+        println!("{folders:>4} folders, {:>2} open files: {first:>10.2?} {:>10.2?}", open.len(), rounds[10]);
+    }
+    let dir = crate::testing::temp_path("check-cost-huge");
+    create_dir_all(&dir).unwrap();
+    for file in 0..10_000 {
+        write(dir.join(format!("file-{file}.rs")), "").unwrap();
+    }
+    let started = Instant::now();
+    for _ in 0..10 {
+        disk::list(&dir).unwrap();
+    }
+    println!("one folder of 10000 files: {:.2?}", started.elapsed() / 10);
+}

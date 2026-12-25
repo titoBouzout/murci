@@ -1102,6 +1102,12 @@ impl AppState {
 
     pub(super) fn path_claimed(&mut self, path: PathBuf, elsewhere: bool, w: &Workers) {
                 if !elsewhere {
+                    // Claimed for a buffer that moved here, not to be opened:
+                    // it has its text, and follows the file as it did.
+                    let is_asked = self.opening.contains_key(&path) || self.linking.contains(&path);
+                    if !is_asked && self.doc_by_path(&path).is_some() {
+                        return;
+                    }
                     // A session's unsaved buffer is newer than its file, so
                     // the text it came back with is what the document says —
                     // the disk is not read at all, and it opens unsaved.
@@ -1200,6 +1206,7 @@ impl AppState {
                     Some(doc) => doc,
                     None => {
                         let mut document = Document::new(Some(path.clone()), text);
+                        document.disk = disk;
                         document.encoding = encoding;
                         if let Some((syntax, tabs)) = self.choices_wanted.remove(&path) {
                             document.choose(syntax.as_deref(), tabs);
@@ -1212,7 +1219,9 @@ impl AppState {
                 // that answers with the same mark is a notification about
                 // nothing.
                 if let Some(document) = self.docs.get_mut(doc) {
-                    document.disk = disk;
+                    // Not over the mark of a buffer that was there already: this
+                    // text did not go into it, and may be another.
+                    document.disk = document.disk.or(disk);
                     document.gone = false;
                 }
                 // Unless this text never came off the disk at all — a buffer

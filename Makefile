@@ -49,7 +49,7 @@ SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 
-.PHONY: help all build run check test bench bench-frame bench-linked bench-edits bench-memory bench-search profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -179,6 +179,9 @@ bench-memory: ## what the editor holds in memory, by phase and thread (Linux)
 bench-search: ## what looking through a project costs, in milliseconds
 	$(BUDGET) $(BENCH_BUDGET) "bench-search" $(CARGO) test --release -- --ignored --nocapture what_a_search_costs
 
+bench-check: ## what looking at the folders on screen costs, as Windows has it
+	$(BUDGET) $(BENCH_BUDGET) "bench-check" $(CARGO) test --release -- --ignored --nocapture what_a_check_costs
+
 PROFILE ?= what_a_line_costs
 # Frame pointers, because perf's DWARF unwinding stops at libc here and never
 # says which of our code called the allocator or `memmove`.
@@ -244,7 +247,7 @@ syntect-drift: ## what code differs between vendor/syntect and the upstream clon
 syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
-	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip how_long_does \
+	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
 	  --skip through_the_real_clipboard $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change

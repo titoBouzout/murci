@@ -1,0 +1,316 @@
+//! What Windows has in place of a watcher: the folders on screen and the files
+//! that are open, looked at over and over.
+//!
+//! A watcher there keeps each folder it watches open, and Windows renames no
+//! folder with something open beneath it: showing `a/b` in the sidebar would
+//! keep everybody, the file manager included, from renaming `a`. Watching the
+//! whole drive is the only watch without that, and it is a recursive one.
+
+mod disk;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::workers::fs::both;
+use crate::workers::lsp::Touch;
+use disk::{Id, Listing, Stamp};
+
+/// How long after a round the next one is, with the user here and away.
+const HERE: Duration = Duration::from_secs(1);
+const AWAY: Duration = Duration::from_secs(5);
+/// How many times what a round took is rested after it, so that a slow disk or
+/// a huge folder is asked less often rather than all the time.
+const REST: u32 = 20;
+/// And no longer than this, however slow it was.
+const LONGEST: Duration = Duration::from_secs(30);
+
+/// What a round came to.
+#[derive(Default, Debug, PartialEq)]
+pub struct Changes {
+    /// What is the same file under another name, as its old name and its new.
+    pub moved: Vec<(PathBuf, PathBuf)>,
+    pub touched: BTreeMap<PathBuf, Touch>,
+}
+
+impl Changes {
+    fn touch(&mut self, path: PathBuf, touch: Touch) {
+        let now = self.touched.get(&path).map_or(touch, |first| both(*first, touch));
+        self.touched.insert(path, now);
+    }
+}
+
+/// One thing to look at.
+enum Look {
+    Folder(PathBuf),
+    File(PathBuf),
+}
+
+/// One round over everything wanted, a step at a time.
+struct Round {
+    left: Vec<Look>,
+    changes: Changes,
+    /// What is not where it was, and what is where nothing or another was.
+    gone: BTreeMap<PathBuf, Stamp>,
+    came: HashMap<Id, PathBuf>,
+    /// Whether the folders have been gone over a second time.
+    again: bool,
+    took: Duration,
+}
+
+/// What is looked at on one disk, and what each was when last seen. `None` is
+/// what was looked for and is not there.
+pub struct Checker {
+    folders: HashMap<PathBuf, Option<Listing>>,
+    files: HashMap<PathBuf, Option<Stamp>>,
+    round: Option<Round>,
+    /// `Round::came` of the round before: a folder looked at after a move and
+    /// one looked at before it say so in two rounds.
+    came: HashMap<Id, PathBuf>,
+    next: Instant,
+    is_away: bool,
+}
+
+impl Default for Checker {
+    fn default() -> Checker {
+        Checker {
+            folders: HashMap::new(),
+            files: HashMap::new(),
+            round: None,
+            came: HashMap::new(),
+            next: Instant::now(),
+            is_away: false,
+        }
+    }
+}
+
+impl Checker {
+    /// Look at these and nothing else: each of `folders` for all that is in it,
+    /// and each of `files` for itself. What is new is looked at now, so that
+    /// what is read after this is never older than what it is compared with.
+    pub fn want(&mut self, folders: &HashSet<PathBuf>, files: &HashSet<PathBuf>) {
+        let was_idle = self.is_idle();
+        self.folders.retain(|path, _| folders.contains(path));
+        self.files.retain(|path, _| files.contains(path));
+        for path in folders {
+            if !self.folders.contains_key(path) {
+                self.folders.insert(path.clone(), disk::list(path).ok());
+            }
+        }
+        for path in files {
+            if !self.files.contains_key(path) {
+                self.files.insert(path.clone(), disk::stamp(path).ok());
+            }
+        }
+        if was_idle {
+            self.next = Instant::now() + self.rest(Duration::ZERO);
+        }
+    }
+
+    /// Whether the user is in one of the windows. Somebody back from a terminal
+    /// is shown what they did there at once.
+    pub fn attend(&mut self, here: bool) {
+        self.is_away = !here;
+        if here {
+            self.hurry();
+        }
+    }
+
+    /// Start the next round now.
+    pub fn hurry(&mut self) {
+        self.next = Instant::now();
+    }
+
+    /// When there is something to do next, if ever.
+    pub fn due(&self) -> Option<Instant> {
+        match self.round {
+            Some(_) => Some(Instant::now()),
+            None => (!self.is_idle()).then_some(self.next),
+        }
+    }
+
+    /// Whether a round has been started and not finished.
+    pub fn is_going(&self) -> bool {
+        self.round.is_some()
+    }
+
+    fn is_idle(&self) -> bool {
+        self.folders.is_empty() && self.files.is_empty()
+    }
+
+    fn rest(&self, took: Duration) -> Duration {
+        let least = if self.is_away { AWAY } else { HERE };
+        (took * REST).clamp(least, LONGEST)
+    }
+
+    /// Look at one thing. Answers at the end of a round, when it came to
+    /// anything: whether something moved is not known before.
+    pub fn step(&mut self) -> Option<Changes> {
+        let started = Instant::now();
+        let mut round = self.round.take().unwrap_or_else(|| self.start());
+        let is_over = match round.left.pop() {
+            Some(look) => {
+                self.look(look, &mut round);
+                false
+            }
+            None => self.pair(&mut round),
+        };
+        round.took += started.elapsed();
+        if !is_over {
+            self.round = Some(round);
+            return None;
+        }
+        self.next = Instant::now() + self.rest(round.took);
+        self.came = round.came;
+        (round.changes != Changes::default()).then_some(round.changes)
+    }
+
+    fn start(&self) -> Round {
+        let files = self.files.keys().cloned().map(Look::File);
+        Round {
+            left: files.chain(self.every_folder()).collect(),
+            changes: Changes::default(),
+            gone: BTreeMap::new(),
+            came: HashMap::new(),
+            again: false,
+            took: Duration::ZERO,
+        }
+    }
+
+    fn every_folder(&self) -> impl Iterator<Item = Look> + '_ {
+        self.folders.keys().cloned().map(Look::Folder)
+    }
+
+    /// Nobody may want it any more, since the round began.
+    fn look(&mut self, look: Look, round: &mut Round) {
+        match look {
+            Look::Folder(dir) => {
+                let Some(was) = self.folders.get_mut(&dir) else { return };
+                let Some(now) = answered(disk::list(&dir)) else { return };
+                let stamp = |listing: &Listing| Stamp::of_folder(listing.id);
+                round.compare(&dir, was.as_ref().map(stamp), now.as_ref().map(stamp));
+                if let (Some(was), Some(now)) = (&*was, &now) {
+                    round.compare_entries(&dir, &was.entries, &now.entries);
+                }
+                *was = now;
+            }
+            Look::File(path) => {
+                let Some(was) = self.files.get_mut(&path) else { return };
+                let Some(now) = answered(disk::stamp(&path)) else { return };
+                round.compare(&path, *was, now);
+                *was = now;
+            }
+        }
+    }
+
+    /// Find what is gone under its new name: in the folders looked at, and for
+    /// an open file wherever on the disk it is. Answers whether the round is
+    /// over, which it is not while what is gone may have turned up in a folder
+    /// after that one was looked at.
+    fn pair(&mut self, round: &mut Round) -> bool {
+        let mut moved: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+        let mut is_lost = false;
+        // In their order, so a folder is before what was in it, which is where
+        // it is in the folder.
+        for (path, was) in &round.gone {
+            let is_open = self.files.contains_key(path) && !was.is_dir;
+            let with_folder = path.ancestors().skip(1).find_map(|above| Some(moved.get(above)?.join(path.strip_prefix(above).ok()?)));
+            if let Some(to) = with_folder {
+                if is_open {
+                    // It may have been written to as well since it was read.
+                    round.changes.touched.entry(to).or_insert(Touch::Created);
+                }
+                continue;
+            }
+            let Some(id) = was.id else { continue };
+            let listed = [&round.came, &self.came].into_iter().find_map(|came| came.get(&id)).filter(|to| self.is_at(to, id));
+            let found = match listed {
+                Some(to) => Some(to.clone()),
+                None if is_open && !was.is_linked => disk::where_is(id, path),
+                None => None,
+            };
+            // Back under its own name, it is a save that put the old text aside.
+            let found = found.filter(|to| to != path && matches!(answered(disk::stamp(path)), Some(None)));
+            match found {
+                Some(to) => {
+                    round.changes.touched.entry(to.clone()).or_insert(Touch::Created);
+                    moved.insert(path.clone(), to);
+                }
+                None => is_lost |= is_open || self.folders.contains_key(path),
+            }
+        }
+        if is_lost && !round.again {
+            round.again = true;
+            round.left = self.every_folder().collect();
+            return false;
+        }
+        // A folder looked at before the move still has it, and would say it again.
+        for from in moved.keys() {
+            if let Some(Some(listing)) = from.parent().and_then(|dir| self.folders.get_mut(dir))
+                && let Some(name) = from.file_name()
+            {
+                listing.entries.remove(name);
+            }
+        }
+        round.changes.moved = moved.into_iter().collect();
+        true
+    }
+
+    /// Whether what was last seen at `path` is `id`.
+    fn is_at(&self, path: &Path, id: Id) -> bool {
+        let listing = path.parent().and_then(|dir| self.folders.get(dir)?.as_ref());
+        listing.zip(path.file_name()).and_then(|(listing, name)| listing.entries.get(name)).is_some_and(|stamp| stamp.id == Some(id))
+    }
+}
+
+impl Round {
+    /// The same path, before and now.
+    fn compare(&mut self, path: &Path, was: Option<Stamp>, now: Option<Stamp>) {
+        if was == now {
+            return;
+        }
+        let is_another = was.and_then(|was| was.id) != now.and_then(|now| now.id);
+        if let Some(id) = now.and_then(|now| now.id)
+            && is_another
+        {
+            self.came.insert(id, path.to_path_buf());
+        }
+        let touch = match (was, now) {
+            (Some(was), None) => {
+                self.gone.insert(path.to_path_buf(), was);
+                Touch::Deleted
+            }
+            (None, _) => Touch::Created,
+            _ => Touch::Changed,
+        };
+        self.changes.touch(path.to_path_buf(), touch);
+    }
+
+    fn compare_entries(&mut self, dir: &Path, was: &HashMap<OsString, Stamp>, now: &HashMap<OsString, Stamp>) {
+        for (name, stamp) in was {
+            let after = now.get(name);
+            if after != Some(stamp) {
+                self.compare(&dir.join(name), Some(*stamp), after.copied());
+            }
+        }
+        for (name, stamp) in now {
+            if !was.contains_key(name) {
+                self.compare(&dir.join(name), None, Some(*stamp));
+            }
+        }
+    }
+}
+
+/// What the disk said: something, or that nothing is there. `None` when it
+/// could not say, which is not news of the file.
+fn answered<T>(asked: std::io::Result<T>) -> Option<Option<T>> {
+    match asked {
+        Ok(found) => Some(Some(found)),
+        Err(error) if disk::is_missing(&error) => Some(None),
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

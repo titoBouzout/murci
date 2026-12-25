@@ -34,6 +34,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
+      # Printed for whoever sets how often the disk is looked at: no other
+      # machine of ours says what that costs there.
+      - run: cargo test -- --ignored --nocapture what_a_check_costs
 
   # What passed above, built for people: every push to master, and `v…` tags.
   build:

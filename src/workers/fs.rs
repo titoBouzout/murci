@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, Duration, Instant};
 
@@ -24,6 +24,7 @@ use crate::state::found::{self, FileHits, LeftOut};
 use crate::user::find::Limits;
 use crate::state::shelf::Match;
 use crate::workers::anything::SAY_EVERY;
+use crate::workers::check::Checker;
 use crate::workers::delete;
 use crate::workers::disks::Disks;
 use crate::workers::lsp::Touch;
@@ -140,6 +141,8 @@ pub enum FsRequest {
     /// deleted and recreated has the same path and a different inode, so the
     /// watch on it is dead even though nothing about the set has changed.
     Rewatch,
+    /// Whether the user is in one of the windows. See `Checker::attend`.
+    Attend(bool),
     Create { path: PathBuf, dir: bool },
     /// Make a file a language server wants, holding what it says. Not opened:
     /// the user is in the file it was asked from.
@@ -337,6 +340,10 @@ impl FsHandle {
     pub fn rewatch(&self) {
         let _ = self.tree.send(FsRequest::Rewatch);
     }
+    /// Say that the user came to one of the windows, or left them all.
+    pub fn attend(&self, here: bool) {
+        let _ = self.tree.send(FsRequest::Attend(here));
+    }
     pub fn create(&self, path: PathBuf, dir: bool) {
         let _ = self.io.send(FsRequest::Create { path, dir });
     }
@@ -477,16 +484,28 @@ impl FsHandle {
 }
 
 pub fn spawn(actions: Sender<Action>) -> FsHandle {
+    spawn_with(actions, run_tree)
+}
+
+/// The same with the folders looked at as Windows has it, whatever this is.
+#[cfg(test)]
+pub fn spawn_checked(actions: Sender<Action>) -> FsHandle {
+    spawn_with(actions, run_checked)
+}
+
+fn spawn_with(actions: Sender<Action>, run_tree: Run) -> FsHandle {
+    let turns = Turns::default();
     let (tree, tree_rx) = crossbeam_channel::unbounded();
     let (io, io_rx) = crossbeam_channel::unbounded();
-    let tree_actions = actions.clone();
+    let trees = Lanes::new("fs-tree", "Listing folders", actions.clone(), run_tree, turns.clone());
+    let ios = Lanes::new("fs-io", "Reading and saving files", actions, run_io, turns);
     std::thread::Builder::new()
         .name("fs-tree".into())
-        .spawn(move || route_tree(tree_rx, Lanes::new("fs-tree", "Listing folders", tree_actions, run_tree), Disks::now))
+        .spawn(move || route_tree(tree_rx, trees, Disks::now))
         .expect("spawn fs tree router");
     std::thread::Builder::new()
         .name("fs-io".into())
-        .spawn(move || route_io(io_rx, Lanes::new("fs-io", "Reading and saving files", actions, run_io), Disks::now))
+        .spawn(move || route_io(io_rx, ios, Disks::now))
         .expect("spawn fs io router");
     FsHandle { tree, io }
 }
@@ -539,7 +558,25 @@ impl Drop for Taken<'_> {
     }
 }
 
-type Run = fn(Receiver<FsRequest>, Sender<Action>, Load);
+type Run = fn(Receiver<FsRequest>, Sender<Action>, Load, Turn);
+
+/// Held while a folder of a disk is open to be looked into, and while something
+/// on it is renamed: Windows refuses to rename a folder with one open beneath it.
+type Turn = Arc<Mutex<()>>;
+
+/// The turn of each disk, for the lanes of both kinds.
+#[derive(Clone, Default)]
+struct Turns(Arc<Mutex<HashMap<PathBuf, Turn>>>);
+
+impl Turns {
+    fn of(&self, disk: &Path) -> Turn {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(disk.to_path_buf()).or_default().clone()
+    }
+}
+
+fn take(turn: &Turn) -> MutexGuard<'_, ()> {
+    turn.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The queue of each disk something was about.
 struct Lanes {
@@ -548,6 +585,7 @@ struct Lanes {
     doing: &'static str,
     actions: Sender<Action>,
     run: Run,
+    turns: Turns,
     lanes: HashMap<PathBuf, Lane>,
     /// `SLOW`, but for the tests.
     patience: Duration,
@@ -561,20 +599,22 @@ struct Lane {
 }
 
 impl Lanes {
-    fn new(name: &'static str, doing: &'static str, actions: Sender<Action>, run: Run) -> Lanes {
-        Lanes { name, doing, actions, run, lanes: HashMap::new(), patience: SLOW }
+    fn new(name: &'static str, doing: &'static str, actions: Sender<Action>, run: Run, turns: Turns) -> Lanes {
+        Lanes { name, doing, actions, run, turns, lanes: HashMap::new(), patience: SLOW }
     }
 
     fn send(&mut self, disk: PathBuf, req: FsRequest) {
         let (name, run, actions) = (self.name, self.run, &self.actions);
         let work = Work::new(format!("{} at {}", self.doing, disk.display())).passing();
-        let lane = self.lanes.entry(disk).or_insert_with(|| {
+        let turns = &self.turns;
+        let lane = self.lanes.entry(disk).or_insert_with_key(|disk| {
+            let turn = turns.of(disk);
             let (tx, rx) = crossbeam_channel::unbounded();
             let load = Load::default();
             let (actions, taken) = (actions.clone(), load.clone());
             std::thread::Builder::new()
                 .name(name.into())
-                .spawn(move || run(rx, actions, taken))
+                .spawn(move || run(rx, actions, taken, turn))
                 .expect("spawn a disk's worker");
             Lane { tx, load, told: false }
         });
@@ -652,7 +692,7 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
                 [disk] => lanes.send(disk.clone(), req),
                 several => {
                     let (here, arrivals) = crossbeam_channel::unbounded();
-                    let bulk = Arc::new(Bulk::spawn(lanes.actions.clone(), Some((arrivals, several.len()))));
+                    let bulk = Arc::new(Bulk::spawn(lanes.actions.clone(), several.iter().map(|disk| lanes.turns.of(disk)).collect(), Some((arrivals, several.len()))));
                     bulk.send(req);
                     for disk in several {
                         lanes.send(disk.clone(), FsRequest::Crossing(bulk.clone(), here.clone()));
@@ -671,6 +711,7 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
     let on_screen = PathBuf::from("the files named on screen");
     // The disks each scope has folders watched on, told when it has none left.
     let mut watched: HashMap<WatchScope, HashSet<PathBuf>> = HashMap::new();
+    let mut is_away = false;
     while let Some(first) = lanes.next(&rx) {
         let disks = mounted();
         for req in std::iter::once(first).chain(rx.try_iter()) {
@@ -692,12 +733,22 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                     let still = by_disk.iter().filter(|(_, (dirs, _))| !dirs.is_empty()).map(|(disk, _)| disk.clone());
                     watched.insert(scope, still.collect());
                     for (disk, (dirs, files)) in by_disk {
+                        // Said again to each: it may be the first thing asked of that disk.
+                        if is_away {
+                            lanes.send(disk.clone(), FsRequest::Attend(false));
+                        }
                         lanes.send(disk, FsRequest::Watch { scope, dirs, files });
                     }
                 }
                 FsRequest::Rewatch => {
                     for disk in watched.values().flatten().cloned().collect::<HashSet<_>>() {
                         lanes.send(disk, FsRequest::Rewatch);
+                    }
+                }
+                FsRequest::Attend(here) => {
+                    is_away = !here;
+                    for disk in watched.values().flatten().cloned().collect::<HashSet<_>>() {
+                        lanes.send(disk, FsRequest::Attend(here));
                     }
                 }
                 FsRequest::ListDir(path) => lanes.send(disks.of(&path), FsRequest::ListDir(path)),
@@ -748,7 +799,7 @@ fn touches(kind: &EventKind) -> Option<(Touch, Touch)> {
 }
 
 /// Two things that happened to one path, as the one they come to.
-fn both(first: Touch, then: Touch) -> Touch {
+pub(super) fn both(first: Touch, then: Touch) -> Touch {
     match (first, then) {
         (Touch::Deleted, Touch::Created) => Touch::Changed,
         (Touch::Created, Touch::Changed) => Touch::Created,
@@ -813,6 +864,14 @@ impl Interest {
             || self.whole.contains(path)
             // Or one of the few files something here is holding.
             || self.files.contains(path)
+    }
+
+    /// Either end is reason enough: a file moved *out* of a folder the tree
+    /// shows is a row that has to go, and one moved *in* is a row that has to
+    /// appear. A buffer at either name has to follow it, or its next save
+    /// writes the file back into existence where it used to be.
+    fn wants_move(&self, from: &Path, to: &Path) -> bool {
+        self.wants(from) || self.wants(to)
     }
 
     /// The watched folders these events took away or put there, themselves or
@@ -975,19 +1034,10 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
                         continue;
                     };
                     if let [from, to] = &event.event.paths[..] {
-                        // Either end is reason enough: a file moved *out* of a
-                        // folder the tree shows is a row that has to go, and one
-                        // moved *in* is a row that has to appear. A buffer at
-                        // either name has to follow it, or its next save writes
-                        // the file back into existence where it used to be.
-                        let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
-                        if !wanted.wants(from) && !wanted.wants(to) {
-                            continue;
-                        }
-                        drop(wanted);
+                        let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner()).wants_move(from, to);
                         // Somebody put the old text aside and wrote the file
                         // again, as Emacs does: the file is still where it was.
-                        if from.exists() {
+                        if !wanted || from.exists() {
                             continue;
                         }
                         let _ = watch_actions.send(Action::PathMoved {
@@ -1023,14 +1073,66 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
 
 /// Listings and watches: the cheap half, kept on a thread of its own so the
 /// answer to "what is in this folder" is never behind a slow read or write.
-fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
+fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
+    follow(cfg!(windows).then(Checker::default), rx, actions, load, turn);
+}
+
+#[cfg(test)]
+fn run_checked(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
+    follow(Some(Checker::default()), rx, actions, load, turn);
+}
+
+/// Look at one more of the things wanted, and say what a round over them came
+/// to. `row` is there for as long as the round is.
+fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, actions: &Sender<Action>, turn: &Turn) {
+    let row_now = row.get_or_insert_with(|| Work::new("Looking for changes on disk").passing().once_slow(actions));
+    row_now.advance(1, String::new);
+    let changes = {
+        let _turn = take(turn);
+        checker.step()
+    };
+    if !checker.is_going()
+        && let Some(row) = row.take()
+    {
+        // Every second or so, for as long as the editor is open: not history.
+        row.withdraw();
+    }
+    let Some(changes) = changes else { return };
+    for (from, to) in changes.moved {
+        if wanted.wants_move(&from, &to) {
+            let _ = actions.send(Action::PathMoved { from, to });
+        }
+    }
+    if !changes.touched.is_empty() {
+        let _ = actions.send(Action::FsChanged(changes.touched.into_iter().collect()));
+    }
+}
+
+/// With a `checker` nothing is watched: it looks, between one request and the
+/// next. On this thread, so that a folder has been looked at by the time the
+/// listing asked for after it is read.
+fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
+    let mut row: Option<Reporter> = None;
     let interest: Arc<Mutex<Interest>> = Default::default();
     // Made for the first folder watched, and held for the life of the thread.
     let mut debouncer: Option<FsDebouncer> = None;
     let mut watches = Watches::default();
     let (replaced, came_back) = crossbeam_channel::unbounded();
 
-    while let Ok(first) = rx.recv() {
+    loop {
+        let next = match checker.as_ref().and_then(Checker::due) {
+            Some(due) => rx.recv_deadline(due),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let first = match (next, &mut checker) {
+            (Ok(first), _) => first,
+            (Err(RecvTimeoutError::Timeout), Some(checker)) => {
+                let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
+                check(checker, &wanted, &mut row, &actions, &turn);
+                continue;
+            }
+            (Err(_), _) => return,
+        };
         // Fold in everything already queued: a burst that names the same
         // directory ten times is one listing, and a scope that redeclared
         // itself twice is one diff. Coalesce, don't queue.
@@ -1055,6 +1157,11 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                     *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
                 }
                 FsRequest::Rewatch => rearm = true,
+                FsRequest::Attend(here) => {
+                    if let Some(checker) = &mut checker {
+                        checker.attend(here);
+                    }
+                }
                 // Coalesced down to one, which the pointer's own is: the
                 // questions behind it are about words it has already left.
                 req @ FsRequest::Probe { .. } => probe = Some(req),
@@ -1110,13 +1217,28 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
         }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
-        if debouncer.is_none() && !watches.diff().1.is_empty() {
-            debouncer = watcher(actions.clone(), interest.clone(), replaced.clone());
+        match &mut checker {
+            Some(checker) => {
+                let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
+                let _turn = take(&turn);
+                checker.want(&wanted.whole, &wanted.files);
+                if rearm {
+                    checker.hurry();
+                }
+            }
+            None => {
+                if debouncer.is_none() && !watches.diff().1.is_empty() {
+                    debouncer = watcher(actions.clone(), interest.clone(), replaced.clone());
+                }
+                let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
+                watches.apply(debouncer.as_mut(), |dir| rearm || came_back.contains(dir));
+            }
         }
-        let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
-        watches.apply(debouncer.as_mut(), |dir| rearm || came_back.contains(dir));
         for path in listings {
-            let listing = list_dir(&path);
+            let listing = {
+                let _turn = take(&turn);
+                list_dir(&path)
+            };
             let _ = actions.send(Action::DirListed { path, listing });
         }
     }
@@ -1129,8 +1251,8 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
 /// along answers about a version nobody will want. Everything else keeps its
 /// place and its turn — a write, a rename, a delete is something the user asked
 /// for once, and two of them are two things that have to happen.
-fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
-    let bulk = Arc::new(Bulk::spawn(actions.clone(), None));
+fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
+    let bulk = Arc::new(Bulk::spawn(actions.clone(), vec![turn.clone()], None));
     // Those at work on something of this disk and another.
     let mut crossings: Vec<Arc<Bulk>> = Vec::new();
     let mut queue: VecDeque<FsRequest> = VecDeque::new();
@@ -1313,12 +1435,13 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                 FsRequest::ListDir(_)
                 | FsRequest::Watch { .. }
                 | FsRequest::Rewatch
+                | FsRequest::Attend(_)
                 | FsRequest::FindProject { .. }
                 | FsRequest::GitHead(_) => {}
                 // In its turn, so it is of what the saves before it wrote, and
                 // then on its own thread: a big folder must not hold up a save.
                 req @ (FsRequest::Rename { .. } | FsRequest::Copy { .. } | FsRequest::Remove { .. }) => {
-                    if let Some(req) = quick_rename(req, &actions) {
+                    if let Some(req) = quick_rename(req, &actions, &turn) {
                         bulk.send(req);
                     }
                 }
@@ -1445,9 +1568,9 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
 
 /// A rename that is only a rename, done on the spot; anything else is handed
 /// back for the thread that has the time.
-fn quick_rename(req: FsRequest, actions: &Sender<Action>) -> Option<FsRequest> {
+fn quick_rename(req: FsRequest, actions: &Sender<Action>, turn: &Turn) -> Option<FsRequest> {
     match req {
-        FsRequest::Rename { from, to } => match std::fs::rename(&from, &to) {
+        FsRequest::Rename { from, to } => match rename(&from, &to, std::slice::from_ref(turn)) {
             Ok(()) => {
                 renamed(actions, &from, &to);
                 None
@@ -1456,6 +1579,13 @@ fn quick_rename(req: FsRequest, actions: &Sender<Action>) -> Option<FsRequest> {
         },
         req => Some(req),
     }
+}
+
+/// With nothing of ours open on the disks it is about. `turns` in one order
+/// for everybody, so that no two wait for each other.
+fn rename(from: &Path, to: &Path, turns: &[Turn]) -> std::io::Result<()> {
+    let _turns: Vec<_> = turns.iter().map(take).collect();
+    std::fs::rename(from, to)
 }
 
 /// Say that a path has moved.
@@ -1482,7 +1612,8 @@ pub struct Bulk {
 impl Bulk {
     /// `arrivals` is for what is about several disks: it starts when as many
     /// have said that all they were asked before it is done.
-    fn spawn(actions: Sender<Action>, arrivals: Option<(Receiver<()>, usize)>) -> Bulk {
+    /// `turns` are those of the disks it is about, in the order of their names.
+    fn spawn(actions: Sender<Action>, turns: Vec<Turn>, arrivals: Option<(Receiver<()>, usize)>) -> Bulk {
         let (tx, rx) = crossbeam_channel::unbounded::<Bulky>();
         let rows = actions.clone();
         let pending: Arc<Mutex<VecDeque<Vec<PathBuf>>>> = Default::default();
@@ -1496,7 +1627,7 @@ impl Bulk {
                 }
                 for req in rx {
                     let Bulky { req, task, cancel } = req;
-                    bulk(req, task, cancel, &actions);
+                    bulk(req, task, cancel, &actions, &turns);
                     done.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 }
             })
@@ -1569,12 +1700,12 @@ fn failed(cancel: &AtomicBool, message: String) -> Action {
 
 /// What is bounded by the user's disk rather than by one file: copies, moves
 /// between disks, and deletions. One at a time, in the order they were asked.
-fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &Sender<Action>) {
+fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &Sender<Action>, turns: &[Turn]) {
         match req {
             FsRequest::Rename { from, to } => {
                 // Instant, unless the two ends are on different disks: a copy
                 // of every byte, and then a deletion.
-                let moved = move_path(&from, &to, &mut Copying::new(&mut task, &cancel));
+                let moved = move_path(&from, &to, &mut Copying::new(&mut task, &cancel), turns);
                 task.finish(Ended::of(&moved, &cancel));
                 match moved {
                     Ok(()) => renamed(actions, &from, &to),
@@ -2264,9 +2395,9 @@ const BINARY_SNIFF: usize = 8192;
 /// file manager does — and a destination directory that already exists, which
 /// is a merge. Both are a copy followed by removing the source, and the source
 /// only goes once the copy is there.
-fn move_path(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
+fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> std::io::Result<()> {
     copying.go_on()?;
-    match std::fs::rename(from, to) {
+    match rename(from, to, turns) {
         Ok(()) => Ok(()),
         Err(refused) => {
             // Any other refusal — a folder that may not be written — is the
@@ -3129,8 +3260,9 @@ mod tests {
             let (actions, rx) = crossbeam_channel::unbounded();
             let (tree, tree_rx) = crossbeam_channel::unbounded();
             let (io, io_rx) = crossbeam_channel::unbounded();
-            let mut trees = Lanes::new("fs-tree", "Listing folders", actions.clone(), run_tree);
-            let mut ios = Lanes::new("fs-io", "Reading and saving files", actions, run_io);
+            let turns = Turns::default();
+            let mut trees = Lanes::new("fs-tree", "Listing folders", actions.clone(), run_tree, turns.clone());
+            let mut ios = Lanes::new("fs-io", "Reading and saving files", actions, run_io, turns);
             trees.patience = Duration::from_millis(50);
             ios.patience = Duration::from_millis(50);
             let mounts = table.clone();
@@ -3226,6 +3358,57 @@ mod tests {
         on.until(|action| matches!(action, Action::FsChanged(paths) if paths.contains(&(on.live.join("made"), Touch::Created))));
         on.answer();
         on.until(|action| listed(action, &on.dead));
+    }
+
+    /// The editor's own renames wait for a look at the disk to be over, which
+    /// on Windows would have them refused.
+    #[test]
+    fn a_rename_of_ours_is_never_refused_for_a_look_of_ours() {
+        let root = crate::testing::temp_path("own-renames");
+        let inside = |name: &str| -> Vec<PathBuf> { (0..40).map(|n| root.join(name).join(n.to_string())).collect() };
+        for dir in inside("a") {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let fs = spawn_checked(actions);
+        let (mut from, mut to) = ("a", "b");
+        for _ in 0..100 {
+            fs.watch(WatchScope::Tree, inside(from), Vec::new());
+            fs.attend(true);
+            fs.rename(root.join(from), root.join(to));
+            loop {
+                match rx.recv_timeout(Duration::from_secs(10)).expect("no answer") {
+                    Action::PathMoved { from: moved, .. } if moved == root.join(from) => break,
+                    Action::Error(why) => panic!("{why}"),
+                    _ => {}
+                }
+            }
+            (from, to) = (to, from);
+        }
+    }
+
+    /// Slow for as long as nobody is in a window, on a disk that is first asked
+    /// about meanwhile as well, and at once when somebody is back.
+    #[test]
+    fn coming_back_to_the_window_looks_at_the_disk() {
+        let root = crate::testing::temp_path("came-back");
+        std::fs::create_dir_all(&root).unwrap();
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let fs = spawn_checked(actions);
+        fs.attend(false);
+        fs.watch(WatchScope::Tree, vec![root.clone()], Vec::new());
+        fs.list_dir(root.clone());
+        while !matches!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Action::DirListed { .. }) {}
+        // Whether the file was heard of in this long.
+        let heard = |wait: Duration| {
+            let deadline = Instant::now() + wait;
+            std::iter::from_fn(|| rx.recv_deadline(deadline).ok())
+                .any(|action| matches!(action, Action::FsChanged(paths) if paths == [(root.join("new"), Touch::Created)]))
+        };
+        std::fs::write(root.join("new"), "").unwrap();
+        assert!(!heard(Duration::from_millis(1500)), "looked with nobody here");
+        fs.attend(true);
+        assert!(heard(Duration::from_secs(2)));
     }
 
     /// A walk whose question has been asked again stops, and says nothing.
@@ -3405,7 +3588,7 @@ mod tests {
         }
         // The queue of one disk, with no router handing them over one by one
         // while it reads.
-        std::thread::spawn(move || run_io(io_rx, actions, Load::default()));
+        std::thread::spawn(move || run_io(io_rx, actions, Load::default(), Turn::default()));
 
         let mut answers: Vec<String> = Vec::new();
         while let Some(action) = about_a_file(&rx, Duration::from_millis(400)) {
@@ -3969,7 +4152,7 @@ mod tests {
         assert!(!root.join("to/b").exists() && !root.join("to/new").exists() && !root.join("late").exists());
         assert!(root.join("whole/new/theirs").exists() && !root.join("whole/new/a").exists() && !root.join("whole/b").exists());
         // A move is a copy and then a deletion, and is stopped before either.
-        assert!(move_path(&root.join("from"), &root.join("late"), &mut Copying::new(&mut task, &cancel)).is_err());
+        assert!(move_path(&root.join("from"), &root.join("late"), &mut Copying::new(&mut task, &cancel), &[]).is_err());
         assert!(root.join("from/b").exists());
     }
 
@@ -4570,7 +4753,7 @@ mod resolve_tests {
             _ => None,
         }).flatten();
 
-        let mut lanes = Lanes::new("a disk", "Saving", actions.clone(), run_io);
+        let mut lanes = Lanes::new("a disk", "Saving", actions.clone(), run_io, Turns::default());
         let text = Rope::from_str("text");
         lanes.send(folder.clone(), FsRequest::WriteFile { save: 1, path: under_a_file.clone(), text, encoding: None });
         let load = lanes.lanes[&folder].load.clone();
@@ -4581,7 +4764,7 @@ mod resolve_tests {
 
         let cancel = Arc::new(AtomicBool::new(false));
         let task = Work::new("Deleting").start(&actions);
-        bulk(FsRequest::Remove { paths: vec![under_a_file], permanent: true }, task, cancel, &actions);
+        bulk(FsRequest::Remove { paths: vec![under_a_file], permanent: true }, task, cancel, &actions, &[]);
         assert!(matches!(ended(), Some(Ended::Failed(why)) if why.starts_with("delete ")));
         let _ = delete::dir_all(&folder);
     }

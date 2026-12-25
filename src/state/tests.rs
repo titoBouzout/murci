@@ -2998,16 +2998,24 @@
         w: Workers,
         rx: crossbeam_channel::Receiver<Action>,
         root: PathBuf,
+        how: Follow,
     }
 
     impl ShownFolder {
         fn new(name: &str, inside: &[&str]) -> ShownFolder {
+            ShownFolder::followed(Follow::Here, name, inside)
+        }
+
+        fn followed(how: Follow, name: &str, inside: &[&str]) -> ShownFolder {
             let root = crate::testing::temp_path(name);
             for dir in inside {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
             }
-            let (w, rx) = Workers::new();
-            let mut shown = ShownFolder { state: AppState::default(), w, rx, root };
+            let (mut w, rx) = Workers::new();
+            if how == Follow::Checked {
+                w.fs = crate::workers::fs::spawn_checked(w.actions.clone());
+            }
+            let mut shown = ShownFolder { state: AppState::default(), w, rx, root, how };
             shown.state.apply(shown_root(shown.root.clone()), &shown.w);
             shown
         }
@@ -3017,59 +3025,88 @@
             self.state.apply(Action::ToggleDir { root: None, path }, &self.w);
         }
 
-        /// Take what the workers say until the rows under the root are these.
-        fn until_rows(&mut self, wanted: &[&str]) {
+        fn rows(&self) -> Vec<String> {
+            self.state
+                .win()
+                .tree
+                .rows(&self.state.tree_cache)
+                .iter()
+                .filter_map(|row| Some(row.entry.path.strip_prefix(&self.root).ok()?.to_string_lossy().replace('\\', "/")))
+                .filter(|row| !row.is_empty())
+                .collect()
+        }
+
+        /// Take what the workers say until it has come to this.
+        #[track_caller]
+        fn until(&mut self, what: &str, done: impl Fn(&ShownFolder) -> bool) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let rows: Vec<String> = self
-                    .state
-                    .win()
-                    .tree
-                    .rows(&self.state.tree_cache)
-                    .iter()
-                    .filter_map(|row| Some(row.entry.path.strip_prefix(&self.root).ok()?.to_string_lossy().replace('\\', "/")))
-                    .filter(|row| !row.is_empty())
-                    .collect();
-                if rows == wanted {
-                    return;
+            while !done(self) {
+                assert!(std::time::Instant::now() < deadline, "never {what}, {:?}; the sidebar shows {:?}", self.how, self.rows());
+                match self.rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                    Ok(action) => self.state.apply(action, &self.w),
+                    // As coming back to the window does, where that looks at once.
+                    Err(_) => self.w.fs.attend(true),
                 }
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                let Ok(action) = self.rx.recv_timeout(left) else {
-                    panic!("the sidebar shows {rows:?}, the disk has {wanted:?}")
-                };
-                self.state.apply(action, &self.w);
+                self.state.sync_doc_watches(&self.w);
             }
         }
+
+        /// Until what is wanted now is followed: only what happens after is
+        /// heard of, and a listing is answered after the requests before it.
+        fn settle(&mut self) {
+            let nowhere = crate::testing::temp_path("settled");
+            self.w.fs.list_dir(nowhere.clone());
+            self.until("settled", |shown| shown.state.tree_cache.has_listing(&nowhere));
+        }
+
+        /// Until the rows under the root are these.
+        #[track_caller]
+        fn until_rows(&mut self, wanted: &[&str]) {
+            self.until(&format!("{wanted:?}"), |shown| shown.rows() == wanted);
+        }
     }
+
+    /// How the disk is followed: as it is here, or as it is on Windows.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Follow {
+        Here,
+        Checked,
+    }
+
+    const EITHER: [Follow; 2] = [Follow::Here, Follow::Checked];
 
     /// A folder taken away and made again is another folder under that name:
     /// it and the open ones in it are listed and watched as they are now.
     #[test]
     fn a_folder_that_comes_back_is_still_followed() {
-        let mut shown = ShownFolder::new("tree-comes-back", &["a/b/old"]);
-        shown.toggle("a");
-        shown.toggle("a/b");
-        shown.until_rows(&["a", "a/b", "a/b/old"]);
-        // As a file manager's trash does: the folder lives on elsewhere.
-        std::fs::rename(shown.root.join("a"), crate::testing::temp_path("tree-comes-back-trash")).unwrap();
-        shown.until_rows(&[]);
-        std::fs::create_dir_all(shown.root.join("a/b/new")).unwrap();
-        shown.until_rows(&["a", "a/b", "a/b/new"]);
-        crate::workers::delete::dir_all(&shown.root.join("a/b/new")).unwrap();
-        shown.until_rows(&["a", "a/b"]);
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tree-comes-back", &["a/b/old"]);
+            shown.toggle("a");
+            shown.toggle("a/b");
+            shown.until_rows(&["a", "a/b", "a/b/old"]);
+            // As a file manager's trash does: the folder lives on elsewhere.
+            crate::testing::rename(&shown.root.join("a"), &crate::testing::temp_path("tree-comes-back-trash")).unwrap();
+            shown.until_rows(&[]);
+            std::fs::create_dir_all(shown.root.join("a/b/new")).unwrap();
+            shown.until_rows(&["a", "a/b", "a/b/new"]);
+            crate::workers::delete::dir_all(&shown.root.join("a/b/new")).unwrap();
+            shown.until_rows(&["a", "a/b"]);
+        }
     }
 
     /// The same with nothing seen in between, which is one change to the watcher.
     #[test]
     fn a_folder_replaced_at_once_is_still_followed() {
-        let mut shown = ShownFolder::new("tree-replaced", &["a/old", "next/new"]);
-        shown.toggle("a");
-        shown.until_rows(&["a", "a/old", "next"]);
-        std::fs::rename(shown.root.join("a"), crate::testing::temp_path("tree-replaced-trash")).unwrap();
-        std::fs::rename(shown.root.join("next"), shown.root.join("a")).unwrap();
-        shown.until_rows(&["a", "a/new"]);
-        crate::workers::delete::dir_all(&shown.root.join("a/new")).unwrap();
-        shown.until_rows(&["a"]);
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tree-replaced", &["a/old", "next/new"]);
+            shown.toggle("a");
+            shown.until_rows(&["a", "a/old", "next"]);
+            crate::testing::rename(&shown.root.join("a"), &crate::testing::temp_path("tree-replaced-trash")).unwrap();
+            crate::testing::rename(&shown.root.join("next"), &shown.root.join("a")).unwrap();
+            shown.until_rows(&["a", "a/new"]);
+            crate::workers::delete::dir_all(&shown.root.join("a/new")).unwrap();
+            shown.until_rows(&["a"]);
+        }
     }
 
     /// Nobody watches an open folder inside a shut one, so opening the outer
@@ -3090,17 +3127,65 @@
         shown.until_rows(&["a", "a/b"]);
     }
 
+    /// A tab keeps its buffer through what another program does to the file:
+    /// writes it, renames it, writes it under the new name, renames its folder.
+    #[test]
+    fn a_tab_follows_its_file_through_what_others_do() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tab-followed", &["a"]);
+            shown.toggle("a");
+            let root = shown.root.clone();
+            std::fs::write(root.join("a/one"), "first").unwrap();
+            shown.until_rows(&["a", "a/one"]);
+            shown.state.apply(Action::OpenPath(root.join("a/one")), &shown.w);
+            let holds = |shown: &ShownFolder, path: &str, text: &str| {
+                let doc = shown.state.docs.values().find(|doc| doc.path == Some(root.join(path)));
+                shown.state.docs.len() == 1 && doc.is_some_and(|doc| doc.text == text)
+            };
+            shown.until("opened", |shown| holds(shown, "a/one", "first"));
+            shown.settle();
+            std::fs::write(root.join("a/one"), "the second").unwrap();
+            shown.until("read again", |shown| holds(shown, "a/one", "the second"));
+            crate::testing::rename(&root.join("a/one"), &root.join("a/two")).unwrap();
+            std::fs::write(root.join("a/two"), "and the third").unwrap();
+            shown.until("renamed", |shown| holds(shown, "a/two", "and the third"));
+            crate::testing::rename(&root.join("a"), &root.join("z")).unwrap();
+            shown.until("moved with its folder", |shown| holds(shown, "z/two", "and the third"));
+            shown.settle();
+            std::fs::write(root.join("z/two"), "the fourth and last").unwrap();
+            shown.until("still read", |shown| holds(shown, "z/two", "the fourth and last"));
+            crate::workers::delete::file(&root.join("z/two")).unwrap();
+            shown.until("gone", |shown| shown.state.docs.values().all(|doc| doc.gone));
+        }
+    }
+
+    /// A buffer that moved claims its new name, which reads nothing: what the
+    /// file holds by then may not be what the buffer does.
+    #[test]
+    fn a_buffer_that_moved_does_not_take_the_mark_of_a_text_it_never_read() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = crate::testing::temp_path("moved-mark");
+        let load = |text: &str, mark| Action::FileLoaded { path: path.clone(), text: ropey::Rope::from_str(text), disk: Some(mark) };
+        state.apply(load("old", 1), &w);
+        state.apply(load("new", 2), &w);
+        let doc = state.doc_by_path(&path).and_then(|id| state.docs.get(id)).unwrap();
+        assert_eq!((doc.text.to_string().as_str(), doc.known()), ("old", Some(1)));
+    }
+
     /// A folder renamed while open is followed under its new name.
     #[test]
     fn a_renamed_folder_is_still_followed() {
-        let mut shown = ShownFolder::new("tree-renamed", &["a/b/c"]);
-        shown.toggle("a");
-        shown.toggle("a/b");
-        shown.until_rows(&["a", "a/b", "a/b/c"]);
-        std::fs::rename(shown.root.join("a"), shown.root.join("z")).unwrap();
-        shown.until_rows(&["z", "z/b", "z/b/c"]);
-        crate::workers::delete::dir_all(&shown.root.join("z/b/c")).unwrap();
-        shown.until_rows(&["z", "z/b"]);
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tree-renamed", &["a/b/c"]);
+            shown.toggle("a");
+            shown.toggle("a/b");
+            shown.until_rows(&["a", "a/b", "a/b/c"]);
+            crate::testing::rename(&shown.root.join("a"), &shown.root.join("z")).unwrap();
+            shown.until_rows(&["z", "z/b", "z/b/c"]);
+            crate::workers::delete::dir_all(&shown.root.join("z/b/c")).unwrap();
+            shown.until_rows(&["z", "z/b"]);
+        }
     }
 
     /// A root keeps its row whatever becomes of it on the disk, open or shut,
@@ -3108,9 +3193,9 @@
     /// folder that held it, or not there to begin with.
     #[test]
     fn a_missing_root_keeps_its_row_and_comes_back() {
-        for shut in [false, true] {
+        for (follow, shut) in EITHER.into_iter().flat_map(|follow| [(follow, false), (follow, true)]) {
             for how in ["deleted", "moved", "held", "never"] {
-                let mut shown = ShownFolder::new(&format!("tree-root-{how}-{shut}"), &[]);
+                let mut shown = ShownFolder::followed(follow, &format!("tree-root-{how}-{shut}"), &[]);
                 let outer = shown.root.clone();
                 shown.state.apply(Action::RemoveTreeRoot(outer.clone()), &shown.w);
                 // The rows are read under the root the test is about.
@@ -3120,12 +3205,9 @@
                 }
                 shown.state.apply(shown_root(shown.root.clone()), &shown.w);
                 let until_missing = |shown: &mut ShownFolder, wanted: bool| {
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                    while shown.state.tree_cache.listing(&shown.root).map(|listing| listing.is_missing()) != Some(wanted) {
-                        let left = deadline.saturating_duration_since(std::time::Instant::now());
-                        let action = shown.rx.recv_timeout(left).unwrap_or_else(|_| panic!("{how}, shut {shut}: never missing = {wanted}"));
-                        shown.state.apply(action, &shown.w);
-                    }
+                    shown.until(&format!("missing = {wanted}, {how}, shut {shut}, {follow:?}"), |shown| {
+                        shown.state.tree_cache.listing(&shown.root).map(|listing| listing.is_missing()) == Some(wanted)
+                    });
                 };
                 until_missing(&mut shown, how == "never");
                 if how != "never" {
@@ -3137,7 +3219,7 @@
                 }
                 match how {
                     "deleted" => crate::workers::delete::dir_all(&shown.root).unwrap(),
-                    "moved" => std::fs::rename(&shown.root, outer.join("trash")).unwrap(),
+                    "moved" => crate::testing::rename(&shown.root, &outer.join("trash")).unwrap(),
                     "held" => crate::workers::delete::dir_all(&outer.join("held")).unwrap(),
                     _ => {}
                 }

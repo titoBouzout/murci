@@ -2068,6 +2068,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "vello_cpu",
+ "windows-sys 0.61.2",
  "winit",
  "wl-clipboard-rs",
  "zbus",

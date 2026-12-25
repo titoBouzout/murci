@@ -103,6 +103,21 @@ pub fn temp_path(name: &str) -> PathBuf {
     temp_root().join(format!("{n}-{name}"))
 }
 
+/// Rename as a program beside the editor would. On Windows one that comes while
+/// a folder is being looked into, by us or by a virus scanner, is refused, and
+/// whoever asked asks again; what stays refused is a folder kept open.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// One frame of `ctx`, as the backend would run it, minus the GPU.
 ///
 /// egui asserts the frame's texture changes were uploaded before they are

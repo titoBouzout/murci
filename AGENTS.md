@@ -32,6 +32,11 @@ cite them, so they stay, and nothing new gets one.
   time; watches are non-recursive and only for directories on screen
   (`FileTree::visible_dirs`), added on expand, dropped on collapse — and the
   folders above a root that is missing, until it is back.
+- **On Windows nothing is watched**: a watch there keeps its folder open, and
+  nobody could rename what is above it. The same folders and the open files are
+  looked at every so often instead (`src/workers/check.rs`), with nothing left
+  open in between. What is new in one way of following is tested in both
+  (`Follow` in `src/state/tests.rs`).
 
 What enforces it:
 
@@ -343,7 +348,7 @@ src/
   ui/           palette, tab bar, sidebar, status bar, dialogs, popups, settings page
   panels/       the file tree (`Panel` is a trait for `&self`)
   tabs/         TabContent + registry: editor
-  workers/      fs, highlight, LSP, git, ipc, find, format, glyphs, …
+  workers/      fs (and `check`, its watcher on Windows), highlight, LSP, git, ipc, find, format, glyphs, …
   syntax/       language registry, sublime set, scope colours, conformance
 assets/         templates, laid out exactly like the user folder
   settings/ theme/ shortcuts/ menus/ session/ syntaxes/ color-schemes/ fonts/

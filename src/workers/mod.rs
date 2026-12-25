@@ -1,4 +1,5 @@
 pub mod anything;
+mod check;
 pub mod delete;
 pub mod disks;
 pub mod find;
