@@ -416,7 +416,10 @@ mod tests {
             };
             let settle = |events: Vec<Event>| {
                 frame(events);
-                (0..12).map(|_| frame(vec![])).last().unwrap()
+                for _ in 0..11 {
+                    frame(vec![]);
+                }
+                frame(vec![])
             };
             frame(vec![]);
             for pressed in [true, false] {
