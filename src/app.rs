@@ -1301,13 +1301,14 @@ fn hand_to_compositor(
     // taken out of one window would be looked up in another — reading the
     // wrong tab, and filing the drop as having come from a window it never
     // touched, which is then the window that refuses to take it back.
+    let from = viewport_of(state, ghost.window);
     state.apply(Action::FocusWindow(ghost.window), workers);
     state.apply(ghost.payload.what.dropped_outside(), workers);
     state.apply(Action::Carrying(None), workers);
     // egui is still holding a drag whose release it will never see — the
     // compositor has the pointer now — and a widget left dragged swallows
     // every hover and every click after it.
-    ui::handed_over_drag(ctx);
+    ui::handed_over_drag_of(ctx, from);
 }
 
 /// Notice that a drag the compositor was carrying is over.

@@ -194,6 +194,10 @@ pub fn shadow_x(painter: &egui::Painter, edge: f32, width: f32, color: egui::Col
 /// window's number, because egui keys panel sizes by id and two windows both
 /// calling their sidebar "sidebar" would share one width.
 pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    let handed_over = handed_over_id(ui.ctx().viewport_id());
+    if ui.ctx().data_mut(|d| d.remove_temp::<bool>(handed_over)).is_some() {
+        handed_over_drag(ui.ctx());
+    }
     // The settings window is a page about the editor, not a place you work: no
     // tabs, no sidebar, no status line, and no chords either — every command
     // there is about a document or about the window's own tabs, and Ctrl+N in
@@ -688,8 +692,23 @@ pub fn ghost(ctx: &egui::Context) -> Option<Ghost> {
 /// the drag is no longer ours to be in the middle of. It has to be called from
 /// inside the window it belongs to — `dragged` is per viewport, and by the time
 /// the command is sent in `app`, the viewport being drawn is the root one.
+///
+/// The button is let go of as well: to egui it is still down, and while one is
+/// down nothing under the pointer is hovered, the window's own edges included.
 pub fn handed_over_drag(ctx: &egui::Context) {
     ctx.stop_dragging();
+    ctx.input_mut(|i| i.pointer = egui::PointerState::default());
+}
+
+/// The same for a drag out of a window that is not the one being drawn, which
+/// lets go of it when it next is.
+pub fn handed_over_drag_of(ctx: &egui::Context, window: egui::ViewportId) {
+    ctx.data_mut(|d| d.insert_temp(handed_over_id(window), true));
+    ctx.request_repaint_of(window);
+}
+
+fn handed_over_id(window: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("a drag was handed over", window))
 }
 
 /// The air around what a title bar holds, in the window being drawn.
@@ -926,5 +945,46 @@ mod tests {
             "winit's wayland feature no longer pulls in percent-encoding, which \
              the uri-list parser needs"
         );
+    }
+
+    /// The desktop keeps the release of a drag it was handed, and the window's
+    /// edges still answer the pointer when it comes back.
+    #[test]
+    fn the_edges_answer_after_a_drag_the_desktop_took_over() {
+        use crate::state::action::Action;
+        use egui::{CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+        let state = crate::state::AppState::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0));
+        let (edge, tabs, page) = (pos2(998.0, 300.0), pos2(700.0, 12.0), pos2(500.0, 300.0));
+        for from in [edge, tabs, page] {
+            let ctx = egui::Context::default();
+            let clock = std::cell::Cell::new(0.0);
+            let frame = |event: Option<Event>| {
+                clock.set(clock.get() + 0.1);
+                let raw = egui::RawInput { time: Some(clock.get()), screen_rect: Some(screen), events: event.into_iter().collect(), ..Default::default() };
+                let mut actions = Vec::new();
+                let out = crate::testing::frame(&ctx, raw, |ui| actions.extend(super::render(&state, ui)));
+                (out.platform_output.cursor_icon, actions.iter().any(|action| matches!(action, Action::ResizeWindow(..) | Action::DragWindow(..))))
+            };
+            let press = |at: Pos2| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+            let hovers = |at: Pos2| {
+                frame(Some(Event::PointerMoved(at)));
+                frame(None).0
+            };
+            frame(None);
+            assert_eq!(hovers(edge), CursorIcon::ResizeHorizontal);
+            hovers(from);
+            let pressed = frame(Some(press(from))).1;
+            let moved = frame(Some(Event::PointerMoved(from - vec2(30.0, 0.0)))).1;
+            match from == page {
+                // What a tab or a file dragged out of the window comes to.
+                true => super::handed_over_drag_of(&ctx, egui::ViewportId::ROOT),
+                false => assert!(pressed || moved, "nothing was handed over from {from:?}"),
+            }
+            frame(Some(Event::PointerGone));
+            hovers(page);
+            assert_eq!(hovers(edge), CursorIcon::ResizeHorizontal, "after a drag from {from:?}");
+            assert!(frame(Some(press(edge))).1, "it cannot be resized after a drag from {from:?}");
+        }
     }
 }
