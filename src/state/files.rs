@@ -1817,6 +1817,15 @@ impl AppState {
                     self.files_moved += 1;
                 }
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
+                let named: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+                // A folder that went, came or was replaced is told of alone, and
+                // what is open in it went, came or was replaced with it.
+                let within: Vec<PathBuf> = self
+                    .docs
+                    .values()
+                    .filter_map(|doc| doc.path.clone())
+                    .filter(|path| !named.contains(path.as_path()) && path.ancestors().any(|above| named.contains(above)))
+                    .collect();
                 // Nobody says anything more of a file only looked at once.
                 for path in &paths {
                     if self.elsewhere.get(path).is_some_and(|(by, _)| self.checked.contains_key(by)) {
@@ -1849,7 +1858,7 @@ impl AppState {
                 // was wrong in both directions: a notification delivered late
                 // read our own write back, and a hand edit landing inside the
                 // window was swallowed as if it had been ours.
-                for path in &paths {
+                for path in paths.iter().chain(&within) {
                     let doc = self
                         .doc_by_path(path)
                         .and_then(|id| self.docs.get(id).map(|d| (id, d)));
@@ -1904,7 +1913,6 @@ impl AppState {
                 // And what is open under a path that was touched: a folder
                 // taken away and made again says nothing of the ones in it.
                 let holding: HashSet<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
-                let named: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
                 self.list_shown(|dir| holding.contains(dir) || dir.ancestors().any(|above| named.contains(above)), w);
                 // A shut root has no rows to correct, and may itself be gone or back.
                 let shut: Vec<PathBuf> = self

@@ -29,7 +29,8 @@ const LONGEST: Duration = Duration::from_secs(30);
 /// What a round came to.
 #[derive(Default, Debug, PartialEq)]
 pub struct Changes {
-    /// What is the same file under another name, as its old name and its new.
+    /// What is the same file under another name, as its old name and its new,
+    /// each as it is once those before it are done.
     pub moved: Vec<(PathBuf, PathBuf)>,
     pub touched: BTreeMap<PathBuf, Touch>,
 }
@@ -209,18 +210,15 @@ impl Checker {
     /// over, which it is not while what is gone may have turned up in a folder
     /// after that one was looked at.
     fn pair(&mut self, round: &mut Round) -> bool {
-        let mut moved: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut folders: HashMap<&Path, PathBuf> = HashMap::new();
         let mut is_lost = false;
-        // In their order, so a folder is before what was in it, which is where
-        // it is in the folder.
+        // In their order, so a folder is before what was in it, which went with
+        // it unless it went somewhere of its own.
         for (path, was) in &round.gone {
             let is_open = self.files.contains_key(path) && !was.is_dir;
-            let with_folder = path.ancestors().skip(1).find_map(|above| Some(moved.get(above)?.join(path.strip_prefix(above).ok()?)));
-            if let Some(to) = with_folder {
-                if is_open {
-                    // It may have been written to as well since it was read.
-                    round.changes.touched.entry(to).or_insert(Touch::Created);
-                }
+            let taken = path.ancestors().skip(1).find_map(|above| Some(folders.get(above)?.join(path.strip_prefix(above).ok()?)));
+            if taken.as_ref().is_some_and(|taken| !is_open || disk::stamp(taken).is_ok_and(|now| now.id == was.id)) {
                 continue;
             }
             let Some(id) = was.id else { continue };
@@ -230,12 +228,17 @@ impl Checker {
                 None if is_open && !was.is_linked => disk::where_is(id, path),
                 None => None,
             };
-            // Back under its own name, it is a save that put the old text aside.
-            let found = found.filter(|to| to != path && matches!(answered(disk::stamp(path)), Some(None)));
-            match found {
+            // Another file under its name is a save that put the old text aside.
+            // The same one is a name that differs in its capitals.
+            let is_free = || answered(disk::stamp(path)).is_some_and(|now| now.is_none_or(|now| now.id == Some(id)));
+            match found.filter(|to| to != path && is_free()) {
                 Some(to) => {
                     round.changes.touched.entry(to.clone()).or_insert(Touch::Created);
-                    moved.insert(path.clone(), to);
+                    if was.is_dir {
+                        folders.insert(path, to.clone());
+                    }
+                    // Whoever hears of the folder first has it there by then.
+                    moved.push((taken.unwrap_or_else(|| path.clone()), to));
                 }
                 None => is_lost |= is_open || self.folders.contains_key(path),
             }
@@ -246,14 +249,14 @@ impl Checker {
             return false;
         }
         // A folder looked at before the move still has it, and would say it again.
-        for from in moved.keys() {
+        for (from, _) in &moved {
             if let Some(Some(listing)) = from.parent().and_then(|dir| self.folders.get_mut(dir))
                 && let Some(name) = from.file_name()
             {
                 listing.entries.remove(name);
             }
         }
-        round.changes.moved = moved.into_iter().collect();
+        round.changes.moved = moved;
         true
     }
 

@@ -3042,13 +3042,18 @@
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !done(self) {
                 assert!(std::time::Instant::now() < deadline, "never {what}, {:?}; the sidebar shows {:?}", self.how, self.rows());
-                match self.rx.recv_timeout(std::time::Duration::from_millis(20)) {
-                    Ok(action) => self.state.apply(action, &self.w),
-                    // As coming back to the window does, where that looks at once.
-                    Err(_) => self.w.fs.attend(true),
-                }
-                self.state.sync_doc_watches(&self.w);
+                self.next();
             }
+        }
+
+        /// Take the next thing the workers say, or have them look when they
+        /// have nothing to say, as coming back to the window does.
+        fn next(&mut self) {
+            match self.rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                Ok(action) => self.state.apply(action, &self.w),
+                Err(_) => self.w.fs.attend(true),
+            }
+            self.state.sync_doc_watches(&self.w);
         }
 
         /// Until what is wanted now is followed: only what happens after is
@@ -3157,6 +3162,224 @@
             crate::workers::delete::file(&root.join("z/two")).unwrap();
             shown.until("gone", |shown| shown.state.docs.values().all(|doc| doc.gone));
         }
+    }
+
+    /// What was typed and not saved stays through a rename by another program,
+    /// and is saved where the file is now: the old name does not come back.
+    #[test]
+    fn unsaved_text_goes_with_a_file_others_rename() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tab-unsaved", &["a"]);
+            shown.toggle("a");
+            let root = shown.root.clone();
+            std::fs::write(root.join("a/one"), "disk").unwrap();
+            shown.until_rows(&["a", "a/one"]);
+            shown.state.apply(Action::OpenPath(root.join("a/one")), &shown.w);
+            shown.until("opened", |shown| shown.state.docs.values().any(|doc| doc.text == "disk"));
+            shown.settle();
+            let view = shown.state.active_tab_id().unwrap();
+            shown.state.apply(Action::Edit { tab: view, op: EditOp::Insert("typed ".into()) }, &shown.w);
+            crate::testing::rename(&root.join("a/one"), &root.join("a/two")).unwrap();
+            shown.until("renamed", |shown| shown.state.docs.values().any(|doc| doc.path == Some(root.join("a/two"))));
+            let doc = shown.state.docs.values().next().unwrap();
+            assert!(doc.text == "typed disk" && doc.edited() && !doc.gone, "{how:?}");
+            shown.state.apply(Action::Save { format: false }, &shown.w);
+            shown.until("saved", |shown| shown.state.docs.values().all(|doc| !doc.is_dirty()));
+            assert_eq!(std::fs::read_to_string(root.join("a/two")).unwrap().trim_end(), "typed disk", "{how:?}");
+            assert!(!root.join("a/one").exists(), "{how:?}");
+            assert_eq!(shown.state.docs.len(), 1);
+        }
+    }
+
+    /// A rename made here is known before the disk is looked at, which says it
+    /// again and must not say it of what has the old name by then.
+    #[test]
+    fn a_rename_made_here_is_not_taken_for_another() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tab-ours", &["a"]);
+            let root = shown.root.clone();
+            std::fs::write(root.join("one"), "first").unwrap();
+            shown.until_rows(&["a", "one"]);
+            shown.state.apply(Action::OpenPath(root.join("one")), &shown.w);
+            let holds = |shown: &ShownFolder, name: &str, text: &str| {
+                shown.state.docs.values().any(|doc| doc.path == Some(root.join(name)) && doc.text == text)
+            };
+            shown.until("opened", |shown| holds(shown, "one", "first"));
+            shown.settle();
+            shown.w.fs.rename(root.join("one"), root.join("two"));
+            shown.until("renamed", |shown| holds(shown, "two", "first"));
+            std::fs::write(root.join("one"), "another").unwrap();
+            shown.state.apply(Action::OpenPath(root.join("one")), &shown.w);
+            shown.until("both open", |shown| holds(shown, "one", "another"));
+            shown.settle();
+            // Heard of only after everything before it.
+            std::fs::create_dir_all(root.join("b")).unwrap();
+            shown.until_rows(&["a", "b", "one", "two"]);
+            assert!(holds(&shown, "one", "another") && holds(&shown, "two", "first"), "{how:?}");
+        }
+    }
+
+    /// One thing another program does to a folder `a` that is shown, with `one`
+    /// and `two` in it open and nothing else.
+    struct Beside {
+        what: &'static str,
+        does: fn(&Path),
+        /// The rows after it.
+        rows: &'static [&'static str],
+        /// Where each tab is after it and what it holds; `None` for a file that is gone.
+        tabs: [(&'static str, Option<&'static str>); 2],
+        hows: &'static [Follow],
+    }
+
+    /// What other programs do, whole and at once, comes to the same however the
+    /// disk is followed.
+    #[test]
+    fn what_other_programs_do_comes_to_what_the_disk_holds() {
+        use crate::testing::rename;
+        use crate::workers::delete;
+        fn mv(from: PathBuf, to: PathBuf) {
+            rename(&from, &to).unwrap();
+        }
+        fn write(path: PathBuf, text: &str) {
+            std::fs::write(path, text).unwrap();
+        }
+        let cases = [
+            Beside {
+                what: "swap",
+                does: |a| {
+                    mv(a.join("one"), a.join("aside"));
+                    mv(a.join("two"), a.join("one"));
+                    mv(a.join("aside"), a.join("two"));
+                },
+                rows: &["a", "a/one", "a/two"],
+                tabs: [("a/one", Some("text of two")), ("a/two", Some("text 1"))],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "save-over",
+                does: |a| {
+                    write(a.join("one.tmp"), "saved over");
+                    mv(a.join("one.tmp"), a.join("one"));
+                },
+                rows: &["a", "a/one", "a/two"],
+                tabs: [("a/one", Some("saved over")), ("a/two", Some("text of two"))],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "save-aside",
+                does: |a| {
+                    mv(a.join("one"), a.join("one~"));
+                    write(a.join("one"), "saved anew");
+                },
+                rows: &["a", "a/one", "a/one~", "a/two"],
+                tabs: [("a/one", Some("saved anew")), ("a/two", Some("text of two"))],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "delete-and-make",
+                does: |a| {
+                    delete::file(&a.join("one")).unwrap();
+                    write(a.join("one"), "made again");
+                },
+                rows: &["a", "a/one", "a/two"],
+                tabs: [("a/one", Some("made again")), ("a/two", Some("text of two"))],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "delete-folder",
+                does: |a| delete::dir_all(a).unwrap(),
+                rows: &[],
+                tabs: [("a/one", None), ("a/two", None)],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "rename-folder-and-write",
+                does: |a| {
+                    let z = a.with_file_name("z");
+                    mv(a.to_path_buf(), z.clone());
+                    write(z.join("one"), "written after");
+                },
+                rows: &["z", "z/one", "z/two"],
+                tabs: [("z/one", Some("written after")), ("z/two", Some("text of two"))],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "take-out-of-renamed",
+                does: |a| {
+                    let z = a.with_file_name("z");
+                    mv(a.to_path_buf(), z.clone());
+                    mv(z.join("one"), a.with_file_name("out"));
+                },
+                rows: &["z", "z/two", "out"],
+                tabs: [("out", Some("text 1")), ("z/two", Some("text of two"))],
+                // inotify's watch goes with the old name, and where the file went is
+                // then said by nobody: there its tab keeps the text, as one deleted.
+                hows: &[Follow::Checked],
+            },
+            Beside {
+                what: "capitals",
+                does: |a| mv(a.join("one"), a.join("One")),
+                rows: &["a", "a/One", "a/two"],
+                tabs: [("a/One", Some("text 1")), ("a/two", Some("text of two"))],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "rename-twice",
+                does: |a| {
+                    mv(a.join("one"), a.join("between"));
+                    mv(a.join("between"), a.join("three"));
+                },
+                rows: &["a", "a/three", "a/two"],
+                tabs: [("a/three", Some("text 1")), ("a/two", Some("text of two"))],
+                hows: &EITHER,
+            },
+            Beside {
+                what: "there-and-back",
+                does: |a| {
+                    let z = a.with_file_name("z");
+                    mv(a.to_path_buf(), z.clone());
+                    mv(z, a.to_path_buf());
+                    write(a.join("one"), "and written");
+                },
+                rows: &["a", "a/one", "a/two"],
+                tabs: [("a/one", Some("and written")), ("a/two", Some("text of two"))],
+                hows: &EITHER,
+            },
+        ];
+        // Each on its own folder, and all at once: most of it is waiting.
+        std::thread::scope(|scope| {
+            for (case, how) in cases.iter().flat_map(|case| case.hows.iter().map(move |how| (case, *how))) {
+                scope.spawn(move || {
+                    let mut shown = ShownFolder::followed(how, &format!("beside-{}", case.what), &["a"]);
+                    let root = shown.root.clone();
+                    write(root.join("a/one"), "text 1");
+                    write(root.join("a/two"), "text of two");
+                    shown.toggle("a");
+                    shown.until_rows(&["a", "a/one", "a/two"]);
+                    let tabs_are = |shown: &ShownFolder, tabs: &[(&str, Option<&str>)]| {
+                        shown.state.docs.len() == tabs.len()
+                            && tabs.iter().all(|(path, text)| {
+                                let doc = shown.state.docs.values().find(|doc| doc.path == Some(root.join(path)));
+                                doc.is_some_and(|doc| text.map_or(doc.gone, |text| !doc.gone && doc.text == text))
+                            })
+                    };
+                    for name in ["a/one", "a/two"] {
+                        shown.state.apply(Action::OpenPath(root.join(name)), &shown.w);
+                    }
+                    shown.until("opened", |shown| tabs_are(shown, &[("a/one", Some("text 1")), ("a/two", Some("text of two"))]));
+                    shown.settle();
+                    (case.does)(&root.join("a"));
+                    let said = |shown: &ShownFolder| {
+                        shown.state.docs.values().map(|doc| (doc.path.clone(), doc.text.to_string(), doc.gone)).collect::<Vec<_>>()
+                    };
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !(shown.rows() == case.rows && tabs_are(&shown, &case.tabs)) {
+                        assert!(std::time::Instant::now() < deadline, "{}, {how:?}: {:?} {:?}", case.what, shown.rows(), said(&shown));
+                        shown.next();
+                    }
+                });
+            }
+        });
     }
 
     /// A buffer that moved claims its new name, which reads nothing: what the

@@ -777,6 +777,22 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
     }
 }
 
+/// What `path` is called once these are done. A watch is on a folder and goes
+/// on calling it what it was: until it is put on again, what is said to happen
+/// in a folder that was renamed happened in the one it is now.
+fn after(path: &Path, moves: &[(&Path, &Path)]) -> PathBuf {
+    moves.iter().fold(path.to_path_buf(), |path, (from, to)| match path.strip_prefix(from) {
+        Ok(rest) if rest != Path::new("") => to.join(rest),
+        _ => path,
+    })
+}
+
+/// Whether two names are one file's for differing only in their capitals.
+fn is_recased(from: &Path, to: &Path) -> bool {
+    let folded = |path: &Path| path.to_string_lossy().to_lowercase();
+    from != to && folded(from) == folded(to) && dunce::canonicalize(from).ok() == dunce::canonicalize(to).ok()
+}
+
 /// Whether a watcher event means the file or directory actually changed.
 /// inotify reports plain *reads* too (`Access(Open)` fires when we open a file
 /// to read it), and taking those as changes is a loop: reloading an open file
@@ -1028,38 +1044,39 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
                 // matters: the buffer that was at the old name is still that
                 // buffer and has to follow, or its next save writes the file
                 // back into existence where it used to be.
+                let mut moves: Vec<(&Path, &Path)> = Vec::new();
+                // What each event calls its paths, and what they are called now.
+                let mut named: Vec<(&DebouncedEvent, Vec<PathBuf>)> = Vec::new();
                 for event in &events {
-                    let EventKind::Modify(ModifyKind::Name(RenameMode::Both)) = event.event.kind
-                    else {
-                        continue;
-                    };
-                    if let [from, to] = &event.event.paths[..] {
+                    let now: Vec<PathBuf> = event.event.paths.iter().map(|path| after(path, &moves)).collect();
+                    if let EventKind::Modify(ModifyKind::Name(RenameMode::Both)) = event.event.kind
+                        && let ([from, to], [from_now, to_now]) = (&event.event.paths[..], &now[..])
+                    {
                         let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner()).wants_move(from, to);
                         // Somebody put the old text aside and wrote the file
                         // again, as Emacs does: the file is still where it was.
-                        if !wanted || from.exists() {
-                            continue;
+                        // Or the same one, on a disk where capitals are all one.
+                        if wanted && (!from_now.exists() || is_recased(from_now, to_now)) {
+                            let _ = watch_actions.send(Action::PathMoved { from: from_now.clone(), to: to_now.clone() });
                         }
-                        let _ = watch_actions.send(Action::PathMoved {
-                            from: from.clone(),
-                            to: to.clone(),
-                        });
+                        moves.push((from, to));
                     }
+                    named.push((event, now));
                 }
                 let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
                 let mut touched: BTreeMap<PathBuf, Touch> = BTreeMap::new();
-                for event in &events {
+                for (event, now_named) in &named {
                     let Some(touches) = touches(&event.event.kind) else { continue };
                     let last = event.event.paths.len().saturating_sub(1);
-                    for (n, path) in event.event.paths.iter().enumerate() {
+                    for (n, (path, now_named)) in event.event.paths.iter().zip(now_named).enumerate() {
                         // Everything else in the folders we watch belongs to
                         // somebody else. This is where it stops.
                         if !wanted.wants(path) {
                             continue;
                         }
                         let now = if n == last { touches.1 } else { touches.0 };
-                        let first = touched.get(path).copied();
-                        touched.insert(path.clone(), first.map_or(now, |first| both(first, now)));
+                        let first = touched.get(now_named).copied();
+                        touched.insert(now_named.clone(), first.map_or(now, |first| both(first, now)));
                     }
                 }
                 if !touched.is_empty() {
@@ -3409,6 +3426,18 @@ mod tests {
         assert!(!heard(Duration::from_millis(1500)), "looked with nobody here");
         fs.attend(true);
         assert!(heard(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn what_happens_in_a_renamed_folder_is_said_of_its_new_name() {
+        let path = Path::new;
+        let moves = [(path("/p/a"), path("/p/z")), (path("/p/z/in"), path("/p/z/out"))];
+        assert_eq!(after(path("/p/a/one"), &moves), path("/p/z/one"));
+        assert_eq!(after(path("/p/a/in/one"), &moves), path("/p/z/out/one"));
+        // Itself it is what the move says of it, and by then may be another.
+        assert_eq!(after(path("/p/a"), &moves), path("/p/a"));
+        assert_eq!(after(path("/p/ab/one"), &moves), path("/p/ab/one"));
+        assert_eq!(after(path("/p/a/one"), &[]), path("/p/a/one"));
     }
 
     /// A walk whose question has been asked again stops, and says nothing.

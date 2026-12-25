@@ -182,11 +182,9 @@ fn a_renamed_folder_takes_what_is_in_it_along() {
     let mut on = On::new("check-folder", &["p/a/b"], &["p/a/open", "p/a/b/deep"]);
     on.want(&["p", "p/a", "p/a/b"], &["p/a/open", "p/a/b/deep"]);
     on.mv("p/a", "p/z");
-    // After the move and before anybody knew of it.
-    write(on.at("p/z/open"), "more text").unwrap();
     let changes = on.round();
     on.assert_moved(&changes, &[("p/a", "p/z")]);
-    for (path, touch) in [("p/a", Touch::Deleted), ("p/z", Touch::Created), ("p/z/open", Touch::Created), ("p/z/b/deep", Touch::Created)] {
+    for (path, touch) in [("p/a", Touch::Deleted), ("p/z", Touch::Created)] {
         assert_eq!(changes.touched.get(&on.at(path)), Some(&touch), "{path}");
     }
     // As it is asked for once the move is known.
@@ -340,6 +338,170 @@ fn shown_folders_can_be_renamed_by_anybody() {
     std::fs::rename(on.at("p"), on.at("q")).unwrap();
 }
 
+/// It is where it went, not where its folder did; and its folder is first, so
+/// whoever follows them has it in there by the second.
+#[test]
+fn a_file_taken_out_of_a_renamed_folder_is_followed_out_of_it() {
+    let mut on = On::new("check-taken-out", &["p/a"], &["p/a/open", "p/a/stays"]);
+    on.want(&["p", "p/a"], &["p/a/open", "p/a/stays"]);
+    on.mv("p/a", "p/z");
+    on.mv("p/z/open", "p/out");
+    let changes = on.round();
+    on.assert_moved(&changes, &[("p/a", "p/z"), ("p/z/open", "p/out")]);
+}
+
+/// Deleted from a folder that was renamed, it is nowhere.
+#[test]
+fn a_file_deleted_in_a_renamed_folder_is_deleted() {
+    let mut on = On::new("check-deleted-within", &["p/a"], &["p/a/open"]);
+    on.want(&["p", "p/a"], &["p/a/open"]);
+    on.mv("p/a", "p/z");
+    delete::file(&on.at("p/z/open")).unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[("p/a", "p/z")]);
+    assert_eq!(changes.touched.get(&on.at("p/z/open")), None);
+}
+
+#[test]
+fn files_that_swap_names_are_changed_and_not_moved() {
+    let mut on = On::new("check-swapped", &[], &["p/a", "p/b"]);
+    on.want(&["p"], &["p/a", "p/b"]);
+    on.mv("p/a", "p/c");
+    on.mv("p/b", "p/a");
+    on.mv("p/c", "p/b");
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(&changes, &[("p/a", Touch::Changed), ("p/b", Touch::Changed)]);
+}
+
+/// The one open is the log, whichever file is behind the name.
+#[test]
+fn a_rotated_log_is_still_the_log() {
+    let mut on = On::new("check-rotated", &[], &["p/log", "p/log.1"]);
+    on.want(&["p"], &["p/log"]);
+    on.mv("p/log.1", "p/log.2");
+    on.mv("p/log", "p/log.1");
+    write(on.at("p/log"), "").unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    assert_eq!(changes.touched.get(&on.at("p/log")), Some(&Touch::Changed));
+}
+
+#[test]
+fn what_is_moved_away_and_back_was_never_gone() {
+    let mut on = On::new("check-there-and-back", &["p/a"], &["p/a/open"]);
+    on.want(&["p", "p/a"], &["p/a/open"]);
+    on.mv("p/a", "p/b");
+    on.mv("p/b", "p/a");
+    assert_eq!(on.round(), Changes::default());
+}
+
+/// Put back from a copy, a file is older than it was, and as long.
+#[test]
+fn an_older_file_of_the_same_size_is_another_text() {
+    let mut on = On::new("check-older", &[], &["p/open"]);
+    on.want(&["p"], &["p/open"]);
+    let file = std::fs::OpenOptions::new().write(true).open(on.at("p/open")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    drop(file);
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/open", Touch::Changed)]);
+}
+
+#[test]
+fn a_shown_folder_that_became_a_file_is_a_folder_gone() {
+    let mut on = On::new("check-other-kind", &["p/a/in"], &["p/b"]);
+    on.want(&["p", "p/a"], &[]);
+    delete::dir_all(&on.at("p/a")).unwrap();
+    delete::file(&on.at("p/b")).unwrap();
+    write(on.at("p/a"), "text").unwrap();
+    create_dir_all(on.at("p/b")).unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    assert_ne!(changes.touched.get(&on.at("p/a")), None);
+    assert_eq!(changes.touched.get(&on.at("p/b")), Some(&Touch::Changed));
+    assert!(on.checker.folders[&on.at("p/a")].is_none());
+    assert_eq!(on.round(), Changes::default());
+}
+
+#[test]
+fn an_open_file_deleted_with_its_folder_is_deleted() {
+    let mut on = On::new("check-with-folder", &["p/a"], &["p/a/open"]);
+    on.want(&["p", "p/a"], &["p/a/open"]);
+    delete::dir_all(&on.at("p/a")).unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(&changes, &[("p/a", Touch::Deleted), ("p/a/open", Touch::Deleted)]);
+}
+
+/// Many at once: a selection dragged from one folder to another.
+#[test]
+fn a_thousand_files_moved_together_are_each_followed() {
+    let mut on = On::new("check-thousand", &["p", "q"], &[]);
+    let names: Vec<String> = (0..1000).map(|n| format!("{n:04}")).collect();
+    for name in &names {
+        write(on.at("p").join(name), "").unwrap();
+    }
+    on.want(&["p", "q"], &[]);
+    for name in &names {
+        rename(&on.at("p").join(name), &on.at("q").join(name)).unwrap();
+    }
+    let wanted: Vec<_> = names.iter().map(|name| (on.at("p").join(name), on.at("q").join(name))).collect();
+    assert_eq!(on.round().moved, wanted);
+}
+
+/// A name need not be text.
+#[test]
+fn a_name_that_is_not_unicode_is_followed() {
+    #[cfg(unix)]
+    let name: OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'a', 0xff]);
+    #[cfg(windows)]
+    let name: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xd800]);
+    let mut on = On::new("check-not-text", &["p"], &["p/a"]);
+    on.want(&["p"], &[]);
+    let to = on.at("p").join(name);
+    rename(&on.at("p/a"), &to).unwrap();
+    assert_eq!(on.round().moved, [(on.at("p/a"), to)]);
+}
+
+/// Unreadable for now is not deleted: nobody's tab is to say that it is.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_may_not_be_read_is_not_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut on = On::new("check-forbidden", &["p"], &["p/open"]);
+    on.want(&["p"], &["p/open"]);
+    let allow = |mode| std::fs::set_permissions(on.root.join("p"), std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let changes = on.checker.step();
+    let changes = changes.unwrap_or_else(|| loop {
+        let said = on.checker.step();
+        if !on.checker.is_going() {
+            break said.unwrap_or_default();
+        }
+    });
+    allow(0o755);
+    assert_eq!(changes, Changes::default());
+    write(on.at("p/new"), "").unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/new", Touch::Created)]);
+}
+
+/// A folder shown through a link is what the link leads to now.
+#[cfg(unix)]
+#[test]
+fn a_link_led_elsewhere_shows_what_is_there() {
+    use std::os::unix::fs::symlink;
+    let mut on = On::new("check-link", &["p", "one", "two"], &["one/a", "two/b"]);
+    symlink(on.at("one"), on.at("p/link")).unwrap();
+    on.want(&["p", "p/link"], &["p/link/a"]);
+    delete::file(&on.at("p/link")).unwrap();
+    symlink(on.at("two"), on.at("p/link")).unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(&changes, &[("p/link", Touch::Changed), ("p/link/a", Touch::Deleted), ("p/link/b", Touch::Created)]);
+}
+
 /// Where only Windows can follow a file: to a folder nobody looks at.
 #[cfg(windows)]
 mod elsewhere {
@@ -361,6 +523,41 @@ mod elsewhere {
         assert_eq!(changes.moved, [(on.at("p/a/inside"), on.at("far/a/inside")), (on.at("p/open"), to.clone())]);
         assert_eq!(changes.touched.get(&to), Some(&Touch::Created));
         assert_eq!(changes.touched.get(&on.at("p/shut")), Some(&Touch::Deleted));
+    }
+
+    /// The old name still finds it, and it has another all the same.
+    #[test]
+    fn a_name_that_changes_only_its_capitals_is_a_move() {
+        let mut on = On::new("check-capitals", &["p/dir"], &["p/open", "p/dir/inside"]);
+        on.want(&["p", "p/dir"], &["p/open", "p/dir/inside"]);
+        on.mv("p/open", "p/Open");
+        on.mv("p/dir", "p/Dir");
+        let changes = on.round();
+        on.assert_moved(&changes, &[("p/dir", "p/Dir"), ("p/open", "p/Open")]);
+        assert_eq!(on.round(), Changes::default());
+    }
+
+    /// A program that lets nobody else at its file does not make it gone.
+    #[test]
+    fn a_file_nobody_else_may_open_is_still_followed() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut on = On::new("check-exclusive", &[], &["p/open"]);
+        on.want(&[], &["p/open"]);
+        let mut held = std::fs::OpenOptions::new().append(true).share_mode(0).open(on.at("p/open")).unwrap();
+        assert_eq!(on.round(), Changes::default());
+        held.write_all(b"more").unwrap();
+        let changes = on.round();
+        on.assert_touched(&changes, &[("p/open", Touch::Changed)]);
+    }
+
+    /// A drive has nothing above it, and is a folder like another.
+    #[test]
+    fn a_whole_drive_can_be_shown() {
+        let drive = PathBuf::from(format!("{}\\", std::env::var("SystemDrive").unwrap()));
+        let listing = disk::list(&drive).unwrap();
+        assert!(listing.id.is_some());
+        assert!(listing.entries.keys().any(|name| name.eq_ignore_ascii_case("windows")));
     }
 
     #[test]
