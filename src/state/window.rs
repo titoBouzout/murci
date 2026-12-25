@@ -237,6 +237,9 @@ pub struct Window {
     /// started the moment the user moved it. Set once, when the window is
     /// restored, and never again — `geometry` above is the live one.
     pub placed: Option<crate::user::session::Geometry>,
+    /// Opened by a drop: `placed` is the size of the window it came from, whose
+    /// position is not this one's.
+    pub dropped: bool,
     /// What this window is: `None` is a window you work in — tabs, a sidebar,
     /// a status line — and `Some` is the settings window, which has none of
     /// those and shows the four files as a page instead.
@@ -307,6 +310,7 @@ impl Window {
             jumps: Trail::default(),
             geometry: Default::default(),
             placed: None,
+            dropped: false,
             settings: None,
             tab_scroll: 0.0,
         }

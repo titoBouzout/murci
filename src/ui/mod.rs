@@ -861,6 +861,10 @@ mod tests {
             "vendor/winit can no longer start a drag: the ghost would go invisible              at the window's edge — see vendor/PATCH.md and workflow rule 5"
         );
         assert!(
+            source.contains("top_edges(tools)") && state.contains("delegate_layer!(WinitState)"),
+            "vendor/winit no longer says a drag was let go of at the top of a screen"
+        );
+        assert!(
             source.contains("set_buffer_scale"),
             "the drag icon no longer says its scale, so it is drawn at the wrong size"
         );

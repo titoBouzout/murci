@@ -762,6 +762,7 @@ impl eframe::App for App {
             // dragged, while one that changed to where it *is* would be a
             // command sent every frame of the drag.
             let placed = state.win_by(id).and_then(|win| win.placed);
+            let dropped = state.win_by(id).is_some_and(|win| win.dropped);
             // The settings window is not a place you work in, so it does not
             // open at the size one does: it is a page to read down, and it
             // comes up in the middle of the screen where a thing you asked for
@@ -788,6 +789,7 @@ impl eframe::App for App {
                 .with_decorations(state.settings().window_decorations)
                 .with_icon(ui::icon::app_icon());
             if let Some(pos) = placed
+                .filter(|_| !dropped)
                 .and_then(|g| g.pos())
                 .or_else(|| settings.then(|| centered(&ctx, id, size)).flatten())
             {
@@ -800,7 +802,7 @@ impl eframe::App for App {
             // which window is about to be made is exactly what this says and
             // the answer is only used when there is one to make.
             #[cfg(target_os = "linux")]
-            winit::platform::wayland::set_toplevel_name(Some(id.session_name()));
+            winit::platform::wayland::set_toplevel_name(Some(id.session_name()), dropped);
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
                 dress(ctx, state, applied_scheme);
@@ -871,7 +873,7 @@ impl eframe::App for App {
         #[cfg(not(target_os = "linux"))]
         let waiting_on_compositor = false;
         if state.dropped_gave_up() && !waiting_on_compositor {
-            state.apply(Action::DropGaveUp, workers);
+            state.apply(Action::DropGaveUp { at_top: false }, workers);
         } else if state.dropped_waiting() {
             ctx.request_repaint();
         }
@@ -1278,7 +1280,7 @@ fn hand_to_compositor(
         ),
     };
 
-    let Some(started) = winit::platform::wayland::start_drag(offered(&handed_files(state, &ghost)), Some(icon)) else {
+    let Some(started) = winit::platform::wayland::start_drag(offered(&handed_files(state, &ghost)), Some(icon), !ghost.hand_over) else {
         return;
     };
     *handle = Some(CompositorDrag { handle: started, hand_over: ghost.hand_over });
@@ -1324,7 +1326,10 @@ fn compositor_drag_ended(
         ctx.request_repaint();
         return;
     }
-    let hand_over = drag.hand_over;
+    let given_up = match drag.hand_over {
+        true => Action::DropHandedOver,
+        false => Action::DropGaveUp { at_top: drag.handle.at_top() },
+    };
     *handle = None;
     // Whether anything is still waiting is the whole of the answer. One of our
     // windows claims the drop as it arrives — `ui::dropped` — so a drop that
@@ -1332,7 +1337,7 @@ fn compositor_drag_ended(
     // somewhere that is not a window of ours. That is a window of its own, as
     // for a tab let go of over the desktop — unless it was for the program there.
     if state.dropped_waiting() {
-        state.apply(if hand_over { Action::DropHandedOver } else { Action::DropGaveUp }, workers);
+        state.apply(given_up, workers);
     }
 }
 
@@ -1483,7 +1488,7 @@ mod tests {
         assert!(!state.dropped_waiting());
         assert_eq!((state.windows().len(), state.win().tabs.len()), (1, 2));
         state.apply(Action::DropTab(0), &workers);
-        state.apply(Action::DropGaveUp, &workers);
+        state.apply(Action::DropGaveUp { at_top: false }, &workers);
         assert_eq!(state.windows().len(), 2);
     }
 

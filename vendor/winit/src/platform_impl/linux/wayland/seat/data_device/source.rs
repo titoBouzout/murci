@@ -48,8 +48,14 @@ use sctk::reexports::client::protocol::wl_data_source::WlDataSource;
 use sctk::reexports::client::protocol::wl_shm;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
+use sctk::shell::wlr_layer::{
+    Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+    LayerSurfaceConfigure,
+};
+use sctk::shell::WaylandSurface;
 use sctk::shm::slot::{Buffer, SlotPool};
 
+use crate::platform_impl::wayland::output::MonitorHandle;
 use crate::platform_impl::wayland::state::WinitState;
 
 /// How long a target is given to read what it asked for. The same reasoning as
@@ -111,12 +117,19 @@ impl DragHandle {
     pub fn accepted(&self) -> bool {
         self.0.accepted.load(Ordering::Acquire)
     }
+
+    /// Whether it was let go of against the top edge of a screen. Only ever
+    /// true of a drag started with `top_edge`, where there is a layer shell.
+    pub fn at_top(&self) -> bool {
+        self.0.at_top.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct DragStatus {
     finished: AtomicBool,
     accepted: AtomicBool,
+    at_top: AtomicBool,
 }
 
 /// Where the implicit pointer grab is: a drag may only start from the surface
@@ -138,7 +151,49 @@ pub struct ActiveDrag {
     /// Kept alive for as long as the compositor may be reading it: a buffer
     /// dropped while it is on screen is a picture that stops being there.
     _buffer: Option<Buffer>,
+    /// The top edge of each screen, for as long as the drag lasts.
+    edges: Vec<Edge>,
+    over_edge: bool,
     status: Arc<DragStatus>,
+}
+
+/// An invisible strip along the top of a screen. The compositor tells nobody
+/// where a drag is, only which surface it is over, so the edge has to be one.
+#[derive(Debug)]
+struct Edge {
+    layer: LayerSurface,
+    buffer: Option<Buffer>,
+}
+
+/// As thin as a pointer pushed against the edge still lands on: it covers what
+/// is under it, the tabs of a maximized window included.
+const EDGE_HEIGHT: u32 = 2;
+
+fn top_edges(tools: &DragTools) -> Vec<Edge> {
+    let Some(shell) = tools.layer_shell.as_ref() else {
+        return Vec::new();
+    };
+    let monitors = tools.monitors.lock().unwrap();
+    monitors
+        .iter()
+        .map(|monitor| {
+            let layer = shell.create_layer_surface(
+                &tools.queue_handle,
+                tools.compositor.create_surface(&tools.queue_handle),
+                Layer::Overlay,
+                Some("drop-edge"),
+                Some(&monitor.proxy),
+            );
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_size(0, EDGE_HEIGHT);
+            // Over a panel at the top rather than under it.
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            // Without a buffer, which may only come once it is configured.
+            layer.commit();
+            Edge { layer, buffer: None }
+        })
+        .collect()
 }
 
 /// Everything a drag needs, owned, so that starting one borrows nothing.
@@ -152,6 +207,8 @@ pub struct DragTools {
     pub devices: Arc<Mutex<AHashMap<ObjectId, Arc<DataDevice>>>>,
     pub grab: Arc<Mutex<Option<Grab>>>,
     pub active: Arc<Mutex<Option<ActiveDrag>>>,
+    pub layer_shell: Option<Arc<LayerShell>>,
+    pub monitors: Arc<Mutex<Vec<MonitorHandle>>>,
 }
 
 thread_local! {
@@ -174,10 +231,13 @@ pub fn install(tools: DragTools) {
 /// compositor draws under the cursor; without one the drag is invisible, which
 /// is legal and is what upstream would do if it did this at all.
 ///
+/// `top_edge` asks for [`DragHandle::at_top`]. A drag with it is not offered to
+/// whatever is at the very top of a screen.
+///
 /// `None` when there is nothing to start from: not Wayland, no button down, no
 /// data device (a compositor without `wl_data_device_manager`), or a drag
 /// already in the air.
-pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>) -> Option<DragHandle> {
+pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>, top_edge: bool) -> Option<DragHandle> {
     TOOLS.with_borrow(|tools| {
         let tools = tools.as_ref()?;
         if tools.active.lock().unwrap().is_some() {
@@ -219,6 +279,8 @@ pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>) -> Option<DragHan
             data,
             icon: surface,
             _buffer: buffer,
+            edges: if top_edge { top_edges(tools) } else { Vec::new() },
+            over_edge: false,
             status: status.clone(),
         });
         // Out of our buffer and on its way, so the drag begins now rather than
@@ -331,6 +393,67 @@ impl DataSourceHandler for WinitState {
         // Which of copy and move the compositor settled on. Nothing here acts
         // on it: what a drop *means* is the program's, and it knows what it
         // put in the air.
+    }
+}
+
+impl LayerShellHandler for WinitState {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if let Some(active) = self.drag_tools.active.lock().unwrap().as_mut() {
+            active.edges.retain(|edge| edge.layer != *layer);
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let mut active = self.drag_tools.active.lock().unwrap();
+        let edge = active.as_mut().and_then(|active| active.edges.iter_mut().find(|edge| edge.layer == *layer));
+        let (Some(edge), Ok(width)) = (edge, i32::try_from(configure.new_size.0)) else {
+            return;
+        };
+        if width == 0 {
+            return;
+        }
+        let height = EDGE_HEIGHT as i32;
+        let mut pool = self.drag_tools.icon_pool.lock().unwrap();
+        let (buffer, canvas) = match pool.create_buffer(width, height, width * 4, wl_shm::Format::Argb8888) {
+            Ok(made) => made,
+            Err(err) => {
+                warn!("no buffer for the edge of the screen: {err}");
+                return;
+            },
+        };
+        canvas.fill(0);
+        if let Err(err) = buffer.attach_to(layer.wl_surface()) {
+            warn!("the edge of the screen could not be mapped: {err}");
+            return;
+        }
+        layer.wl_surface().damage_buffer(0, 0, width, height);
+        layer.commit();
+        edge.buffer = Some(buffer);
+    }
+}
+
+impl ActiveDrag {
+    /// The pointer came over a surface: is it the top edge of a screen?
+    pub fn entered(&mut self, surface: &WlSurface) -> bool {
+        self.over_edge = self.edges.iter().any(|edge| edge.layer.wl_surface() == surface);
+        self.over_edge
+    }
+
+    pub fn left(&mut self) {
+        self.over_edge = false;
+    }
+
+    /// Let go of. Said before the drag finishes, so whoever sees that sees this.
+    pub fn dropped(&self) -> bool {
+        self.status.at_top.store(self.over_edge, Ordering::Release);
+        self.over_edge
     }
 }
 

@@ -82,9 +82,7 @@ fn main() -> eframe::Result<()> {
         // And the window about to be made is the first one, which is what the
         // session file's top-level fields are about. Every other window names
         // itself in the frame loop, just before it is shown.
-        winit::platform::wayland::set_toplevel_name(Some(
-            crate::state::window::FIRST.session_name(),
-        ));
+        winit::platform::wayland::set_toplevel_name(Some(crate::state::window::FIRST.session_name()), false);
     }
 
     let mut viewport = egui::ViewportBuilder::default()

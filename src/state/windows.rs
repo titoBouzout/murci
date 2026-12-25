@@ -953,6 +953,7 @@ impl AppState {
                     what: Dropped::Tab(view),
                     from: self.win().id,
                     at: std::time::Instant::now(),
+                    at_top: self.carried_to_top(),
                 });
     }
 
@@ -964,6 +965,7 @@ impl AppState {
                     what: Dropped::Paths(paths),
                     from: self.win().id,
                     at: std::time::Instant::now(),
+                    at_top: self.carried_to_top(),
                 });
     }
 
@@ -979,8 +981,14 @@ impl AppState {
                 }
     }
 
-    pub(super) fn drop_gave_up(&mut self, w: &Workers) {
+    /// A pointer pushed against the top edge stops on its first row.
+    fn carried_to_top(&self) -> bool {
+        self.carrying.and_then(|carried| carried.at).is_some_and(|at| at.y <= 1.0)
+    }
+
+    pub(super) fn drop_gave_up(&mut self, at_top: bool, w: &Workers) {
                 let Some(drop) = self.pending_drop.take() else { return };
+                let like = self.win_by(drop.from).map(|win| win.geometry).unwrap_or_default();
                 match drop.what {
                     Dropped::Tab(view) => {
                         let Some((window, index)) = self.locate_view(view) else {
@@ -1003,6 +1011,13 @@ impl AppState {
                     // from get, which is why it is one arm and not two.
                     Dropped::Paths(paths) => self.apply(Action::PathsToNewWindow(paths), w),
                 }
+                // The size of the window it came from — what that one un-maximizes
+                // to, if it is maximized: only the top edge opens one that is.
+                let shape = crate::user::session::Geometry { maximized: at_top || drop.at_top, ..like };
+                let win = self.win_mut();
+                win.placed = Some(shape);
+                win.geometry = shape;
+                win.dropped = true;
     }
 
     pub(super) fn focus_window(&mut self, id: crate::state::window::WindowId) {

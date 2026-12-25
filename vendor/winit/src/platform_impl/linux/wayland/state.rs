@@ -19,6 +19,7 @@ use sctk::output::{OutputHandler, OutputState};
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::pointer::ThemedPointer;
 use sctk::seat::SeatState;
+use sctk::shell::wlr_layer::LayerShell;
 use sctk::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
 use sctk::shell::xdg::XdgShell;
 use sctk::shell::WaylandSurface;
@@ -165,7 +166,8 @@ impl WinitState {
         };
 
         let output_state = OutputState::new(globals, queue_handle);
-        let monitors = output_state.outputs().map(MonitorHandle::new).collect();
+        // MURCI PATCH: shared, so a drag can find the top edge of each.
+        let monitors = Arc::new(Mutex::new(output_state.outputs().map(MonitorHandle::new).collect()));
 
         let seat_state = SeatState::new(globals, queue_handle);
 
@@ -195,6 +197,8 @@ impl WinitState {
             devices: Default::default(),
             grab: Default::default(),
             active: Default::default(),
+            layer_shell: LayerShell::bind(globals, queue_handle).ok().map(Arc::new),
+            monitors: monitors.clone(),
         };
 
         let mut seats = AHashMap::default();
@@ -249,7 +253,7 @@ impl WinitState {
                 .ok(),
             pointer_surfaces: Default::default(),
 
-            monitors: Arc::new(Mutex::new(monitors)),
+            monitors,
             events_sink: EventSink::new(),
             loop_handle,
             // Make it true by default.
@@ -498,5 +502,7 @@ sctk::delegate_compositor!(WinitState);
 sctk::delegate_output!(WinitState);
 sctk::delegate_registry!(WinitState);
 sctk::delegate_shm!(WinitState);
+// MURCI PATCH: the top edge of a screen, while something is dragged.
+sctk::delegate_layer!(WinitState);
 sctk::delegate_xdg_shell!(WinitState);
 sctk::delegate_xdg_window!(WinitState);

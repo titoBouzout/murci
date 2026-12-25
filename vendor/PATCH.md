@@ -126,6 +126,11 @@ of Wayland drag-and-drop; it is the wiring upstream never wrote.
    `start_drag`. Plus `DataSourceHandler`, which answers a target's request for
    the data and tears the drag down when it ends.
 
+   It also puts an invisible layer surface (`zwlr_layer_shell_v1`) along the
+   top edge of each screen while a drag that asked for it lasts. Nothing else
+   says a drag was let go of there: the compositor names the surface under the
+   pointer, never a position. Without the global, `at_top` is always false.
+
 5. **`platform/wayland.rs`** — `start_drag`, `DragData`, `DragIcon` and
    `DragHandle`, the public API for it.
 
@@ -269,7 +274,8 @@ cargo builds both and the binary ends up with two event loops in it.
      pointer over the desktop and over other programs, not vanish at the edge.
    - drag it into another window of the editor — that window should light up
      and take the tab, with its carets and its scroll.
-   - let it go over the desktop — it should become a window of its own.
+   - let it go over the desktop — it should become a window of its own, the
+     size of the one it came from; against the top of a screen, maximized.
    - drag a tab onto a file manager — it should copy the file, and the tab
      should stay where it is.
 

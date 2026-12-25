@@ -493,6 +493,9 @@ struct PendingDrop {
     what: Dropped,
     from: WindowId,
     at: std::time::Instant,
+    /// Let go of against the top of the desktop, where the pointer's place on
+    /// it is known. A window opened for it is maximized.
+    at_top: bool,
 }
 
 /// What a pointer can carry out of a window and let go of over another one.
@@ -2985,7 +2988,7 @@ impl AppState {
             }
             Action::Carrying(carried) => self.carrying = carried,
             Action::TakeDropped(to) => self.take_dropped(to, w),
-            Action::DropGaveUp => self.drop_gave_up(w),
+            Action::DropGaveUp { at_top } => self.drop_gave_up(at_top, w),
             Action::DropHandedOver => self.pending_drop = None,
             Action::NewWindow => {
                 let id = self.open_window();

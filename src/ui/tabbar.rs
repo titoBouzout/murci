@@ -420,12 +420,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // behind and a new window saying exactly what this one already said.
         if response.drag_stopped() {
             ui.data_mut(|d| d.remove::<f32>(grab_id));
-            // Nothing is in the air any more, whichever way this ends: the
-            // windows that were lit go dark on this frame rather than on the
-            // one the drop happens to resolve on, which can be a few later.
-            if state.carrying().is_some() {
-                actions.push(Action::Carrying(None));
-            }
             let outside = response
                 .interact_pointer_pos()
                 .is_some_and(|p| !ui.ctx().viewport_rect().contains(p));
@@ -436,6 +430,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             };
             if let Some(command) = command {
                 actions.extend(command.to_action_for(state, &Target::Tab(index)));
+            }
+            // Nothing is in the air any more, whichever way this ends: the
+            // windows that were lit go dark on this frame rather than on the
+            // one the drop happens to resolve on, which can be a few later.
+            // After the drop, which reads where it was let go of.
+            if state.carrying().is_some() {
+                actions.push(Action::Carrying(None));
             }
         }
     }

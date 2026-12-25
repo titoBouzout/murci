@@ -15473,10 +15473,42 @@ fn main(el: DOMElement)
         state.apply(Action::NewFile, &w);
         let moving = state.win().tabs[1].id;
         state.apply(Action::DropTab(1), &w);
-        state.apply(Action::DropGaveUp, &w);
+        state.apply(Action::DropGaveUp { at_top: false }, &w);
         assert_eq!(state.windows().len(), 2);
         assert_eq!(state.windows()[0].tabs.len(), 1);
         assert_eq!(state.windows()[1].tabs[0].id, moving);
+    }
+
+    /// The window a drop opens is the size of the one it came from, and
+    /// maximized only at the top of the screen — said by the display server, or
+    /// read off where the pointer was.
+    #[test]
+    fn a_drop_opens_a_window_shaped_like_the_one_it_left() {
+        use crate::user::session::Geometry;
+        let (w, _rx) = Workers::new();
+        let from = Geometry { x: 30.0, y: 40.0, w: 1234.0, h: 777.0, maximized: true };
+        for (at_top, pointer, maximized) in [
+            (false, None, false),
+            (true, None, true),
+            (false, Some(egui::pos2(500.0, 0.0)), true),
+            (false, Some(egui::pos2(500.0, 300.0)), false),
+        ] {
+            for drop in [Action::DropTab(1), Action::DropPaths(vec!["/dropped".into()])] {
+                let mut state = AppState::default();
+                state.apply(Action::NewFile, &w);
+                state.apply(Action::NewFile, &w);
+                let first = state.win().id;
+                state.apply(Action::WindowGeometry(first, from), &w);
+                state.apply(Action::Carrying(Some(Carried { from: first, at: pointer })), &w);
+                state.apply(drop, &w);
+                state.apply(Action::Carrying(None), &w);
+                state.apply(Action::DropGaveUp { at_top }, &w);
+                let [old, new] = state.windows() else { panic!("no window was opened") };
+                assert_eq!(new.placed, Some(Geometry { maximized, ..from }));
+                assert!(new.dropped && !old.dropped);
+                assert_eq!((old.geometry, old.placed), (from, None), "the one it left is untouched");
+            }
+        }
     }
 
     /// A tab in the air lights up the window it is over, and only that one:
@@ -15587,7 +15619,7 @@ fn main(el: DOMElement)
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::DropPaths(vec![dir.clone()]), &w);
-        state.apply(Action::DropGaveUp, &w);
+        state.apply(Action::DropGaveUp { at_top: false }, &w);
         pump(&mut state, &w, &rx, |state| state.opening.is_empty());
         assert_eq!(state.windows().len(), 2);
         assert_eq!(state.windows()[1].tree.roots(), vec![dir.clone()]);

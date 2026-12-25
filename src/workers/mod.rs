@@ -124,7 +124,7 @@ mod tests {
         }
         assert!(!ctx.has_requested_repaint(), "nothing is waiting to paint");
 
-        workers.actions.send(Action::DropGaveUp).unwrap();
+        workers.actions.send(Action::DropGaveUp { at_top: false }).unwrap();
         inbox
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the reply crossed to the frame loop");

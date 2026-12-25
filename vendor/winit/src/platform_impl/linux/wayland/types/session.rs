@@ -94,16 +94,17 @@ fn learned() -> &'static Mutex<Option<String>> {
 /// reason the session is one: window attributes are the program's own type,
 /// shared with every other backend, and a name that means something only here
 /// has no business in it.
-fn naming() -> &'static Mutex<Option<String>> {
-    static NAMING: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+fn naming() -> &'static Mutex<Option<(String, bool)>> {
+    static NAMING: OnceLock<Mutex<Option<(String, bool)>>> = OnceLock::new();
     NAMING.get_or_init(Default::default)
 }
 
 /// Name the *next* window this process makes, so the compositor puts it back
 /// where the window of that name was left. Set it again before each window;
-/// [`None`] leaves the next window out of the session altogether.
-pub fn set_toplevel_name(name: Option<String>) {
-    *naming().lock().unwrap() = name;
+/// [`None`] leaves the next window out of the session altogether. `fresh` is a
+/// window that is not the one of that name last run: what was kept is dropped.
+pub fn set_toplevel_name(name: Option<String>, fresh: bool) {
+    *naming().lock().unwrap() = name.map(|name| (name, fresh));
 }
 
 /// Come back into this session, if the compositor still has it. Called before
@@ -160,9 +161,12 @@ impl SessionState {
     /// toplevel's state, neither of which anything here does, so it is left
     /// for the connection to drop with everything else at exit.
     pub fn restore(&mut self, toplevel: &XdgToplevel, queue_handle: &QueueHandle<WinitState>) {
-        let Some(name) = naming().lock().unwrap().clone() else {
+        let Some((name, fresh)) = naming().lock().unwrap().clone() else {
             return;
         };
+        if fresh {
+            self.session.remove_toplevel(name.clone());
+        }
         let _ = self.session.restore_toplevel(toplevel, name, queue_handle, ());
     }
 }

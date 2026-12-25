@@ -377,7 +377,10 @@ pub enum Action {
     TakeDropped(crate::state::window::WindowId),
     /// Long enough: no window has the pointer, so the drop was onto the desktop
     /// — a tab becomes a window of its own, and dropped rows open one.
-    DropGaveUp,
+    ///
+    /// `at_top` is the display server saying it was the top edge of a screen;
+    /// where it says where the pointer is instead, the drop already knows.
+    DropGaveUp { at_top: bool },
     /// It was for the program it was let go of over: nothing opens here.
     DropHandedOver,
     /// Reopen the most recently closed file.

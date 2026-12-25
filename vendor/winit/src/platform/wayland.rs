@@ -43,12 +43,15 @@ pub use crate::platform_impl::wayland::seat::data_device::source::{
 /// The drag is over when the returned handle says so, and until then the
 /// compositor has the pointer: no pointer events arrive at all.
 ///
+/// `top_edge` asks for [`DragHandle::at_top`]: whether it was let go of against
+/// the top edge of a screen.
+///
 /// [`None`] when there is nothing to start: not a Wayland session, no button
 /// down, no `wl_data_device_manager` on this compositor, or a drag already in
 /// the air.
 #[cfg(wayland_platform)]
-pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>) -> Option<DragHandle> {
-    crate::platform_impl::wayland::seat::data_device::source::start_drag(data, icon)
+pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>, top_edge: bool) -> Option<DragHandle> {
+    crate::platform_impl::wayland::seat::data_device::source::start_drag(data, icon, top_edge)
 }
 
 /// MURCI PATCH: come back into the session the compositor is keeping
@@ -76,9 +79,12 @@ pub fn set_session_id(id: Option<String>) {
 /// The program's to say rather than this layer's: nothing here can tell one
 /// window of a program from another, and counting them in the order they are
 /// made is wrong the first time a run makes a window the next run does not.
+///
+/// `fresh` says it is not the window that had the name last run, so it is not
+/// to be given that one's place and size.
 #[cfg(wayland_platform)]
-pub fn set_toplevel_name(name: Option<String>) {
-    crate::platform_impl::wayland::types::session::set_toplevel_name(name);
+pub fn set_toplevel_name(name: Option<String>, fresh: bool) {
+    crate::platform_impl::wayland::types::session::set_toplevel_name(name, fresh);
 }
 
 /// MURCI PATCH: the session to ask for next time — the one restored, or

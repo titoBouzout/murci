@@ -85,6 +85,14 @@ impl DataDeviceHandler for WinitState {
         _y: f64,
         surface: &WlSurface,
     ) {
+        // The top edge of a screen takes a drag of ours and is no window.
+        if self.drag_tools.active.lock().unwrap().as_mut().is_some_and(|drag| drag.entered(surface)) {
+            if let Some(offer) = drag_offer(data_device) {
+                offer.accept_mime_type(offer.serial, Some(OURS.into()));
+                offer.set_actions(DndAction::Move, DndAction::Move);
+            }
+            return;
+        }
         let window_id = make_wid(surface);
         if !self.windows.get_mut().contains_key(&window_id) {
             return;
@@ -123,6 +131,9 @@ impl DataDeviceHandler for WinitState {
     }
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        if let Some(drag) = self.drag_tools.active.lock().unwrap().as_mut() {
+            drag.left();
+        }
         // Taken, not read: a drag that left is over as far as this window is
         // concerned, and the drop that follows a `leave` is somebody else's.
         let Some(dnd) = self.dnd.take() else {
@@ -145,6 +156,13 @@ impl DataDeviceHandler for WinitState {
     }
 
     fn drop_performed(&mut self, conn: &Connection, _: &QueueHandle<Self>, data_device: &WlDataDevice) {
+        if self.drag_tools.active.lock().unwrap().as_ref().is_some_and(|drag| drag.dropped()) {
+            if let Some(offer) = drag_offer(data_device) {
+                offer.finish();
+                offer.destroy();
+            }
+            return;
+        }
         // `leave` does not arrive for a drop, so this is where the drag ends.
         let Some(dnd) = self.dnd.take() else {
             return;
