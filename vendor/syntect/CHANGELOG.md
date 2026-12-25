@@ -162,7 +162,7 @@
 - Replace `bincode` with `serde-wincode`; dumps already on disk still load. Fixes [#606] and [#623] ([#694], [#705])
 - Require `plist` 1.11, which reads a CDATA section as its text ([#703], [#705])
 - Drop `fnv` [#705]
-- Raise the floors to versions syntect builds with: `regex-syntax` 0.8.5, `serde` and `serde_derive` 1.0.220, `serde_json` 1.0.70; CI checks the library at its direct minimal versions ([#446])
+- Raise the floors to versions syntect builds with: `regex-syntax` 0.8.5, `serde` and `serde_derive` 1.0.228, `serde_json` 1.0.70; CI checks the library at its direct minimal versions ([#446])
 
 ### Docs
 

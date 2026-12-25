@@ -949,7 +949,7 @@ mod tests {
     #[test]
     #[cfg(all(feature = "default-syntaxes", feature = "metadata"))]
     fn the_default_metadata_reads_cdata_markers() {
-        let set = SyntaxSet::load_defaults_newlines();
+        let set = crate::parsing::SyntaxSet::load_defaults_newlines();
         let html = [Scope::new("text.html.basic").unwrap()];
         let metadata = set.metadata().metadata_for_scope(&html);
         assert_eq!(metadata.block_comment(), Some(("<!-- ", " -->")));
