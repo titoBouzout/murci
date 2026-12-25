@@ -945,6 +945,16 @@ mod tests {
             .line_comment_disables_indent());
     }
 
+    /// Sublime's definitions write a marker holding a `<` as a CDATA section.
+    #[test]
+    #[cfg(all(feature = "default-syntaxes", feature = "metadata"))]
+    fn the_default_metadata_reads_cdata_markers() {
+        let set = SyntaxSet::load_defaults_newlines();
+        let html = [Scope::new("text.html.basic").unwrap()];
+        let metadata = set.metadata().metadata_for_scope(&html);
+        assert_eq!(metadata.block_comment(), Some(("<!-- ", " -->")));
+    }
+
     #[test]
     fn metadata_load_keeps_a_string_comment_marker() {
         let items = serde_json::json!({

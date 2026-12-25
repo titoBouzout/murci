@@ -38,6 +38,7 @@
 
 ### Fixes
 
+- A CDATA section in a `.tmPreferences` or `.tmTheme` is read as its text rather than as nothing; the default metadata has the comment markers and indentation rules written that way, HTML's and XML's among them
 - A pattern was skipped on lines it matches where the literal prefilter read it more narrowly than the engine: a class with `--` or `~~` (`[+--]`), a POSIX class matching past ASCII (`[[:space:]]`), and an optional start in front of a lookaround (`(?:0x)?(?<!\w)\d+`)
 - `Regex::is_match` matches at the start of the text with every engine, as it did with Oniguruma; with the others an indentation rule such as Go's `\s*\)` was true of any line holding a `)`
 - A theme rule with a `fontStyle` word or a colour that does not read keeps the rest of its style, as in Sublime Text
@@ -159,7 +160,7 @@
 - Add `ferroni` 2.9 as an optional dependency, behind `regex-ferroni`
 - Add `csscolorparser` 0.9 as an optional dependency, behind `plist-load`, for theme colours written as CSS
 - Replace `bincode` with `serde-wincode`; dumps already on disk still load. Fixes [#606] and [#623] ([#694], [#705])
-- Require `plist` 1.10 ([#703], [#705])
+- Require `plist` 1.11, which reads a CDATA section as its text ([#703], [#705])
 - Drop `fnv` [#705]
 - Raise the floors to versions syntect builds with: `regex-syntax` 0.8.5, `serde` and `serde_derive` 1.0.220, `serde_json` 1.0.70; CI checks the library at its direct minimal versions ([#446])
 
