@@ -777,6 +777,12 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
     }
 }
 
+/// Whether a read failed for there being no file: nothing has the name, or a
+/// folder does, which each system refuses in its own words.
+fn is_no_file(path: &Path, why: &std::io::Error) -> bool {
+    why.kind() == std::io::ErrorKind::NotFound || path.is_dir()
+}
+
 /// What `path` is called once these are done. A watch is on a folder and goes
 /// on calling it what it was: until it is put on again, what is said to happen
 /// in a folder that was renamed happened in the one it is now.
@@ -1369,7 +1375,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                     // not an error. Gone is still worth knowing — its tab is
                     // now the only copy.
                     Err(e) => {
-                        if e.kind() == std::io::ErrorKind::NotFound {
+                        if is_no_file(&path, &e) {
                             let _ = actions.send(Action::FileGone { path: path.clone() });
                         }
                         if asked {
@@ -1390,7 +1396,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                         continue;
                     }
                     if let Err(e) = &read
-                        && e.kind() == std::io::ErrorKind::NotFound
+                        && is_no_file(&path, e)
                     {
                         let _ = actions.send(Action::FileGone { path: path.clone() });
                     }

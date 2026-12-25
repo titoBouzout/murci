@@ -3049,6 +3049,7 @@ impl AppState {
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
             Action::PathMoved { from, to } => {
+                self.part_unsaved(&from, &to, w);
                 self.retarget(&from, &to, w);
                 self.arrived(&from, &to, w);
             }
@@ -5531,6 +5532,40 @@ impl AppState {
         // The folders being watched for the open files' sake are different
         // folders now.
         self.doc_watches_due = true;
+    }
+
+    /// An open file is about to land on another that is open with unsaved text.
+    /// Merging would lose that text, and nobody was asked: its file is gone, so
+    /// it stays as a buffer without one.
+    fn part_unsaved(&mut self, from: &Path, to: &Path, w: &Workers) {
+        let landed_on: Vec<(DocId, PathBuf)> = self
+            .docs
+            .iter()
+            .filter(|(_, doc)| doc.edited())
+            .filter_map(|(id, doc)| Some((id, doc.path.clone()?)))
+            .filter(|(id, path)| {
+                let Ok(rest) = path.strip_prefix(to) else { return false };
+                let source = if rest == Path::new("") { from.to_path_buf() } else { from.join(rest) };
+                self.doc_by_path(&source).is_some_and(|source| source != *id)
+            })
+            .collect();
+        for (id, path) in landed_on {
+            self.withdraw(id, w);
+            self.conflicts.remove(&path);
+            if let Some(doc) = self.docs.get_mut(id) {
+                doc.path = None;
+                doc.disk = None;
+                doc.gone = false;
+                doc.git_branch = None;
+                doc.history.never_saved();
+            }
+            // A tab of results may be all that was showing it.
+            let is_shown = self.views.iter().any(|(view, v)| v.doc == id && self.locate_view(*view).is_some());
+            if !is_shown {
+                self.open_doc_tab(id);
+            }
+            self.unlink_doc(id, w);
+        }
     }
 
     /// Two documents turned out to be one file. Every view of `stale` is moved

@@ -92,7 +92,8 @@ A rename, move, Save As, renamed parent folder or watcher-spotted move is a
   `close_after_save`, the reopen list, sidebar roots/expansion/selection, doc
   watches.
 - **Retargeting onto an open path merges** (`absorb`): one rope, every view
-  keeps its own carets.
+  keeps its own carets. Unless another program did it and the file it landed on
+  has unsaved text: that stays, as a buffer without a file (`part_unsaved`).
 - **Never walk what moved**; what is open is already in `docs`.
 - **Saving must never resurrect the old file.** When in doubt, retarget.
 
