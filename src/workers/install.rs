@@ -31,7 +31,7 @@ pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
         .spawn(move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let task = Work::new(format!("Installing {}", plan.command)).stopped_at(&cancel).start(&actions);
-            let done = steps(&actions, language, &plan, &cancel);
+            let done = plan.carry_out(|| steps(&actions, language, &plan, &cancel));
             task.finish(Ended::of(&done, &cancel));
             let _ = actions.send(Action::InstallFinished {
                 job: Job::Server(language),

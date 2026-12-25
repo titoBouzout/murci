@@ -77,6 +77,18 @@ pub struct Known {
     /// What the install needs, or how to get the server by hand.
     pub hint: &'static str,
     pub found: Found,
+    pub release: Option<Release>,
+}
+
+/// Where a server that is downloaded goes.
+#[derive(Clone, Copy)]
+pub struct Release {
+    /// Its folder under the folder of servers. Not directly in that, which is
+    /// on the `PATH` of a server: a folder found there by a server's name is
+    /// an error, where nothing found is one to install.
+    pub folder: &'static str,
+    /// Where in that the executable is.
+    pub bin: &'static str,
 }
 
 /// Python, and its `pip` in the virtualenv, by what each platform calls them.
@@ -89,16 +101,16 @@ const PIP: &str = if cfg!(windows) { "{root}/venv/Scripts/pip" } else { "{root}/
 const VSCODE_SERVERS: &str = "@t1ckbase/vscode-langservers-extracted@2.0.6";
 
 /// What the installs that download a release spell as `{name}`, `{root}` apart.
-/// Those whose files are named by their version have it here, and in the folder
-/// they go in, so a newer one never lands on top of an older.
+/// Those whose files are named by their version have it here.
 const RELEASES: &[(&str, &str)] = &[
     ("{clangd}", "23.1.0"),
     ("{clangd-for}", CLANGD_FOR),
     ("{luals}", "3.19.4"),
     ("{luals-for}", LUALS_FOR),
     ("{marksman-for}", MARKSMAN_FOR),
-    ("{jdtls}", "1.64.0"),
-    ("{jdtls-build}", "202612071418"),
+    // The last that runs on Java 21; those after it want 25.
+    ("{jdtls}", "1.61.0"),
+    ("{jdtls-build}", "202609031315"),
 ];
 
 const ARM: bool = cfg!(target_arch = "aarch64");
@@ -144,13 +156,18 @@ const MARKSMAN_FOR: &str = if LINUX && INTEL {
 const CLANGD_URL: &str = "https://github.com/clangd/clangd/releases/download/{clangd}/clangd-{clangd-for}-{clangd}.zip";
 const MARKSMAN_URL: &str = "https://github.com/artempyanykh/marksman/releases/latest/download/{marksman-for}";
 
-/// Where the servers that come as a folder have their executable, under the
+const CLANGD: Release = Release { folder: "releases/clangd", bin: "clangd_{clangd}/bin" };
+const LUALS: Release = Release { folder: "releases/lua-language-server", bin: "bin" };
+const MARKSMAN: Release = Release { folder: "releases/marksman", bin: "" };
+const JDTLS: Release = Release { folder: "releases/jdtls", bin: "bin" };
+
+/// Where the servers that are downloaded have their executable, under the
 /// folder of servers.
-pub fn release_bin_dirs() -> impl Iterator<Item = String> {
-    ["clangd_{clangd}/bin", "lua-language-server-{luals}/bin", "jdtls-{jdtls}/bin"].into_iter().map(release)
+pub fn release_bin_dirs() -> impl Iterator<Item = PathBuf> {
+    [CLANGD, LUALS, MARKSMAN, JDTLS].into_iter().map(|release| Path::new(release.folder).join(fill_in(release.bin)))
 }
 
-fn release(text: &str) -> String {
+fn fill_in(text: &str) -> String {
     RELEASES.iter().fold(text.to_string(), |text, (name, value)| text.replace(name, value))
 }
 
@@ -171,10 +188,10 @@ pub fn candidates(language: Language) -> &'static [Known] {
     }
     macro_rules! row {
         ($command:expr, $args:expr, $install:expr, $hint:expr) => {
-            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named }
+            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named, release: None }
         };
         ($command:expr, $args:expr, $install:expr, $env:expr, $hint:expr) => {
-            Known { command: $command, args: $args, install: $install, env: $env, hint: $hint, found: Found::Named }
+            Known { command: $command, args: $args, install: $install, env: $env, hint: $hint, found: Found::Named, release: None }
         };
     }
     // The npm packages all install the same way; so do the pip ones, into a
@@ -193,11 +210,16 @@ pub fn candidates(language: Language) -> &'static [Known] {
         };
     }
 
-    // A release downloaded and unpacked: from where, to which file, into which
-    // folder. The `tar` of Windows and of macOS reads a zip; Linux's does not.
+    // A release, downloaded into `{new}` and unpacked there. The `tar` of
+    // Windows and of macOS reads a zip; Linux's does not.
     macro_rules! fetch {
         ($url:expr, $to:expr) => {
             step!(&["curl", "-fsSL", "--create-dirs", "-o", $to, $url])
+        };
+    }
+    macro_rules! release {
+        ($command:expr, $args:expr, $release:expr, $install:expr, $hint:expr) => {
+            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named, release: Some($release) }
         };
     }
 
@@ -237,6 +259,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 env: &[],
                 hint: "TypeScript's own server, from 7.1 on; needs npm",
                 found: Found::Typescript,
+                release: None,
             },
             row!("vtsls", &["--stdio"], npm!("@vtsls/language-server"), "needs npm"),
             row!("deno", &["lsp"], &[], "install Deno from deno.land"),
@@ -271,20 +294,21 @@ pub fn candidates(language: Language) -> &'static [Known] {
             ),
         ],
         Language::C | Language::Cpp => const { &[
-            row!(
+            release!(
                 "clangd",
                 &[],
+                CLANGD,
                 if CLANGD_FOR.is_empty() {
                     &[]
                 } else if LINUX {
                     &[
-                        fetch!(CLANGD_URL, "{root}/clangd_{clangd}/clangd.zip"),
-                        step!(&["unzip", "-qo", "{root}/clangd_{clangd}/clangd.zip", "-d", "{root}"]),
+                        fetch!(CLANGD_URL, "{new}/download"),
+                        step!(&["unzip", "-q", "{new}/download", "-d", "{new}"]),
                     ]
                 } else {
                     &[
-                        fetch!(CLANGD_URL, "{root}/clangd_{clangd}/clangd.zip"),
-                        step!(&["tar", "-xf", "{root}/clangd_{clangd}/clangd.zip", "-C", "{root}"]),
+                        fetch!(CLANGD_URL, "{new}/download"),
+                        step!(&["tar", "-xf", "{new}/download", "-C", "{new}"]),
                     ]
                 },
                 if CLANGD_FOR.is_empty() {
@@ -307,19 +331,20 @@ pub fn candidates(language: Language) -> &'static [Known] {
             "needs go"
         )],
         Language::Java => &[
-            row!(
+            release!(
                 "jdtls",
                 &[],
+                JDTLS,
                 &[
                     // First, so that without one nothing is downloaded.
                     step!(&["java", "-version"]),
                     fetch!(
                         "https://download.eclipse.org/jdtls/milestones/{jdtls}/jdt-language-server-{jdtls}-{jdtls-build}.tar.gz",
-                        "{root}/jdtls-{jdtls}/jdtls.tar.gz"
+                        "{new}/download"
                     ),
-                    step!(&["tar", "-xzf", "{root}/jdtls-{jdtls}/jdtls.tar.gz", "-C", "{root}/jdtls-{jdtls}"]),
+                    step!(&["tar", "-xf", "{new}/download", "-C", "{new}"]),
                 ],
-                "needs Java 25 or later, python3, curl and tar"
+                "needs Java 21 or later, python3, curl and tar"
             ),
             row!("java-language-server", &[], &[], "build it from github.com/georgewfraser/java-language-server"),
         ],
@@ -358,18 +383,19 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 "install Phpactor from phpactor.readthedocs.io"
             ),
         ],
-        Language::Lua => const { &[row!(
+        Language::Lua => const { &[release!(
             "lua-language-server",
             &[],
+            LUALS,
             if LUALS_FOR.is_empty() {
                 &[]
             } else {
                 &[
                     fetch!(
                         "https://github.com/LuaLS/lua-language-server/releases/download/{luals}/lua-language-server-{luals}-{luals-for}",
-                        "{root}/lua-language-server-{luals}/{luals-for}"
+                        "{new}/download"
                     ),
-                    step!(&["tar", "-xf", "{root}/lua-language-server-{luals}/{luals-for}", "-C", "{root}/lua-language-server-{luals}"]),
+                    step!(&["tar", "-xf", "{new}/download", "-C", "{new}"]),
                 ]
             },
             if LUALS_FOR.is_empty() { "your distribution's lua-language-server package" } else { "needs curl and tar" }
@@ -386,15 +412,16 @@ pub fn candidates(language: Language) -> &'static [Known] {
             npm!("yaml-language-server"),
             "needs npm"
         )],
-        Language::Markdown => const { &[row!(
+        Language::Markdown => const { &[release!(
             "marksman",
             &["server"],
+            MARKSMAN,
             if MARKSMAN_FOR.is_empty() {
                 &[]
             } else if cfg!(windows) {
-                &[fetch!(MARKSMAN_URL, "{root}/bin/marksman.exe")]
+                &[fetch!(MARKSMAN_URL, "{new}/marksman.exe")]
             } else {
-                &[fetch!(MARKSMAN_URL, "{root}/bin/marksman"), step!(&["chmod", "+x", "{root}/bin/marksman"])]
+                &[fetch!(MARKSMAN_URL, "{new}/marksman"), step!(&["chmod", "+x", "{new}/marksman"])]
             },
             if MARKSMAN_FOR.is_empty() { "download marksman from its releases page" } else { "needs curl" }
         )] },
@@ -404,7 +431,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
 
 /// `{root}` -> the editor's own server directory, and the [`RELEASES`].
 pub(super) fn expand(text: &str) -> String {
-    let text = release(text);
+    let text = fill_in(text);
     match crate::user::servers_dir() {
         Some(root) => text.replace("{root}", &root.to_string_lossy()),
         None => text,

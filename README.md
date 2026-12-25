@@ -98,7 +98,8 @@ Some things use a program of yours when there is one: `git`, formatters,
 language servers already installed, and `curl` for spelling and grammar and for
 **Update Sublime Syntaxes…**. Spelling and grammar need a LanguageTool
 server running, which `language-tool.json` names; `syntaxes` there is what is
-checked.
+checked. Installing a language server takes what it is distributed with: `npm`
+for most, `python3` or `curl` for others.
 
 ## Configuring it
 
