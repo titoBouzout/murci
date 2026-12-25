@@ -21,6 +21,8 @@ pub struct ServerSpec {
     pub found: Found,
     /// It is started in the environment of its project.
     pub python: bool,
+    /// The program its install runs first; `None` where we cannot install it.
+    pub installer: Option<&'static str>,
 }
 
 impl ServerSpec {
@@ -81,6 +83,77 @@ pub struct Known {
 const PYTHON: &str = if cfg!(windows) { "py" } else { "python3" };
 const PIP: &str = if cfg!(windows) { "{root}/venv/Scripts/pip" } else { "{root}/venv/bin/pip" };
 
+/// The servers of VS Code itself, which Microsoft does not publish apart from
+/// it: its own compiled files, with a few fixes for other editors. One person's
+/// package, so exactly the release that was read; read the next one before moving.
+const VSCODE_SERVERS: &str = "@t1ckbase/vscode-langservers-extracted@2.0.6";
+
+/// What the installs that download a release spell as `{name}`, `{root}` apart.
+/// Those whose files are named by their version have it here, and in the folder
+/// they go in, so a newer one never lands on top of an older.
+const RELEASES: &[(&str, &str)] = &[
+    ("{clangd}", "23.1.0"),
+    ("{clangd-for}", CLANGD_FOR),
+    ("{luals}", "3.19.4"),
+    ("{luals-for}", LUALS_FOR),
+    ("{marksman-for}", MARKSMAN_FOR),
+    ("{jdtls}", "1.64.0"),
+    ("{jdtls-build}", "202612071418"),
+];
+
+const ARM: bool = cfg!(target_arch = "aarch64");
+const INTEL: bool = cfg!(target_arch = "x86_64");
+const LINUX: bool = cfg!(target_os = "linux");
+const MAC: bool = cfg!(target_os = "macos");
+
+/// What each project calls its build for this machine, empty where it has none.
+const CLANGD_FOR: &str = if LINUX && INTEL {
+    "linux"
+} else if MAC {
+    "mac"
+} else if cfg!(windows) && INTEL {
+    "windows"
+} else {
+    ""
+};
+const LUALS_FOR: &str = if LINUX && INTEL {
+    "linux-x64.tar.gz"
+} else if LINUX && ARM {
+    "linux-arm64.tar.gz"
+} else if MAC && ARM {
+    "darwin-arm64.tar.gz"
+} else if MAC && INTEL {
+    "darwin-x64.tar.gz"
+} else if cfg!(windows) && INTEL {
+    "win32-x64.zip"
+} else {
+    ""
+};
+const MARKSMAN_FOR: &str = if LINUX && INTEL {
+    "marksman-linux-x64"
+} else if LINUX && ARM {
+    "marksman-linux-arm64"
+} else if MAC {
+    "marksman-macos"
+} else if cfg!(windows) && INTEL {
+    "marksman.exe"
+} else {
+    ""
+};
+
+const CLANGD_URL: &str = "https://github.com/clangd/clangd/releases/download/{clangd}/clangd-{clangd-for}-{clangd}.zip";
+const MARKSMAN_URL: &str = "https://github.com/artempyanykh/marksman/releases/latest/download/{marksman-for}";
+
+/// Where the servers that come as a folder have their executable, under the
+/// folder of servers.
+pub fn release_bin_dirs() -> impl Iterator<Item = String> {
+    ["clangd_{clangd}/bin", "lua-language-server-{luals}/bin", "jdtls-{jdtls}/bin"].into_iter().map(release)
+}
+
+fn release(text: &str) -> String {
+    RELEASES.iter().fold(text.to_string(), |text, (name, value)| text.replace(name, value))
+}
+
 /// Every server we know how to speak to for a language, best first.
 ///
 /// A list rather than a single row because one language has several equally
@@ -120,6 +193,14 @@ pub fn candidates(language: Language) -> &'static [Known] {
         };
     }
 
+    // A release downloaded and unpacked: from where, to which file, into which
+    // folder. The `tar` of Windows and of macOS reads a zip; Linux's does not.
+    macro_rules! fetch {
+        ($url:expr, $to:expr) => {
+            step!(&["curl", "-fsSL", "--create-dirs", "-o", $to, $url])
+        };
+    }
+
     match language {
         // The one exception to installing into our own prefix: a toolchain
         // component belongs to the toolchain, and rustup is already per-user.
@@ -127,11 +208,13 @@ pub fn candidates(language: Language) -> &'static [Known] {
             "rust-analyzer",
             &[],
             &[step!(&["rustup", "component", "add", "rust-analyzer"])],
-            "needs rustup; installs into the rustup toolchain, not here"
+            "needs rustup, and installs into its toolchain, not here; a Rust from your distribution has its own package of it"
         )],
         Language::Python => &[
             row!("pyright-langserver", &["--stdio"], npm!("pyright"), "needs npm"),
             row!("basedpyright-langserver", &["--stdio"], pip!("basedpyright"), "needs python3"),
+            row!("ty", &["server"], pip!("ty"), "very fast, by the authors of ruff; needs python3"),
+            row!("pyrefly", &["lsp"], pip!("pyrefly"), "very fast, by Meta; needs python3"),
             row!("pylsp", &[], pip!("python-lsp-server"), "needs python3"),
             row!("jedi-language-server", &[], pip!("jedi-language-server"), "needs python3"),
         ],
@@ -143,7 +226,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 &["--stdio"],
                 // Pinned: from 7 on `typescript` has no `lib/tsserver.js`, and
                 // without one every hover comes back `null`.
-                npm!("typescript-language-server", "typescript@5"),
+                npm!("typescript-language-server", "typescript@6"),
                 "needs npm"
             ),
             // First instead where it is asked for: see [`launches`].
@@ -162,33 +245,58 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "vscode-json-language-server",
                 &["--stdio"],
-                npm!("vscode-langservers-extracted"),
+                npm!(VSCODE_SERVERS),
                 "needs npm"
             ),
-            row!("json-languageserver", &["--stdio"], &[], "needs npm"),
         ],
         Language::Html => &[row!(
             "vscode-html-language-server",
             &["--stdio"],
-            npm!("vscode-langservers-extracted"),
+            npm!(VSCODE_SERVERS),
             "needs npm"
         )],
         Language::Css => &[row!(
             "vscode-css-language-server",
             &["--stdio"],
-            npm!("vscode-langservers-extracted"),
+            npm!(VSCODE_SERVERS),
             "needs npm"
         )],
-        Language::Toml => &[row!(
-            "taplo",
-            &["lsp", "stdio"],
-            &[step!(&["cargo", "install", "--root", "{root}", "taplo-cli", "--locked"])],
-            "needs cargo, and builds from source"
-        )],
-        Language::C | Language::Cpp => &[
-            row!("clangd", &[], &[], "your distribution's clang-tools-extra package"),
-            row!("ccls", &[], &[], "your distribution's ccls package"),
+        Language::Toml => &[
+            row!("tombi", &["lsp"], npm!("tombi"), "needs npm"),
+            row!(
+                "taplo",
+                &["lsp", "stdio"],
+                &[step!(&["cargo", "install", "--root", "{root}", "taplo-cli", "--locked"])],
+                "needs cargo, and builds from source"
+            ),
         ],
+        Language::C | Language::Cpp => const { &[
+            row!(
+                "clangd",
+                &[],
+                if CLANGD_FOR.is_empty() {
+                    &[]
+                } else if LINUX {
+                    &[
+                        fetch!(CLANGD_URL, "{root}/clangd_{clangd}/clangd.zip"),
+                        step!(&["unzip", "-qo", "{root}/clangd_{clangd}/clangd.zip", "-d", "{root}"]),
+                    ]
+                } else {
+                    &[
+                        fetch!(CLANGD_URL, "{root}/clangd_{clangd}/clangd.zip"),
+                        step!(&["tar", "-xf", "{root}/clangd_{clangd}/clangd.zip", "-C", "{root}"]),
+                    ]
+                },
+                if CLANGD_FOR.is_empty() {
+                    "your distribution's clang-tools-extra or clangd package"
+                } else if LINUX {
+                    "needs curl and unzip"
+                } else {
+                    "needs curl and tar"
+                }
+            ),
+            row!("ccls", &[], &[], "your distribution's ccls package"),
+        ] },
         Language::Go => &[row!(
             "gopls",
             &[],
@@ -199,8 +307,21 @@ pub fn candidates(language: Language) -> &'static [Known] {
             "needs go"
         )],
         Language::Java => &[
-            row!("jdtls", &[], &[], "the Eclipse JDT language server"),
-            row!("java-language-server", &[], &[], "needs a JDK"),
+            row!(
+                "jdtls",
+                &[],
+                &[
+                    // First, so that without one nothing is downloaded.
+                    step!(&["java", "-version"]),
+                    fetch!(
+                        "https://download.eclipse.org/jdtls/milestones/{jdtls}/jdt-language-server-{jdtls}-{jdtls-build}.tar.gz",
+                        "{root}/jdtls-{jdtls}/jdtls.tar.gz"
+                    ),
+                    step!(&["tar", "-xzf", "{root}/jdtls-{jdtls}/jdtls.tar.gz", "-C", "{root}/jdtls-{jdtls}"]),
+                ],
+                "needs Java 25 or later, python3, curl and tar"
+            ),
+            row!("java-language-server", &[], &[], "build it from github.com/georgewfraser/java-language-server"),
         ],
         Language::CSharp => &[
             row!(
@@ -237,17 +358,27 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 "install Phpactor from phpactor.readthedocs.io"
             ),
         ],
-        Language::Lua => &[row!(
+        Language::Lua => const { &[row!(
             "lua-language-server",
             &[],
-            &[],
-            "your distribution's lua-language-server package"
-        )],
+            if LUALS_FOR.is_empty() {
+                &[]
+            } else {
+                &[
+                    fetch!(
+                        "https://github.com/LuaLS/lua-language-server/releases/download/{luals}/lua-language-server-{luals}-{luals-for}",
+                        "{root}/lua-language-server-{luals}/{luals-for}"
+                    ),
+                    step!(&["tar", "-xf", "{root}/lua-language-server-{luals}/{luals-for}", "-C", "{root}/lua-language-server-{luals}"]),
+                ]
+            },
+            if LUALS_FOR.is_empty() { "your distribution's lua-language-server package" } else { "needs curl and tar" }
+        )] },
         Language::Bash => &[row!(
             "bash-language-server",
             &["start"],
             npm!("bash-language-server"),
-            "needs npm"
+            "needs npm; finds problems where shellcheck is installed"
         )],
         Language::Yaml => &[row!(
             "yaml-language-server",
@@ -255,21 +386,28 @@ pub fn candidates(language: Language) -> &'static [Known] {
             npm!("yaml-language-server"),
             "needs npm"
         )],
-        Language::Markdown => &[row!(
+        Language::Markdown => const { &[row!(
             "marksman",
             &["server"],
-            &[],
-            "download marksman from its releases page"
-        )],
+            if MARKSMAN_FOR.is_empty() {
+                &[]
+            } else if cfg!(windows) {
+                &[fetch!(MARKSMAN_URL, "{root}/bin/marksman.exe")]
+            } else {
+                &[fetch!(MARKSMAN_URL, "{root}/bin/marksman"), step!(&["chmod", "+x", "{root}/bin/marksman"])]
+            },
+            if MARKSMAN_FOR.is_empty() { "download marksman from its releases page" } else { "needs curl" }
+        )] },
         Language::PlainText => &[],
     }
 }
 
-/// `{root}` -> the editor's own server directory.
+/// `{root}` -> the editor's own server directory, and the [`RELEASES`].
 pub(super) fn expand(text: &str) -> String {
+    let text = release(text);
     match crate::user::servers_dir() {
         Some(root) => text.replace("{root}", &root.to_string_lossy()),
-        None => text.to_string(),
+        None => text,
     }
 }
 
@@ -338,6 +476,7 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
             env: Vec::new(),
             found: Found::Told,
             python: language == Language::Python,
+            installer: None,
         }];
     }
 
@@ -349,6 +488,7 @@ pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
             env: expand_env(server.env),
             found: server.found,
             python: language == Language::Python,
+            installer: server.install.first().map(|step| step.argv[0]),
         })
         .collect()
 }

@@ -726,8 +726,8 @@ pub enum Action {
     /// Install the language server this view's file is missing, or list the
     /// ones there are where none is.
     OfferInstall { view: TabId },
-    /// Install the first server for a language that can be.
-    InstallServer(Language),
+    /// Install the server offered for a language (`LspStatus::NotInstalled`).
+    InstallServer { language: Language, offer: Option<String> },
     /// Pick which of the servers an install offer lists Install will run.
     PickServer { view: TabId, index: usize },
     /// Restart, stop or read the log of the language server this view's file

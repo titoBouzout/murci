@@ -771,13 +771,13 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     // in front of the user.
     match status {
         // Under way, it is in the progress list like any other work.
-        LspStatus::NotInstalled(_) if state.installing(doc.language) => {}
-        LspStatus::NotInstalled(tried) => {
+        LspStatus::NotInstalled { .. } if state.installing(doc.language) => {}
+        LspStatus::NotInstalled { tried, offer } => {
             // The one that would be installed, which need not be the first that
             // was tried; none can be, and the tab that opens says so. And the
             // word "lsp" after it — "install marksman" says nothing about what
             // marksman is, and this is the one place the user meets the name.
-            let ours = crate::workers::lsp::installable(doc.language).next();
+            let ours = crate::workers::lsp::installable(doc.language).find(|known| offer.as_deref() == Some(known.command));
             let (name, hint) = match ours {
                 Some(known) => (known.command, format!("no language server for this file: click to install this one ({})", known.hint)),
                 None => (tried.split(',').next().unwrap_or(&tried).trim(), "no language server for this file: click to see how to get one".into()),
@@ -792,7 +792,7 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
             );
             super::tooltip::on(state, &response, &hint);
             if response.clicked() {
-                actions.push(Action::InstallServer(doc.language));
+                actions.push(Action::InstallServer { language: doc.language, offer });
             }
         }
         // A server that is up needs no room on the line. Which one answered is

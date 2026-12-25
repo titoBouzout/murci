@@ -109,7 +109,7 @@ impl AppState {
 
     /// Whether the server of a language was looked for and is not installed.
     fn is_missing(&self, language: Language) -> bool {
-        self.lsp.iter().any(|((of, _), status)| *of == language && matches!(status, LspStatus::NotInstalled(_)))
+        self.lsp.iter().any(|((of, _), status)| *of == language && matches!(status, LspStatus::NotInstalled { .. }))
     }
 
     /// The block the caret of a view is in, and the project its server is of.
@@ -443,7 +443,7 @@ impl AppState {
         }
         let root = self.query_root(doc, &path, language);
         match self.lsp_status(language, &root) {
-            LspStatus::NotInstalled(_) => return Err(Refusal::NotInstalled),
+            LspStatus::NotInstalled { .. } => return Err(Refusal::NotInstalled),
             LspStatus::Stopped => return Err(Refusal::Stopped),
             _ => {}
         }

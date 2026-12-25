@@ -26,7 +26,7 @@ mod transport;
 pub mod typescript;
 
 pub use install::{install_plans, installable, Plan};
-pub use registry::{candidates, key_of, serves};
+pub use registry::{candidates, key_of, release_bin_dirs, serves};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -35,7 +35,9 @@ use transport::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LspStatus {
     NotConfigured,
-    NotInstalled(String),
+    /// `offer` is the one to install: the best of those we can, by preference
+    /// one whose installer this machine has.
+    NotInstalled { tried: String, offer: Option<String> },
     Starting(String),
     Running(String),
     Failed(String),
@@ -2900,7 +2902,8 @@ while True:
             if elsewhere {
                 continue;
             }
-            for step in &plan.steps {
+            // Asking whether what it needs is there writes nothing.
+            for step in plan.steps.iter().filter(|step| step.argv[1..] != ["-version"]) {
                 let mentions = step
                     .argv
                     .iter()

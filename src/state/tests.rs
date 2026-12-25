@@ -9341,7 +9341,7 @@ fn main() { pri
         assert_eq!(state.docs[doc].text.to_string(), "<script>\nlet m = 1;\n</script>\n<p>\n<script>\nm;\n</script>\n");
 
         // With no server for it, the page's own answers.
-        state.lsp.insert((Language::JavaScript, None), LspStatus::NotInstalled("typescript-language-server".into()));
+        state.lsp.insert((Language::JavaScript, None), LspStatus::NotInstalled { tried: "typescript-language-server".into(), offer: Some("typescript-language-server".into()) });
         assert_eq!(rename(&mut state).1, own);
     }
 
@@ -13311,7 +13311,7 @@ fn main(el: DOMElement)
             Action::LspStatusChanged {
                 language: Language::Rust,
                 root: state.folder_for(&path),
-                status: LspStatus::NotInstalled("rust-analyzer".into()),
+                status: LspStatus::NotInstalled { tried: "rust-analyzer".into(), offer: Some("rust-analyzer".into()) },
             },
             &w,
         );
@@ -13357,7 +13357,7 @@ fn main(el: DOMElement)
         for (ok, stopped) in [(true, false), (false, true)] {
             running(&mut state);
             // Pressed again, it is the same install.
-            state.apply(Action::InstallServer(Language::Rust), &w);
+            state.apply(Action::InstallServer { language: Language::Rust, offer: Some("rust-analyzer".into()) }, &w);
             assert!(state.win().status.starts_with("already installing"));
             state.apply(ended(ok, stopped), &w);
             assert_eq!(state.win().tabs.len(), tabs, "nothing to tell");
@@ -13377,11 +13377,11 @@ fn main(el: DOMElement)
     #[test]
     fn a_server_that_cannot_be_installed_is_explained() {
         let (mut state, w, _) = with_a_file();
-        state.apply(Action::InstallServer(Language::Lua), &w);
+        state.apply(Action::InstallServer { language: Language::Lua, offer: None }, &w);
         let view = state.active_tab_id().unwrap();
         let text = state.docs[state.views[&view].doc].text.to_string();
-        assert!(text.contains("None of these can be installed from here"), "{text}");
-        assert!(state.running_jobs.is_empty() && state.shelves[&view].buttons.is_empty());
+        assert!(text.contains("- lua-language-server — "), "{text}");
+        assert!(state.running_jobs.is_empty(), "nothing was offered, so nothing runs");
     }
 
     /// An outline lists the file's symbols, a row each, opens the one picked,

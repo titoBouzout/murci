@@ -703,14 +703,16 @@ pub fn server_bin_dirs() -> Vec<PathBuf> {
     let Some(root) = servers_dir() else {
         return Vec::new();
     };
-    vec![
+    let mut dirs = vec![
         root.join("bin"),
         // Where npm puts them on Windows: the prefix itself.
         root.clone(),
         root.join("venv").join("bin"),
         root.join("venv").join("Scripts"),
         root.join("gems").join("bin"),
-    ]
+    ];
+    dirs.extend(crate::workers::lsp::release_bin_dirs().map(|dir| root.join(dir)));
+    dirs
 }
 
 /// `$MURCI_KEYMAP` still wins, so an existing override keeps working.

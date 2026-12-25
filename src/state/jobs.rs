@@ -264,20 +264,21 @@ impl AppState {
             return;
         };
         match self.served(view).map(|(language, root)| self.lsp_status(language, &root)) {
-            Some(LspStatus::NotInstalled(_)) => self.install_server(language, w),
+            Some(LspStatus::NotInstalled { offer, .. }) => self.install_server(language, offer.as_deref(), w),
             _ => self.show_servers(language, None, w),
         }
     }
 
-    /// Install the first server for a language that can be, with no tab unless
-    /// it fails: whoever asked has said yes already. Where none can be, a tab
-    /// says how to get one.
-    pub(super) fn install_server(&mut self, language: Language, w: &Workers) {
+    /// Install the server offered for a language, with no tab unless it fails:
+    /// whoever asked has said yes already. With none to offer, a tab says how
+    /// to get one.
+    pub(super) fn install_server(&mut self, language: Language, offer: Option<&str>, w: &Workers) {
         if self.installing(language) {
             self.set_status(format!("already installing the {} language server", language.name()));
             return;
         }
-        match crate::workers::lsp::install_plans(language).into_iter().next() {
+        let offered = |plan: &crate::workers::lsp::Plan| Some(plan.command.as_str()) == offer;
+        match crate::workers::lsp::install_plans(language).into_iter().find(offered) {
             Some(plan) => self.start_install(language, plan, w),
             None => self.show_servers(language, None, w),
         }
@@ -569,7 +570,7 @@ impl AppState {
             .lsp
             .iter()
             .filter(|((served, _), status)| {
-                languages.contains(served) && !matches!(status, LspStatus::NotInstalled(_) | LspStatus::NotConfigured)
+                languages.contains(served) && !matches!(status, LspStatus::NotInstalled { .. } | LspStatus::NotConfigured)
             })
             .map(|(key, _)| key.clone())
             .collect();

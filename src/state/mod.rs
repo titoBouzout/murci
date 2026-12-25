@@ -3294,7 +3294,7 @@ impl AppState {
                 }
             }
             Action::OfferInstall { view } => self.offer_install(view, w),
-            Action::InstallServer(language) => self.install_server(language, w),
+            Action::InstallServer { language, offer } => self.install_server(language, offer.as_deref(), w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
             Action::LspLog { server, language, root, log } => self.show_lsp_log(server, language, root, log, w),

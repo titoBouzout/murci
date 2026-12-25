@@ -2543,13 +2543,24 @@ fn begin(key: Key, attempt: u64, specs: Vec<ServerSpec>, on_show: Vec<PathBuf>, 
     }
 }
 
+/// Which of these to offer to install: the first whose installer is `there`,
+/// or the first that can be at all, whose failure then says what it needs.
+fn offer(specs: &[ServerSpec], there: impl Fn(&str) -> bool) -> Option<String> {
+    let mut can = specs.iter().filter_map(|spec| Some((spec, spec.installer?)));
+    let first = can.clone().next();
+    can.find(|(_, installer)| there(installer)).or(first).map(|(spec, _)| spec.command.clone())
+}
+
 /// Find a project's server and run it. Asks the disk throughout, and running
 /// one waits for its folder: never on the supervisor's thread.
 fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning: Tuning) -> Result<Started, LspStatus> {
     let servers_dir = crate::user::servers_dir();
     let basis = basis(specs, root, servers_dir.as_deref(), tuning.native_typescript);
     let launches = launches(specs, root, servers_dir.as_deref(), tuning.native_typescript);
-    let not_installed = || LspStatus::NotInstalled(specs.iter().map(ServerSpec::name).collect::<Vec<_>>().join(", "));
+    let not_installed = || LspStatus::NotInstalled {
+        tried: specs.iter().map(ServerSpec::name).collect::<Vec<_>>().join(", "),
+        offer: offer(specs, |program| crate::workers::program::on_path(program).is_some()),
+    };
 
     // Down the list until one of them is installed. Only "not found" moves on:
     // a server that exists and failed for its own reasons is the answer, and
@@ -2988,7 +2999,7 @@ mod tests {
 
     fn told(command: &str, args: &[&str]) -> Vec<ServerSpec> {
         let args = args.iter().map(|arg| arg.to_string()).collect();
-        vec![ServerSpec { command: command.into(), args, env: Vec::new(), found: Found::Told, python: false }]
+        vec![ServerSpec { command: command.into(), args, env: Vec::new(), found: Found::Told, python: false, installer: None }]
     }
 
     /// The `PATH` somebody wrote for a server is the one it has.
@@ -3021,6 +3032,18 @@ mod tests {
         let outcome = |command: &str| launch(&told(command, &[]), None, &[], Tuning::default()).err();
         let why = outcome(&script.to_string_lossy());
         assert!(matches!(&why, Some(LspStatus::Failed(why)) if why.contains("is there")), "{why:?}");
-        assert!(matches!(outcome("/murci/no/such/server"), Some(LspStatus::NotInstalled(_))));
+        assert!(matches!(outcome("/murci/no/such/server"), Some(LspStatus::NotInstalled { offer: None, .. })));
+    }
+
+    /// What is offered is what this machine can install, and with nothing to
+    /// install it with, the best there is.
+    #[test]
+    fn the_server_offered_is_one_this_machine_can_install() {
+        let python = specs_for(crate::syntax::Language::Python);
+        let with = |tools: &[&str]| offer(&python, |program| tools.contains(&program));
+        assert_eq!(with(&["npm", "python3", "py"]).as_deref(), Some("pyright-langserver"));
+        assert_eq!(with(&["python3", "py"]).as_deref(), Some("basedpyright-langserver"));
+        assert_eq!(with(&[]).as_deref(), Some("pyright-langserver"));
+        assert_eq!(offer(&told("anything", &[]), |_| true), None);
     }
 }
