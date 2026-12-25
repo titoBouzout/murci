@@ -766,7 +766,7 @@ pub(super) fn parse_spellings(result: &Value) -> Vec<String> {
 
 /// Where in what a server can do each method it may announce late is said, for
 /// the ones this client asks. Anything else it registers is not ours to use.
-fn provider_of(method: &str) -> Option<&'static [&'static str]> {
+pub(super) fn provider_of(method: &str) -> Option<&'static [&'static str]> {
     Some(match method {
         "textDocument/hover" => &["hoverProvider"],
         "textDocument/definition" => &["definitionProvider"],

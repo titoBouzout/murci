@@ -51,6 +51,14 @@ impl Owed {
             task.finish(how);
         }
     }
+
+    /// Settle it off the list: what a server does not do is not work that went
+    /// wrong.
+    pub(super) fn withdraw(self) {
+        if let Some(task) = self.task {
+            task.withdraw();
+        }
+    }
 }
 
 /// What was asked of a server, to know it by should the server die of it.
@@ -1848,7 +1856,7 @@ fn release(server: &mut Server, actions: &Sender<Action>) {
         };
         server.waiting.retain(|waiting| waiting.id != held.id);
         reply(actions, owed.request, server.unasked(owed.kind, &owed.detail));
-        owed.settle(Ended::Stopped);
+        owed.withdraw();
     }
 }
 

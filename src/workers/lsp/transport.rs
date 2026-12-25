@@ -348,11 +348,22 @@ impl Listener {
 
     /// A response to a query of ours. Anything we did not ask for is not ours
     /// to answer, and the map is what tells the two apart.
-    fn replied(&self, id: &Value, message: &Envelope) {
+    fn replied(&mut self, id: &Value, message: &Envelope) {
         let Some(id) = id.as_i64() else { return };
         self.ears.at_work.answered(id);
         let owed = self.ears.pending.lock().ok().and_then(|mut pending| pending.remove(&id));
-        let Some(Owed { request, kind, about, version, detail, task }) = owed else { return };
+        let Some(owed) = owed else { return };
+        let unheard_of = message.error.as_ref().is_some_and(|error| error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND));
+        // Asked because it never said it does not. The others have an answer of
+        // their own for it below.
+        let answered_below = owed.kind.is_own() || owed.kind == Ask::Fill || matches!(owed.detail, Detail::Changed { .. });
+        if unheard_of && !answered_below {
+            self.does_not(owed.kind.method(&owed.detail));
+            let reply = LspReply::Failed(refusal(&self.ears.command, &self.said, owed.kind, &owed.detail));
+            self.act(Action::LspReply { request: owed.request, reply });
+            return owed.withdraw();
+        }
+        let Owed { request, kind, about, version, detail, task } = owed;
         if kind == Ask::Pull {
             let outcome = match &message.error {
                 Some(error) => Pulled::Refused { again: worth_asking_again(error) },
@@ -378,10 +389,6 @@ impl Listener {
             Some(error) if DRAWN.contains(&kind) && worth_asking_again(error) => LspReply::AskAgain,
             // It has forgotten what it said before: asked for all of it.
             Some(_) if matches!(detail, Detail::Changed { .. }) => self.repaint(),
-            // Asked because it never said it does not.
-            Some(error) if error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND) => {
-                LspReply::Failed(refusal(&self.ears.command, &self.said, kind, &detail))
-            }
             Some(error) => LspReply::Failed(error_text(error)),
             None => match self.read_reply(request, kind, about, version, detail, message.result) {
                 Some(reply) => reply,
@@ -392,6 +399,21 @@ impl Listener {
             task.finish(Ended::Failed(why.clone()));
         }
         self.act(Action::LspReply { request, reply });
+    }
+
+    /// It has never heard of `method`, and said nothing of it before: a no from
+    /// now on, or it would be asked at every move of the caret.
+    fn does_not(&mut self, method: &str) {
+        let Some([provider]) = provider_of(method) else { return };
+        if capable_of(&self.said, &self.since).get(*provider).is_some_and(|said| !said.is_null()) {
+            return;
+        }
+        match self.said.as_object_mut() {
+            Some(said) => drop(said.insert(provider.to_string(), Value::Bool(false))),
+            None => self.said = json!({ *provider: false }),
+        }
+        let caps = self.capable();
+        self.tell(Said::Capable(caps));
     }
 
     /// What it said of the names in a file is no base for more.

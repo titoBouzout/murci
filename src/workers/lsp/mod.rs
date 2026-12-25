@@ -1586,17 +1586,34 @@ mod tests {
             r#"
     if method == 'initialize':
         send({'id': id, 'result': {'capabilities': {}}})
+    elif method == 'textDocument/declaration' and 'asked' in globals():
+        send({'id': id, 'result': None})
     elif id is not None:
+        asked = True
         send({'id': id, 'error': {'code': -32601, 'message': 'Unhandled method ' + method}})
 "#,
         );
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-unheard-of", &body) else { return };
         handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("name\n"));
-        handle.query(1, Ask::Declaration, path, Language::Html, None, 0, 0, Detail::None, None);
-        let Some(Action::LspReply { reply: LspReply::Failed(why), .. }) = wait(10_000, &|a| matches!(a, Action::LspReply { request: 1, .. })) else {
-            panic!("not refused");
+        // Nor listed as work that went wrong: it is a question less to ask.
+        let ended = std::cell::Cell::new(false);
+        let refused = |request: u64, kind: Ask| {
+            let answer = wait(10_000, &|a| {
+                ended.set(ended.get() || matches!(a, Action::Task { step: crate::state::progress::Step::Finished(Some(_)), .. }));
+                matches!(a, Action::LspReply { request: of, .. } if *of == request)
+            });
+            let Some(Action::LspReply { reply: LspReply::Failed(why), .. }) = answer else { panic!("{request} is not refused") };
+            assert!(why.ends_with(&format!("does not answer {}", kind.label())), "{why}");
         };
-        assert!(why.ends_with(&format!("does not answer {}", Ask::Declaration.label())), "{why}");
+        // Held while it starts, of a server that never said it has them.
+        handle.query(1, Ask::Hints, path.clone(), Language::Html, None, 0, 0, Detail::None, None);
+        handle.query(2, Ask::Declaration, path.clone(), Language::Html, None, 0, 0, Detail::None, None);
+        refused(1, Ask::Hints);
+        refused(2, Ask::Declaration);
+        // Known by now: the stand-in would answer it a second time.
+        handle.query(3, Ask::Declaration, path, Language::Html, None, 0, 0, Detail::None, None);
+        refused(3, Ask::Declaration);
+        assert!(!ended.get());
         handle.shutdown();
     }
 
