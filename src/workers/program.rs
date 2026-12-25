@@ -338,6 +338,68 @@ mod tests {
         assert!(begun.elapsed() < Duration::from_secs(30));
     }
 
+    /// A daemon a formatter starts is there for the next time.
+    #[test]
+    fn what_a_program_leaves_running_when_it_ends_stays() {
+        #[cfg(unix)]
+        let (shell, args) = ("sh", ["-c", "sh -c 'echo up; sleep 60; true' & exit 0"]);
+        #[cfg(windows)]
+        let (shell, args) = ("cmd", ["/C", "start /B ping -n 60 127.0.0.1"]);
+        let mut running = Running::start(quiet(shell).args(args).stdin(Stdio::null()).stdout(Stdio::piped())).unwrap();
+        let out = once_up(&mut running);
+        assert!(running.wait().unwrap().success());
+        drop(running);
+        assert!(!ends(out, Duration::from_secs(1)), "it went with what started it");
+    }
+
+    /// Called off in the middle, git takes its lock with it: left behind, it
+    /// would refuse every commit after.
+    #[test]
+    fn git_called_off_leaves_no_lock() {
+        let root = crate::testing::temp_path("called-off");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| quiet("git").arg("-C").arg(&root).args(args).output().is_ok_and(|out| out.status.success());
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        for (key, value) in [("user.name", "t"), ("user.email", "t@e"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/hooks")] {
+            assert!(git(&["config", key, value]));
+        }
+        std::fs::write(root.join("a"), "one").unwrap();
+        assert!(git(&["add", "a"]) && git(&["commit", "-qm", "first"]));
+        std::fs::write(root.join("a"), "two").unwrap();
+        let hook = root.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho up >&2\nsleep 60\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let lock = root.join(".git/index.lock");
+        let (going, was_locked) = (AtomicBool::new(false), AtomicBool::new(false));
+        let folder = root.to_string_lossy();
+        let ended = run(&["git", "-C", &folder, "commit", "-qam", "second"], &[], &going, |line| {
+            if line == "up" {
+                was_locked.store(lock.exists(), Ordering::Relaxed);
+                going.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(ended.unwrap_err(), "stopped");
+        assert!(was_locked.load(Ordering::Relaxed), "git held no lock to leave behind");
+        assert!(!lock.exists(), "its lock was left behind");
+    }
+
+    /// One that will not hear of it is ended when its time is up.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_does_not_listen_is_ended() {
+        let deaf = "trap '' TERM; echo up; while :; do sleep 1; done";
+        let mut running = Running::start(quiet("sh").args(["-c", deaf]).stdout(Stdio::piped())).unwrap();
+        let out = once_up(&mut running);
+        let begun = Instant::now();
+        assert!(!wait(&mut running, &AtomicBool::new(true)).unwrap().success());
+        assert!(begun.elapsed() >= GRACE, "it was not given its time");
+        assert!(ends(out, Duration::from_secs(20)), "something was left running");
+    }
+
     /// A window of its own is what a program started any other way is given on
     /// Windows, and it is not seen from a test there either.
     #[test]

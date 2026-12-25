@@ -380,6 +380,34 @@ fn a_file_that_moves_on_before_it_is_asked_for_is_still_followed() {
     }
 }
 
+/// Its folder is given its old name back before anybody asks.
+#[test]
+fn a_file_whose_folder_goes_back_is_followed_back() {
+    let mut on = On::new("check-goes-back", &["p/a"], &["p/a/open"]);
+    on.want(&["p", "p/a"], &["p/a/open"]);
+    on.mv("p/a", "p/z");
+    on.round();
+    on.mv("p/z", "p/a");
+    on.want(&["p", "p/z"], &["p/z/open"]);
+    let changes = on.round();
+    on.assert_moved(&changes, &[("p/z", "p/a")]);
+    on.want(&["p", "p/a"], &["p/a/open"]);
+    assert_eq!(on.round(), Changes::default());
+}
+
+/// Its tab closed before anybody asks, nothing is kept of it.
+#[test]
+fn a_file_nobody_asks_for_again_is_forgotten() {
+    let mut on = On::new("check-forgotten", &["p/a"], &["p/a/open"]);
+    on.want(&["p", "p/a"], &["p/a/open"]);
+    on.mv("p/a", "p/z");
+    on.round();
+    assert!(!on.checker.followed.is_empty());
+    on.want(&["p"], &[]);
+    assert!(on.checker.followed.is_empty());
+    assert_eq!(on.round(), Changes::default());
+}
+
 /// Written to in that same moment, it is another text.
 #[test]
 fn a_file_written_to_before_it_is_asked_for_is_said_to_have_changed() {

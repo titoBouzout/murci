@@ -127,7 +127,8 @@ fn holds_accounts(dir: &Path) -> bool {
 const HOLDS_A_DISK: [&str; 3] = ["/mnt", "/media", "/run/media"];
 
 /// What deleting `path` would actually remove, as a path: the directories
-/// above it resolved, and the last component left exactly as written.
+/// above it resolved, and the last component too unless it is a link, since one
+/// folder has many names on Windows: `PROGRA~1`, or `Windows` and a dot.
 ///
 /// The parents are resolved because a link on the way in must not be a way
 /// round the filter — `<somewhere harmless>/link-to-root/etc` is `/etc` and is
@@ -136,13 +137,17 @@ const HOLDS_A_DISK: [&str; 3] = ["/mnt", "/media", "/run/media"];
 /// of where it aims would make a stray link in the user's own folder
 /// undeletable while protecting nothing.
 ///
-/// It is also what the trash does with a path (`canonicalize_paths`), so the
-/// filter and the operation are answering about the same file.
+/// The trash leaves a link alone too (`canonicalize_paths`), so the filter and
+/// the operation are answering about the same file.
 fn resolve(path: &Path) -> std::path::PathBuf {
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => dunce::canonicalize(parent)
-            .unwrap_or_else(|_| parent.to_path_buf())
-            .join(name),
+        (Some(parent), Some(name)) => {
+            let lies = dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()).join(name);
+            match lies.symlink_metadata() {
+                Ok(there) if !there.is_symlink() => dunce::canonicalize(&lies).unwrap_or(lies),
+                _ => lies,
+            }
+        }
         // No name to keep: the root itself, or a path ending in `..`.
         _ => dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
     }
@@ -332,6 +337,13 @@ mod tests {
             format!(r"{drive}Users"),
             format!(r"{drive}Users\Somebody"),
             format!("{drive}$RECYCLE.BIN"),
+            // Other ways to say the same folders.
+            format!("{root}."),
+            format!("{root} "),
+            format!(r"{root}\"),
+            format!(r"{root}\System32\.."),
+            root.replace('\\', "/"),
+            format!(r"\\?\{root}"),
         ] {
             assert!(too_dangerous_to_delete(Path::new(&path)).is_some(), "{path} should be refused");
         }
@@ -359,6 +371,51 @@ mod tests {
         any(&link).unwrap();
         assert!(std::fs::symlink_metadata(&link).is_err());
         assert!(root.join("real/kept").exists());
+
+        // One left leading nowhere, and one inside a folder deleted whole.
+        for (at, target) in [("nowhere", "gone"), ("real/out", "outside")] {
+            std::fs::create_dir_all(root.join(target)).unwrap();
+            std::fs::write(root.join(target).join("kept"), "").unwrap();
+            let made = crate::workers::program::quiet("cmd").args(["/C", "mklink", "/J"]).arg(root.join(at)).arg(root.join(target)).output().unwrap();
+            assert!(made.status.success());
+        }
+        dir_all(&root.join("gone")).unwrap();
+        any(&root.join("nowhere")).unwrap();
+        assert!(std::fs::symlink_metadata(root.join("nowhere")).is_err());
+        any(&root.join("real")).unwrap();
+        assert!(!root.join("real").exists() && root.join("outside/kept").exists());
+    }
+
+    /// The short name an old program sees, on a drive that keeps them.
+    #[cfg(windows)]
+    #[test]
+    fn a_short_name_is_the_folder_it_stands_for() {
+        let programs = std::env::var("ProgramFiles").unwrap();
+        let short = Path::new(&programs).with_file_name("PROGRA~1");
+        if dunce::canonicalize(&short).is_ok_and(|real| real.as_os_str().eq_ignore_ascii_case(&programs)) {
+            assert!(too_dangerous_to_delete(&short).is_some());
+        }
+    }
+
+    /// The same place said another way, and what is not there at all.
+    #[test]
+    fn a_path_is_judged_by_where_it_ends_however_it_is_said() {
+        if let Some(home) = std::env::home_dir().filter(|home| home.is_dir()) {
+            let name = home.file_name().unwrap();
+            for said in [home.join("."), home.join("..").join(name), home.join("")] {
+                assert!(too_dangerous_to_delete(&said).is_some(), "{}", said.display());
+            }
+        }
+        let root = crate::testing::temp_path("judged");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("kept"), "").unwrap();
+        assert_eq!(any(&root.join("none")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        // One with something in it is left as it is by what only takes an empty one.
+        std::fs::write(root.join("a/in"), "").unwrap();
+        empty_dir(&root.join("a")).unwrap();
+        assert!(root.join("a/in").exists());
+        any(&root.join("a").join("..").join("a")).unwrap();
+        assert!(!root.join("a").exists() && root.join("kept").exists());
     }
 
     /// Deleting a symlink deletes the link. So a link is judged where it lies

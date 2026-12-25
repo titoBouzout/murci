@@ -3512,6 +3512,56 @@ delete::file(&a.join("one")).unwrap();
         }
     }
 
+    /// Both open files changed here when one lands on the other: each keeps its
+    /// text, the one with a file and the one without, in every view it had.
+    #[test]
+    fn both_unsaved_texts_outlive_one_file_landing_on_the_other() {
+        for how in EITHER {
+            let mut shown = two_open(how, "both-unsaved");
+            let (one, two) = (shown.state.win().tabs[0].id, shown.state.win().tabs[1].id);
+            for (tab, text) in [(one, "mine "), (two, "typed ")] {
+                shown.state.apply(Action::Edit { tab, op: EditOp::Insert(text.into()) }, &shown.w);
+            }
+            shown.state.apply(Action::CloneTab(1), &shown.w);
+            let lost = shown.state.views[&two].doc;
+            let at = shown.root.join("a/two");
+            crate::testing::rename(&shown.root.join("a/one"), &at).unwrap();
+            shown.until("parted", |shown| shown.state.docs[lost].path.is_none());
+            shown.settle();
+            let kept = shown.state.doc_by_path(&at).unwrap();
+            assert_eq!(shown.state.views[&one].doc, kept, "{how:?}");
+            assert!(shown.state.docs[kept].text == "mine one" && shown.state.docs[kept].edited(), "{how:?}");
+            assert_eq!(shown.state.views.values().filter(|view| view.doc == lost).count(), 2, "{how:?}");
+            // Back to what its file held, which nothing holds now.
+            shown.state.apply(Action::Undo { tab: two }, &shown.w);
+            assert!(shown.state.docs[lost].text == "two" && shown.state.docs[lost].is_dirty(), "{how:?}");
+            // And it can be given a file again.
+            let to = shown.root.join("a/three");
+            shown.state.apply(Action::SavedAs { doc: lost, path: to.clone(), close: None }, &shown.w);
+            shown.until("saved", |shown| !shown.state.docs[lost].is_dirty());
+            assert_eq!(std::fs::read_to_string(&to).unwrap().trim_end(), "two", "{how:?}");
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), "one", "{how:?}");
+        }
+    }
+
+    /// Its name taken by a folder and given back, a file is open again as it is.
+    #[test]
+    fn a_file_whose_name_a_folder_had_is_followed_again() {
+        for how in EITHER {
+            let mut shown = two_open(how, "folder-and-back");
+            let path = shown.root.join("a/one");
+            let doc = shown.state.doc_by_path(&path).unwrap();
+            crate::workers::delete::file(&path).unwrap();
+            std::fs::create_dir_all(&path).unwrap();
+            shown.until("gone", |shown| shown.state.docs[doc].gone);
+            shown.settle();
+            crate::workers::delete::empty_dir(&path).unwrap();
+            std::fs::write(&path, "back").unwrap();
+            shown.until("back", |shown| shown.state.docs[doc].text == "back" && !shown.state.docs[doc].gone);
+            assert_eq!(shown.state.doc_by_path(&path), Some(doc), "{how:?}");
+        }
+    }
+
     /// Every view of a file goes with it, and it is still one buffer.
     #[test]
     fn both_views_of_a_file_others_rename_go_with_it() {
@@ -6379,6 +6429,15 @@ delete::file(&a.join("one")).unwrap();
             state.relative_path(Path::new("/p/src/main.rs")),
             PathBuf::from("/src/main.rs")
         );
+        // Where a name may have one in it, the other slash is part of the name.
+        #[cfg(unix)]
+        {
+            let odd = crate::keymap::command::Target::Paths(vec![PathBuf::from("/p/a\\b #é.rs")]);
+            assert!(matches!(
+                crate::keymap::Command::CopyRelativePath.to_action_for(&state, &odd),
+                Some(Action::CopyText(text)) if text == "/a%5Cb%20%23%C3%A9.rs"
+            ));
+        }
         // With the slashes a link has, whichever the system's own are.
         let below = crate::keymap::command::Target::Paths(vec![Path::new("/p").join("src").join("main.rs")]);
         assert!(matches!(
