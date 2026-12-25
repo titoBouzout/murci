@@ -355,9 +355,11 @@ mod elsewhere {
         on.mv("p/a", "far/a");
         on.mv("p/shut", "far/shut");
         let changes = on.round();
+        // The name opening it there would give it, which this long is another.
+        let to = dunce::canonicalize(on.at(&to)).unwrap();
         // A folder and a file nobody has open are only gone from where they were.
-        on.assert_moved(&changes, &[("p/a/inside", "far/a/inside"), ("p/open", &to)]);
-        assert_eq!(changes.touched.get(&on.at(&to)), Some(&Touch::Created));
+        assert_eq!(changes.moved, [(on.at("p/a/inside"), on.at("far/a/inside")), (on.at("p/open"), to.clone())]);
+        assert_eq!(changes.touched.get(&to), Some(&Touch::Created));
         assert_eq!(changes.touched.get(&on.at("p/shut")), Some(&Touch::Deleted));
     }
 
