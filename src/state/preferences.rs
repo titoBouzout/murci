@@ -2,6 +2,7 @@
 //! files of the user folder, keeping them, and writing back what changes here.
 
 use super::*;
+use crate::user::session::ViewPrefs;
 
 impl AppState {
     /// Every one of the user's files, read here and now: startup, before the
@@ -1180,18 +1181,26 @@ impl AppState {
                 self.recolour_all(w);
     }
 
-    pub(super) fn toggle_syntax_wrap(&mut self, syntax: String) {
+    /// Flip one thing the views of a language's files draw, and say what it
+    /// came to: "Markdown files now wrap".
+    pub(super) fn toggle_syntax_pref(
+        &mut self,
+        syntax: String,
+        pick: fn(&mut ViewPrefs) -> &mut Option<bool>,
+        resolve: fn(&ViewPrefs, &Settings, Option<&str>) -> bool,
+        does: &str,
+    ) {
                 // The resolved answer flipped, and written only where it
                 // differs from the settings; an entry left saying nothing goes.
-                let settings = self.settings();
-                let on = !crate::user::session::ViewPrefs::default().word_wrap(settings, Some(&syntax));
-                let said = crate::user::session::opinion(on, settings.word_wrap);
+                let unsaid = ViewPrefs::default();
+                let on = !resolve(&unsaid, self.settings(), Some(&syntax));
+                let said = crate::user::session::opinion(on, resolve(&unsaid, self.settings(), None));
                 let entries = &mut self.settings_mut().view_by_syntax;
-                entries.entry(syntax.clone()).or_default().word_wrap = said;
+                *pick(entries.entry(syntax.clone()).or_default()) = said;
                 if entries.get(&syntax).is_some_and(|prefs| prefs.is_empty()) {
                     entries.remove(&syntax);
                 }
-                self.set_status(format!("{syntax} files {} wrap", if on { "now" } else { "no longer" }));
+                self.set_status(format!("{syntax} files {} {does}", if on { "now" } else { "no longer" }));
     }
 
     pub(super) fn toggle_auto_edit(&mut self, syntax: String, setting: String) {

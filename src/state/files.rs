@@ -1804,6 +1804,9 @@ impl AppState {
                         .cloned()
                         .collect(),
                 );
+                if touched.iter().any(|(_, touch)| *touch != crate::workers::lsp::Touch::Changed) {
+                    self.files_moved += 1;
+                }
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
                 // Nobody says anything more of a file only looked at once.
                 for path in &paths {

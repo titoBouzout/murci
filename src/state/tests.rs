@@ -18657,3 +18657,54 @@ fn the_icon_follows_the_colour_once_it_settles() {
     draw(&mut state);
     assert_ne!(before.rgba, state.app_icon().rgba);
 }
+
+/// The names on screen are looked for once, and again when files come or go.
+#[test]
+fn the_names_on_screen_are_known_until_files_come_or_go() {
+    use crate::workers::lsp::Touch;
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let here = crate::testing::temp_path("names.txt");
+    let other = here.with_file_name("named-later.txt");
+    std::fs::write(&here, "x").unwrap();
+    let doc = state.docs.insert(Document::new(Some(here.clone()), Rope::from_str("names.txt named-later.txt")));
+    state.open_doc_tab(doc);
+    let view = state.active_tab_id().unwrap();
+    let spelled = here.file_name().unwrap().to_str().unwrap().to_string();
+    let names = [spelled.as_str(), "named-later.txt"];
+    let names_there = |state: &AppState| names.map(|name| state.views[&view].names.is_there(name));
+    let look = |state: &mut AppState| {
+        let names = state.unanswered_names(view, names.into_iter());
+        assert_eq!(names.len(), 2, "nobody has said");
+        state.apply(Action::AskNames { view, names }, &w);
+        assert!(state.unanswered_names(view, ["third.txt"].into_iter()).is_empty(), "one question at a time");
+        while state.asking_names.contains(&view) {
+            state.apply(rx.recv_timeout(std::time::Duration::from_secs(10)).expect("an answer"), &w);
+        }
+        names_there(state)
+    };
+
+    assert_eq!(look(&mut state), [true, false]);
+    assert!(state.unanswered_names(view, names.into_iter()).is_empty(), "answered");
+
+    std::fs::write(&other, "x").unwrap();
+    state.apply(Action::FsChanged(vec![(here.clone(), Touch::Changed)]), &w);
+    assert!(state.unanswered_names(view, names.into_iter()).is_empty(), "written to is still there");
+    state.apply(Action::FsChanged(vec![(other.clone(), Touch::Created)]), &w);
+    assert_eq!(names_there(&state), [true, false], "what is known stays drawn meanwhile");
+    assert_eq!(look(&mut state), [true, true]);
+}
+
+/// On in one language and off again, written only where it differs.
+#[test]
+fn a_language_can_have_its_headers_pinned_or_not() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    let pinned = |state: &AppState, syntax: &str| session::ViewPrefs::default().sticky_headers(state.settings(), Some(syntax));
+    assert!(!pinned(&state, "Markdown"));
+    state.apply(Action::ToggleSyntaxStickyHeaders("Markdown".into()), &w);
+    assert!(pinned(&state, "Markdown"));
+    assert!(!state.settings().view_by_syntax.contains_key("Markdown"), "it agrees with the settings");
+    state.apply(Action::ToggleSyntaxStickyHeaders("Rust".into()), &w);
+    assert!(!pinned(&state, "Rust") && pinned(&state, "Python"));
+}

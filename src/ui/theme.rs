@@ -80,6 +80,8 @@ impl Theme {
         visuals.widgets.inactive.weak_bg_fill = self.chrome_active;
         visuals.widgets.hovered.weak_bg_fill = self.chrome_active;
         visuals.widgets.active.weak_bg_fill = self.accent.gamma_multiply(0.5);
+        // A row whose submenu is open stays lit as it was under the pointer.
+        visuals.widgets.open.weak_bg_fill = visuals.widgets.hovered.weak_bg_fill;
 
         // `rounded_corners: false` means *nothing* is round, and the widgets we
         // do not draw ourselves — a button, a checkbox, a scrollbar handle, the

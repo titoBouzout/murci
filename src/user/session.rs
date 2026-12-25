@@ -609,6 +609,8 @@ mod tests {
     #[test]
     fn a_view_follows_its_language_before_the_settings() {
         let mut settings = crate::user::settings::Settings::default();
+        assert!(!ViewPrefs::default().sticky_headers(&settings, Some("Markdown")), "off unless said");
+        assert!(ViewPrefs::default().sticky_headers(&settings, Some("Rust")));
         settings.view_by_syntax.insert("Markdown".into(), ViewPrefs { word_wrap: Some(true), ..Default::default() });
         let unsaid = ViewPrefs::default();
         assert!(unsaid.word_wrap(&settings, Some("Markdown")));

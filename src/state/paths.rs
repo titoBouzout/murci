@@ -271,7 +271,14 @@ fn named(rest: &str) -> Option<String> {
         None => format!("//{path}"),
     })
 }
+
 impl Spec {
+    /// Whether looking for this would ask another machine: a share's name on
+    /// Windows, which is also how a comment starts.
+    pub fn is_share(&self) -> bool {
+        cfg!(windows) && (self.text.starts_with("//") || self.text.starts_with("\\\\"))
+    }
+
     /// Every place this path could be, best guess first — and it is only a
     /// list of guesses: nothing here asks the filesystem anything.
     ///

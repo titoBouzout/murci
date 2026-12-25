@@ -1663,6 +1663,48 @@ impl Document {
         self.path_at(at)
     }
 
+    /// All the text that decides what [`Self::links_in`] says of `from..to`.
+    pub fn links_read(&self, from: usize, to: usize) -> (usize, usize) {
+        let (start, end) = self.line_range(self.text.char_to_line(from));
+        (start.max(from.saturating_sub(MAX_LINK)), end.min(to + MAX_LINK))
+    }
+
+    /// Every link touching `from..to`, a stretch of one line, in order. It
+    /// costs that stretch, however long the line is.
+    pub fn links_in(&self, from: usize, to: usize) -> Vec<(usize, usize, LinkTarget)> {
+        let mut links: Vec<(usize, usize, LinkTarget)> = Vec::new();
+        // An outline's rows are symbols, all of them.
+        if self.outline.is_some() || from >= to {
+            return links;
+        }
+        let line = self.text.char_to_line(from);
+        let start = self.text.line_to_char(line);
+        let recorded = self.recorded_links_on(line);
+        let mut told = recorded
+            .iter()
+            .filter(|link| start + link.end as usize > from && start + (link.start as usize) < to)
+            .map(|link| from.max(start + link.start as usize))
+            .peekable();
+        // Every link the text spells has one of these in it.
+        let hints = self.text.slice(from..to).chars().enumerate().filter(|(_, c)| matches!(c, '/' | '\\' | '.' | ':' | '~' | '#'));
+        let mut add = |at: usize| {
+            if links.last().is_none_or(|(_, end, _)| at >= *end)
+                && let Some(link) = self.link_at(at)
+                && links.last().is_none_or(|(_, end, _)| link.0 >= *end)
+            {
+                links.push(link);
+            }
+        };
+        for (offset, _) in hints {
+            while let Some(at) = told.next_if(|at| *at <= from + offset) {
+                add(at);
+            }
+            add(from + offset);
+        }
+        told.for_each(add);
+        links
+    }
+
     /// The colour written at a character, in document offsets: where the value
     /// starts, where it ends, and what it says.
     ///
@@ -1728,14 +1770,17 @@ impl Document {
         // word. A name has to look like one first: a separator in it, a home
         // directory, a suffix, or a line number after it — which is every
         // shape a path is actually written in.
-        let named = spec.text.contains('/')
+        // Nothing but separators is a comment's marker or a division, however
+        // surely `/` is there.
+        let named = !spec.text.chars().all(|c| matches!(c, '/' | '\\'))
+            && (spec.text.contains('/')
             || spec.text.contains('\\')
             || spec.text.starts_with('~')
             || spec.line.is_some()
             || matches!(spec.text.rsplit_once('.'), Some((head, ext))
                 if !head.is_empty()
                     && (1..=8).contains(&ext.chars().count())
-                    && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric())));
         named.then(|| (floor + from, floor + to, LinkTarget::Path(spec)))
     }
 
@@ -2693,6 +2738,36 @@ mod tests {
             doc("~/notes/today").link_at(3),
             Some((_, _, LinkTarget::Path(_)))
         ));
+    }
+
+    /// What underlines the links on screen finds the ones a click would.
+    #[test]
+    fn a_stretch_has_the_links_its_characters_have() {
+        let lines = [
+            "at src/main.rs:42:5: expected `;`, see https://example.com/a_b?c=1.",
+            "import x from \"../my dir/util.js\"; // or www.example.com, ~/notes",
+            "a / b // c /// d and/or README.md#L4, (./x.rs) C:\\dir foo::bar()",
+        ];
+        for line in lines {
+            let d = doc(line);
+            let mut by_character: Vec<(usize, usize, LinkTarget)> = Vec::new();
+            for link in (0..line.chars().count()).filter_map(|at| d.link_at(at)) {
+                // Just past the end of one still counts as on it.
+                if by_character.last().is_none_or(|last| link.0 >= last.1) {
+                    by_character.push(link);
+                }
+            }
+            assert_eq!(d.links_in(0, d.len_chars()), by_character, "{line}");
+        }
+        assert!(doc("a / b // c").links_in(0, 10).is_empty(), "a separator is not the root folder");
+        // One that began before the stretch is in it.
+        assert_eq!(doc("see src/main.rs now").links_in(10, 19).len(), 1);
+        // So is one the text does not spell.
+        let mut d = doc("ask the docs about it");
+        d.links = vec![crate::syntax::Link { line: 0, start: 4, end: 12, url: "https://example.com/x".into() }];
+        for from in [0, 8] {
+            assert_eq!(d.links_in(from, 21), vec![(4, 12, LinkTarget::Url("https://example.com/x".into()))]);
+        }
     }
 
     /// The hunt is bounded, so one absurd line costs no more than any other.

@@ -1149,6 +1149,10 @@ pub struct AppState {
     /// slot, because there is one pointer: a name is a link only if it is
     /// really a file, and that is a question this thread may not answer.
     pub link_probe: Option<LinkProbe>,
+    /// The views whose names are being looked for: one question each.
+    asking_names: std::collections::HashSet<TabId>,
+    /// How often files have come or gone, as far as anybody said.
+    files_moved: u64,
 
     /// Git work in flight, by the request id it went out under: what was run
     /// and where its answer belongs, or which operation is waiting on a branch
@@ -1390,6 +1394,8 @@ impl Default for AppState {
             undo_pending: Vec::new(),
             applying: 0,
             link_probe: None,
+            asking_names: std::collections::HashSet::new(),
+            files_moved: 0,
             git_jobs: HashMap::new(),
             next_git: 1,
             git_queue: Vec::new(),
@@ -3143,7 +3149,20 @@ impl AppState {
                 if let Some(probe) = self.link_probe.as_mut()
                     && probe.about(view, start, end, version) {
                         probe.found = Some(found);
+                        // The newer answer, so the underline agrees with it.
+                        if let Some(document::LinkTarget::Path(spec)) = self.doc_of(view).and_then(|doc| doc.link_at(start)).map(|link| link.2)
+                            && let Some(view) = self.views.get_mut(&view)
+                        {
+                            view.names.correct(spec.text, found);
+                        }
                     }
+            }
+            Action::AskNames { view, names } => self.ask_names(view, names, w),
+            Action::NamesFound { view, from, found } => {
+                self.asking_names.remove(&view);
+                if let Some(view) = self.views.get_mut(&view) {
+                    view.names.accept(from, found);
+                }
             }
             Action::CommentFound { request, comment } => self.comment_found(request, comment, w),
             Action::WordUndeclared { request } => drop(self.chases.remove(&request)),
@@ -3175,7 +3194,12 @@ impl AppState {
             Action::SetLanguage(language) => self.set_language(language, w),
             Action::SetSyntax(name) => self.set_syntax(name, w),
             Action::PinSyntax(name) => self.pin_syntax(name, w),
-            Action::ToggleSyntaxWrap(syntax) => self.toggle_syntax_wrap(syntax),
+            Action::ToggleSyntaxWrap(syntax) => {
+                self.toggle_syntax_pref(syntax, |p| &mut p.word_wrap, session::ViewPrefs::word_wrap, "wrap")
+            }
+            Action::ToggleSyntaxStickyHeaders(syntax) => {
+                self.toggle_syntax_pref(syntax, |p| &mut p.sticky_headers, session::ViewPrefs::sticky_headers, "pin their headers")
+            }
             Action::ToggleAutoEdit { syntax, setting } => self.toggle_auto_edit(syntax, setting),
             Action::SetSyntaxIndent { syntax, tabs } => {
                 self.settings_mut().indent_by_syntax.entry(syntax.clone()).or_default().tabs = tabs;
@@ -3762,6 +3786,8 @@ impl AppState {
             // A manifest may have been made meanwhile, and anything else a
             // server reads.
             Action::Returned => {
+                // Whatever was done elsewhere may have made or removed files.
+                self.files_moved += 1;
                 let shown: Vec<DocId> = self.shown_told.keys().copied().collect();
                 for doc in shown {
                     self.project_again(doc, w);
@@ -4090,10 +4116,11 @@ impl AppState {
         {
             return;
         }
-        let Some((_, _, crate::state::document::LinkTarget::Path(spec))) = doc.link_at(start)
+        let Some((_, _, crate::state::document::LinkTarget::Path(mut spec))) = doc.link_at(start)
         else {
             return;
         };
+        self.git_plain_spec(view, &mut spec);
         let bases = self.link_bases(view);
         let extensions = self.import_extensions(view);
         self.link_probe = Some(LinkProbe {
@@ -4104,6 +4131,36 @@ impl AppState {
             found: None,
         });
         w.fs.probe(spec, bases, extensions, view, start, end, version);
+    }
+
+    /// The names among `names`, all on `view`'s screen, that nobody has said
+    /// are there or not. Nothing while the last ones are being looked for: the
+    /// frame their answer lands on asks for the rest.
+    pub fn unanswered_names<'a>(&self, view: TabId, names: impl Iterator<Item = &'a str>) -> Vec<String> {
+        match self.views.get(&view) {
+            Some(held) if !self.asking_names.contains(&view) => {
+                let path = self.docs.get(held.doc).and_then(|doc| doc.path.as_deref());
+                held.names.unanswered(names, self.files_moved, self.tree().roots(), path)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn ask_names(&mut self, view: TabId, names: Vec<String>, w: &Workers) {
+        let Some(doc) = self.doc_of(view) else { return };
+        let from = tab::NamesFrom { moved: self.files_moved, folders: self.folders(), path: doc.path.clone() };
+        if !self.asking_names.insert(view) {
+            return;
+        }
+        let names = names
+            .into_iter()
+            .map(|name| {
+                let mut spec = paths::Spec { text: name.clone(), line: None, col: None };
+                self.git_plain_spec(view, &mut spec);
+                (name, spec)
+            })
+            .collect();
+        w.fs.names(view, from, names, self.link_bases(view), self.import_extensions(view));
     }
 
     /// Where a place in a patch actually is: the file the hunk under the caret

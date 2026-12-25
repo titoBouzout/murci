@@ -648,7 +648,10 @@ impl Default for Settings {
             trim_trailing_whitespace_on_save: true,
             ensure_newline_at_eof_on_save: true,
             indent_by_syntax: std::collections::BTreeMap::new(),
-            view_by_syntax: std::collections::BTreeMap::new(),
+            // Their nesting is lists and quotes: nothing in it names where you are.
+            view_by_syntax: ["Markdown", "MultiMarkdown"]
+                .map(|name| (name.to_string(), crate::user::session::ViewPrefs { sticky_headers: Some(false), ..Default::default() }))
+                .into(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             window_decorations: false,
@@ -1359,7 +1362,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("place_dwell_ms", "How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one."),
     ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving. Can be turned off per language with auto_edits_off, as it is for Markdown."),
     ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Can be turned off per language with auto_edits_off."),
-    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name."),
+    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Address Update Sublime Syntaxes downloads from: a .tar.gz holding <Package>/<Name>.sublime-syntax files."),

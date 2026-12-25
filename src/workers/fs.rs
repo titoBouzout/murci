@@ -204,6 +204,16 @@ pub enum FsRequest {
         end: usize,
         version: u64,
     },
+    /// The same about every name on a view's screen, which is what underlines
+    /// them there.
+    Names {
+        view: crate::state::tab::TabId,
+        from: crate::state::tab::NamesFrom,
+        /// Each as the text spells it, and as it is looked for.
+        names: Vec<(String, crate::state::paths::Spec)>,
+        bases: Vec<PathBuf>,
+        extensions: Vec<String>,
+    },
     /// Splice a file nobody has open, at the runs a language server named.
     ///
     /// LSP-native coordinates, because that is what the answer is written in
@@ -410,6 +420,16 @@ impl FsHandle {
             end,
             version,
         });
+    }
+    pub fn names(
+        &self,
+        view: crate::state::tab::TabId,
+        from: crate::state::tab::NamesFrom,
+        names: Vec<(String, crate::state::paths::Spec)>,
+        bases: Vec<PathBuf>,
+        extensions: Vec<String>,
+    ) {
+        let _ = self.tree.send(FsRequest::Names { view, from, names, bases, extensions });
     }
     /// Look for `word` in the lines at `from` in a file nobody has open. Down
     /// `io`: it is a read, and the pointer resting on a word can wait behind a
@@ -646,6 +666,9 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
 fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Disks) {
     // Not a disk: the names under the pointer are looked for on several.
     let pointer = PathBuf::from("the link under the pointer");
+    // Apart from it: these are asked by nobody, and one on a disk that does not
+    // answer must not hold up the one that was.
+    let on_screen = PathBuf::from("the files named on screen");
     // The disks each scope has folders watched on, told when it has none left.
     let mut watched: HashMap<WatchScope, HashSet<PathBuf>> = HashMap::new();
     while let Some(first) = lanes.next(&rx) {
@@ -681,6 +704,7 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                 FsRequest::GitHead(dir) => lanes.send(disks.of(&dir), FsRequest::GitHead(dir)),
                 FsRequest::FindProject { path, language } => lanes.send(disks.of(&path), FsRequest::FindProject { path, language }),
                 req @ FsRequest::Probe { .. } => lanes.send(pointer.clone(), req),
+                req @ FsRequest::Names { .. } => lanes.send(on_screen.clone(), req),
                 // Each may look on every disk with a folder open, and a key was
                 // pressed for it: none of them waits for another.
                 FsRequest::Resolve { specs, bases, extensions } => {
@@ -1040,6 +1064,13 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                     if !heads.contains(&dir) => {
                         heads.push(dir);
                     }
+                FsRequest::Names { view, from, names, bases, extensions } => {
+                    let found = names
+                        .into_iter()
+                        .map(|(name, spec)| (name, !spec.is_share() && find(&spec, &bases, &extensions).is_some()))
+                        .collect();
+                    let _ = actions.send(Action::NamesFound { view, from, found });
+                }
                 FsRequest::FindProject { path, language } => {
                     let root = super::project::of(&path, language);
                     let _ = actions.send(Action::ProjectFound { path, language, root });
@@ -1317,7 +1348,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                 }
                 // Never sent down this channel: it rides the tree thread, which
                 // is the one that answers while the user is waiting.
-                FsRequest::Resolve { .. } | FsRequest::Probe { .. } | FsRequest::Companion { .. } => {}
+                FsRequest::Resolve { .. } | FsRequest::Probe { .. } | FsRequest::Names { .. } | FsRequest::Companion { .. } => {}
                 FsRequest::DiffDisk { path, ours, encoding } => {
                     let patch = match read_file(&path, false, encoding) {
                         Ok(Some(disk)) => Ok(crate::state::diff::patch(

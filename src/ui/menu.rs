@@ -188,8 +188,10 @@ fn scrolling(state: &AppState, ui: &mut egui::Ui, from_end: bool, add: impl FnOn
     let bar = &mut ui.spacing_mut().scroll;
     bar.dormant_handle_opacity = bar.active_handle_opacity;
     egui::ScrollArea::vertical().max_height(room).stick_to_bottom(from_end).show(ui, |ui| {
-        wheel(ui);
         add(ui);
+        // After the rows: a submenu drawn among them is a scroll area too, and
+        // the first to end takes whatever scroll has been asked for.
+        wheel(ui);
     });
 }
 

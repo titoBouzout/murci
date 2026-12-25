@@ -1002,7 +1002,15 @@ fn draw(
         banding,
     });
 
-    page.over_rows(occurrences, &tag_names);
+    // Every path and URL on screen is underlined where it stands. A name waits
+    // for the worker to say there is a file.
+    let links = links_on_screen(ui, tab, view, doc, &layout, scroll_x);
+    let missing = state.unanswered_names(tab, links.iter().filter_map(|link| link.name.as_deref()));
+    if !missing.is_empty() {
+        actions.push(Action::AskNames { view: tab, names: missing });
+    }
+    let linked = links.iter().filter(|link| link.name.as_deref().is_none_or(|name| view.names.is_there(name)));
+    page.over_rows(linked.map(|link| link.range), occurrences, &tag_names);
 
     // Gutter, painted last so text scrolled horizontally slides under it.
     if has_gutter {
@@ -2178,7 +2186,7 @@ impl Page<'_> {
 
     /// What is drawn across the rows once they are: rulers, rules, links, and the names
     /// the caret is in.
-    fn over_rows(&self, occurrences: &[(usize, usize)], tag_names: &[(usize, usize)]) {
+    fn over_rows(&self, links: impl Iterator<Item = (usize, usize)>, occurrences: &[(usize, usize)], tag_names: &[(usize, usize)]) {
         let Page { state, theme, g, doc, chrome, layout, m, painter, rect, gutter_w, text_right, row_h, char_w, top, frac, .. } = *self;
     // Rulers, over the rows so a band or a selection cannot hide one: a column
     // is a fixed x on every row, so one line per ruler. Not in a popup's answer.
@@ -2215,6 +2223,12 @@ impl Page<'_> {
                 Stroke::new(1.0, g.guide),
             );
         }
+    }
+
+    // Quieter than a mark somebody made: this only says it can be followed,
+    // and turns the accent's colour when it is about to be.
+    for range in links {
+        underline(painter, m, layout, range, g.gutter_foreground, Underline::Plain);
     }
 
     // The other places the name under the caret is used, in `occurrence` —
@@ -3311,6 +3325,87 @@ fn hover_watch(
     actions
 }
 
+/// A link the text on screen spells: a URL, or a name that may be a file's.
+#[derive(Clone)]
+struct Linked {
+    range: (usize, usize),
+    /// `None` for a URL, which is a link by how it is spelled.
+    name: Option<std::sync::Arc<str>>,
+}
+
+/// The links of the last frame, and what they were read off.
+struct LinksRead {
+    doc: crate::state::document::DocId,
+    version: u64,
+    /// The stretch of the document each row shows.
+    rows: Vec<(usize, usize)>,
+    links: std::sync::Arc<Vec<Linked>>,
+    /// Each row's, by its text and from where that starts: a row that scrolled,
+    /// or had a line typed above it, is not read again.
+    by_text: std::collections::HashMap<u64, std::sync::Arc<[Linked]>>,
+}
+
+/// The links on the rows on screen, reading only the rows the last frame did
+/// not have.
+fn links_on_screen(ui: &egui::Ui, tab: TabId, view: &EditorView, doc: &Document, layout: &Layout, scroll_x: f32) -> std::sync::Arc<Vec<Linked>> {
+    let rows: Vec<(usize, usize)> = layout
+        .rows
+        .iter()
+        .map(|row| {
+            let line = &layout.lines[row.line];
+            let (from, to) = line.shown(row.range, scroll_x);
+            (line.start + from, line.start + to)
+        })
+        .collect();
+    let key = egui::Id::unique(("links", tab));
+    let last = ui.data(|d| d.get_temp::<std::sync::Arc<LinksRead>>(key)).filter(|last| last.doc == view.doc);
+    if let Some(last) = &last
+        && last.version == doc.version
+        && last.rows == rows
+    {
+        return last.links.clone();
+    }
+    let mut links: Vec<Linked> = Vec::new();
+    let mut by_text = std::collections::HashMap::with_capacity(rows.len());
+    for &(start, end) in rows.iter().filter(|(start, end)| start < end) {
+        let (from, to) = doc.links_read(start, end);
+        let said = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            text_hash(doc.text.slice(from..to)).hash(&mut hasher);
+            (start - from, end - from).hash(&mut hasher);
+            // Links the text does not spell are the line's, not the text's.
+            (!doc.links.is_empty()).then_some(from).hash(&mut hasher);
+            hasher.finish()
+        };
+        let row = last.as_ref().and_then(|last| last.by_text.get(&said)).or_else(|| by_text.get(&said)).cloned().unwrap_or_else(|| {
+            doc.links_in(start, end)
+                .into_iter()
+                .map(|(start, end, target)| Linked {
+                    // A recorded one may begin further back than is read.
+                    range: (start.saturating_sub(from), end - from),
+                    name: match target {
+                        crate::state::document::LinkTarget::Path(spec) => Some(spec.text.into()),
+                        _ => None,
+                    },
+                })
+                .collect()
+        });
+        for link in row.iter() {
+            let range = (from + link.range.0, from + link.range.1);
+            // One that wraps is on the row before as well.
+            if links.last().is_none_or(|last| last.range.0 != range.0) {
+                links.push(Linked { range, name: link.name.clone() });
+            }
+        }
+        by_text.insert(said, row);
+    }
+    let links = std::sync::Arc::new(links);
+    let read = LinksRead { doc: view.doc, version: doc.version, rows, links: links.clone(), by_text };
+    ui.data_mut(|d| d.insert_temp(key, std::sync::Arc::new(read)));
+    links
+}
+
 /// The link the pointer is over, while the modifier that follows links is
 /// held. `None` the rest of the time, which is most of the time: nothing is
 /// looked at unless the key is down and the pointer is on the text.
@@ -3337,13 +3432,6 @@ fn link_under(
     // so a link in one is simply a link: underlined under the pointer as
     // anywhere, and clicking it plainly follows it.
     if !doc.read_only && !ui.input(|i| i.modifiers.command) {
-        return None;
-    }
-    // Except in an answer that is *nothing but* paths. Every line of a
-    // find-files list is a file, so the underline would follow the pointer
-    // down the tab saying what the tab already says, and the way to open one
-    // is the way you open a name anywhere else: put the caret on it and ask.
-    if state.shelves.get(&tab).is_some_and(|shelf| shelf.files().is_some()) {
         return None;
     }
     let pos = response

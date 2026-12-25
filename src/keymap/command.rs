@@ -268,6 +268,8 @@ pub enum Command {
     /// Whether files of one language wrap, where a view has not said; the
     /// language in front of you when none is named.
     ToggleSyntaxWrap { syntax: Option<String> },
+    /// The same for the headers pinned over the text.
+    ToggleSyntaxStickyHeaders { syntax: Option<String> },
     /// What files of one language indent with, when the file itself has said
     /// nothing: tabs, spaces, or no answer at all (`None`, which is the usual
     /// one — a language has an opinion about this only where the language has
@@ -915,6 +917,7 @@ impl Command {
             ("Toggle Word Wrap for This Syntax".into(), Command::ToggleSyntaxWrap { syntax: None }),
             ("Toggle Folding".into(), Command::ToggleFolding),
             ("Toggle Sticky Headers".into(), Command::ToggleStickyHeaders),
+            ("Toggle Sticky Headers for This Syntax".into(), Command::ToggleSyntaxStickyHeaders { syntax: None }),
             ("Select All".into(), Command::SelectAll),
             ("Expand Selection".into(), Command::ExpandSelection),
             ("Shrink Selection".into(), Command::ShrinkSelection),
@@ -1463,11 +1466,10 @@ impl Command {
                 state.settings().auto_edits(Some(&syntax)).get(setting)?
             }
             Command::ToggleSyntaxWrap { syntax } => {
-                let syntax = match syntax {
-                    Some(syntax) => syntax.clone(),
-                    None => state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
-                };
-                crate::user::session::ViewPrefs::default().word_wrap(state.settings(), Some(&syntax))
+                crate::user::session::ViewPrefs::default().word_wrap(state.settings(), Some(&about(state, syntax)?))
+            }
+            Command::ToggleSyntaxStickyHeaders { syntax } => {
+                crate::user::session::ViewPrefs::default().sticky_headers(state.settings(), Some(&about(state, syntax)?))
             }
             Command::ToggleSidebar => state.sidebar_visible(),
             Command::ToggleFolding => Self::view_pref(state, view, crate::user::session::ViewPrefs::folding)?,
@@ -2003,6 +2005,7 @@ impl Command {
                 },
             },
             "toggle_syntax_wrap" => Command::ToggleSyntaxWrap { syntax: syntax_argument(args)? },
+            "toggle_syntax_sticky_headers" => Command::ToggleSyntaxStickyHeaders { syntax: syntax_argument(args)? },
             "toggle_auto_edit" => Command::ToggleAutoEdit {
                 syntax: syntax_argument(args)?,
                 setting: match args.get("setting") {
@@ -2260,6 +2263,8 @@ impl Command {
             Command::OpenInBrowser => Action::OpenInBrowser(some_paths()?),
             Command::RunTool { name } => match name {
                 Some(name) => Action::RunTool { name: name.clone(), paths: some_paths()? },
+                // No row in a menu for tools there are none of; the palette's says where they go.
+                None if state.settings().tools.is_empty() && matches!(target, Target::Paths(_) | Target::Row(_)) => return None,
                 None => Action::OpenPalette(crate::state::palette::Kind::Tools { paths: some_paths()? }),
             },
             // Two, exactly: a diff has two sides, so the entry is there to
@@ -2611,6 +2616,8 @@ impl Command {
             Command::JoinLines => edit(EditOp::JoinLines)?,
             // A row of the tree has no carets, and the file in front is not it.
             Command::ResolveConflict(_) if matches!(target, Target::Paths(_) | Target::Row(_)) => return None,
+            // Git leaves conflicts in files, and this buffer is not one.
+            Command::ResolveConflict(_) if state.doc_of(view?)?.path.is_none() => return None,
             Command::ResolveConflict(keep) => edit(EditOp::Conflict(*keep))?,
             Command::DeleteWord { forward } => edit(EditOp::DeleteWord { forward: *forward })?,
             Command::DeleteToLine { end } => edit(EditOp::DeleteToLine { end: *end })?,
@@ -3059,6 +3066,7 @@ impl Command {
             // It is about a language, so there is nothing to do until the
             // colourer has said which one this file is.
             Command::ToggleSyntaxWrap { syntax } => Action::ToggleSyntaxWrap(about(state, syntax)?),
+            Command::ToggleSyntaxStickyHeaders { syntax } => Action::ToggleSyntaxStickyHeaders(about(state, syntax)?),
             Command::ToggleAutoEdit { syntax, setting } => Action::ToggleAutoEdit {
                 syntax: about(state, syntax)?,
                 setting: setting.clone(),

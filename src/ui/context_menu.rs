@@ -281,6 +281,33 @@ mod tests {
         assert_eq!(shape(&shown), vec!["item"]);
     }
 
+    /// No tools, nothing to run; no file, no conflict git left in it.
+    #[test]
+    fn rows_about_tools_and_conflicts_need_a_tool_and_a_file() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        let entries = parse(
+            r#"[
+                { "caption": "Run Tool…", "command": "run_tool" },
+                { "caption": "Merge Conflict", "children": [{ "caption": "Take Mine", "command": "take_mine" }] }
+            ]"#,
+            "test",
+            &mut Vec::new(),
+        ).expect("a whole menu");
+        let file = std::path::PathBuf::from("/p/a.rs");
+        let (row, text) = (Target::Paths(vec![file.clone()]), Target::Char { view, pos: 0 });
+        assert!(resolve(&state, &entries[..1], &row).is_empty());
+        assert!(resolve(&state, &entries[1..], &text).is_empty());
+
+        state.settings.tools = vec![Default::default()];
+        let doc = state.views[&view].doc;
+        state.docs[doc].path = Some(file);
+        assert_eq!(shape(&resolve(&state, &entries[..1], &row)), vec!["item"]);
+        assert_eq!(shape(&resolve(&state, &entries[1..], &text)), vec!["submenu"]);
+    }
+
     /// A language with no block comment — Python, every shell — has no row for
     /// one: an entry that will never do anything here is left out, like every
     /// other one, and the separator it was sitting next to goes with it.
@@ -433,6 +460,13 @@ mod tests {
             assert!(find(&down, "Row 39").is_some(), "the wheel did not reach the end at {scale}: {down:?}");
             let up = settle(vec![wheel(5000.0)]);
             assert_eq!(find(&up, "More"), Some(more));
+
+            // On the row whose submenu is open, which is a scroll area of its own.
+            let inside = settle(vec![Event::PointerMoved(more.center())]);
+            assert!(find(&inside, "Row 100").is_some(), "no submenu: {inside:?}");
+            let down = settle(vec![wheel(-5000.0)]);
+            assert!(find(&down, "Row 39").is_some(), "an open submenu kept the wheel at {scale}: {down:?}");
+            settle(vec![wheel(5000.0)]);
 
             // The submenu, on its own border too.
             let inside = settle(vec![Event::PointerMoved(more.center())]);

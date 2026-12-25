@@ -283,6 +283,68 @@ pub struct EditorView {
     /// The two names of each tag the last edit renamed, in the version it made:
     /// a name deleted whole has nothing left in the text to be found by.
     pub renaming: Option<(u64, Vec<TagNames>)>,
+    /// Which of the names written on its screen are really there.
+    pub names: Names,
+}
+
+/// Which names written in a view are files or folders, by how they are spelled.
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    from: Option<NamesFrom>,
+    found: std::collections::HashMap<String, bool>,
+}
+
+/// What names were looked up from. Any of it moving makes the answers old:
+/// still drawn, and asked for again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamesFrom {
+    /// How often files have come and gone (`AppState::files_moved`).
+    pub moved: u64,
+    pub folders: Vec<std::path::PathBuf>,
+    pub path: Option<std::path::PathBuf>,
+}
+
+impl NamesFrom {
+    fn is(&self, moved: u64, folders: &[std::path::PathBuf], path: Option<&std::path::Path>) -> bool {
+        self.moved == moved && self.folders == folders && self.path.as_deref() == path
+    }
+}
+
+impl Names {
+    /// Answers held before they are let go of, for a file read end to end.
+    const KEPT: usize = 4096;
+
+    pub fn is_there(&self, name: &str) -> bool {
+        self.found.get(name) == Some(&true)
+    }
+
+    /// Those of `names` with no answer, or only an old one.
+    pub fn unanswered<'a>(
+        &self,
+        names: impl Iterator<Item = &'a str>,
+        moved: u64,
+        folders: &[std::path::PathBuf],
+        path: Option<&std::path::Path>,
+    ) -> Vec<String> {
+        let current = self.from.as_ref().is_some_and(|from| from.is(moved, folders, path));
+        let mut asked: Vec<String> = names.filter(|name| !current || !self.found.contains_key(*name)).map(str::to_string).collect();
+        asked.sort_unstable();
+        asked.dedup();
+        asked
+    }
+
+    pub fn accept(&mut self, from: NamesFrom, found: Vec<(String, bool)>) {
+        if self.from.as_ref() != Some(&from) || self.found.len() > Self::KEPT {
+            self.found.clear();
+        }
+        self.from = Some(from);
+        self.found.extend(found);
+    }
+
+    /// One looked at by itself, which is newer than what is held.
+    pub fn correct(&mut self, name: String, found: bool) {
+        self.found.insert(name, found);
+    }
 }
 
 /// The name a caret is in, and the one that answers it.
@@ -311,6 +373,7 @@ impl EditorView {
             grown: Vec::new(),
             holding: None,
             renaming: None,
+            names: Names::default(),
         }
     }
 

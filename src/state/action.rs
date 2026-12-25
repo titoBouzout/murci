@@ -499,6 +499,11 @@ pub enum Action {
     /// The answer to that, carrying the run and the version it was asked
     /// about: a reply about text that has since been edited is dropped.
     LinkProbed { view: TabId, start: usize, end: usize, version: u64, found: bool },
+    /// Ask which of the names written on a view's screen are files or folders:
+    /// what underlines them. One question a view at a time.
+    AskNames { view: TabId, names: Vec<String> },
+    /// The answer, with what the names were looked up from.
+    NamesFound { view: TabId, from: crate::state::tab::NamesFrom, found: Vec<(String, bool)> },
     /// Where a word turned out to be written in a declaration, or `None` when
     /// it is not there after all — the filesystem's half of chasing a name in
     /// a language server's answer to a real position, which the state started
@@ -564,6 +569,8 @@ pub enum Action {
     ToggleAutoEdit { syntax: String, setting: String },
     /// Flip whether this language's files wrap, in `view_by_syntax`.
     ToggleSyntaxWrap(String),
+    /// The same for whether they pin the headers of the blocks above.
+    ToggleSyntaxStickyHeaders(String),
     /// What files of one language indent with when the file has said nothing:
     /// tabs, spaces, or `None` for no answer at all, which puts those files
     /// back on their own.

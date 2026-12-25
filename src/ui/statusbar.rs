@@ -623,6 +623,9 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         let wrap = Command::ToggleSyntaxWrap { syntax: Some(syntax.to_string()) };
                         let mark = Mark::Check(wrap.checked(state).unwrap_or(false));
                         run(ui, mark, "Wrap Lines", wrap);
+                        let headers = Command::ToggleSyntaxStickyHeaders { syntax: Some(syntax.to_string()) };
+                        let mark = Mark::Check(headers.checked(state).unwrap_or(false));
+                        run(ui, mark, "Sticky Headers", headers);
                     });
                 }
             });
