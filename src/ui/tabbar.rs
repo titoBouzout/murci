@@ -482,21 +482,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             rect,
             pointer,
             #[cfg(target_os = "linux")]
-            super::GhostPayload {
-                what: super::Carrying::Tab(index),
-                // The file, for anybody who is not us — a tab dropped on a
-                // file manager is the file it is showing. A buffer with no
-                // path is not a file anywhere and says nothing; it still moves
-                // between our own windows, which never needed to be told.
-                paths: state
-                    .win()
-                    .tabs
-                    .get(index)
-                    .and_then(|tab| state.doc_of(tab.id))
-                    .and_then(|doc| doc.path.clone())
-                    .into_iter()
-                    .collect(),
-            },
+            super::Carrying::Tab(index),
             |painter, rect| {
                 paint_tab(
                     state, ui, painter, &font, index, rect, rect, border, true, true, &response,

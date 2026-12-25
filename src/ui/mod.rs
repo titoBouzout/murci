@@ -465,20 +465,7 @@ pub fn carried_layer(
 /// Only Wayland reads it. On X11 the ghost is a window of ours and the drop is
 /// settled between our own windows without the desktop being involved at all,
 /// so nothing has to be said about it in anybody else's vocabulary.
-#[cfg(target_os = "linux")]
-#[derive(Clone)]
-pub struct GhostPayload {
-    /// What is in the air, so that letting go outside can be resolved into the
-    /// action it already resolves into on X11.
-    pub what: Carrying,
-    /// The files it is, for a program that is not this one. A tab is the file
-    /// it is showing; a row of the tree is the path it names. Empty for a
-    /// buffer that has never been saved, which is not a file anywhere yet —
-    /// the drag still works between our own windows, and lands on nothing
-    /// outside them.
-    pub paths: Vec<std::path::PathBuf>,
-}
-
+///
 /// The two things a pointer can carry out of a window, named so that a ghost
 /// can say which it is without holding an `Action` — the drop is decided where
 /// it lands, not where it was picked up.
@@ -498,6 +485,15 @@ impl Carrying {
         match self {
             Self::Tab(index) => Action::DropTab(*index),
             Self::Paths(paths) => Action::DropPaths(paths.clone()),
+        }
+    }
+
+    /// The files it is to another program. A tab is none: let go of outside it
+    /// becomes a window, and the program under it would open the file as well.
+    pub fn files(&self) -> &[std::path::PathBuf] {
+        match self {
+            Self::Tab(_) => &[],
+            Self::Paths(paths) => paths,
         }
     }
 }
@@ -522,9 +518,9 @@ pub struct Ghost {
     pub window: crate::state::window::WindowId,
     pub shapes: Vec<egui::epaint::ClippedShape>,
     /// What it is, for the one display server that has to be told. See
-    /// `GhostPayload`.
+    /// `Carrying`.
     #[cfg(target_os = "linux")]
-    pub payload: GhostPayload,
+    pub what: Carrying,
 }
 
 /// What an empty window says: the keys that fill it, as the keymap has them.
@@ -565,7 +561,7 @@ pub fn carried<T>(
     window: crate::state::window::WindowId,
     rect: egui::Rect,
     pointer: egui::Pos2,
-    #[cfg(target_os = "linux")] payload: GhostPayload,
+    #[cfg(target_os = "linux")] what: Carrying,
     paint: impl FnOnce(&egui::Painter, egui::Rect) -> T,
 ) -> T {
     if ctx.viewport_rect().contains(pointer) {
@@ -598,7 +594,7 @@ pub fn carried<T>(
         window,
         shapes: list.all_entries().cloned().collect(),
         #[cfg(target_os = "linux")]
-        payload,
+        what,
     };
     ctx.data_mut(|d| d.insert_temp(ghost_id(), ghost));
     out

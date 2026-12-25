@@ -1243,7 +1243,7 @@ fn hand_to_compositor(
     handle: &mut Option<winit::platform::wayland::DragHandle>,
     ghost: ui::Ghost,
 ) {
-    use winit::platform::wayland::{DragData, DragIcon};
+    use winit::platform::wayland::DragIcon;
 
     // One at a time, and one is already in the air.
     if handle.is_some() {
@@ -1261,15 +1261,6 @@ fn hand_to_compositor(
         return;
     };
 
-    // What it is, best first. Ours says only that the thing in the air belongs
-    // to this program — the *what* is in `pending_drop` below, which is here
-    // and needs no describing to anybody — and the files are for a program
-    // that is not this one, so a tab dropped on a file manager is the file.
-    let mut data = vec![DragData { mime_type: OURS.into(), bytes: Vec::new() }];
-    if !ghost.payload.paths.is_empty() {
-        data.push(DragData { mime_type: "text/uri-list".into(), bytes: uri_list(&ghost.payload.paths) });
-    }
-
     let icon = DragIcon {
         argb: image.argb,
         width: image.width,
@@ -1286,7 +1277,7 @@ fn hand_to_compositor(
         ),
     };
 
-    let Some(started) = winit::platform::wayland::start_drag(data, Some(icon)) else {
+    let Some(started) = winit::platform::wayland::start_drag(offered(&ghost.what), Some(icon)) else {
         return;
     };
     *handle = Some(started);
@@ -1303,7 +1294,7 @@ fn hand_to_compositor(
     // touched, which is then the window that refuses to take it back.
     let from = viewport_of(state, ghost.window);
     state.apply(Action::FocusWindow(ghost.window), workers);
-    state.apply(ghost.payload.what.dropped_outside(), workers);
+    state.apply(ghost.what.dropped_outside(), workers);
     state.apply(Action::Carrying(None), workers);
     // egui is still holding a drag whose release it will never see — the
     // compositor has the pointer now — and a widget left dragged swallows
@@ -1337,8 +1328,8 @@ fn compositor_drag_ended(
     // Whether anything is still waiting is the whole of the answer. One of our
     // windows claims the drop as it arrives — `ui::dropped` — so a drop that
     // landed there is already settled by now. Anything still waiting landed
-    // somewhere that is not a window of ours: on another program, which took a
-    // copy of the file and leaves the tab where it is, or on nothing at all.
+    // somewhere that is not a window of ours: on another program, which may have
+    // taken the files if it was rows of the tree, or on nothing at all.
     // Both mean the same thing here, and it is what `DropGaveUp` already does
     // for a tab let go of over the desktop — a window of its own.
     let _ = accepted;
@@ -1353,6 +1344,19 @@ fn compositor_drag_ended(
 /// it happens to be showing.
 #[cfg(target_os = "linux")]
 const OURS: &str = "application/x-winit-drag";
+
+/// What a drag is offered as, best first. Ours says only that it belongs to
+/// this program — the *what* is in `pending_drop`, which needs no describing —
+/// and the files are for a program that is not this one.
+#[cfg(target_os = "linux")]
+fn offered(what: &ui::Carrying) -> Vec<winit::platform::wayland::DragData> {
+    use winit::platform::wayland::DragData;
+    let mut data = vec![DragData { mime_type: OURS.into(), bytes: Vec::new() }];
+    if !what.files().is_empty() {
+        data.push(DragData { mime_type: "text/uri-list".into(), bytes: uri_list(what.files()) });
+    }
+    data
+}
 
 /// Paths as `text/uri-list`, which is what every file manager and every
 /// program that takes a file speaks.
@@ -1406,6 +1410,16 @@ mod tests {
         // And it is a size worth restoring, which is the whole point of
         // writing it down.
         assert_eq!(geometry.size(), Some([1234.0, 567.0]));
+    }
+
+    /// A tab let go of over a browser becomes a window and nothing else, so the
+    /// browser is offered no file. Rows of the tree are files to anybody.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dragged_tab_is_not_a_file_to_another_program() {
+        let types = |what: crate::ui::Carrying| super::offered(&what).into_iter().map(|data| data.mime_type).collect::<Vec<_>>();
+        assert_eq!(types(crate::ui::Carrying::Tab(0)), [super::OURS]);
+        assert_eq!(types(crate::ui::Carrying::Paths(vec![PathBuf::from("/a.rs")])), [super::OURS, "text/uri-list"]);
     }
 
     /// What a file manager hands us through the desktop entry, and what a
