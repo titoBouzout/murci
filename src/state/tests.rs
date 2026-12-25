@@ -16246,8 +16246,9 @@ fn main(el: DOMElement)
             let _ = crate::workers::delete::dir_all(&root);
             return None;
         }
-        // For the commits the editor makes, on a machine that says no name.
-        for (key, value) in [("user.name", "t"), ("user.email", "t@e"), ("commit.gpgsign", "false")] {
+        // For what the editor runs, on a machine that says no name, or that
+        // turns line endings into Windows' as git does there.
+        for (key, value) in [("user.name", "t"), ("user.email", "t@e"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
             git(&["config", key, value]);
         }
         git(&["add", "a.txt"]);
