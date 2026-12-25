@@ -2986,6 +2986,7 @@ impl AppState {
             Action::Carrying(carried) => self.carrying = carried,
             Action::TakeDropped(to) => self.take_dropped(to, w),
             Action::DropGaveUp => self.drop_gave_up(w),
+            Action::DropHandedOver => self.pending_drop = None,
             Action::NewWindow => {
                 let id = self.open_window();
                 self.window = id;

@@ -306,6 +306,7 @@ mod tests {
                 transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
             }],
             what: crate::ui::Carrying::Paths(Vec::new()),
+            hand_over: false,
         };
         render(&ctx, &ghost).expect("a ghost this size is renderable")
     }
@@ -367,6 +368,7 @@ mod tests {
             window: crate::state::window::WindowId(0),
             shapes: Vec::new(),
             what: crate::ui::Carrying::Paths(Vec::new()),
+            hand_over: false,
         };
         let image = render(&ctx, &ghost).expect("renderable");
         // Twice the pixels for a tab drawn twice the size, and a buffer scale
@@ -393,6 +395,7 @@ mod tests {
             window: crate::state::window::WindowId(0),
             shapes: Vec::new(),
             what: crate::ui::Carrying::Paths(Vec::new()),
+            hand_over: false,
         };
         assert!(render(&ctx, &ghost).is_none());
     }

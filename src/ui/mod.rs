@@ -487,15 +487,6 @@ impl Carrying {
             Self::Paths(paths) => Action::DropPaths(paths.clone()),
         }
     }
-
-    /// The files it is to another program. A tab is none: let go of outside it
-    /// becomes a window, and the program under it would open the file as well.
-    pub fn files(&self) -> &[std::path::PathBuf] {
-        match self {
-            Self::Tab(_) => &[],
-            Self::Paths(paths) => paths,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -521,6 +512,10 @@ pub struct Ghost {
     /// `Carrying`.
     #[cfg(target_os = "linux")]
     pub what: Carrying,
+    /// Alt was held as it left the window: it is for the program it is let go
+    /// of over, as its files, and opens no window here.
+    #[cfg(target_os = "linux")]
+    pub hand_over: bool,
 }
 
 /// What an empty window says: the keys that fill it, as the keymap has them.
@@ -540,7 +535,7 @@ fn no_tabs(keymaps: &crate::keymap::Keymaps, ctx: &egui::Context) -> String {
 /// for the whole program rather than one per window — and it lives in egui's
 /// data, which every viewport shares, because the window that records it is
 /// never the window that draws it.
-fn ghost_id() -> egui::Id {
+pub(crate) fn ghost_id() -> egui::Id {
     egui::Id::unique("carried-ghost")
 }
 
@@ -595,6 +590,8 @@ pub fn carried<T>(
         shapes: list.all_entries().cloned().collect(),
         #[cfg(target_os = "linux")]
         what,
+        #[cfg(target_os = "linux")]
+        hand_over: ctx.input(|i| i.modifiers.alt),
     };
     ctx.data_mut(|d| d.insert_temp(ghost_id(), ghost));
     out

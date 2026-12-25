@@ -71,7 +71,7 @@ pub struct App {
     /// how the drag's end is heard about. `None` everywhere else and whenever
     /// nothing is in the air.
     #[cfg(target_os = "linux")]
-    compositor_drag: Option<winit::platform::wayland::DragHandle>,
+    compositor_drag: Option<CompositorDrag>,
 }
 
 /// Is this window a Wayland surface? Asked of the real handle rather than of
@@ -1240,7 +1240,7 @@ fn hand_to_compositor(
     ctx: &egui::Context,
     state: &mut AppState,
     workers: &Workers,
-    handle: &mut Option<winit::platform::wayland::DragHandle>,
+    handle: &mut Option<CompositorDrag>,
     ghost: ui::Ghost,
 ) {
     use winit::platform::wayland::DragIcon;
@@ -1254,7 +1254,8 @@ fn hand_to_compositor(
     // be taken — the only tab of the only window is outside and going nowhere,
     // and handing that to the compositor would take the pointer away for a
     // gesture that then refuses itself.
-    if state.carrying().is_none() {
+    // Another program takes any tab, since the tab stays where it is.
+    if state.carrying().is_none() && !ghost.hand_over {
         return;
     }
     let Some(image) = ui::ghost_image::render(ctx, &ghost) else {
@@ -1277,10 +1278,10 @@ fn hand_to_compositor(
         ),
     };
 
-    let Some(started) = winit::platform::wayland::start_drag(offered(&ghost.what), Some(icon)) else {
+    let Some(started) = winit::platform::wayland::start_drag(offered(&handed_files(state, &ghost)), Some(icon)) else {
         return;
     };
-    *handle = Some(started);
+    *handle = Some(CompositorDrag { handle: started, hand_over: ghost.hand_over });
 
     // From here it is a drop looking for a window, exactly as it is once the
     // button goes up on X11 — because the button going up is the one thing
@@ -1312,29 +1313,26 @@ fn compositor_drag_ended(
     ctx: &egui::Context,
     state: &mut AppState,
     workers: &Workers,
-    handle: &mut Option<winit::platform::wayland::DragHandle>,
+    handle: &mut Option<CompositorDrag>,
 ) {
     let Some(drag) = handle.as_ref() else {
         return;
     };
-    if !drag.finished() {
+    if !drag.handle.finished() {
         // No pointer events arrive while the compositor has the pointer, so
         // nothing else would bring us back to look again.
         ctx.request_repaint();
         return;
     }
-    let accepted = drag.accepted();
+    let hand_over = drag.hand_over;
     *handle = None;
     // Whether anything is still waiting is the whole of the answer. One of our
     // windows claims the drop as it arrives — `ui::dropped` — so a drop that
     // landed there is already settled by now. Anything still waiting landed
-    // somewhere that is not a window of ours: on another program, which may have
-    // taken the files if it was rows of the tree, or on nothing at all.
-    // Both mean the same thing here, and it is what `DropGaveUp` already does
-    // for a tab let go of over the desktop — a window of its own.
-    let _ = accepted;
+    // somewhere that is not a window of ours. That is a window of its own, as
+    // for a tab let go of over the desktop — unless it was for the program there.
     if state.dropped_waiting() {
-        state.apply(Action::DropGaveUp, workers);
+        state.apply(if hand_over { Action::DropHandedOver } else { Action::DropGaveUp }, workers);
     }
 }
 
@@ -1345,15 +1343,40 @@ fn compositor_drag_ended(
 #[cfg(target_os = "linux")]
 const OURS: &str = "application/x-winit-drag";
 
+/// A drag the compositor is carrying, and whether it is for another program.
+#[cfg(target_os = "linux")]
+struct CompositorDrag {
+    handle: winit::platform::wayland::DragHandle,
+    hand_over: bool,
+}
+
+/// The files another program is offered: none unless the drag is for one, or it
+/// would open what becomes a window here. A tab never saved is no file.
+#[cfg(target_os = "linux")]
+fn handed_files(state: &AppState, ghost: &ui::Ghost) -> Vec<std::path::PathBuf> {
+    if !ghost.hand_over {
+        return Vec::new();
+    }
+    match &ghost.what {
+        ui::Carrying::Paths(paths) => paths.clone(),
+        ui::Carrying::Tab(index) => state
+            .win_by(ghost.window)
+            .and_then(|win| win.tabs.get(*index))
+            .and_then(|tab| state.doc_of(tab.id)?.path.clone())
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// What a drag is offered as, best first. Ours says only that it belongs to
 /// this program — the *what* is in `pending_drop`, which needs no describing —
 /// and the files are for a program that is not this one.
 #[cfg(target_os = "linux")]
-fn offered(what: &ui::Carrying) -> Vec<winit::platform::wayland::DragData> {
+fn offered(files: &[std::path::PathBuf]) -> Vec<winit::platform::wayland::DragData> {
     use winit::platform::wayland::DragData;
     let mut data = vec![DragData { mime_type: OURS.into(), bytes: Vec::new() }];
-    if !what.files().is_empty() {
-        data.push(DragData { mime_type: "text/uri-list".into(), bytes: uri_list(what.files()) });
+    if !files.is_empty() {
+        data.push(DragData { mime_type: "text/uri-list".into(), bytes: uri_list(files) });
     }
     data
 }
@@ -1412,14 +1435,56 @@ mod tests {
         assert_eq!(geometry.size(), Some([1234.0, 567.0]));
     }
 
-    /// A tab let go of over a browser becomes a window and nothing else, so the
-    /// browser is offered no file. Rows of the tree are files to anybody.
+    /// Let go of over a browser, a tab or a row of the tree becomes a window and
+    /// the browser is offered no file. With Alt it is the other way round.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_dragged_tab_is_not_a_file_to_another_program() {
-        let types = |what: crate::ui::Carrying| super::offered(&what).into_iter().map(|data| data.mime_type).collect::<Vec<_>>();
-        assert_eq!(types(crate::ui::Carrying::Tab(0)), [super::OURS]);
-        assert_eq!(types(crate::ui::Carrying::Paths(vec![PathBuf::from("/a.rs")])), [super::OURS, "text/uri-list"]);
+    fn only_alt_hands_a_drag_to_another_program() {
+        use crate::state::action::Action;
+        use crate::ui::Carrying;
+        let (workers, _inbox) = Workers::new();
+        let mut state = AppState::default();
+        let file = crate::testing::temp_path("dragged-out.rs");
+        state.apply(Action::NewFile, &workers);
+        state.apply(Action::NewFile, &workers);
+        let window = state.win().id;
+        let saved = state.win().tabs[0].id;
+        let doc = state.view(saved).unwrap().doc;
+        state.docs[doc].path = Some(file.clone());
+
+        let ctx = egui::Context::default();
+        let ghost = |what: Carrying, alt: bool| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let modifiers = egui::Modifiers { alt, ..Default::default() };
+            let raw = egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(egui::pos2(900.0, 20.0))], ..Default::default() };
+            let mut out = None;
+            let _ = crate::testing::frame(&ctx, raw, |ui| {
+                let tab = egui::Rect::from_min_size(egui::pos2(890.0, 10.0), egui::vec2(100.0, 30.0));
+                crate::ui::carried(ui.ctx(), window, tab, egui::pos2(900.0, 20.0), what.clone(), |_, _| ());
+                out = ui.ctx().data(|d| d.get_temp::<crate::ui::Ghost>(crate::ui::ghost_id()));
+            });
+            out.expect("a ghost was recorded")
+        };
+        for (what, files) in [
+            (Carrying::Tab(0), vec![file.clone()]),
+            (Carrying::Tab(1), vec![]),
+            (Carrying::Paths(vec![file.clone()]), vec![file.clone()]),
+        ] {
+            assert!(super::handed_files(&state, &ghost(what.clone(), false)).is_empty());
+            assert_eq!(super::handed_files(&state, &ghost(what, true)), files);
+        }
+        let types = |files: &[PathBuf]| super::offered(files).into_iter().map(|data| data.mime_type).collect::<Vec<_>>();
+        assert_eq!(types(&[]), [super::OURS]);
+        assert_eq!(types(&[file]), [super::OURS, "text/uri-list"]);
+
+        // Handed over, it opens nothing here and the tab stays.
+        state.apply(Action::DropTab(0), &workers);
+        state.apply(Action::DropHandedOver, &workers);
+        assert!(!state.dropped_waiting());
+        assert_eq!((state.windows().len(), state.win().tabs.len()), (1, 2));
+        state.apply(Action::DropTab(0), &workers);
+        state.apply(Action::DropGaveUp, &workers);
+        assert_eq!(state.windows().len(), 2);
     }
 
     /// What a file manager hands us through the desktop entry, and what a

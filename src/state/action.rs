@@ -378,6 +378,8 @@ pub enum Action {
     /// Long enough: no window has the pointer, so the drop was onto the desktop
     /// — a tab becomes a window of its own, and dropped rows open one.
     DropGaveUp,
+    /// It was for the program it was let go of over: nothing opens here.
+    DropHandedOver,
     /// Reopen the most recently closed file.
     ReopenClosedTab,
     /// Re-read one tab's file from disk, discarding unsaved changes and keeping
