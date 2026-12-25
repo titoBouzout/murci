@@ -29,7 +29,7 @@ use syntect::parsing::{LineOps, PackedLineOutput, ParseState, ScopeStack, ScopeS
 
 use crate::state::action::Action;
 use crate::state::progress::{Reporter, Work};
-use crate::state::document::DocId;
+use crate::state::document::{DocId, BYTE_ORDER_MARK};
 use crate::syntax::embed::{self, Carry, Embeds, Read, Reader, Role};
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
 use crate::syntax::{Colored, HighlightMap, Inline, Language, Prose, Segment, SyntaxRules, Span};
@@ -2344,9 +2344,11 @@ fn say_once(warnings: &[String]) {
 ///
 /// It ends in `\n` whatever the file ends its lines with, as Sublime Text's do:
 /// definitions match on it, and a `\r` in front of it hides a line continuation.
+/// A byte order mark is a space as wide to them, which it would hide a line's
+/// start behind.
 fn line_str<'a>(line: ropey::RopeSlice<'a>, buffer: &'a mut String) -> &'a str {
     match line.as_str() {
-        Some(whole) if !whole.ends_with('\r') && !whole.ends_with("\r\n") => whole,
+        Some(whole) if !whole.ends_with('\r') && !whole.ends_with("\r\n") && !whole.starts_with(BYTE_ORDER_MARK) => whole,
         _ => {
             buffer.clear();
             buffer.extend(line.chunks());
@@ -2354,6 +2356,9 @@ fn line_str<'a>(line: ropey::RopeSlice<'a>, buffer: &'a mut String) -> &'a str {
             if let Some(text) = text.strip_suffix('\r') {
                 buffer.truncate(text.len());
                 buffer.push('\n');
+            }
+            if buffer.starts_with(BYTE_ORDER_MARK) {
+                buffer.replace_range(..BYTE_ORDER_MARK.len_utf8(), "\u{2003}");
             }
             buffer
         }
@@ -2365,7 +2370,8 @@ fn line_str<'a>(line: ropey::RopeSlice<'a>, buffer: &'a mut String) -> &'a str {
 fn first_line(text: &Rope) -> String {
     let first = text.line(0);
     let end = first.len_chars().min(256);
-    line_str(first.slice(..end), &mut String::new()).to_string()
+    let start = usize::from(first.get_char(0) == Some(BYTE_ORDER_MARK));
+    line_str(first.slice(start..end), &mut String::new()).to_string()
 }
 
 /// A document assembled out of several languages: each run is parsed from a
@@ -4682,6 +4688,24 @@ mod tests {
                     assert_eq!(per_char(&other, line), per_char(&unix, line), "{language:?} line {line} with {ending:?}");
                 }
             }
+        }
+    }
+
+    /// Nor is the mark some programs start a file with.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_byte_order_mark_changes_no_colour() {
+        for (language, source) in [
+            (Language::C, "#include <a.h>\nint a;\n"),
+            (Language::JavaScript, "import a from 'b'; // c\nlet d = 1;\n"),
+            (Language::Yaml, "a: b\nc: d\n"),
+            // Told by its first line alone.
+            (Language::PlainText, "#!/usr/bin/env python3\nimport os\n"),
+            (Language::PlainText, "<?xml version=\"1.0\"?>\n<a b=\"c\"/>\n"),
+        ] {
+            let (plain, marked) = (map_of(source, language, (0, 2)), map_of(&format!("\u{feff}{source}"), language, (0, 2)));
+            assert_eq!(per_char(&marked, 0)[1..], per_char(&plain, 0), "{source}");
+            assert_eq!(per_char(&marked, 1), per_char(&plain, 1), "{source}");
         }
     }
 

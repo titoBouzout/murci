@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use crate::workers::fs::both;
 use crate::workers::lsp::Touch;
+#[cfg(windows)]
+pub use disk::has_other_names;
 use disk::{Id, Listing, Stamp};
 
 /// How long after a round the next one is, with the user here and away.

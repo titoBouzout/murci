@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(not(windows))]
 use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
@@ -17,8 +18,13 @@ use crossbeam_channel::Sender;
 use crate::state::progress::{Reporter, Work};
 use crate::state::action::{Action, ClipOp, Landing};
 
+#[cfg(windows)]
+mod windows;
+
 /// What a file cut/copy put on the clipboard, remembered in case the desktop
 /// has no clipboard tool we can drive (or we cannot read back what we wrote).
+/// Windows always has a clipboard, and this would only be an old answer to it.
+#[cfg(not(windows))]
 static FALLBACK: Mutex<Option<(bool, Vec<PathBuf>)>> = Mutex::new(None);
 
 /// Everything spawned here is a program the user is about to look at, so it is
@@ -52,6 +58,7 @@ fn detached(command: &mut Command) -> &mut Command {
 
 /// Run a detached command, reporting only failure to *start* it. Whether the
 /// file manager then liked the path is its business, not ours.
+#[cfg(not(windows))]
 fn spawn(task: &mut Reporter, mut command: Command, what: &str) {
     let result = detached(&mut command).spawn();
     match result {
@@ -68,6 +75,7 @@ fn spawn(task: &mut Reporter, mut command: Command, what: &str) {
 
 /// The first of several commands that starts. Desktops disagree about which
 /// terminal, which opener and which clipboard tool exist.
+#[cfg(not(windows))]
 fn spawn_first(task: &mut Reporter, candidates: Vec<Command>, what: &str) {
     for mut command in candidates {
         if let Ok(mut child) = detached(&mut command).spawn() {
@@ -78,20 +86,20 @@ fn spawn_first(task: &mut Reporter, candidates: Vec<Command>, what: &str) {
     task.fail(format!("{what}: nothing to run it with"));
 }
 
-fn opener(what: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(windows) {
-        // Never `cmd /C start`: `cmd` reads an `&` in an address as the start
-        // of another command, and the address came out of a document.
-        let mut c = Command::new("rundll32");
-        c.arg("url.dll,FileProtocolHandler");
-        c
-    } else {
-        Command::new("xdg-open")
-    };
-    command.arg(what);
-    command
+/// Hand a file or an address to whatever the desktop opens it with. On Windows
+/// never through `cmd`: it reads an `&` in an address as the start of another
+/// command, and the address came out of a document.
+fn hand_over(task: &mut Reporter, target: impl AsRef<std::ffi::OsStr>, what: &str) {
+    #[cfg(windows)]
+    if let Err(err) = windows::open(Path::new(&target)) {
+        task.fail(format!("{what}: {err}"));
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+        command.arg(target);
+        spawn(task, command, what);
+    }
 }
 
 /// Run one of the user's tools, detached, and reap it when it ends. A tool
@@ -124,20 +132,28 @@ pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
         // would answer a question nobody asked: the user pointed at the folder
         // because they want to see what is inside it.
         if path.is_dir() {
-            spawn(&mut task, opener(&path), "reveal");
+            hand_over(&mut task, &path, "reveal");
             return;
         }
+        select(&mut task, &paths);
+    });
+}
+
+#[cfg(windows)]
+fn select(task: &mut Reporter, paths: &[PathBuf]) {
+    if let Err(err) = windows::reveal(paths) {
+        task.fail(format!("reveal: {err}"));
+    }
+}
+
+#[cfg(not(windows))]
+fn select(task: &mut Reporter, paths: &[PathBuf]) {
+    let Some(path) = paths.first() else { return };
         if cfg!(target_os = "macos") {
             let mut c = Command::new("open");
             c.arg("-R");
             c.args(paths.iter().map(|p| p.as_os_str()));
-            spawn(&mut task, c, "reveal");
-            return;
-        }
-        if cfg!(windows) {
-            let mut c = Command::new("explorer");
-            c.arg(format!("/select,{}", path.display()));
-            spawn(&mut task, c, "reveal");
+            spawn(task, c, "reveal");
             return;
         }
         // Freedesktop: ask the file manager to show and select the items, and
@@ -167,9 +183,7 @@ pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
         if selected {
             return;
         }
-        let folder = container(&path);
-        spawn(&mut task, opener(&folder), "reveal");
-    });
+        hand_over(task, container(path), "reveal");
 }
 
 /// The folder a reveal should land in.
@@ -188,17 +202,38 @@ pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     std::thread::spawn(move || { let mut task = Work::new("Opening with the desktop").passing().start(&actions);
         for path in paths {
             if !path.is_dir() {
-                spawn(&mut task, opener(&path), "open");
+                hand_over(&mut task, &path, "open");
                 continue;
             }
+            terminal_in(&mut task, &path);
+        }
+    });
+}
+
+/// `TERMINAL` where somebody says which, or the first there is.
+#[cfg(windows)]
+fn terminal_in(task: &mut Reporter, path: &Path) {
+    let said = std::env::var_os("TERMINAL").map(|program| (PathBuf::from(program), ""));
+    let mut why = "nothing to run it with".to_string();
+    for (program, args) in said.into_iter().chain(windows::terminals()) {
+        match windows::start(&program, args, Some(path)) {
+            Ok(()) => return,
+            Err(err) => why = format!("{}: {err}", program.display()),
+        }
+    }
+    task.fail(format!("open terminal: {why}"));
+}
+
+#[cfg(not(windows))]
+fn terminal_in(task: &mut Reporter, path: &Path) {
             let mut candidates: Vec<Command> = Vec::new();
             let mut add = |program: &str| {
                 let mut c = Command::new(program);
                 // Said twice on purpose, because neither alone is enough: the
                 // flag for the terminals that have one, and the working
                 // directory of the process for the ones that do not.
-                c.args(where_it_starts(program, &path));
-                c.current_dir(&path);
+                c.args(where_it_starts(program, path));
+                c.current_dir(path);
                 candidates.push(c);
             };
             if let Some(term) = std::env::var_os("TERMINAL") {
@@ -219,9 +254,7 @@ pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
             ] {
                 add(term);
             }
-            spawn_first(&mut task, candidates, "open terminal");
-        }
-    });
+            spawn_first(task, candidates, "open terminal");
 }
 
 /// How a terminal is *told* which folder to start in, on top of being started
@@ -243,6 +276,7 @@ pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
 /// in this list gets nothing rather than a guess: an unknown flag is a terminal
 /// that starts, prints a usage message and exits, which looks exactly like the
 /// menu entry doing nothing.
+#[cfg(any(not(windows), test))]
 fn where_it_starts(program: &str, path: &Path) -> Vec<std::ffi::OsString> {
     // What it *is*, rather than what it was called: `x-terminal-emulator` is
     // the system's alternative and is a symlink to one of the others, and
@@ -271,6 +305,7 @@ fn where_it_starts(program: &str, path: &Path) -> Vec<std::ffi::OsString> {
 /// The name of the program a command line would actually run: found on `PATH`
 /// when it is a bare name, then followed to the end of its symlinks. Falls back
 /// to the name as written, which is all a lookup that finds nothing can say.
+#[cfg(any(not(windows), test))]
 fn real_name(program: &str) -> String {
     let written = Path::new(program);
     let found = if written.components().count() > 1 {
@@ -283,7 +318,7 @@ fn real_name(program: &str) -> String {
             .find(|candidate| candidate.is_file())
             .unwrap_or_else(|| written.to_path_buf())
     };
-    let resolved = dunce::canonicalize(&found).unwrap_or(found);
+    let resolved = crate::disk::real(&found).unwrap_or(found);
     resolved
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -300,8 +335,8 @@ fn real_name(program: &str) -> String {
 ///   application uses to open anything: `OpenURI.OpenFile` with `ask: true` is
 ///   the chooser, drawn by whichever portal backend is installed — GNOME's,
 ///   KDE's, or the GTK one everything else falls back to.
-/// - **Windows** has the dialog in the shell itself: `OpenAs_RunDLL` is the
-///   "Open with" box, exactly as double-clicking an unknown file raises it.
+/// - **Windows** has the dialog in the shell itself, exactly as double-clicking
+///   an unknown file raises it.
 /// - **macOS** has no chooser a command line can raise — `open -a` wants the
 ///   application named. There, and anywhere the portal does not answer, the
 ///   file goes to whatever opens it and the status line says the chooser was
@@ -325,7 +360,7 @@ pub fn open_with(actions: &Sender<Action>, paths: Vec<PathBuf>) {
                     .unwrap_or_else(|| path.display().to_string())
             )));
             let mut task = Work::new("Opening with the desktop").passing().start(&actions);
-            spawn(&mut task, opener(&path), "open with");
+            hand_over(&mut task, &path, "open with");
         }
     });
 }
@@ -337,14 +372,7 @@ pub fn open_with(actions: &Sender<Action>, paths: Vec<PathBuf>) {
 /// they asked for.
 #[cfg(windows)]
 fn chooser(path: &Path) -> bool {
-    Command::new("rundll32")
-        .arg("shell32.dll,OpenAs_RunDLL")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+    windows::open_with(path).is_ok()
 }
 
 /// Everywhere without a chooser to raise — macOS, and any unix the portal is
@@ -451,7 +479,7 @@ fn chooser(path: &Path) -> bool {
 pub fn open_url(actions: &Sender<Action>, url: String) {
     let actions = actions.clone();
     std::thread::spawn(move || { let mut task = Work::new("Opening a link").passing().start(&actions);
-        spawn(&mut task, opener(&url), "open link");
+        hand_over(&mut task, &url, "open link");
     });
 }
 
@@ -472,7 +500,9 @@ pub fn open_url(actions: &Sender<Action>, url: String) {
 // until another program takes the selection away.
 // ---------------------------------------------------------------------------
 
+#[cfg(not(windows))]
 const MIME: &str = "x-special/gnome-copied-files";
+#[cfg(not(windows))]
 const URI_LIST: &str = "text/uri-list";
 // Only the Linux clipboard speaks KDE's vocabulary.
 #[cfg(target_os = "linux")]
@@ -542,20 +572,6 @@ fn paste_into_action(
 
 fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
     let verb = if cut { "cut" } else { "copy" };
-    let uris: Vec<String> = paths.iter().map(|p| crate::state::paths::file_url(p)).collect();
-    let gnome = format!("{verb}\n{}", uris.join("\n"));
-    // The uri-list spec is CRLF-separated, and Dolphin is written to it.
-    let uri_list = uris.join("\r\n");
-    let plain = paths
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    // Remembered first: the fallback has to work even when no tool does.
-    if let Ok(mut slot) = FALLBACK.lock() {
-        *slot = Some((cut, paths.clone()));
-    }
-    let wrote = offer(cut, &gnome, &uri_list, &plain) || write_clipboard(&gnome);
     let what = match paths.as_slice() {
         [one] => one
             .file_name()
@@ -563,11 +579,37 @@ fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
             .unwrap_or_else(|| one.display().to_string()),
         many => format!("{} items", many.len()),
     };
-    let _ = actions.send(Action::Status(if wrote {
-        format!("{verb} {what}")
-    } else {
-        format!("{verb} {what} (editor only: no clipboard tool)")
-    }));
+    let plain = paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = actions.send(match put_up(cut, paths, &plain) {
+        Ok(()) => Action::Status(format!("{verb} {what}")),
+        Err(why) => Action::Status(format!("{verb} {what} ({why})")),
+    });
+}
+
+#[cfg(windows)]
+fn put_up(cut: bool, paths: Vec<PathBuf>, plain: &str) -> Result<(), String> {
+    windows::put_files(cut, &paths, plain).map_err(|err| format!("not on the clipboard: {err}"))
+}
+
+#[cfg(not(windows))]
+fn put_up(cut: bool, paths: Vec<PathBuf>, plain: &str) -> Result<(), String> {
+    let verb = if cut { "cut" } else { "copy" };
+    let uris: Vec<String> = paths.iter().map(|p| crate::state::paths::file_url(p)).collect();
+    let gnome = format!("{verb}\n{}", uris.join("\n"));
+    // The uri-list spec is CRLF-separated, and Dolphin is written to it.
+    let uri_list = uris.join("\r\n");
+    // Remembered first: the fallback has to work even when no tool does.
+    if let Ok(mut slot) = FALLBACK.lock() {
+        *slot = Some((cut, paths));
+    }
+    match offer(cut, &gnome, &uri_list, plain) || write_clipboard(&gnome) {
+        true => Ok(()),
+        false => Err("editor only: no clipboard tool".into()),
+    }
 }
 
 /// Own the Wayland selection ourselves, offering every type a file manager
@@ -616,7 +658,7 @@ fn offer(cut: bool, gnome: &str, uri_list: &str, plain: &str) -> bool {
     rx.recv().unwrap_or(false)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn offer(_cut: bool, _gnome: &str, _uri_list: &str, _plain: &str) -> bool {
     false
 }
@@ -652,11 +694,12 @@ fn wayland_read() -> Option<(bool, Vec<PathBuf>)> {
     Some((cut, paths))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn wayland_read() -> Option<(bool, Vec<PathBuf>)> {
     None
 }
 
+#[cfg(not(windows))]
 fn write_clipboard(payload: &str) -> bool {
     use std::io::Write;
     let attempts: Vec<(&str, Vec<&str>)> = vec![
@@ -689,6 +732,13 @@ fn write_clipboard(payload: &str) -> bool {
     false
 }
 
+/// Files as Explorer puts them there, or the names of some written as text.
+#[cfg(windows)]
+fn read_clipboard() -> Option<(bool, Vec<PathBuf>)> {
+    windows::files().or_else(|| Some((false, paths_from_text(&windows::text()?)?)))
+}
+
+#[cfg(not(windows))]
 fn read_clipboard() -> Option<(bool, Vec<PathBuf>)> {
     if let Some(files) = wayland_read() {
         return Some(files);
@@ -787,6 +837,7 @@ fn paths_from_text(text: &str) -> Option<Vec<PathBuf>> {
 
 /// Whatever the clipboard holds as text, through the compositor first and a
 /// tool after — the same order, and the same tools, as the file formats.
+#[cfg(not(windows))]
 fn read_text_clipboard() -> Option<String> {
     if let Some(text) = wayland_text() {
         return Some(text);
@@ -830,12 +881,13 @@ fn wayland_text() -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn wayland_text() -> Option<String> {
     None
 }
 
 /// A `text/uri-list`: one URI per line, `#` comments, CRLF or LF.
+#[cfg(any(not(windows), test))]
 fn parse_uri_list(text: &str) -> Vec<PathBuf> {
     text.lines()
         .map(str::trim)
@@ -845,6 +897,7 @@ fn parse_uri_list(text: &str) -> Vec<PathBuf> {
 }
 
 /// `"copy\nfile:///a\nfile:///b"` -> the operation and the paths.
+#[cfg(any(not(windows), test))]
 fn parse_copied_files(text: &str) -> Option<(bool, Vec<PathBuf>)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let verb = lines.next()?.trim().to_lowercase();
@@ -884,6 +937,9 @@ fn paste(actions: &Sender<Action>, target: PathBuf) {
 /// only the one that was pasted: a newer cut taken meanwhile stays.
 pub fn spend_cut(pasted: Vec<PathBuf>) {
     std::thread::spawn(move || {
+        #[cfg(windows)]
+        windows::spend(&pasted);
+        #[cfg(not(windows))]
         if let Ok(mut slot) = FALLBACK.lock()
             && slot
                 .as_ref()

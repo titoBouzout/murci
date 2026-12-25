@@ -226,6 +226,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
             ("block", "Block"),
             ("underline", "Underline"),
         ]),
+        "new_line_ending" => Kind::Choice(&[("lf", "LF (Linux)"), ("crlf", "CRLF (Windows)"), ("cr", "CR (Classic Mac)")]),
         "native_typescript" => Kind::Choice(&[("never", "Never"), ("projects", "When the Project Has It"), ("always", "Always")]),
         "binary_files" => Kind::Choice(&[
             ("desktop", "Open With Default App"),

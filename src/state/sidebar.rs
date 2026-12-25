@@ -62,9 +62,9 @@ impl AppState {
     fn find_tree_root(&mut self, path: PathBuf, reveal: Option<PathBuf>, w: &Workers) {
         let (tx, window) = (w.actions.clone(), Some(self.window));
         std::thread::spawn(move || { let _task = crate::state::progress::Work::new(format!("Looking for {}", path.display())).passing().start(&tx);
-            let reveal = reveal.map(|file| dunce::canonicalize(&file).unwrap_or(file));
+            let reveal = reveal.map(|file| crate::disk::real(&file).unwrap_or(file));
             let folder = reveal.as_deref().and_then(Path::parent).map_or(path, Path::to_path_buf);
-            let path = dunce::canonicalize(&folder).unwrap_or(folder);
+            let path = crate::disk::real(&folder).unwrap_or(folder);
             let _ = tx.send(Action::ShowTreeRoot { path, window, reveal });
         });
     }
@@ -372,7 +372,9 @@ impl AppState {
                     if let Some(dir) = dir {
                         dialog = dialog.set_directory(dir);
                     }
-                    if let Some(to) = dialog.save_file()
+                    // Not the name itself made real: it may differ from the one
+                    // there is only in its capitals.
+                    if let Some(to) = dialog.save_file().map(|to| crate::disk::real_folder(&to))
                         && to != path {
                             let _ = tx.send(Action::MovePath { from: path, to });
                         }
@@ -395,7 +397,9 @@ impl AppState {
                     if let Some(dir) = dir {
                         dialog = dialog.set_directory(dir);
                     }
-                    if let Some(to) = dialog.save_file()
+                    // Not the name itself made real: it may differ from the one
+                    // there is only in its capitals.
+                    if let Some(to) = dialog.save_file().map(|to| crate::disk::real_folder(&to))
                         && to != path {
                             let _ = tx.send(Action::CopyPathTo { from: path, to });
                         }

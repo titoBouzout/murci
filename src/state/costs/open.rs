@@ -53,7 +53,7 @@ fn what_opening_a_file_costs() {
             std::thread::sleep(Duration::from_millis(2));
         }
         println!("{file}: {}", resident());
-        let path = dunce::canonicalize(file).unwrap();
+        let path = crate::disk::real(std::path::Path::new(file)).unwrap();
 
         let start = Instant::now();
         bench.workers.fs.read_file(path.clone(), true, None);

@@ -128,7 +128,7 @@ Nothing here has to be set — each names a default the editor is already using.
 | `MURCI_KEYMAP` | the keymap file, overriding the one in the user folder |
 | `MURCI_SERVERS_DIR` | where language servers are installed; otherwise `servers/` beside the binary |
 | `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary |
-| `MURCI_LSP_<LANG>` | the command for one language's server — `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`. Empty disables that language's server |
+| `MURCI_LSP_<LANG>` | the command for one language's server — `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, with quotes around what has a space in it. Empty disables that language's server |
 | `MURCI_SYNTAXES_FETCH` | ask upstream for the syntax definitions while building — `make syntaxes` sets it; a build without it uses the committed ones |
 | `MURCI_SYNTAXES_SOURCE` | where `build.rs` fetches Sublime's definitions from |
 | `MURCI_CORPUS` | narrow a conformance run to one folder — `make corpus LANG=Java` sets it |

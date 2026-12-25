@@ -16,6 +16,8 @@
 //! Cost is one pass over the file, which is a few kilobytes read when it
 //! changes — never per frame.
 
+use crate::state::document::BYTE_ORDER_MARK;
+
 /// Strip comments and trailing commas, keeping every other byte where it was.
 pub fn strip(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -24,6 +26,11 @@ pub fn strip(text: &str) -> String {
     // Where the last non-space character landed in `out`, so a trailing comma
     // can be found again once we know a `]` or `}` follows it.
     let mut last: Option<usize> = None;
+    // Notepad and Visual Studio may start a file with one.
+    if text.starts_with(BYTE_ORDER_MARK) {
+        i = BYTE_ORDER_MARK.len_utf8();
+        out.extend(std::iter::repeat_n(' ', i));
+    }
     while i < bytes.len() {
         match bytes[i] {
             // A string is copied verbatim: `//` inside one is two characters
@@ -431,6 +438,19 @@ mod tests {
             let out = put_list(&text, &wanted.iter().map(|w| w.to_string()).collect::<Vec<_>>());
             assert!(out.is_some(), "{wanted:?} {text}");
         }
+    }
+
+    /// Read as if it were not there, and still there after a change.
+    #[test]
+    fn a_byte_order_mark_is_no_mistake() {
+        let text = "\u{feff}{\r\n  \"a\": 1, // one\r\n}\r\n";
+        assert_eq!(strip(text).len(), text.len());
+        assert_eq!(from_str::<serde_json::Value>(text).unwrap(), serde_json::json!({"a": 1}));
+        let put = put(text, "b", Some("2"), "").unwrap();
+        assert!(put.starts_with("\u{feff}{"));
+        assert_eq!(from_str::<serde_json::Value>(&put).unwrap(), serde_json::json!({"a": 1, "b": 2}));
+        assert!(put_list("\u{feff}[\"a\"]", &["a".into(), "b".into()]).unwrap().starts_with("\u{feff}["));
+        assert!(strip("\u{feff}").trim().is_empty());
     }
 
     #[test]

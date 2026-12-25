@@ -25,6 +25,10 @@ fn main() -> eframe::Result<()> {
         let is_done = pid.to_str().and_then(|pid| pid.parse().ok()).is_some_and(workers::program::windows::interrupt_console_of);
         std::process::exit(if is_done { 0 } else { 1 });
     }
+    #[cfg(windows)]
+    if let Some(folder) = user::dir() {
+        app::on_windows::print_to(&folder.join("log.txt"));
+    }
     // Two of the preferences have to be answered before there is a window to
     // ask them about: what a window is made *of* is decided when it is made.
     // Everything else is reloaded whenever its file changes; these two cannot
@@ -55,7 +59,7 @@ fn main() -> eframe::Result<()> {
         .collect();
     let absolute: Vec<std::path::PathBuf> = args
         .iter()
-        .map(|path| dunce::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.clone()))
+        .map(|path| crate::disk::real(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.clone()))
         .collect();
     if workers::ipc::handoff(&absolute) {
         return Ok(());
@@ -130,6 +134,11 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, read, session, args)))),
     );
 
+    // Drivers with no OpenGL, nearly always: a remote desktop, a bare machine.
+    #[cfg(windows)]
+    if let Err(why) = &result {
+        app::on_windows::say(state::window::NAME, &format!("No window could be opened: {why}\n\nMurci draws with OpenGL, which this computer's graphics driver has to offer."));
+    }
     // A preference changed that is answered when a window is *made* — the
     // decorations, the display server — so the editor is starting again to
     // wear it. Here, after the event loop has ended: the window is gone, the

@@ -311,7 +311,8 @@ impl Severity {
 /// opened, looked at and saved comes back byte for byte. Normalising would mean
 /// every CRLF file in a repository showing up as modified the moment it was
 /// touched, which is a diff nobody asked for.
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LineEnding {
     /// `\n` — everything but Windows, and the default for a new buffer.
     #[default]
@@ -429,22 +430,23 @@ impl LineEnding {
     /// file with mixed endings has no honest single answer anyway — what the
     /// status line then reports is what it starts with, and choosing an ending
     /// from the menu is how it gets a consistent one.
-    pub fn detect(text: &Rope) -> LineEnding {
+    /// `None` where no line ends at all.
+    pub fn detect(text: &Rope) -> Option<LineEnding> {
         // One line, capped: a minified file is one line, and its first
         // terminator may be a megabyte in.
         for (at, c) in text.chars().take(4096).enumerate() {
             match c {
                 '\r' => {
-                    return match text.get_char(at + 1) {
+                    return Some(match text.get_char(at + 1) {
                         Some('\n') => LineEnding::Crlf,
                         _ => LineEnding::Cr,
-                    }
+                    })
                 }
-                '\n' => return LineEnding::Lf,
+                '\n' => return Some(LineEnding::Lf),
                 _ => {}
             }
         }
-        LineEnding::Lf
+        None
     }
 }
 
@@ -1135,8 +1137,14 @@ pub struct Document {
 }
 
 impl Document {
+    /// The same, ending its lines with `ending` where none of it says how.
+    pub fn ending_in(path: Option<PathBuf>, text: Rope, ending: LineEnding) -> Self {
+        let line_ending = LineEnding::detect(&text).unwrap_or(ending);
+        Document { line_ending, ..Document::new(path, text) }
+    }
+
     pub fn new(path: Option<PathBuf>, text: Rope) -> Self {
-        let line_ending = LineEnding::detect(&text);
+        let line_ending = LineEnding::detect(&text).unwrap_or_default();
         let indent_tabs = detect_indent_tabs(&text);
         let language = path
             .as_deref()
@@ -2218,7 +2226,7 @@ mod tests {
         for before in 4090..4100 {
             let text = Rope::from_str(&format!("{}\r\nb", "a".repeat(before)));
             let read = LineEnding::detect(&text);
-            assert!(read == LineEnding::Crlf || before >= 4096, "{before}: {read:?}");
+            assert!(read == Some(LineEnding::Crlf) || before >= 4096, "{before}: {read:?}");
         }
     }
 

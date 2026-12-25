@@ -53,6 +53,8 @@ pub fn is_missing(error: &io::Error) -> bool {
 }
 
 pub use here::{list, stamp, where_is};
+#[cfg(windows)]
+pub use here::has_other_names;
 
 #[cfg(not(windows))]
 mod here {
@@ -163,6 +165,10 @@ mod here {
         Ok(Stamp { is_linked: !stamp.is_dir && names_of(&file) > 1, ..stamp })
     }
 
+    pub fn has_other_names(path: &Path) -> bool {
+        open(path, 0).is_ok_and(|file| names_of(&file) > 1)
+    }
+
     fn names_of(file: &File) -> u32 {
         let mut info = FILE_STANDARD_INFO::default();
         // SAFETY: the handle is open, and the size is that of what is written to.
@@ -266,7 +272,7 @@ mod here {
                 0 => return None,
                 // What it needs, where that is more than there was.
                 _ if long > name.len() => name.resize(long, 0),
-                _ => return Some(dunce::simplified(Path::new(&OsString::from_wide(&name[..long]))).to_path_buf()),
+                _ => return Some(crate::disk::spelled(Path::new(&OsString::from_wide(&name[..long])))),
             }
         }
     }

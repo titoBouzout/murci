@@ -297,7 +297,13 @@ impl AppState {
             }
         }
         self.set_status(format!("installing {}", plan.command));
-        crate::workers::install::run(&w.actions, language, plan);
+        let running = self
+            .lsp
+            .iter()
+            .filter(|((served, _), status)| plan.languages().contains(served) && matches!(status, LspStatus::Starting(_) | LspStatus::Running(_)))
+            .map(|(key, _)| key.clone())
+            .collect();
+        crate::workers::install::run(&w.actions, &w.lsp, language, plan, running);
     }
 
     /// A tab saying which servers there are for a language and the command that

@@ -7,6 +7,9 @@
 //! Nothing else in the program mutates `AppState`, and the UI thread never
 //! takes a lock or touches the filesystem.
 
+#[cfg(windows)]
+pub mod on_windows;
+
 use crossbeam_channel::Receiver;
 
 use crate::state::action::{Action, ClipOp};
@@ -74,6 +77,9 @@ pub struct App {
     /// nothing is in the air.
     #[cfg(target_os = "linux")]
     compositor_drag: Option<CompositorDrag>,
+    /// The windows there were when `on_windows::look_after` last looked.
+    #[cfg(windows)]
+    looked_after: Vec<WindowId>,
 }
 
 /// Is this window a Wayland surface? Asked of the real handle rather than of
@@ -129,6 +135,8 @@ impl App {
         let mut app = App {
             #[cfg(target_os = "linux")]
             compositor_drag: None,
+            #[cfg(windows)]
+            looked_after: Vec::new(),
             state,
             workers,
             inbox,
@@ -234,7 +242,7 @@ impl App {
         let roots: Vec<std::path::PathBuf> = match named.is_empty() {
             true => std::env::current_dir()
                 .ok()
-                .filter(|dir| crate::state::worth_showing(dir))
+                .filter(|dir| crate::state::worth_showing(dir) && !is_where_programs_are(dir))
                 .into_iter()
                 .collect(),
             false => named,
@@ -242,7 +250,7 @@ impl App {
         // Backwards, because a root is added at the *top*: put the last one up
         // first and the sidebar reads in the order they were typed.
         for root in roots.into_iter().rev() {
-            let path = dunce::canonicalize(&root).unwrap_or(root);
+            let path = crate::disk::real(&root).unwrap_or(root);
             app.state.apply(Action::ShowTreeRoot { path, window: None, reveal: None }, &app.workers);
         }
 
@@ -258,22 +266,22 @@ impl App {
     }
 }
 
+/// Whether a folder is only where a program was started from by its icon: the
+/// one it is in, or on Windows the system's own.
+fn is_where_programs_are(dir: &std::path::Path) -> bool {
+    let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+    let dir = crate::disk::real(dir).unwrap_or_else(|_| dir.to_path_buf());
+    std::env::current_exe().and_then(|exe| crate::disk::real(&exe)).is_ok_and(|exe| exe.parent() == Some(&dir))
+        || system.and_then(|system| crate::disk::real(&system).ok()).is_some_and(|system| dir.starts_with(system))
+}
+
 /// Open a file somebody named, making the buffer for it when there is none.
 /// Looks at the disk, so not from the frame loop.
 pub fn open_named(path: std::path::PathBuf) -> Action {
     match path.exists() {
         true => Action::OpenPath(path),
-        false => Action::OpenNew(real(std::path::absolute(&path).unwrap_or(path))),
+        false => Action::OpenNew(crate::disk::real_folder(&std::path::absolute(&path).unwrap_or(path))),
     }
-}
-
-/// A path to something not there yet, under the name an open file of it would
-/// have: the folders that do exist without their links and dots.
-fn real(path: std::path::PathBuf) -> std::path::PathBuf {
-    let Some((held, there)) = path.ancestors().skip(1).find_map(|up| Some((up, dunce::canonicalize(up).ok()?))) else {
-        return path;
-    };
-    path.strip_prefix(held).map_or_else(|_| path.clone(), |rest| there.join(rest))
 }
 
 /// A session with what the compositor calls this set of windows, which is the
@@ -606,6 +614,10 @@ fn title(ctx: &egui::Context, state: &AppState, id: WindowId) {
 /// there this leaves the geometry at whatever the session brought back and the
 /// compositor places the window as it sees fit.
 fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: WindowId) {
+    // Windows says of a minimized one that it is far off every screen.
+    if ctx.input(|i| i.viewport().minimized).unwrap_or(false) {
+        return;
+    }
     let (outer, inner, maximized, fullscreen, screen) = ctx.input(|i| {
         let vp = i.viewport();
         (
@@ -667,6 +679,10 @@ fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: Wi
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        if on_windows::is_ending() {
+            self.write_everything();
+        }
         let App {
             state,
             workers,
@@ -680,6 +696,8 @@ impl eframe::App for App {
             away,
             #[cfg(target_os = "linux")]
             compositor_drag,
+            #[cfg(windows)]
+            looked_after,
         } = self;
         let wayland = *wayland;
 
@@ -841,6 +859,12 @@ impl eframe::App for App {
                 pointer(ctx, state);
                 geometry(ctx, state, workers, id);
             });
+        }
+
+        #[cfg(windows)]
+        if *looked_after != windows && state.should_place.is_none() {
+            on_windows::look_after(&ctx);
+            *looked_after = windows;
         }
 
         // And whatever the pointer carried off the edge of a window, in a
@@ -1171,6 +1195,23 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.write_everything();
+        // `main` starts the editor again once the event loop has let go of the
+        // window.
+        if self.state.should_restart {
+            RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.workers.lsp.shutdown();
+        // Same reason: the files this window held are nobody's now, and a
+        // claim left behind costs the next window a failed connect to clear.
+        self.workers.ipc.shutdown();
+    }
+}
+
+impl App {
+    /// All that makes a restart cost the user nothing: the session, the unsaved
+    /// buffers in it, the places, the undo stacks and the preferences.
+    fn write_everything(&mut self) {
         // Written here, synchronously, rather than handed to the fs worker:
         // there is no frame left to miss, and a worker racing process exit
         // would lose the file it was asked to write.
@@ -1235,17 +1276,6 @@ impl eframe::App for App {
         {
             eprintln!("{name}: {err}");
         }
-        // Everything above is what makes a restart cost the user nothing: the
-        // session, the unsaved buffers in it, the places, the undo stacks and
-        // the preferences are all on disk before this is read. `main` starts
-        // the editor again once the event loop has let go of the window.
-        if self.state.should_restart {
-            RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.workers.lsp.shutdown();
-        // Same reason: the files this window held are nobody's now, and a
-        // claim left behind costs the next window a failed connect to clear.
-        self.workers.ipc.shutdown();
     }
 }
 
@@ -1462,6 +1492,16 @@ mod tests {
         // And it is a size worth restoring, which is the whole point of
         // writing it down.
         assert_eq!(geometry.size(), Some([1234.0, 567.0]));
+    }
+
+    /// Started by a double click, no folder was chosen.
+    #[test]
+    fn the_folder_a_program_is_in_is_no_project() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(super::is_where_programs_are(exe.parent().unwrap()));
+        assert!(!super::is_where_programs_are(crate::testing::temp_root()));
+        #[cfg(windows)]
+        assert!(super::is_where_programs_are(std::path::Path::new(r"c:\windows\system32")));
     }
 
     /// Let go of over a browser, a tab or a row of the tree becomes a window and

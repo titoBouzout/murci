@@ -20,7 +20,9 @@ pub struct Plan {
     pub needs: &'static str,
     pub steps: Vec<PlanStep>,
     pub root: PathBuf,
-    /// The folder of a server that is downloaded.
+    /// The folder of a server that is downloaded. Its steps run in the one
+    /// it is put together in, and name nothing but what is there: the `curl`
+    /// and `tar` of Windows lose their way by an accent in a whole path.
     pub folder: Option<PathBuf>,
 }
 
@@ -34,25 +36,77 @@ fn unfinished(folder: &Path) -> PathBuf {
 }
 
 fn clear(path: &Path) -> Result<(), String> {
+    remove(path).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+fn remove(path: &Path) -> std::io::Result<()> {
     match crate::workers::delete::any(path) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {err}", path.display())),
-        _ => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
     }
 }
 
+/// Put `new` in the place of `folder`, which is there until the moment it is
+/// not and comes back if `new` cannot be moved.
+fn swap(folder: &Path, new: &Path, let_go: impl FnOnce()) -> Result<(), String> {
+    let said = |err: std::io::Error| format!("{}: {err}", folder.display());
+    let old = folder.with_extension("old");
+    clear(&old)?;
+    let aside = || match std::fs::rename(folder, &old) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        moved => moved.map(|()| true),
+    };
+    let mut let_go = Some(let_go);
+    let mut stop = || if let Some(let_go) = let_go.take() { let_go() };
+    let was_there = aside()
+        .or_else(|_| {
+            stop();
+            crate::disk::patiently(aside)
+        })
+        .map_err(said)?;
+    // Just written, so a virus scanner may still be reading it.
+    if let Err(why) = crate::disk::patiently(|| std::fs::rename(new, folder)) {
+        return match was_there.then(|| std::fs::rename(&old, folder)) {
+            Some(Err(left)) => Err(format!("{}; what was there is in {}: {left}", said(why), old.display())),
+            _ => Err(said(why)),
+        };
+    }
+    // The folder of a program that runs can be moved on Windows, and not
+    // deleted. What still cannot be is, the next time around.
+    let gone = remove(&old).or_else(|_| {
+        stop();
+        crate::disk::patiently(|| remove(&old))
+    });
+    if let Err(why) = gone {
+        eprintln!("left behind: {}: {why}", old.display());
+    }
+    Ok(())
+}
+
 impl Plan {
+    /// Where its steps run, and what they make is put together.
+    pub fn unfinished(&self) -> Option<PathBuf> {
+        self.folder.as_deref().map(unfinished)
+    }
+
     /// Run `steps` with a release's folder out of the way of them, and put it
-    /// in place if they end well.
-    pub fn carry_out(&self, steps: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    /// in place if they end well. `let_go` is asked to stop what runs from the
+    /// one there is, where that keeps it from being moved.
+    pub fn carry_out(&self, let_go: impl FnOnce(), steps: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let Some(folder) = &self.folder else {
+            // Written over where they are, which Windows refuses for a program
+            // that is running.
+            if cfg!(windows) {
+                let_go();
+            }
             return steps();
         };
         let new = unfinished(folder);
         clear(&new)?;
+        std::fs::create_dir_all(&new).map_err(|err| format!("{}: {err}", new.display()))?;
         let done = steps().and_then(|()| {
             clear(&new.join(ARCHIVE))?;
-            clear(folder)?;
-            std::fs::rename(&new, folder).map_err(|err| format!("{}: {err}", folder.display()))
+            swap(folder, &new, let_go)
         });
         if let Err(why) = done {
             clear(&new).map_err(|left| format!("{why}; {left}"))?;
@@ -65,7 +119,7 @@ impl Plan {
     pub fn is_ours(&self) -> bool {
         let root = self.root.to_string_lossy();
         let mut said = self.steps.iter().flat_map(|step| step.argv.iter().chain(step.env.iter().map(|(_, value)| value)));
-        said.any(|word| word.contains(&*root))
+        self.folder.is_some() || said.any(|word| word.contains(&*root))
     }
 
     /// Every language this install brings a server for: that of
@@ -97,9 +151,8 @@ pub fn install_plans(language: Language) -> Vec<Plan> {
     installable(language)
         .map(|known| {
             let folder = known.release.map(|release| root.join(release.folder));
-            let new = folder.as_deref().map(unfinished).unwrap_or_default();
             let steps = known.install.iter().map(|step| PlanStep {
-                argv: step.argv.iter().map(|a| expand(a).replace("{new}", &new.to_string_lossy())).collect(),
+                argv: step.argv.iter().map(|a| expand(a)).collect(),
                 env: expand_env(step.env),
             });
             Plan { command: known.command.to_string(), needs: known.hint, steps: steps.collect(), root: root.clone(), folder }
@@ -130,14 +183,76 @@ mod tests {
         };
         let held = || std::fs::read_to_string(folder.join("marksman")).ok();
 
-        assert_eq!(plan.carry_out(failed).unwrap_err(), "stopped");
+        assert_eq!(plan.carry_out(|| (), failed).unwrap_err(), "stopped");
         assert!(!folder.exists() && !unfinished(&folder).exists());
         for version in ["one", "two"] {
-            plan.carry_out(|| { download(version); Ok(()) }).expect("in place");
+            plan.carry_out(|| (), || { download(version); Ok(()) }).expect("in place");
             assert_eq!(held().as_deref(), Some(version));
             assert!(!folder.join(ARCHIVE).exists() && !unfinished(&folder).exists());
         }
-        plan.carry_out(failed).unwrap_err();
+        plan.carry_out(|| (), failed).unwrap_err();
         assert_eq!(held().as_deref(), Some("two"), "the one there was");
+    }
+
+    /// A server running from the folder is only asked to go when it is in the
+    /// way, once the new one is whole; and when it stays, nothing is lost.
+    #[test]
+    fn a_running_server_is_stopped_only_to_be_replaced() {
+        let root = crate::testing::temp_path("servers-running");
+        let folder = root.join("server");
+        std::fs::create_dir_all(&folder).unwrap();
+        let held = std::cell::RefCell::new(None);
+        let install = |let_go: &dyn Fn()| {
+            let plan = Plan { command: "server".into(), needs: "", steps: Vec::new(), root: root.clone(), folder: Some(folder.clone()) };
+            plan.carry_out(let_go, || {
+                std::fs::create_dir_all(unfinished(&folder)).unwrap();
+                std::fs::write(unfinished(&folder).join("server"), "new").unwrap();
+                Ok(())
+            })
+        };
+        let start = || {
+            std::fs::write(folder.join("server"), "old").unwrap();
+            *held.borrow_mut() = Some(std::fs::File::open(folder.join("server")).unwrap());
+        };
+        let version = || std::fs::read_to_string(folder.join("server")).unwrap();
+        let entries = || std::fs::read_dir(&root).unwrap().count();
+
+        // One that will not go. Only Windows minds.
+        start();
+        assert_eq!(install(&|| ()).is_err(), cfg!(windows));
+        assert_eq!((version().as_str(), entries()), (if cfg!(windows) { "old" } else { "new" }, 1));
+
+        held.take();
+        start();
+        let asked = std::cell::Cell::new(0);
+        install(&|| {
+            asked.set(asked.get() + 1);
+            held.take();
+        })
+        .unwrap();
+        assert_eq!(asked.get(), i32::from(cfg!(windows)));
+        assert_eq!((version().as_str(), entries()), ("new", 1));
+        // And none at all is asked when nothing is in the way.
+        held.take();
+        install(&|| panic!("nothing runs")).unwrap();
+
+        // A program that runs, rather than a file somebody reads.
+        #[cfg(windows)]
+        {
+            let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+            let program = folder.join("server.exe");
+            std::fs::copy(system.join("ping.exe"), &program).unwrap();
+            let mut command = crate::workers::program::quiet(&program);
+            command.args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null());
+            let running = std::cell::RefCell::new(command.spawn().unwrap());
+            asked.set(0);
+            install(&|| {
+                asked.set(asked.get() + 1);
+                running.borrow_mut().kill().unwrap();
+                running.borrow_mut().wait().unwrap();
+            })
+            .unwrap();
+            assert_eq!((asked.get(), version().as_str(), entries()), (1, "new", 1), "nothing left behind");
+        }
     }
 }

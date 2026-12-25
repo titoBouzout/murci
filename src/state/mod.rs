@@ -3123,7 +3123,7 @@ impl AppState {
                 // Nothing on disk ever held this. It is a document the moment
                 // it is made, and unsaved from the first frame.
                 None => {
-                    let doc = self.docs.insert(Document::new(None, Rope::from_str(&text)));
+                    let doc = self.docs.insert(Document::ending_in(None, Rope::from_str(&text), self.settings().new_line_ending));
                     if let Some(document) = self.docs.get_mut(doc) {
                         // Nothing on disk has ever held this text, so there is
                         // no state it could be undone back into agreement
@@ -4048,7 +4048,7 @@ impl AppState {
                 .set_directory(&dir)
                 .set_file_name(if folder { "new-folder" } else { "untitled.txt" });
             if let Some(path) = dialog.save_file() {
-                let _ = tx.send(Action::CreatePath { path, dir: folder });
+                let _ = tx.send(Action::CreatePath { path: crate::disk::real_folder(&path), dir: folder });
             }
         });
     }
@@ -4058,7 +4058,7 @@ impl AppState {
     /// a better introduction to it than a description of the thing would be,
     /// and a caret that is already blinking needs no button pressed first.
     pub fn open_blank(&mut self) {
-        let doc = self.docs.insert(Document::new(None, Rope::new()));
+        let doc = self.docs.insert(Document::ending_in(None, Rope::new(), self.settings().new_line_ending));
         self.open_doc_tab(doc);
         self.win_mut().pane = Pane::Editor;
     }
@@ -7796,15 +7796,7 @@ fn resolve_motion(
 /// where it does already exist, which is the overwrite that has just been
 /// agreed to in the dialog.
 fn canonical_target(path: PathBuf) -> PathBuf {
-    if let Ok(there) = dunce::canonicalize(&path) {
-        return there;
-    }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(dir) = dunce::canonicalize(parent)
-    {
-        return dir.join(name);
-    }
-    path
+    crate::disk::real(&path).unwrap_or_else(|_| crate::disk::real_folder(&path))
 }
 
 /// Split a run of text off its line terminator: `"foo\r\n"` -> `("foo", "\r\n")`.

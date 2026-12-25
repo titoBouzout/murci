@@ -26,6 +26,8 @@ mod transport;
 pub mod typescript;
 
 pub use install::{install_plans, installable, Plan};
+#[cfg(test)]
+pub use install::PlanStep;
 pub use registry::{candidates, key_of, override_of, release_bin_dirs, serves};
 use parse::*;
 use registry::*;
@@ -941,6 +943,9 @@ pub enum LspMessage {
     /// Restart, stop or read the log of the server this language in this
     /// project talks to.
     Server { op: ServerOp, language: Language, root: Root },
+    /// Stop these for their own files to be replaced, dropping `held` once the
+    /// last of them has ended.
+    Release { servers: Vec<(Language, Root)>, held: Sender<()> },
     /// What the user picked in answer to a server's `showMessageRequest`, by
     /// title, or `None` when they dismissed it.
     Answer { asked: ServerQuestion, choice: Option<String> },
@@ -1205,6 +1210,14 @@ impl LspHandle {
     }
     pub fn server(&self, op: ServerOp, language: Language, root: Root) {
         let _ = self.tx.send(LspMessage::Server { op, language, root });
+    }
+    /// Stop these servers and wait for them to be gone: Windows replaces no
+    /// program that is running. Not for the UI thread.
+    pub fn release(&self, servers: Vec<(Language, Root)>) {
+        let (held, gone) = crossbeam_channel::bounded(1);
+        let _ = self.tx.send(LspMessage::Release { servers, held });
+        // Nothing is ever sent: it ends when whoever has the other end lets go.
+        let _ = gone.recv();
     }
     pub fn answer(&self, asked: ServerQuestion, choice: Option<String>) {
         let _ = self.tx.send(LspMessage::Answer { asked, choice });
@@ -2842,6 +2855,18 @@ while True:
         handle.server(ServerOp::Log, Language::Go, None);
         let Action::LspLog { log, .. } = wait(&|a| matches!(a, Action::LspLog { .. })) else { unreachable!() };
         assert!(log.is_some_and(|log| log.contains("hello from stderr")));
+
+        // Released for its files to be replaced, it is gone by the time the
+        // answer comes, and one that does not run holds nobody up.
+        handle.server(ServerOp::Restart, Language::Go, None);
+        open();
+        wait(&running);
+        handle.release(vec![(Language::Go, None), (Language::PlainText, None)]);
+        if cfg!(target_os = "linux") {
+            let Action::LspProcessEnded(pid) = wait(&|a| matches!(a, Action::LspProcessEnded(_))) else { unreachable!() };
+            assert!(!std::path::PathBuf::from(format!("/proc/{pid}")).exists());
+        }
+        handle.release(Vec::new());
         handle.shutdown();
     }
 
@@ -2927,7 +2952,7 @@ while True:
                     .chain(step.env.iter().map(|(_, value)| value))
                     .any(|word| word.contains(&root_text));
                 assert!(
-                    mentions,
+                    mentions || plan.unfinished().is_some_and(|dir| dir.starts_with(&root)),
                     "{}: `{}` does not write into {root_text}",
                     plan.command,
                     step.argv.join(" ")

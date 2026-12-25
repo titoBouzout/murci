@@ -255,7 +255,7 @@ pub fn unescape(text: &str) -> Option<String> {
 
 /// The file a `file://` URI names on this machine.
 pub fn of_uri(uri: &str) -> Option<PathBuf> {
-    named(uri.strip_prefix("file://")?).map(PathBuf::from)
+    named(uri.strip_prefix("file://")?).map(|path| crate::disk::spelled(Path::new(&path)))
 }
 
 /// The path in what follows a URI's `file://`, decoded. On Windows a drive has
@@ -298,7 +298,7 @@ impl Spec {
             }
         };
         let text = Path::new(&self.text);
-        if let Some(rest) = self.text.strip_prefix("~/") {
+        if let Some(rest) = after_home(&self.text) {
             if let Some(home) = home() {
                 push(home.join(rest));
             }
@@ -329,6 +329,20 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
+/// What is after `~/`, or `~\` where that is how a path is written.
+fn after_home(text: &str) -> Option<&str> {
+    text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\").filter(|_| cfg!(windows)))
+}
+
+/// A path somebody typed, `~/` being their own folder as in a shell. `None`
+/// for a bare name.
+pub fn typed(text: &str) -> Option<PathBuf> {
+    match after_home(text).and_then(|rest| Some(home()?.join(rest))) {
+        None if !text.contains(['/', '\\']) => None,
+        path => Some(path.unwrap_or_else(|| text.into())),
+    }
+}
+
 /// A path as it is written outside of Windows, which is how addresses, links
 /// and questions about paths write it there too.
 pub fn slashed(path: &Path) -> std::borrow::Cow<'_, str> {
@@ -346,7 +360,12 @@ pub fn file_url(path: &Path) -> String {
         .remove(b'~')
         .remove(b'/')
         .remove(b':');
-    let path = slashed(path);
+    let written = slashed(path);
+    // The long form of a Windows name is nothing an address can say.
+    let path = match written.strip_prefix("//?/UNC/") {
+        Some(share) if cfg!(windows) => format!("//{share}").into(),
+        _ => written.strip_prefix("//?/").filter(|_| cfg!(windows)).map_or(written.clone(), |drive| drive.to_string().into()),
+    };
     let before = match path.as_ref() {
         // A share: the machine is where a URI has it.
         share if cfg!(windows) && share.starts_with("//") => "file:",
@@ -459,6 +478,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_path_somebody_typed_is_found_from_their_own_folder() {
+        let home = home().unwrap();
+        assert_eq!(typed("~/a b/c"), Some(home.join("a b/c")));
+        assert_eq!(typed("~\\a"), Some(if cfg!(windows) { home.join("a") } else { "~\\a".into() }));
+        assert_eq!(typed("./a"), Some("./a".into()));
+        assert_eq!((typed("gopls"), typed("~"), typed("")), (None, None, None));
+    }
+
     /// A drive's letter has a slash before it in a URI, a server may escape its
     /// colon, and a share is a machine.
     #[cfg(windows)]
@@ -469,6 +497,12 @@ mod tests {
             assert_eq!(of_uri(uri), Some(PathBuf::from(path)));
         }
         assert_eq!(of_uri("file:///c%3A/a/b.rs"), Some(PathBuf::from(r"C:\a\b.rs")));
+        // Names only the long form can say, and paths longer than was allowed.
+        let deep = format!(r"C:\{}x.rs", r"a long folder name\".repeat(20));
+        for path in [r"\\?\C:\p\aux.rs", r"\\?\UNC\nas\x\dot.", &deep, r"\\wsl$\Ubuntu\home\a.rs"] {
+            assert_eq!(of_uri(&file_url(Path::new(path))), Some(PathBuf::from(path)), "{path}");
+        }
+        assert!(!file_url(Path::new(r"\\?\C:\p\aux.rs")).contains('?') && !file_url(Path::new(r"\\?\C:\p\aux.rs")).contains("%3F"));
         assert_eq!(file_uri("file:///C:/a.rs#L3").map(|s| s.text).as_deref(), Some("C:/a.rs"));
     }
 

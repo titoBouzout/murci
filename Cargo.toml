@@ -96,9 +96,6 @@ globset = "0.4.22"
 ferroni = { version = "2.9.2", default-features = false }
 memchr = "2.8.4"
 percent-encoding = "2.3.2"
-# A real name as Windows people and programs write it, where `std` answers
-# `\\?\C:\…`. Elsewhere it is `std`'s own `canonicalize`.
-dunce = "1.0.5"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"
 # A uuid's randomness. Already in the tree, under eframe.
@@ -220,12 +217,26 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 # call for. And jobs and consoles, which `workers::program` stops programs by.
 # Already in the tree, under eframe.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_DataExchange",
+    "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemServices",
+    "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+] }
+# Which names Windows can only say in its long form: `disk::spelled`.
+dunce = "1.0.5"
 
 # glibc keeps what is freed: `workers::release` asks it to give that back.
 # Already in the tree, under nearly everything.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2.191"
+
+# The icon, version and manifest of `murci.exe`.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
+# Writes and reads the pictures in `murci.ico`. Already in the tree, under eframe.
+[dev-dependencies]
+png = "0.18.1"
 
 # The clock of the whole process, which the benchmarks tell rest from work by.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

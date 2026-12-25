@@ -80,7 +80,7 @@ fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Request>, 
     let task = crate::state::progress::Work::new(format!("Opening {}", asked.file_name().unwrap_or(asked.as_os_str()).to_string_lossy())).passing().start(actions);
     std::thread::spawn(move || {
         let _task = task;
-        let real = dunce::canonicalize(&asked).unwrap_or_else(|_| asked.clone());
+        let real = crate::disk::real(&asked).unwrap_or_else(|_| asked.clone());
         let folder = real.is_dir();
         if let Err(crossbeam_channel::SendError(look)) = tx.send(Look { asked, real, folder }) {
             let _ = later.send(Request::Looked(look));
@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn a_disk_that_takes_its_time_is_not_waited_for() {
         let (tx, rx) = unbounded();
-        let folder = dunce::canonicalize(crate::testing::temp_root()).unwrap();
+        let folder = crate::disk::real(crate::testing::temp_root()).unwrap();
         assert!(look(folder.clone(), std::time::Duration::from_secs(20), &tx, &crossbeam_channel::unbounded().0).is_some_and(|look| look.folder));
         for _ in 0..50 {
             if look(folder.clone(), std::time::Duration::ZERO, &tx, &crossbeam_channel::unbounded().0).is_none() {

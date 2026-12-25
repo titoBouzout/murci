@@ -122,6 +122,54 @@ pub fn on_path(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).find_map(|dir| executable_in(&dir, program, ENDINGS))
 }
 
+/// The program a path names, its ending left out or not.
+pub fn whole(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    executable_in(path.parent()?, path.file_name()?.to_str()?, ENDINGS)
+}
+
+/// The words of a command line. Quotes keep what has spaces in it together,
+/// and a `\` is only ever itself: it is in every path on Windows.
+pub fn words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for c in line.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            // An apostrophe inside a word is somebody's name in a path.
+            None if c == '"' || (c == '\'' && word.is_none()) => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// What an install runs, by the name it goes by on this machine; asks the
+/// disk. On Windows
+/// Python has several, of which an installation has some, and the `tar` found
+/// first may be Git's, which reads no zip and takes `C:` for another computer.
+pub fn installer(name: &str) -> String {
+    if !cfg!(windows) {
+        return name.into();
+    }
+    match name {
+        "python3" => ["py", "python", "python3"].into_iter().find(|name| on_path(name).is_some()).unwrap_or("py").into(),
+        "tar" => {
+            let system = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("tar.exe"));
+            system.filter(|tar| tar.is_file()).map_or_else(|| name.into(), |tar| tar.to_string_lossy().into_owned())
+        }
+        _ => name.into(),
+    }
+}
+
 /// Lines said by each of its streams. A progress bar per file must not turn
 /// into a document the size of the package being downloaded.
 const MAX_LINES: usize = 400;
@@ -162,10 +210,11 @@ pub fn wait(child: &mut Running, cancel: &AtomicBool) -> std::io::Result<ExitSta
 }
 
 /// Run a program to its end or until `cancel`, the command itself being the
-/// first thing said.
-pub fn run(argv: &[&str], env: &[(String, String)], cancel: &AtomicBool, say: impl Fn(String) + Sync) -> Result<(), String> {
+/// first thing said. In `dir`, where one is given.
+pub fn run(argv: &[&str], env: &[(String, String)], dir: Option<&Path>, cancel: &AtomicBool, say: impl Fn(String) + Sync) -> Result<(), String> {
     let (name, args) = argv.split_first().ok_or("nothing to run")?;
-    say(format!("$ {}", argv.join(" ")));
+    let name = &installer(name);
+    say(format!("$ {}", [&[name.as_str()], args].concat().join(" ")));
     let mut command = quiet(on_path(name).unwrap_or_else(|| name.into()));
     command
         .args(args)
@@ -173,6 +222,9 @@ pub fn run(argv: &[&str], env: &[(String, String)], cancel: &AtomicBool, say: im
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
     let mut child = Running::start(&mut command)
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => format!("{name} is not installed"),
@@ -251,6 +303,41 @@ fn lines(stream: impl Read, say: impl Fn(String)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_line_is_words() {
+        for (line, wanted) in [
+            (r"gopls -v  serve ", vec!["gopls", "-v", "serve"]),
+            (r#""C:\Program Files\x\y.exe" --stdio"#, vec![r"C:\Program Files\x\y.exe", "--stdio"]),
+            (r#"C:\tools\ --at="a b"c 'd e'"#, vec![r"C:\tools\", "--at=a bc", "d e"]),
+            (r"C:\Users\O'Brien\x.exe -a", vec![r"C:\Users\O'Brien\x.exe", "-a"]),
+            (r#"a "" "it's""#, vec!["a", "", "it's"]),
+            (r#"a "b c"#, vec!["a", "b c"]),
+            ("  ", vec![]),
+        ] {
+            assert_eq!(words(line), wanted, "{line}");
+        }
+    }
+
+    /// Named without its ending, as npm's are on every other system.
+    #[test]
+    fn a_program_is_found_by_a_path_without_its_ending() {
+        let root = crate::testing::temp_path("whole");
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        let program = root.join(format!("server{}", ENDINGS.last().unwrap()));
+        std::fs::write(&program, "").unwrap();
+        assert_eq!(whole(&root.join("server")), Some(program.clone()));
+        assert_eq!(whole(&program), Some(program));
+        assert_eq!((whole(&root.join("none")), whole(&root.join("folder")), whole(Path::new("/"))), (None, None, None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_install_unpacks_with_the_tar_of_windows() {
+        assert!(installer("tar").to_lowercase().ends_with(r"system32\tar.exe"));
+        assert!(installer("python3").starts_with("py"));
+        assert_eq!(installer("npm"), "npm");
+    }
 
     #[test]
     fn a_program_is_found_under_the_endings_of_the_platform() {
@@ -376,7 +463,7 @@ mod tests {
         let lock = root.join(".git/index.lock");
         let (going, was_locked) = (AtomicBool::new(false), AtomicBool::new(false));
         let folder = root.to_string_lossy();
-        let ended = run(&["git", "-C", &folder, "commit", "-qam", "second"], &[], &going, |line| {
+        let ended = run(&["git", "-C", &folder, "commit", "-qam", "second"], &[], None, &going, |line| {
             if line == "up" {
                 was_locked.store(lock.exists(), Ordering::Relaxed);
                 going.store(true, Ordering::Relaxed);
@@ -499,15 +586,15 @@ mod tests {
         let said = std::sync::Mutex::new(Vec::new());
         let script = "printf 'caf\\351\\n'; i=0; while [ $i -lt 20000 ]; do echo \"line $i\"; i=$((i+1)); done; exit 0";
         let going = AtomicBool::new(false);
-        run(&["sh", "-c", script], &[], &going, |line| said.lock().unwrap().push(line)).unwrap();
+        run(&["sh", "-c", script], &[], None, &going, |line| said.lock().unwrap().push(line)).unwrap();
         let said = said.into_inner().unwrap();
         assert_eq!(&said[1..3], ["caf\u{fffd}", "line 0"]);
         assert_eq!(said.len(), 1 + MAX_LINES);
-        assert!(run(&["sh", "-c", "exit 3"], &[], &going, |_| {}).unwrap_err().contains('3'));
-        assert_eq!(run(&["murci-no-such-program"], &[], &going, |_| {}).unwrap_err(), "murci-no-such-program is not installed");
+        assert!(run(&["sh", "-c", "exit 3"], &[], None, &going, |_| {}).unwrap_err().contains('3'));
+        assert_eq!(run(&["murci-no-such-program"], &[], None, &going, |_| {}).unwrap_err(), "murci-no-such-program is not installed");
         // Called off, with something it started still holding its output.
         let begun = Instant::now();
-        let stopped = run(&["sh", "-c", "echo up; sleep 60; true"], &[], &going, |line| going.store(line == "up", Ordering::Relaxed));
+        let stopped = run(&["sh", "-c", "echo up; sleep 60; true"], &[], None, &going, |line| going.store(line == "up", Ordering::Relaxed));
         assert_eq!(stopped.unwrap_err(), "stopped");
         assert!(begun.elapsed() < Duration::from_secs(30));
     }

@@ -17,21 +17,33 @@ use crate::state::action::Action;
 use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
 use crate::syntax::Language;
-use crate::workers::lsp::Plan;
+use crate::workers::lsp::{LspHandle, Plan, Root, ServerOp};
 use crate::workers::program;
 
 /// Run a plan, step by step, streaming output back for `language`.
 ///
 /// Everything lands in the plan's own root — the editor's directory, never a
 /// system prefix — so this never needs root and is undone by deleting it.
-pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
-    let actions = actions.clone();
+///
+/// `running` are the servers it brings that run now. One that had to stop is
+/// started again here when the install fails; when it does not, whoever hears
+/// of it does so.
+pub fn run(actions: &Sender<Action>, lsp: &LspHandle, language: Language, plan: Plan, running: Vec<(Language, Root)>) {
+    let (actions, lsp) = (actions.clone(), lsp.clone());
     std::thread::Builder::new()
         .name("install".into())
         .spawn(move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let task = Work::new(format!("Installing {}", plan.command)).stopped_at(&cancel).start(&actions);
-            let done = plan.carry_out(|| steps(&actions, language, &plan, &cancel));
+            let mut stopped = Vec::new();
+            let let_go = || {
+                stopped.clone_from(&running);
+                lsp.release(running);
+            };
+            let done = plan.carry_out(let_go, || steps(&actions, language, &plan, &cancel));
+            for (language, root) in stopped.into_iter().filter(|_| done.is_err()) {
+                lsp.server(ServerOp::Restart, language, root);
+            }
             task.finish(Ended::of(&done, &cancel));
             let _ = actions.send(Action::InstallFinished {
                 job: Job::Server(language),
@@ -47,11 +59,50 @@ pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
 fn steps(actions: &Sender<Action>, language: Language, plan: &Plan, cancel: &AtomicBool) -> Result<(), String> {
     // A package manager will not write into a prefix that does not exist.
     std::fs::create_dir_all(plan.root.join("bin")).map_err(|err| format!("{}: {err}", plan.root.display()))?;
+    let dir = plan.unfinished();
     for step in &plan.steps {
         let argv: Vec<&str> = step.argv.iter().map(String::as_str).collect();
-        program::run(&argv, &step.env, cancel, |line| {
+        program::run(&argv, &step.env, dir.as_deref(), cancel, |line| {
             let _ = actions.send(Action::InstallOutput { job: Job::Server(language), line });
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workers::lsp::PlanStep;
+
+    /// What Windows has of `curl` and `tar` cannot say every folder by its
+    /// whole name: a user's own may have any letter in it.
+    #[test]
+    fn a_release_is_put_together_in_a_folder_of_any_name() {
+        let root = crate::testing::temp_path("sérvers 中 ж");
+        std::fs::create_dir_all(root.join("packed")).unwrap();
+        std::fs::write(root.join("packed/server"), "runs").unwrap();
+        let cancel = AtomicBool::new(false);
+        program::run(&["tar", "-cf", "release.tar", "packed"], &[], Some(&root), &cancel, |_| {}).unwrap();
+        // Fetched from a folder `curl` can name.
+        let shelf = crate::testing::temp_path("release");
+        std::fs::create_dir_all(&shelf).unwrap();
+        std::fs::copy(root.join("release.tar"), shelf.join("release.tar")).unwrap();
+        let url = crate::state::paths::file_url(&shelf.join("release.tar"));
+
+        let folder = root.join("releases").join("server");
+        let step = |argv: &[&str]| PlanStep { argv: argv.iter().map(|word| word.to_string()).collect(), env: Vec::new() };
+        let plan = Plan {
+            command: "server".into(),
+            needs: "",
+            steps: vec![step(&["curl", "-fsSL", "-o", "download", &url]), step(&["tar", "-xf", "download"])],
+            root: root.clone(),
+            folder: Some(folder.clone()),
+        };
+        let (actions, _heard) = crossbeam_channel::unbounded();
+        for _ in 0..2 {
+            plan.carry_out(|| panic!("nothing runs"), || steps(&actions, Language::Lua, &plan, &cancel)).unwrap();
+            assert_eq!(std::fs::read_to_string(folder.join("packed/server")).unwrap(), "runs");
+        }
+        assert_eq!(std::fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1, "and nowhere else");
+    }
 }

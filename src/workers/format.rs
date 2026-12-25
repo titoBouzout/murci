@@ -28,7 +28,7 @@ use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
 use crate::state::progress::{Ended, Work};
-use crate::workers::program::{executable_in, on_path, quiet, Running, ENDINGS};
+use crate::workers::program::{ENDINGS, Running, executable_in, on_path, quiet, whole};
 
 /// One replacement, in character offsets into the text the worker was given.
 /// The version the reply carries is what says those offsets still mean
@@ -235,18 +235,8 @@ fn found(names: &[String], from: &std::path::Path) -> bool {
 /// way here and another way in the build. The same walk `holds` does, and only
 /// for a bare name — a command written with a path in it is that path.
 fn resolve(program: &str, from: &std::path::Path) -> Option<std::path::PathBuf> {
-    // A tool installed under the user's own home is written the way they would
-    // write it in a shell, and nothing else here would expand that — this is
-    // an argv, not a command line, and there is no shell to do it.
-    if let Some(rest) = program.strip_prefix("~/")
-        && let Some(home) = crate::state::paths::home()
-    {
-        let path = home.join(rest);
-        return path.is_file().then_some(path);
-    }
-    if program.contains('/') || program.contains('\\') {
-        let path = std::path::PathBuf::from(program);
-        return path.is_file().then_some(path);
+    if let Some(path) = crate::state::paths::typed(program) {
+        return whole(&path);
     }
     let mut dir = Some(from);
     while let Some(here) = dir {
@@ -923,14 +913,15 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         // A name `PATH` certainly has, so the local one has something to beat.
-        let ours = bin.join(format!("sh{}", crate::workers::program::ENDINGS[0]));
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        let ours = bin.join(format!("{shell}{}", crate::workers::program::ENDINGS[0]));
         std::fs::write(&ours, "").unwrap();
 
-        assert_eq!(resolve("sh", &deep), Some(ours));
+        assert_eq!(resolve(shell, &deep), Some(ours));
         // And with no project copy above it, whatever `PATH` finds — as a
         // path, so the child's own working directory cannot change what the
         // name means.
-        let from_path = resolve("sh", std::path::Path::new("/")).expect("sh is on PATH");
+        let from_path = resolve(shell, std::path::Path::new("/")).expect("a shell is on PATH");
         assert!(from_path.is_absolute() && from_path.is_file(), "{from_path:?}");
         assert_eq!(resolve("nothing-is-called-this", &deep), None);
         let _ = crate::workers::delete::dir_all(&root);
@@ -941,14 +932,25 @@ mod tests {
     /// spawning the argv rather than joining it with spaces buys.
     #[test]
     fn a_real_formatter_reads_stdin_and_writes_stdout() {
-        let program = std::path::PathBuf::from("/usr/bin/tr");
-        if !program.is_file() {
-            eprintln!("no tr; skipped");
-            return;
-        }
+        let (program, args, wanted) = match cfg!(windows) {
+            true => (system("findstr.exe"), ["/v", "drop"], "hello\n"),
+            false => ("/usr/bin/tr".into(), ["a-z", "A-Z"], "HELLO\nDROP\n"),
+        };
         let cwd = std::env::temp_dir();
-        let out = pipe(&program, &["a-z".into(), "A-Z".into()], &cwd, "hello\n", 5_000, &GOING).unwrap();
-        assert_eq!(out, "HELLO\n");
+        let out = pipe(&program, &args.map(String::from), &cwd, "hello\ndrop\n", 5_000, &GOING).unwrap();
+        assert_eq!(out.replace("\r\n", "\n"), wanted);
+    }
+
+    fn system(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("System32").join(name)
+    }
+
+    /// What says a file, or what it reads, as it is.
+    fn cat() -> (std::path::PathBuf, Vec<String>) {
+        match cfg!(windows) {
+            true => (system("findstr.exe"), vec!["^".into()]),
+            false => ("/usr/bin/cat".into(), Vec::new()),
+        }
     }
 
     /// A path with a space in it is a path. The argv is spawned, never joined
@@ -960,11 +962,7 @@ mod tests {
     /// only produces the text if `{file}` reached it whole.
     #[test]
     fn a_path_with_a_space_in_it_survives() {
-        let program = std::path::PathBuf::from("/usr/bin/cat");
-        if !program.is_file() {
-            eprintln!("no cat; skipped");
-            return;
-        }
+        let (program, args) = cat();
         let root = crate::testing::temp_path("format spaces");
         let dir = root.join("a folder");
         std::fs::create_dir_all(&dir).unwrap();
@@ -980,7 +978,7 @@ mod tests {
             timeout_ms: 5_000,
             formatters: vec![crate::user::format::Formatter {
                 name: "cat".into(),
-                command: vec!["/usr/bin/cat".into(), "{file}".into()],
+                command: [program.to_string_lossy().into_owned()].into_iter().chain(args).chain(["{file}".into()]).collect(),
                 ..Default::default()
             }],
         };
@@ -996,16 +994,12 @@ mod tests {
     /// is the reason the two are on threads of their own.
     #[test]
     fn a_document_bigger_than_a_pipe_does_not_deadlock() {
-        let program = std::path::PathBuf::from("/usr/bin/cat");
-        if !program.is_file() {
-            eprintln!("no cat; skipped");
-            return;
-        }
+        let (program, args) = cat();
         let big: String = (0..200_000).map(|n| format!("line {n}\n")).collect();
         assert!(big.len() > 1_000_000);
         let cwd = std::env::temp_dir();
-        let out = pipe(&program, &[], &cwd, &big, 30_000, &GOING).unwrap();
-        assert_eq!(out.len(), big.len());
+        let out = pipe(&program, &args, &cwd, &big, 30_000, &GOING).unwrap();
+        assert_eq!(out.replace("\r\n", "\n").len(), big.len());
     }
 
     /// A formatter that says no says what it said, and one that will not

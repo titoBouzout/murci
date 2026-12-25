@@ -207,6 +207,8 @@ pub(super) struct Server {
     initialized: bool,
     /// Its row until it is.
     on_its_way: Option<Reporter>,
+    /// Who waits for it to be gone, let go of when it is.
+    awaited: Option<Sender<()>>,
     /// Where its questions are listed, and as whose.
     actions: Sender<Action>,
     language: Option<Language>,
@@ -614,6 +616,20 @@ pub(super) fn run(
                         }
                     }
 
+                    LspMessage::Release { servers: running, held } => {
+                        for (language, root) in running {
+                            let Some(key) = registry.key(language, root) else { continue };
+                            if let Some(server) = servers.get_mut(&key) {
+                                server.awaited = Some(held.clone());
+                            }
+                            let had_files = stop(&mut servers, &mut starting, &mut pending, &key, &actions);
+                            registry.announce(&actions, &key, LspStatus::Stopped);
+                            if had_files {
+                                registry.lost(&actions, &key, false);
+                            }
+                        }
+                    }
+
                     LspMessage::Answer { asked, choice } => {
                         answer(&servers, asked, choice.map_or(Value::Null, |title| json!({ "title": title })));
                     }
@@ -912,7 +928,7 @@ pub(super) fn run(
                     // Called off since, it is let go of again.
                     LspMessage::Launched { key, attempt, outcome } if starting.get(&key).is_none_or(|waits| waits.attempt != attempt) => {
                         if let Ok(started) = outcome {
-                            reap(started.child, false);
+                            reap(started.child, false, None);
                         }
                     }
 
@@ -2327,12 +2343,12 @@ pub(super) fn retire(mut server: Server, actions: &Sender<Action>, why: &str, po
     }
     let _ = actions.send(Action::LspProcessEnded(server.pid()));
     let had_files = !server.open.is_empty();
-    reap(server.child, polite);
+    reap(server.child, polite, server.awaited);
     had_files
 }
 
 /// Wait for a process that has been told to go, or kill it.
-fn reap(mut child: Running, polite: bool) {
+fn reap(mut child: Running, polite: bool, awaited: Option<Sender<()>>) {
     if !polite {
         child.kill_all();
     }
@@ -2346,6 +2362,7 @@ fn reap(mut child: Running, polite: bool) {
             }
             child.kill_all();
             let _ = child.wait();
+            drop(awaited);
         });
 }
 
@@ -2578,7 +2595,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
     let launches = launches(specs, root, servers_dir.as_deref(), tuning.native_typescript);
     let not_installed = || LspStatus::NotInstalled {
         tried: specs.iter().map(ServerSpec::name).collect::<Vec<_>>().join(", "),
-        offer: offer(specs, |program| crate::workers::program::on_path(program).is_some()),
+        offer: offer(specs, |program| crate::workers::program::on_path(&crate::workers::program::installer(program)).is_some()),
     };
 
     // Down the list until one of them is installed. Only "not found" moves on:
@@ -2887,7 +2904,7 @@ fn welcome(
         let _ = actions.send(Action::LspSaid { by: key.clone(), text: note });
     }
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        reap(child, false);
+        reap(child, false, None);
         return Err(LspStatus::Failed(format!("{spec_command} has no pipes")));
     };
     // Drain stderr so a chatty server can never fill its pipe and block, but
@@ -2946,7 +2963,7 @@ fn welcome(
     };
     let reader = std::thread::Builder::new().name(format!("lsp-reader-{spec_command}")).spawn(move || read_loop(stdout, ears));
     if let Err(why) = reader {
-        reap(child, false);
+        reap(child, false, None);
         return Err(LspStatus::Failed(why.to_string()));
     }
 
@@ -2983,6 +3000,7 @@ fn welcome(
             looking: None,
             initialized: false,
             on_its_way: None,
+            awaited: None,
             actions: actions.clone(),
             language: registry.languages(&key.0).next(),
             root: key.1.clone(),
@@ -3073,8 +3091,8 @@ mod tests {
     fn the_server_offered_is_one_this_machine_can_install() {
         let python = specs_for(crate::syntax::Language::Python);
         let with = |tools: &[&str]| offer(&python, |program| tools.contains(&program));
-        assert_eq!(with(&["npm", "python3", "py"]).as_deref(), Some("pyright-langserver"));
-        assert_eq!(with(&["python3", "py"]).as_deref(), Some("basedpyright-langserver"));
+        assert_eq!(with(&["npm", "python3"]).as_deref(), Some("pyright-langserver"));
+        assert_eq!(with(&["python3"]).as_deref(), Some("basedpyright-langserver"));
         assert_eq!(with(&[]).as_deref(), Some("pyright-langserver"));
         assert_eq!(offer(&told("anything", &[]), |_| true), None);
     }

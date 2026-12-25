@@ -68,7 +68,7 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
     if is_the_systems(real) {
         return looks_wrong("that is a top-level system directory");
     }
-    if std::env::home_dir().is_some_and(|home| dunce::canonicalize(&home).is_ok_and(|h| h == *real)) {
+    if std::env::home_dir().is_some_and(|home| crate::disk::real(&home).is_ok_and(|h| h == *real)) {
         return looks_wrong("that is your home directory");
     }
     if let Some(parent) = real.parent() {
@@ -142,14 +142,14 @@ const HOLDS_A_DISK: [&str; 3] = ["/mnt", "/media", "/run/media"];
 fn resolve(path: &Path) -> std::path::PathBuf {
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => {
-            let lies = dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()).join(name);
+            let lies = crate::disk::real(parent).unwrap_or_else(|_| parent.to_path_buf()).join(name);
             match lies.symlink_metadata() {
-                Ok(there) if !there.is_symlink() => dunce::canonicalize(&lies).unwrap_or(lies),
+                Ok(there) if !there.is_symlink() => crate::disk::real(&lies).unwrap_or(lies),
                 _ => lies,
             }
         }
         // No name to keep: the root itself, or a path ending in `..`.
-        _ => dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        _ => crate::disk::real(path).unwrap_or_else(|_| path.to_path_buf()),
     }
 }
 
@@ -373,7 +373,7 @@ mod tests {
         assert!(root.join("real/kept").exists());
 
         // One left leading nowhere, and one inside a folder deleted whole.
-        for (at, target) in [("nowhere", "gone"), ("real/out", "outside")] {
+        for (at, target) in [("nowhere", "gone"), (r"real\out", "outside")] {
             std::fs::create_dir_all(root.join(target)).unwrap();
             std::fs::write(root.join(target).join("kept"), "").unwrap();
             let made = crate::workers::program::quiet("cmd").args(["/C", "mklink", "/J"]).arg(root.join(at)).arg(root.join(target)).output().unwrap();
@@ -392,7 +392,7 @@ mod tests {
     fn a_short_name_is_the_folder_it_stands_for() {
         let programs = std::env::var("ProgramFiles").unwrap();
         let short = Path::new(&programs).with_file_name("PROGRA~1");
-        if dunce::canonicalize(&short).is_ok_and(|real| real.as_os_str().eq_ignore_ascii_case(&programs)) {
+        if crate::disk::real(&short).is_ok_and(|real| real.as_os_str().eq_ignore_ascii_case(&programs)) {
             assert!(too_dangerous_to_delete(&short).is_some());
         }
     }

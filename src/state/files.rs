@@ -1036,7 +1036,7 @@ impl AppState {
                     self.focus_doc(doc);
                     return;
                 }
-                let mut document = Document::new(Some(path.clone()), Rope::new());
+                let mut document = Document::ending_in(Some(path.clone()), Rope::new(), self.settings().new_line_ending);
                 // Nothing on disk yet: the buffer is the only copy.
                 document.gone = true;
                 w.ipc.claim(path);
@@ -1205,7 +1205,7 @@ impl AppState {
                 let doc = match self.doc_by_path(&path) {
                     Some(doc) => doc,
                     None => {
-                        let mut document = Document::new(Some(path.clone()), text);
+                        let mut document = Document::ending_in(Some(path.clone()), text, self.settings().new_line_ending);
                         document.disk = disk;
                         document.encoding = encoding;
                         if let Some((syntax, tabs)) = self.choices_wanted.remove(&path) {
@@ -1393,7 +1393,7 @@ impl AppState {
                 doc.gone = false;
                 // The file on disk may have been rewritten with different
                 // terminators; the status line has to say what is there now.
-                doc.line_ending = document::LineEnding::detect(&doc.text);
+                doc.line_ending = document::LineEnding::detect(&doc.text).unwrap_or(doc.line_ending);
                 doc.version += 1;
                 doc.touched.saved();
                 match worth_keeping {

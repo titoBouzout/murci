@@ -52,7 +52,7 @@ pub fn temp_root() -> &'static Path {
         let base = std::env::temp_dir();
         // The name a file opened from there goes by: a Mac's is through a link,
         // and Windows' has a short name.
-        let base = dunce::canonicalize(&base).unwrap_or(base);
+        let base = crate::disk::real(&base).unwrap_or(base);
         sweep(&base);
         let root = base.join(format!("murci-tests-{}", std::process::id()));
         // Whatever a previous process with this pid left — pids are reused —
@@ -107,15 +107,7 @@ pub fn temp_path(name: &str) -> PathBuf {
 /// a folder is being looked into, by us or by a virus scanner, is refused, and
 /// whoever asked asks again; what stays refused is a folder kept open.
 pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    loop {
-        match std::fs::rename(from, to) {
-            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            done => return done,
-        }
-    }
+    crate::disk::patiently(|| std::fs::rename(from, to))
 }
 
 /// One frame of `ctx`, as the backend would run it, minus the GPU.

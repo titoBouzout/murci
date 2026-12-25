@@ -696,6 +696,7 @@ pub fn handed_over_drag(ctx: &egui::Context) {
 
 /// The same for a drag out of a window that is not the one being drawn, which
 /// lets go of it when it next is.
+#[cfg(any(target_os = "linux", test))]
 pub fn handed_over_drag_of(ctx: &egui::Context, window: egui::ViewportId) {
     ctx.data_mut(|d| d.insert_temp(handed_over_id(window), true));
     ctx.request_repaint_of(window);

@@ -77,7 +77,7 @@ fn server_in(package: &Path) -> Option<PathBuf> {
         .join("lib")
         .join(format!("tsc{}", std::env::consts::EXE_SUFFIX));
     // Beside the real package first: pnpm links it from a store.
-    let real = dunce::canonicalize(package).ok()?;
+    let real = crate::disk::real(package).ok()?;
     real.ancestors().chain(package.ancestors()).map(|dir| dir.join(&program)).find(|path| path.is_file())
 }
 
@@ -164,6 +164,6 @@ mod tests {
             std::os::unix::fs::symlink(package_under(&store), &link).expect("link");
         }
         let found = of_project(&project).expect("found");
-        assert_eq!(found, dunce::canonicalize(program).expect("real"));
+        assert_eq!(found, crate::disk::real(&program).expect("real"));
     }
 }

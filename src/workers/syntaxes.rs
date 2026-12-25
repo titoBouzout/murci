@@ -88,22 +88,19 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str, cancel: &AtomicBoo
     let _ = crate::workers::delete::dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
 
-    let archive = staging.join("Packages.tar.gz");
+    const ARCHIVE: &str = "Packages.tar.gz";
     let fetched = step(
         actions,
         cancel,
-        &["curl", "-fsSL", "-o", &archive.to_string_lossy(), source],
+        &staging,
+        // By what they are called there: see `Plan::folder`.
+        &["curl", "-fsSL", "-o", ARCHIVE, source],
     )
     .and_then(|()| step(
         actions,
         cancel,
-        &[
-            "tar",
-            "-xzf",
-            &archive.to_string_lossy(),
-            "-C",
-            &staging.to_string_lossy(),
-        ],
+        &staging,
+        &["tar", "-xzf", ARCHIVE],
     ));
     if fetched.is_err() {
         // Best effort: the next one starts by taking it away as well.
@@ -285,8 +282,8 @@ fn collect(root: &Path, from: &Path, files: &mut Vec<(PathBuf, String)>, depth: 
 }
 
 /// One subprocess, its output streamed as it arrives.
-fn step(actions: &Sender<Action>, cancel: &AtomicBool, argv: &[&str]) -> Result<(), String> {
-    crate::workers::program::run(argv, &[], cancel, |line| say(actions, line))
+fn step(actions: &Sender<Action>, cancel: &AtomicBool, dir: &Path, argv: &[&str]) -> Result<(), String> {
+    crate::workers::program::run(argv, &[], Some(dir), cancel, |line| say(actions, line))
 }
 
 #[cfg(test)]

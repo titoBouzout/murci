@@ -495,6 +495,8 @@ pub struct Settings {
     /// Whether saving gives a file with no final line terminator one, in its own
     /// line ending. An automatic edit, so `auto_edits_off` turns it off per language.
     pub ensure_newline_at_eof_on_save: bool,
+    /// How lines end in a file that has none yet.
+    pub new_line_ending: crate::state::document::LineEnding,
     /// What a language indents with, for the files that have not said:
     /// `{"Go": {"tabs": true}, "Python": {"width": 4}}`.
     ///
@@ -647,6 +649,7 @@ impl Default for Settings {
             match_tags: true,
             trim_trailing_whitespace_on_save: true,
             ensure_newline_at_eof_on_save: true,
+            new_line_ending: Default::default(),
             indent_by_syntax: std::collections::BTreeMap::new(),
             // Their nesting is lists and quotes: nothing in it names where you are.
             view_by_syntax: ["Markdown", "MultiMarkdown"]
@@ -1362,6 +1365,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("place_dwell_ms", "How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one."),
     ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving. Can be turned off per language with auto_edits_off, as it is for Markdown."),
     ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Can be turned off per language with auto_edits_off."),
+    ("new_line_ending", "How lines end in a new file, and in one with a single line: \"lf\" as on Linux and macOS, \"crlf\" as on Windows. A file with more lines keeps the ending it has."),
     ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),

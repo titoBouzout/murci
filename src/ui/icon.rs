@@ -319,22 +319,22 @@ pub fn app_svg(plate: Color32) -> String {
 /// The icon on the default plate, drawn once.
 pub fn default_app_icon() -> Arc<egui::IconData> {
     static ICON: std::sync::OnceLock<Arc<egui::IconData>> = std::sync::OnceLock::new();
-    ICON.get_or_init(|| draw(APP_SVG)).clone()
+    ICON.get_or_init(|| draw(APP_SVG, APP_PX)).clone()
 }
 
 /// The icon every window wears, on a plate of this colour.
 pub fn app_icon(plate: Color32) -> Arc<egui::IconData> {
     match plate == Colors::default().icon {
         true => default_app_icon(),
-        false => draw(&app_svg(plate)),
+        false => draw(&app_svg(plate), APP_PX),
     }
 }
 
-fn draw(svg: &str) -> Arc<egui::IconData> {
+fn draw(svg: &str, px: u16) -> Arc<egui::IconData> {
     // On this thread: the default may start a pool for one small picture.
     let settings = vello_cpu::RenderSettings { num_threads: 0, ..Default::default() };
-    let mut canvas = vello_cpu::RenderContext::new_with(APP_PX, APP_PX, settings);
-    canvas.set_transform(kurbo::Affine::scale(f64::from(APP_PX) / 64.0));
+    let mut canvas = vello_cpu::RenderContext::new_with(px, px, settings);
+    canvas.set_transform(kurbo::Affine::scale(f64::from(px) / 64.0));
     for shape in shapes(svg) {
         if let Some(fill) = shape.fill {
             canvas.set_paint(fill);
@@ -348,12 +348,12 @@ fn draw(svg: &str) -> Arc<egui::IconData> {
         }
     }
     canvas.flush();
-    let mut pixels = vello_cpu::Pixmap::new(APP_PX, APP_PX);
+    let mut pixels = vello_cpu::Pixmap::new(px, px);
     canvas.render(&mut pixels, &mut vello_cpu::Resources::new());
     Arc::new(egui::IconData {
         rgba: pixels.take_rgba8(vello_cpu::peniko::ImageAlphaType::Alpha),
-        width: APP_PX.into(),
-        height: APP_PX.into(),
+        width: px.into(),
+        height: px.into(),
     })
 }
 
@@ -568,6 +568,49 @@ mod tests {
         assert_eq!(at(&icon, 32, 25), [0x2b, 0x25, 0x47, 255], "the brow");
         assert_eq!(at(&icon, 20, 18), [0xf2, 0x9b, 0xb7, 255], "the inside of an ear");
         assert_eq!(at(&icon, 10, 36), [0x56, 0x4a, 0x8c, 255], "a wing");
+    }
+
+    /// The program's own icon on Windows, which `build.rs` puts in it, is the
+    /// same picture. `MURCI_REGEN=1 cargo test` draws it again.
+    #[test]
+    fn the_icon_of_the_program_is_the_one_in_the_window() {
+        const SIZES: [u16; 7] = [16, 20, 24, 32, 48, 64, 256];
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/desktop/murci.ico");
+        if std::env::var_os("MURCI_REGEN").is_some() {
+            let pictures = SIZES.map(|px| {
+                let mut file = Vec::new();
+                let mut png = png::Encoder::new(&mut file, px.into(), px.into());
+                png.set_color(png::ColorType::Rgba);
+                png.write_header().and_then(|mut png| png.write_image_data(&super::draw(super::APP_SVG, px).rgba)).unwrap();
+                file
+            });
+            let mut ico: Vec<u8> = [0u16, 1, SIZES.len() as u16].iter().flat_map(|n| n.to_le_bytes()).collect();
+            let mut start = 6 + 16 * SIZES.len();
+            for (px, picture) in SIZES.iter().zip(&pictures) {
+                // A side of 256 is written as none.
+                ico.extend([*px as u8, *px as u8, 0, 0, 1, 0, 32, 0]);
+                ico.extend((picture.len() as u32).to_le_bytes());
+                ico.extend((start as u32).to_le_bytes());
+                start += picture.len();
+            }
+            ico.extend(pictures.concat());
+            std::fs::write(&at, ico).unwrap();
+        }
+        let ico = std::fs::read(&at).unwrap();
+        let number = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!(usize::from(ico[4]), SIZES.len());
+        for (n, px) in SIZES.iter().enumerate() {
+            let entry = 6 + 16 * n;
+            assert_eq!(ico[entry], *px as u8);
+            let picture = &ico[number(entry + 12)..][..number(entry + 8)];
+            let mut reader = png::Decoder::new(std::io::Cursor::new(picture)).read_info().unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut pixels).unwrap();
+            // Machines round the edges of a shape differently.
+            let drawn = super::draw(super::APP_SVG, *px);
+            let is_near = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 8;
+            assert!(pixels.len() == drawn.rgba.len() && pixels.iter().zip(&drawn.rgba).all(is_near), "{px}: drawn again with MURCI_REGEN=1 cargo test");
+        }
     }
 
     /// The plate takes the colour, translucent ones included, and nothing else

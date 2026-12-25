@@ -36,8 +36,8 @@ impl Disks {
 
     /// Where the disk holding `path` is mounted. Links are followed, since a
     /// link to a share is that share, but only those kept on a local disk:
-    /// reading one asks the disk it is on.
-    pub fn of(&self, path: &Path) -> PathBuf {
+    /// reading one asks the disk it is on. `link_of` does that, told which.
+    pub fn of(&self, path: &Path, link_of: impl Fn(&Path, &Path) -> std::io::Result<PathBuf>) -> PathBuf {
         let mut at = PathBuf::new();
         let mut left: VecDeque<OsString> = parts(path).collect();
         let mut links = 0;
@@ -55,7 +55,7 @@ impl Disks {
             if remote || mount == at || links == LINKS {
                 continue;
             }
-            if let Ok(target) = std::fs::read_link(&at) {
+            if let Ok(target) = link_of(&mount, &at) {
                 links += 1;
                 at.pop();
                 for part in parts(&target).collect::<Vec<_>>().into_iter().rev() {
@@ -108,17 +108,33 @@ fn is_remote(kind: &str) -> bool {
     kinds.iter().any(|remote| kind.starts_with(remote))
 }
 
+/// Whether a letter may be another machine's. Windows knows without asking it.
+#[cfg(windows)]
+fn is_mapped(drive: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE};
+    let root: Vec<u16> = drive.as_os_str().encode_wide().chain([u16::from(b'\\'), 0]).collect();
+    // SAFETY: the name ends in a zero.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    ![DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE].contains(&kind)
+}
+
+#[cfg(not(windows))]
+fn is_mapped(_drive: &Path) -> bool {
+    true
+}
+
 /// The disk a path says it is on, and whether that may be a network's: a share
-/// is, and so may be anything under `/Volumes`, and any letter but the system's:
-/// one mapped to a share looks like a drive.
+/// is, and so may be anything under `/Volumes`, and a letter mapped to a share.
 fn by_name(path: &Path) -> (PathBuf, bool) {
     let mut parts = path.components();
     match (parts.next(), parts.next(), parts.next()) {
         (Some(Component::Prefix(drive)), ..) => match drive.kind() {
             Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
                 let drive = PathBuf::from(format!("{}:", letter as char));
-                let system = std::env::var_os("SystemDrive").is_some_and(|system| Path::new(&system) == drive);
-                (drive, !system)
+                let is_remote = is_mapped(&drive);
+                (drive, is_remote)
             }
             Prefix::UNC(machine, share) | Prefix::VerbatimUNC(machine, share) => {
                 (PathBuf::from(r"\\").join(machine).join(share), true)
@@ -138,6 +154,10 @@ fn by_name(path: &Path) -> (PathBuf, bool) {
 mod tests {
     use super::*;
 
+    fn read(_disk: &Path, link: &Path) -> std::io::Result<PathBuf> {
+        std::fs::read_link(link)
+    }
+
     #[test]
     fn a_path_is_on_the_nearest_mount_above_it() {
         let disks = Disks::from_table(
@@ -145,7 +165,7 @@ mod tests {
              2 1 8:2 / /home rw,noatime shared:1 - btrfs /dev/b rw\n\
              3 1 0:9 / /mnt/my\\040nas rw - cifs //nas/x rw\n",
         );
-        let on = |path: &str| disks.of(Path::new(path)).to_string_lossy().into_owned();
+        let on = |path: &str| disks.of(Path::new(path), read).to_string_lossy().into_owned();
         assert_eq!(on("/no/such/file"), "/");
         assert_eq!(on("/home/no-such/a"), "/home");
         assert_eq!(on("/homes/a"), "/");
@@ -153,11 +173,22 @@ mod tests {
         assert_eq!(on("/mnt/my nas/../a"), "/");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_is_this_machines_and_a_share_is_not() {
+        let system = std::env::var_os("SystemDrive").unwrap();
+        assert!(!is_mapped(Path::new(&system)));
+        let free = ('G'..='Y').map(|letter| format!("{letter}:")).find(|drive| !Path::new(&format!(r"{drive}\")).exists()).unwrap();
+        assert!(is_mapped(Path::new(&free)), "nothing is known of it");
+        assert_eq!(by_name(Path::new(r"\\nas\x\a\b")), (PathBuf::from(r"\\nas\x"), true));
+        assert_eq!(by_name(Path::new(r"\\?\UNC\nas\x\a")).0, PathBuf::from(r"\\nas\x"));
+    }
+
     #[test]
     fn without_a_table_a_path_says_its_volume() {
         let disks = Disks::default();
-        assert_eq!(disks.of(Path::new("/Volumes/Stick/a/b")), Path::new("/Volumes/Stick"));
-        assert_eq!(disks.of(Path::new("/Users/a")), Path::new("/"));
+        assert_eq!(disks.of(Path::new("/Volumes/Stick/a/b"), read), Path::new("/Volumes/Stick"));
+        assert_eq!(disks.of(Path::new("/Users/a"), read), Path::new("/"));
     }
 
     /// The same where a path only says its volume, which is not asked.
@@ -170,7 +201,7 @@ mod tests {
         std::os::unix::fs::symlink("work/more", root.join("within")).unwrap();
         let disks = Disks::default();
         for (path, disk) in [("work/a", "/Volumes/Nas"), ("within/a", "/Volumes/Nas"), ("a", "/")] {
-            assert_eq!(disks.of(&root.join(path)), Path::new(disk), "{path}");
+            assert_eq!(disks.of(&root.join(path), read), Path::new(disk), "{path}");
         }
     }
 
@@ -178,7 +209,7 @@ mod tests {
     #[test]
     fn a_drive_is_one_disk_however_it_is_written() {
         let disks = Disks::default();
-        let on = |path: &str| disks.of(Path::new(path));
+        let on = |path: &str| disks.of(Path::new(path), read);
         assert_eq!(on(r"c:\a\b"), on(r"\\?\C:\x"));
         assert_ne!(on(r"C:\a"), on(r"E:\b"));
         assert_eq!(on(r"\\nas\x\a\b"), on(r"\\?\UNC\nas\x\c"));
@@ -191,15 +222,15 @@ mod tests {
     fn a_link_is_on_the_disk_it_points_at() {
         let root = crate::testing::temp_path("disk-links");
         std::fs::create_dir_all(root.join("share/deep")).unwrap();
-        let root = dunce::canonicalize(&root).unwrap();
+        let root = crate::disk::real(&root).unwrap();
         std::os::unix::fs::symlink(root.join("share"), root.join("whole")).unwrap();
         std::os::unix::fs::symlink("whole/deep", root.join("within")).unwrap();
         std::os::unix::fs::symlink("round", root.join("round")).unwrap();
         let share = root.join("share");
         let disks = Disks { mounts: HashMap::from([("/".into(), false), (share.clone(), true)]) };
-        assert_eq!(disks.of(&root.join("whole/deep/file")), share);
-        assert_eq!(disks.of(&root.join("within/file")), share);
-        assert_eq!(disks.of(&root.join("round/file")), Path::new("/"));
-        assert_eq!(disks.of(&root.join("file")), Path::new("/"));
+        assert_eq!(disks.of(&root.join("whole/deep/file"), read), share);
+        assert_eq!(disks.of(&root.join("within/file"), read), share);
+        assert_eq!(disks.of(&root.join("round/file"), read), Path::new("/"));
+        assert_eq!(disks.of(&root.join("file"), read), Path::new("/"));
     }
 }

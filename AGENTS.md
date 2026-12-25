@@ -334,6 +334,7 @@ build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites pattern
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
 src/
+  disk.rs       the one name a file has (`real`), and replacing its contents
   main.rs       bootstrap, CLI args
   hygiene.rs    repository self-checks: no machine-specific paths, every make
                 target on `make help`, every MURCI_* in the README
@@ -390,6 +391,8 @@ the platform config dir only if the install folder is read-only), laid out as
   `undo.bin` (undo stacks, read on first Ctrl+Z), `folders.json` (the folders
   on offer), `language-tool.json` (files the prose checker skips).
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
+- `log.txt`: on Windows, where a program with windows has no stderr, what the
+  editor printed there (`app::on_windows::print_to`).
 
 All files are JSON with comments, read by `user::jsonc`. Every file of answers
 is written by `user::documented` from its `DOCS` table; a test fails if an entry is undescribed or the template drifted

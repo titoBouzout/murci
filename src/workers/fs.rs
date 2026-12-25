@@ -2,6 +2,9 @@
 //! The UI thread never calls into `std::fs` — every request here is
 //! fire-and-forget and comes back as an `Action`.
 
+#[cfg(windows)]
+mod junction;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -573,6 +576,14 @@ impl Turns {
     fn of(&self, disk: &Path) -> Turn {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(disk.to_path_buf()).or_default().clone()
     }
+
+    /// Reading a link opens it. Only Windows minds, and only there is it worth
+    /// waiting for a folder being listed.
+    fn read_link(&self, disk: &Path, link: &Path) -> std::io::Result<PathBuf> {
+        let turn = cfg!(windows).then(|| self.of(disk));
+        let _turn = turn.as_ref().map(take);
+        std::fs::read_link(link)
+    }
 }
 
 fn take(turn: &Turn) -> MutexGuard<'_, ()> {
@@ -663,7 +674,8 @@ fn user_folder() -> PathBuf {
 fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Disks) {
     while let Some(first) = lanes.next(&rx) {
         // Read again for each burst: a stick may have been put in.
-        let disks = mounted();
+        let (disks, turns) = (mounted(), lanes.turns.clone());
+        let disk_of = |path: &Path| disks.of(path, |disk, link| turns.read_link(disk, link));
         let burst = std::iter::once(first).chain(rx.try_iter());
         let about = |req: FsRequest| {
             let mut about: Vec<PathBuf> = match &req {
@@ -673,13 +685,13 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
                 | FsRequest::MarkFile { path, .. }
                 | FsRequest::DiffDisk { path, .. }
                 | FsRequest::CommentAbove { path, .. }
-                | FsRequest::Locate { path, .. } => vec![disks.of(path)],
-                FsRequest::ReadFont(name) if Path::new(name).is_absolute() => vec![disks.of(Path::new(name))],
-                FsRequest::Declared { paths, .. } => paths.first().map(|path| disks.of(path)).into_iter().collect(),
+                | FsRequest::Locate { path, .. } => vec![disk_of(path)],
+                FsRequest::ReadFont(name) if Path::new(name).is_absolute() => vec![disk_of(Path::new(name))],
+                FsRequest::Declared { paths, .. } => paths.first().map(|path| disk_of(path)).into_iter().collect(),
                 // Off to a thread of their own from there.
-                FsRequest::Search(search) => search.roots.first().map(|root| disks.of(root)).into_iter().collect(),
-                FsRequest::FindFiles { roots, .. } => roots.first().map(|root| disks.of(root)).into_iter().collect(),
-                req => req.changes().into_iter().map(|path| disks.of(path)).collect(),
+                FsRequest::Search(search) => search.roots.first().map(|root| disk_of(root)).into_iter().collect(),
+                FsRequest::FindFiles { roots, .. } => roots.first().map(|root| disk_of(root)).into_iter().collect(),
+                req => req.changes().into_iter().map(&disk_of).collect(),
             };
             about.sort();
             about.dedup();
@@ -689,7 +701,7 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
         // reaches its disk as one, and is one read there.
         for (about, req) in burst.map(about).collect::<Vec<_>>() {
             match about.as_slice() {
-                [] => lanes.send(disks.of(&user_folder()), req),
+                [] => lanes.send(disk_of(&user_folder()), req),
                 [disk] => lanes.send(disk.clone(), req),
                 several => {
                     let (here, arrivals) = crossbeam_channel::unbounded();
@@ -714,7 +726,8 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
     let mut watched: HashMap<WatchScope, HashSet<PathBuf>> = HashMap::new();
     let mut is_away = false;
     while let Some(first) = lanes.next(&rx) {
-        let disks = mounted();
+        let (disks, turns) = (mounted(), lanes.turns.clone());
+        let disk_of = |path: &Path| disks.of(path, |disk, link| turns.read_link(disk, link));
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
                 FsRequest::Watch { scope, dirs, files } => {
@@ -722,10 +735,10 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                         watched.remove(&scope).into_iter().flatten().map(|disk| (disk, Default::default())).collect();
                     // A file with its folder, wherever it links to itself.
                     let of_dir: HashMap<PathBuf, PathBuf> =
-                        dirs.into_iter().map(|dir| (dir.clone(), disks.of(&dir))).collect();
+                        dirs.into_iter().map(|dir| (dir.clone(), disk_of(&dir))).collect();
                     for file in files {
                         let folder = file.parent().unwrap_or(&file);
-                        let disk = of_dir.get(folder).cloned().unwrap_or_else(|| disks.of(folder));
+                        let disk = of_dir.get(folder).cloned().unwrap_or_else(|| disk_of(folder));
                         by_disk.entry(disk).or_default().1.push(file);
                     }
                     for (dir, disk) in of_dir {
@@ -752,9 +765,9 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                         lanes.send(disk, FsRequest::Attend(here));
                     }
                 }
-                FsRequest::ListDir(path) => lanes.send(disks.of(&path), FsRequest::ListDir(path)),
-                FsRequest::GitHead(dir) => lanes.send(disks.of(&dir), FsRequest::GitHead(dir)),
-                FsRequest::FindProject { path, language } => lanes.send(disks.of(&path), FsRequest::FindProject { path, language }),
+                FsRequest::ListDir(path) => lanes.send(disk_of(&path), FsRequest::ListDir(path)),
+                FsRequest::GitHead(dir) => lanes.send(disk_of(&dir), FsRequest::GitHead(dir)),
+                FsRequest::FindProject { path, language } => lanes.send(disk_of(&path), FsRequest::FindProject { path, language }),
                 req @ FsRequest::Probe { .. } => lanes.send(pointer.clone(), req),
                 req @ FsRequest::Names { .. } => lanes.send(on_screen.clone(), req),
                 // Each may look on every disk with a folder open, and a key was
@@ -797,7 +810,7 @@ fn after(path: &Path, moves: &[(&Path, &Path)]) -> PathBuf {
 /// Whether two names are one file's for differing only in their capitals.
 fn is_recased(from: &Path, to: &Path) -> bool {
     let folded = |path: &Path| path.to_string_lossy().to_lowercase();
-    from != to && folded(from) == folded(to) && dunce::canonicalize(from).ok() == dunce::canonicalize(to).ok()
+    from != to && folded(from) == folded(to) && crate::disk::real(from).ok() == crate::disk::real(to).ok()
 }
 
 /// Whether a watcher event means the file or directory actually changed.
@@ -1175,6 +1188,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 }
                 FsRequest::Watch { scope, dirs, files } => {
                     if scope == WatchScope::Docs {
+                        let _turn = take(&turn);
                         watches.declare_repos(&dirs);
                     }
                     watches.declare(scope, dirs, files);
@@ -1203,7 +1217,10 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     let _ = actions.send(Action::NamesFound { view, from, found });
                 }
                 FsRequest::FindProject { path, language } => {
-                    let root = super::project::of(&path, language);
+                    let root = {
+                        let _turn = take(&turn);
+                        super::project::of(&path, language)
+                    };
                     let _ = actions.send(Action::ProjectFound { path, language, root });
                 }
                 _ => {}
@@ -1232,11 +1249,17 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         if !heads.is_empty()
             && let Some((dirs, _)) = watches.wanted.get(&WatchScope::Docs).cloned()
         {
-            watches.declare_repos(&dirs);
+            {
+                let _turn = take(&turn);
+                watches.declare_repos(&dirs);
+            }
             *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
         }
         for dir in heads {
-            let branch = git_branch(&dir);
+            let branch = {
+                let _turn = take(&turn);
+                git_branch(&dir)
+            };
             let _ = actions.send(Action::GitBranch { dir, branch });
         }
         // Watches first: arming before reading means a file that appears
@@ -2421,7 +2444,13 @@ const BINARY_SNIFF: usize = 8192;
 /// only goes once the copy is there.
 fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> std::io::Result<()> {
     copying.go_on()?;
-    match rename(from, to, turns) {
+    // Over something, it is refused however long anybody waits.
+    let is_there = cfg!(windows) && to.symlink_metadata().is_ok() && !is_same_place(from, to);
+    let renamed = match is_there {
+        true => rename(from, to, turns),
+        false => crate::disk::patiently(|| rename(from, to, turns)),
+    };
+    match renamed {
         Ok(()) => Ok(()),
         Err(refused) => {
             // Any other refusal — a folder that may not be written — is the
@@ -2449,7 +2478,7 @@ fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> s
 
 /// Whether two names lead to one file or folder.
 fn is_same_place(one: &Path, other: &Path) -> bool {
-    matches!((dunce::canonicalize(one), dunce::canonicalize(other)), (Ok(one), Ok(other)) if one == other)
+    matches!((crate::disk::real(one), crate::disk::real(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// A copy being made: where it says how far it is, and what stops it.
@@ -2529,7 +2558,7 @@ fn copy_through(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Resul
 }
 
 /// A link is copied as one where the system lets us make it; Windows asks a
-/// privilege for that, and without it what the link leads to is copied.
+/// privilege for one to a file, and without it the file is copied.
 fn copy_link(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
     copying.making(to);
     // Over whatever is there, as the copy of a file is.
@@ -2552,20 +2581,23 @@ fn make_link(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     return std::os::unix::fs::symlink(target, to);
     #[cfg(windows)]
-    return match from.is_dir() {
-        true => std::os::windows::fs::symlink_dir(target, to),
-        false => std::os::windows::fs::symlink_file(target, to),
-    };
+    {
+        use std::os::windows::fs::FileTypeExt;
+        match from.symlink_metadata()?.file_type().is_symlink_dir() {
+            true => junction::copy(from, &target, to),
+            false => std::os::windows::fs::symlink_file(target, to),
+        }
+    }
 }
 
 /// What a link leads to, copied in its place. One that leads back to a folder
 /// it is in, or that is being copied, would be copied for ever.
 fn copy_led_to(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<()> {
-    let real = dunce::canonicalize(from).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", from.display())))?;
+    let real = crate::disk::real(from).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", from.display())))?;
     if !real.is_dir() {
         return copy_file(&real, to, copying);
     }
-    let under = |path: &Path| path.parent().and_then(|dir| dunce::canonicalize(dir).ok()).is_some_and(|dir| dir.starts_with(&real));
+    let under = |path: &Path| path.parent().and_then(|dir| crate::disk::real(dir).ok()).is_some_and(|dir| dir.starts_with(&real));
     if copying.led.contains(&real) || under(from) || under(to) {
         return Err(std::io::Error::other(format!("{}: a link to a folder it is in", from.display())));
     }
@@ -2746,7 +2778,7 @@ fn search(search: Search, actions: Sender<Action>) {
                 // Canonical, as the editor names an open file: a hit is linked
                 // to the buffer of that name.
                 let files = roots.iter().flat_map(|root| {
-                    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.clone());
+                    let root = crate::disk::real(root).unwrap_or_else(|_| root.clone());
                     // Refused before the walk is asked for, as a pattern is.
                     // A file picked by itself is matched from its folder.
                     let folder = root.parent().filter(|_| root.is_file()).unwrap_or(&root);
@@ -3185,7 +3217,7 @@ fn make(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Se
 
     use crate::state::document::{placed, LineEnding};
     let nothing = Rope::new();
-    let written = match placed(&nothing, LineEnding::detect(&nothing), edits) {
+    let written = match placed(&nothing, LineEnding::detect(&nothing).unwrap_or_default(), edits) {
         Some(runs) => new_file(path)
             .and_then(|mut file| runs.iter().try_for_each(|(_, _, text)| file.write_all(text.as_bytes())))
             .map_err(|e| e.to_string()),
@@ -3235,7 +3267,7 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], since: Opt
     if marked {
         text.remove(..1);
     }
-    let ending = LineEnding::detect(&text);
+    let ending = LineEnding::detect(&text).unwrap_or_default();
     let Some(runs) = placed(&text, ending, edits) else {
         return failed("the server's edits overlap".into());
     };
@@ -3277,7 +3309,7 @@ mod tests {
         fn new(pipe: &str) -> Mounted {
             let root = crate::testing::temp_path("two-disks");
             std::fs::create_dir_all(&root).unwrap();
-            let root = dunce::canonicalize(&root).unwrap();
+            let root = crate::disk::real(&root).unwrap();
             let (dead, live) = (root.join("dead"), root.join("live"));
             let pipe = dead.join(pipe);
             std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
@@ -3411,11 +3443,56 @@ mod tests {
                 match rx.recv_timeout(Duration::from_secs(10)).expect("no answer") {
                     Action::PathMoved { from: moved, .. } if moved == root.join(from) => break,
                     Action::Error(why) => panic!("{why}"),
+                    // Refused, it goes to the thread that waits for other programs.
+                    Action::Task { step: crate::state::progress::Step::Started { work, .. }, .. } => {
+                        assert!(!work.what.starts_with("Renaming"), "refused at first");
+                    }
                     _ => {}
                 }
             }
             (from, to) = (to, from);
         }
+    }
+
+    /// A virus scanner has a file open for a moment, which on Windows refuses
+    /// the rename of every folder above it for as long.
+    #[test]
+    fn a_rename_waits_for_another_program_to_let_go() {
+        let root = crate::testing::temp_path("held-renames");
+        std::fs::create_dir_all(root.join("a/deep")).unwrap();
+        std::fs::write(root.join("a/deep/file"), "text").unwrap();
+        let hold = |under: &str| std::fs::File::open(root.join(under).join("deep/file")).unwrap();
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let fs = spawn(actions);
+        let renamed = |from: &str, to: &str| {
+            fs.rename(root.join(from), root.join(to));
+            loop {
+                match rx.recv_timeout(Duration::from_secs(10)).expect("no answer") {
+                    Action::PathMoved { .. } => return true,
+                    Action::Error(_) => return false,
+                    _ => {}
+                }
+            }
+        };
+        // One that never lets go is said, and nothing has moved.
+        if cfg!(windows) {
+            let _held = hold("a");
+            assert!(!renamed("a", "b"));
+            assert!(root.join("a/deep/file").exists() && !root.join("b").exists());
+        }
+        // The second is there already, by its capitals.
+        for (from, to) in [("a", "b"), ("b", "B")] {
+            let held = hold(from);
+            let scanner = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(held);
+            });
+            assert!(renamed(from, to), "{from} to {to}");
+            scanner.join().unwrap();
+        }
+        let names: Vec<_> = std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, ["B"]);
+        assert_eq!(std::fs::read_to_string(root.join("B/deep/file")).unwrap(), "text");
     }
 
     /// Slow for as long as nobody is in a window, on a disk that is first asked

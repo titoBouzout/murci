@@ -7,7 +7,7 @@ use crossbeam_channel::Sender;
 use crate::state::action::Action;
 use crate::syntax::Language;
 use crate::user::lsp::NativeTypescript;
-use crate::workers::program::{executable_in, on_path, ENDINGS};
+use crate::workers::program::{executable_in, on_path, whole, words, ENDINGS};
 
 
 /// The plugin registry: one row per language server.
@@ -92,8 +92,7 @@ pub struct Release {
     pub bin: &'static str,
 }
 
-/// Python, and its `pip` in the virtualenv, by what each platform calls them.
-const PYTHON: &str = if cfg!(windows) { "py" } else { "python3" };
+/// The `pip` in the virtualenv, by where each platform has it.
 const PIP: &str = if cfg!(windows) { "{root}/venv/Scripts/pip" } else { "{root}/venv/bin/pip" };
 
 /// The servers of VS Code itself, which Microsoft does not publish apart from
@@ -205,17 +204,17 @@ pub fn candidates(language: Language) -> &'static [Known] {
     macro_rules! pip {
         ($package:expr) => {
             &[
-                step!(&[PYTHON, "-m", "venv", "{root}/venv"]),
+                step!(&["python3", "-m", "venv", "{root}/venv"]),
                 step!(&[PIP, "install", "--upgrade", $package]),
             ]
         };
     }
 
-    // A release, downloaded into `{new}` and unpacked there. The `tar` of
+    // A release, downloaded and unpacked in its own folder (`Plan::folder`). The `tar` of
     // Windows and of macOS reads a zip; Linux's does not.
     macro_rules! fetch {
         ($url:expr, $to:expr) => {
-            step!(&["curl", "-fsSL", "--create-dirs", "-o", $to, $url])
+            step!(&["curl", "-fsSL", "-o", $to, $url])
         };
     }
     macro_rules! release {
@@ -303,13 +302,13 @@ pub fn candidates(language: Language) -> &'static [Known] {
                     &[]
                 } else if LINUX {
                     &[
-                        fetch!(CLANGD_URL, "{new}/download"),
-                        step!(&["unzip", "-q", "{new}/download", "-d", "{new}"]),
+                        fetch!(CLANGD_URL, "download"),
+                        step!(&["unzip", "-q", "download"]),
                     ]
                 } else {
                     &[
-                        fetch!(CLANGD_URL, "{new}/download"),
-                        step!(&["tar", "-xf", "{new}/download", "-C", "{new}"]),
+                        fetch!(CLANGD_URL, "download"),
+                        step!(&["tar", "-xf", "download"]),
                     ]
                 },
                 if CLANGD_FOR.is_empty() {
@@ -343,9 +342,9 @@ pub fn candidates(language: Language) -> &'static [Known] {
                     step!(&["java", "-version"]),
                     fetch!(
                         "https://download.eclipse.org/jdtls/milestones/{jdtls}/jdt-language-server-{jdtls}-{jdtls-build}.tar.gz",
-                        "{new}/download"
+                        "download"
                     ),
-                    step!(&["tar", "-xf", "{new}/download", "-C", "{new}"]),
+                    step!(&["tar", "-xf", "download"]),
                 ],
                 "needs Java 21 or later, python3, curl and tar"
             ),
@@ -397,9 +396,9 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 &[
                     fetch!(
                         "https://github.com/LuaLS/lua-language-server/releases/download/{luals}/lua-language-server-{luals}-{luals-for}",
-                        "{new}/download"
+                        "download"
                     ),
-                    step!(&["tar", "-xf", "{new}/download", "-C", "{new}"]),
+                    step!(&["tar", "-xf", "download"]),
                 ]
             },
             if LUALS_FOR.is_empty() { "your distribution's lua-language-server package" } else { "needs curl and tar" }
@@ -423,9 +422,9 @@ pub fn candidates(language: Language) -> &'static [Known] {
             if MARKSMAN_FOR.is_empty() {
                 &[]
             } else if cfg!(windows) {
-                &[fetch!(MARKSMAN_URL, "{new}/marksman.exe")]
+                &[fetch!(MARKSMAN_URL, "marksman.exe")]
             } else {
-                &[fetch!(MARKSMAN_URL, "{new}/marksman"), step!(&["chmod", "+x", "{new}/marksman"])]
+                &[fetch!(MARKSMAN_URL, "marksman"), step!(&["chmod", "+x", "marksman"])]
             },
             if MARKSMAN_FOR.is_empty() { "download marksman from its releases page" } else { "needs curl" }
         )] },
@@ -474,8 +473,9 @@ pub(super) fn open_id(language: Language) -> &'static str {
 /// the editor makes the editor use *that* one, and a project or a
 /// distribution's copy is never shadowed by accident — it is simply second.
 pub(super) fn resolve(command: &str) -> String {
-    if command.contains('/') || command.contains('\\') {
-        return command.to_string();
+    if let Some(path) = crate::state::paths::typed(command) {
+        // One that is not there keeps its name, to be missed by.
+        return whole(&path).unwrap_or(path).to_string_lossy().into_owned();
     }
     for dir in crate::user::server_bin_dirs() {
         if let Some(path) = executable_in(&dir, command, ENDINGS) {
@@ -493,11 +493,11 @@ pub(super) fn resolve(command: &str) -> String {
 }
 
 /// What to try for a language, in order. Overridable per language with e.g.
-/// `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, which replaces the
+/// `MURCI_LSP_RUST="'/path to/rust-analyzer' --flag"`, which replaces the
 /// list outright; an empty value disables the server for that language.
 pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
     if let Some(value) = override_of(language) {
-        let mut parts = value.split_whitespace().map(str::to_string);
+        let mut parts = words(&value).into_iter();
         let Some(command) = parts.next() else {
             return Vec::new();
         };

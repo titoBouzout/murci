@@ -546,7 +546,7 @@ pub fn portable_root() -> Option<&'static Path> {
     ROOT.get_or_init(|| {
         // Canonicalised, so a symlink on `PATH` pointing into the install
         // folder finds the install folder rather than `~/.local/bin`.
-        let exe = dunce::canonicalize(std::env::current_exe().ok()?).ok()?;
+        let exe = crate::disk::real(&std::env::current_exe().ok()?).ok()?;
         let dir = exe.parent()?.to_path_buf();
         // Writable is asked by writing: permission bits lie about read-only
         // mounts, about ACLs, and about being root.

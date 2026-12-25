@@ -86,6 +86,24 @@ const STAMP_SHAPE: &str = "+metadata";
 /// can read.
 const OURS_FIND_RESULTS: &str = include_str!("src/syntax/Find Results.sublime-syntax");
 
+/// What Explorer shows of the program, and what it asks of Windows. Only where
+/// it is built on Windows, whose tools make them.
+#[cfg(windows)]
+fn windows_resources() {
+    println!("cargo:rerun-if-changed=assets/desktop/murci.ico");
+    println!("cargo:rerun-if-changed=assets/desktop/murci.manifest");
+    let mut resources = winresource::WindowsResource::new();
+    resources
+        .set_icon("assets/desktop/murci.ico")
+        .set_manifest_file("assets/desktop/murci.manifest")
+        .set("ProductName", "Murci")
+        .set("FileDescription", "Murci")
+        .set("LegalCopyright", "Copyright (C) Tito Bouzout");
+    if let Err(why) = resources.compile() {
+        println!("cargo:warning=murci.exe has no icon and no version: {why}");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
@@ -93,6 +111,9 @@ fn main() {
     println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_FETCH");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
+
+    #[cfg(windows)]
+    windows_resources();
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));

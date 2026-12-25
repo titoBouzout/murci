@@ -32,8 +32,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets
       - run: cargo test
+      # As `make syntax-tests`, on a machine with no `make`.
+      - run: >-
+          cargo test -- --ignored
+          --skip upstreams_own_tests --skip the_parser_agrees
+          --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does
+          --skip through_the_real_clipboard --skip a_live_server_finds
       # Printed for whoever sets how often the disk is looked at: no other
       # machine of ours says what that costs there.
       - run: cargo test -- --ignored --nocapture what_a_check_costs
