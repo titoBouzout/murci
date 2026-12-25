@@ -17,13 +17,15 @@
   { "caption": "Log", "command": "git_log" },
   { "caption": "Log (long)", "command": "git_log_long" },
   { "caption": "-" },
-  { "caption": "Branch: New…", "command": "git_branch_new" },
-  { "caption": "Branch: Switch…", "command": "git_branch_switch" },
-  { "caption": "-" },
-  { "caption": "Branch: Delete…", "command": "git_branch_delete" },
-  { "caption": "-" },
-  { "caption": "Checkout…", "command": "git_checkout" },
-  { "caption": "Checkout Repo…", "command": "git_checkout_repo" },
+  { "caption": "Branch / Checkout", "children": [
+    { "caption": "Branch: New…", "command": "git_branch_new" },
+    { "caption": "Branch: Switch…", "command": "git_branch_switch" },
+    { "caption": "-" },
+    { "caption": "Branch: Delete…", "command": "git_branch_delete" },
+    { "caption": "-" },
+    { "caption": "Checkout…", "command": "git_checkout" },
+    { "caption": "Checkout Repo…", "command": "git_checkout_repo" }
+  ] },
   { "caption": "-" },
   { "caption": "Merge Conflict", "children": [
     { "caption": "Take Mine", "command": "take_mine" },

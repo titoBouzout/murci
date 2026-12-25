@@ -15,7 +15,7 @@
 //!
 //! Three rules hold for every one of them:
 //!
-//! - **Centred on what it explains.** Never beside the pointer, which puts the
+//! - **Centred on what it explains.** Beside a menu's row, under anything else. Never beside the pointer, which puts the
 //!   same tooltip in a different place depending on where in a tab you happened
 //!   to stop. It is centred under the box that raised it, and flips above only
 //!   when there is no room below.
@@ -45,12 +45,17 @@ pub fn on(state: &AppState, response: &egui::Response, text: impl AsRef<str>) {
         true => egui::Tooltip::for_enabled(response),
         false => egui::Tooltip::for_disabled(response),
     };
-    raise(state, tip, text.to_string());
+    raise(state, tip, egui::RectAlign::BOTTOM, text.to_string());
+}
+
+/// The same for a row of a menu, beside it: under it is the next row.
+pub fn beside(state: &AppState, row: &egui::Response, text: String) {
+    raise(state, egui::Tooltip::for_enabled(row), egui::RectAlign::RIGHT, text);
 }
 
 /// Where a tooltip is put and what it is drawn in — the half that is the same
 /// for both entry points.
-fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, text: String) {
+fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, side: egui::RectAlign, text: String) {
     let theme = state.theme();
     let metrics = &theme.metrics;
     let frame = egui::Frame::NONE
@@ -59,11 +64,11 @@ fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, text: String) {
         .corner_radius(metrics.rounding(metrics.popup_rounding))
         .inner_margin(metrics.tooltip_padding.margin())
         .shadow(crate::ui::shadow(metrics));
-    // Centred below, and — through `align`'s own symmetries — centred above
-    // when there is no room below. Never at the pointer.
+    // Centred on that side, and — through `align`'s own symmetries — on the
+    // opposite one when there is no room. Never at the pointer.
     tip.popup = tip
         .popup
-        .align(egui::RectAlign::BOTTOM)
+        .align(side)
         .gap(metrics.tooltip_gap)
         .frame(frame);
     let color = theme.text;

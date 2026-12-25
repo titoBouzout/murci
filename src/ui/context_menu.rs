@@ -112,7 +112,7 @@ enum Shown<'a> {
     Item {
         caption: std::borrow::Cow<'a, str>,
         action: Box<Action>,
-        /// The key that runs the same command, shown at the end of the row.
+        /// The key that runs the same command, said when the pointer rests on the row.
         chord: Option<crate::keymap::Shortcut>,
         /// A switch, and which way it is set — a tick in front of the caption.
         checked: Option<bool>,
@@ -399,6 +399,50 @@ mod tests {
             panic!("the row is gone");
         };
         assert_eq!(caption.as_ref(), "Comment Lines");
+    }
+
+    /// A row is its caption; the key that does the same is said on resting there.
+    #[test]
+    fn a_row_says_its_key_only_when_the_pointer_rests_on_it() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+        let mut state = AppState::default();
+        state.menus.tree = parse(r#"[{ "caption": "New", "command": "new_file" }]"#, "test", &mut Vec::new()).expect("a whole menu");
+        let ctx = egui::Context::default();
+        let chord = state.keymaps.chord_for(&crate::keymap::Command::NewFile, &Target::None).expect("a key").text(&ctx);
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |events: Vec<Event>| -> Vec<(String, Rect)> {
+            clock.set(clock.get() + 0.1);
+            let raw = egui::RawInput {
+                time: Some(clock.get()),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let out = crate::testing::frame(&ctx, raw, |ui| {
+                let page = ui.interact(ui.max_rect(), egui::Id::unique("page"), egui::Sense::click());
+                attach(&state, &page, MenuId::Tree, Target::None, &mut Vec::new());
+            });
+            out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size()))),
+                _ => None,
+            }).collect()
+        };
+        let at = pos2(100.0, 100.0);
+        frame(vec![]);
+        for pressed in [true, false] {
+            frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        frame(vec![]);
+        let opened = frame(vec![]);
+        let row = opened.iter().find(|(text, _)| text == "New").expect("the menu is not open").1;
+        assert!(!opened.iter().any(|(text, _)| *text == chord), "{opened:?}");
+        frame(vec![Event::PointerMoved(row.center())]);
+        for _ in 0..20 {
+            frame(vec![]);
+        }
+        let rested = frame(vec![]);
+        let said = rested.iter().find(|(text, _)| *text == chord).expect("no key said").1;
+        assert!(said.left() > row.right(), "over the menu: {rested:?}");
     }
 
     /// A menu and its submenu in a window too short for either: both stay inside

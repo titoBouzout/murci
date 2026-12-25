@@ -67,7 +67,8 @@ impl Mark {
 /// One button holding both rather than two widgets: an entry that is a switch
 /// has to be the same shape and the same height as one that is not, and two
 /// widgets in a row are a row with its own spacing.
-/// `chord` is what runs the same thing from the keyboard, shown at the far end.
+/// `chord` is what runs the same thing from the keyboard, said when the pointer
+/// rests on the row.
 pub fn item(
     state: &AppState,
     ui: &mut egui::Ui,
@@ -84,12 +85,11 @@ pub fn item(
         let font = egui::TextStyle::Button.resolve(ui.style());
         atoms.push_left(super::ink::atom(glyph, font, color));
     }
-    let mut button = egui::Button::new(atoms);
+    let response = ui.add(egui::Button::new(atoms));
     if let Some(chord) = chord {
-        let text = chord.text(ui.ctx());
-        button = button.shortcut_text(egui::RichText::new(text).color(state.theme().text_dim));
+        super::tooltip::beside(state, &response, chord.text(ui.ctx()));
     }
-    ui.add(button)
+    response
 }
 
 /// The same row, greyed: something the menu has to say rather than something to
