@@ -1600,17 +1600,17 @@ impl ParseState {
         !self.branch_points.is_empty()
     }
 
-    /// Returns `true` when no further line can change this state or have any
-    /// `ops`: nothing in the context it is in can match, as in Plain Text. A
-    /// caller that keeps states by line can go straight to any later line with
-    /// this one.
+    /// Returns `true` when no further line can have any `ops` or leave a state
+    /// that parses differently: nothing in the context it is in can match, as in
+    /// Plain Text. A caller that keeps states by line can go straight to any
+    /// later line with this one.
     pub fn is_inert(&self, syntax_set: &SyntaxSet) -> bool {
         let Some(level) = self.stack.last() else {
             return false;
         };
         let nothing_in =
             |id: &ContextId| pattern_runs(syntax_set, *id).is_ok_and(|runs| runs.is_empty());
-        let proto_start = self.proto_starts.last().copied().unwrap_or(0);
+        let proto_start = self.live_proto_start();
         !self.first_line
             && !self.is_speculative()
             && self.paused.is_none()
@@ -1623,6 +1623,14 @@ impl ParseState {
             && self.stack[proto_start..]
                 .iter()
                 .all(|level| level.prototypes.iter().all(nothing_in))
+    }
+
+    /// The lowest level whose `with_prototype`s apply. A pop leaves the starts
+    /// above it behind until the next token, and an error can come before that.
+    fn live_proto_start(&self) -> usize {
+        let depth = self.stack.len();
+        let live = self.proto_starts.iter().rev().find(|start| **start < depth);
+        live.copied().unwrap_or(0)
     }
 
     /// How many lines this state has parsed: the number `replayed` gives the
@@ -2211,7 +2219,7 @@ impl ParseState {
 
         // Build an iterator for the contexts we want to visit in order
         let context_chain = {
-            let proto_start = self.proto_starts.last().cloned().unwrap_or(0);
+            let proto_start = self.live_proto_start();
             // Sublime applies with_prototypes from bottom to top
             let with_prototypes = self.stack[proto_start..].iter().flat_map(|lvl| {
                 lvl.prototypes
@@ -8508,6 +8516,20 @@ contexts:
         let pushed = syntax("pushed", pushed);
         assert!(!after_a_line(&pushed, "pushed", "b\n"));
         assert!(after_a_line(&pushed, "pushed", "a\n"));
+    }
+
+    #[test]
+    fn a_state_given_up_on_after_a_pop_can_be_asked_if_it_is_inert() {
+        let yaml = "name: t\nscope: source.t\ncontexts:\n  main:\n    - match: a\n      push: [rest, inner]\n      with_prototype:\n        - match: b\n          pop: true\n  rest: []\n  inner:\n    - match: c\n";
+        let ss = link(SyntaxDefinition::load_from_str(yaml, None).unwrap());
+        let mut state = ParseState::new(&ss.syntaxes()[0]);
+        let limit = std::num::NonZeroUsize::new(2);
+        assert!(state.parse_line_with_limit("abab\n", &ss, limit).is_err());
+        assert!(
+            state.proto_starts.last() > Some(&state.stack.len()),
+            "the start the pop left behind is what is tested"
+        );
+        state.is_inert(&ss);
     }
 
     #[test]

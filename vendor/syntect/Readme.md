@@ -186,6 +186,8 @@ And you can reduce this asymptotically to the length of the viewport by caching 
 Any time the file is changed the latest cached state is found, the cache is cleared after that point, and a background job is started.
 Any already running jobs are stopped because they would be working on old state. This way you can just have one thread dedicated to highlighting that is always doing the most up-to-date work, or sleeping.
 
+Where `ParseState::is_inert` is true, as in Plain Text, no later line has anything to parse: use that state for any line further down instead of parsing the way there.
+
 Syntaxes that use `branch_point` and `fail` change this in three ways:
 
 - While `ParseState::is_speculative` is true, a `fail` on a later line can still revise lines already returned. Do not cache a state there; cache the next one that is not speculative.
