@@ -4,7 +4,6 @@
   { "caption": "-" },
   { "caption": "Open / Run", "command": "os_open" },
   { "caption": "Open With…", "command": "open_with" },
-  { "caption": "Open in Browser", "command": "open_in_browser" },
   { "caption": "Run Tool…", "command": "run_tool" },
   { "caption": "Open in New Window", "command": "open_in_new_window" },
   { "caption": "-" },

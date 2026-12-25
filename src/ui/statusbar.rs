@@ -612,9 +612,11 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         // The same question one subject over: the prose checker
                         // keeps its own list of the syntaxes it reads, and this
                         // is that list asked about the language named above.
-                        // Also in the editor's own menu, next to the checker's
-                        // other rows — a command is reached from wherever it
-                        // makes sense, and this is the language's shelf.
+                        // Over it, the checker itself, without which the
+                        // answer below changes nothing.
+                        let checker = Command::ToggleLanguageTool;
+                        let mark = Mark::Check(checker.checked(state).unwrap_or(false));
+                        run(ui, mark, "Language Tool", checker);
                         let checked = Command::ToggleSyntaxChecked;
                         let mark = Mark::Check(checked.checked(state).unwrap_or(false));
                         run(ui, mark, "Check Prose", checked);

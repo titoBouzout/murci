@@ -76,9 +76,9 @@ impl Dialog {
         }
     }
 
-    /// Whether this is about a file another program changed under a buffer.
-    pub fn about_a_change_on_disk(&self) -> bool {
-        self.buttons.iter().any(|button| matches!(button.action, Some(Action::ReloadPath(_))))
+    /// Whether this is about another program changing this file under a buffer.
+    pub fn about_a_change_on_disk(&self, file: &std::path::Path) -> bool {
+        self.buttons.iter().any(|button| matches!(&button.action, Some(Action::ReloadPath(path)) if path == file))
     }
 
     /// The common shape: an affirmative answer and a Cancel beside it.

@@ -11,6 +11,7 @@
   { "caption": "-" },
   { "caption": "Problems", "command": "toggle_status_item", "args": { "item": "problems" } },
   { "caption": "Language Server", "command": "toggle_status_item", "args": { "item": "language_server" } },
+  { "caption": "-" },
   { "caption": "Git Branch", "command": "toggle_status_item", "args": { "item": "branch" } },
   { "caption": "Indentation and Line Endings", "command": "toggle_status_item", "args": { "item": "indentation" } },
   { "caption": "Syntax", "command": "toggle_status_item", "args": { "item": "syntax" } },

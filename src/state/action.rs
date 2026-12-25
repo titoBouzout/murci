@@ -187,8 +187,9 @@ pub enum Action {
     SetPaletteQuery(String),
     /// Move the pick by `by` rows, wrapping round the rows that match.
     MovePaletteSelection { by: isize },
-    /// Enter in the palette: take it down, then run what it answered.
-    AcceptPalette,
+    /// Take the palette down, then run what it answered: the pick for Enter,
+    /// the row that was clicked for a click.
+    AcceptPalette(Option<usize>),
     /// Run a command by name, from the palette. It closes first: a command
     /// resolves against what is focused, and while the palette is up the thing
     /// focused is the palette.

@@ -287,7 +287,7 @@ impl AppState {
     /// Put a question up over the window the user is in. The one way a dialog
     /// is raised, so "modal, and in the window that asked" is one fact rather
     /// than a habit every call site has to keep.
-    pub(super) fn ask(&mut self, dialog: dialog::Dialog) {
+    pub(crate) fn ask(&mut self, dialog: dialog::Dialog) {
         // Being the one funnel, this is also where the tenth rule's mechanical
         // half is checked, once, for every question the editor can ask: an
         // index past the end is a dialog where Enter presses nothing and the
@@ -587,6 +587,9 @@ impl AppState {
         // A tab of find results is saved by saving the files changed through
         // it. Save As still writes the tab itself.
         if doc.linked.is_some() && !force_dialog {
+            if self.save_disputed(tab, w) {
+                return;
+            }
             if self.save_links(doc_id, w).is_empty() {
                 self.set_status("nothing to save");
             }
@@ -596,6 +599,10 @@ impl AppState {
         let path = doc.path.clone();
         if force_dialog || path.is_none() {
             self.save_as_dialog(w, doc_id, None);
+            return;
+        }
+
+        if self.save_disputed(tab, w) {
             return;
         }
 
@@ -929,6 +936,10 @@ impl AppState {
                     return;
                 };
                 self.window = window;
+                // Before the close is left waiting on a write that is not made.
+                if self.save_disputed(view, w) {
+                    return;
+                }
                 match self.doc_of(view).and_then(|d| d.path.clone()) {
                     // A file: the write goes to the worker and the close waits
                     // for its reply, so a save that fails leaves the tab — and
@@ -968,7 +979,9 @@ impl AppState {
                 for index in 0..self.win().tabs.len() {
                     let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else { continue };
                     if let Some(results) = self.results_doc(tab) {
-                        self.save_links(results, w);
+                        if !self.save_disputed(tab, w) {
+                            self.save_links(results, w);
+                        }
                         continue;
                     }
                     let has_file = self
@@ -1629,43 +1642,83 @@ impl AppState {
                     w.fs.reload_file(path, self.reads_binaries(), encoding, was, known);
                     return;
                 }
-                // Asked once. A save by another program arrives as a burst of
-                // watcher events, and one question per event is a stack of
-                // modal dialogs about the same fact.
-                if !self.conflicts.insert(path.clone()) {
-                    return;
-                }
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                // In the window the buffer is in. The unsaved work this is
-                // about belongs to one window, and a modal in front of another
-                // one is a question about a file that window is not showing,
-                // answered by somebody who cannot see what they would lose.
-                let was = self.window;
-                if let Some(window) = self.window_showing(id) {
-                    self.window = window;
-                }
-                self.ask(dialog::Dialog {
-                    title: "Changed on disk".into(),
-                    paths: Vec::new(),
-                    message: format!(
-                        "{name} was changed by something else, and this buffer \
-                         has unsaved changes.\n\nReload it, and lose what is \
-                         not saved?"
-                    ),
-                    buttons: vec![
-                        dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
-                        dialog::Button::new("Show Differences", Action::DiffWithDisk(path.clone())),
-                        dialog::Button::new("Keep Mine", Action::KeepBuffer(path.clone())),
-                    ],
-                    // Keeping the unsaved work is the answer that cannot lose
-                    // anything, so it is what Enter and Escape both do.
-                    default: 2,
-                    cancel: 2,
-                });
-                self.window = was;
+                // A set, so the burst of events one save by another program
+                // arrives as is one question.
+                self.conflicts.insert(path);
+    }
+
+    /// The files the view with the keyboard shows that changed on disk under
+    /// unsaved work: its own, or those a tab of results holds.
+    fn disputed(&self, view: TabId) -> Option<DocId> {
+        if self.conflicts.is_empty() {
+            return None;
+        }
+        let shown = self.views.get(&view)?.doc;
+        let linked = self.docs.get(shown)?.linked.as_deref();
+        std::iter::once(shown).chain(linked.into_iter().flat_map(|linked| linked.views.keys().copied())).find(|doc| {
+            // One that has gone since has nothing to be reloaded from.
+            self.docs.get(*doc).is_some_and(|doc| !doc.gone && doc.path.as_ref().is_some_and(|path| self.conflicts.contains(path)))
+        })
+    }
+
+    /// Whether saving this view would write over a change nobody has been
+    /// asked about; if so its tab comes to the front, which asks.
+    pub(super) fn save_disputed(&mut self, view: TabId, w: &Workers) -> bool {
+        if self.disputed(view).is_none() {
+            return false;
+        }
+        if let Some((window, index)) = self.locate_view(view) {
+            self.window = window;
+            self.select_tab(index, w);
+        }
+        true
+    }
+
+    /// Ask about a file that changed on disk under unsaved work, once it is
+    /// the one in front: about any other, the question interrupts work it has
+    /// nothing to do with, and is answered without seeing what would be lost.
+    /// Whether it did, asked once a frame of the window with the focus.
+    pub fn ask_about_disk(&mut self, w: &Workers) -> bool {
+        if self.win().dialog.is_some() {
+            return false;
+        }
+        let Some(id) = self.win().focus().and_then(|view| self.disputed(view)) else { return false };
+        let Some(doc) = self.docs.get(id) else { return false };
+        let Some(path) = doc.path.clone() else { return false };
+        // Undone since, or saved: nothing to lose, so it follows the disk.
+        if !doc.edited() {
+            let (known, encoding, was) = (doc.disk, doc.encoding, Some(doc.text.clone()));
+            self.conflicts.remove(&path);
+            w.fs.reload_file(path, self.reads_binaries(), encoding, was, known);
+            return false;
+        }
+        // Up already, in another window showing it too.
+        if self.windows.iter().filter_map(|win| win.dialog.as_ref()).any(|dialog| dialog.about_a_change_on_disk(&path)) {
+            return false;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.ask(dialog::Dialog {
+            title: "Changed on disk".into(),
+            paths: Vec::new(),
+            message: format!(
+                "{name} was changed by something else, and this buffer \
+                 has unsaved changes.\n\nReload it, and lose what is \
+                 not saved?"
+            ),
+            buttons: vec![
+                dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
+                dialog::Button::new("Show Differences", Action::DiffWithDisk(path.clone())),
+                dialog::Button::new("Keep Mine", Action::KeepBuffer(path)),
+            ],
+            // Keeping the unsaved work is the answer that cannot lose
+            // anything, so it is what Enter and Escape both do.
+            default: 2,
+            cancel: 2,
+        });
+        true
     }
 
     pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, w: &Workers) {

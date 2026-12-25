@@ -25,6 +25,12 @@
   { "caption": "Checkout…", "command": "git_checkout" },
   { "caption": "Checkout Repo…", "command": "git_checkout_repo" },
   { "caption": "-" },
+  { "caption": "Merge Conflict", "children": [
+    { "caption": "Take Mine", "command": "take_mine" },
+    { "caption": "Take Theirs", "command": "take_theirs" },
+    { "caption": "Take Both", "command": "take_both" }
+  ] },
+  { "caption": "-" },
   { "caption": "Init", "children": [
     { "caption": "Init", "command": "git_init" },
     { "caption": "-" },

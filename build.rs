@@ -199,7 +199,7 @@ fn main() {
     // power than any of their own — so one of them is enough to answer for all
     // three hundred, and what it answers is nothing.
     //
-    // The vendored `plist` reading CDATA is why that count is zero today, and
+    // `plist` reading CDATA is why that count is zero today, and
     // this is why it is still counted. `ActionScript/ActionScript.tmPreferences`
     // used to produce one: its scope is written `<![CDATA[source.as]]>`, the
     // plist reader dropped the section, the scope came out `""`, and CSS's comment token came out `""`

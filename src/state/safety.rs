@@ -140,15 +140,57 @@ fn every_file_changed_under_a_buffer_is_asked_about() {
         std::fs::write(path, "theirs\n").unwrap();
     }
     state.apply(Action::FsChanged(paths.iter().map(|path| (path.clone(), crate::workers::lsp::Touch::Changed)).collect()), &w);
-    until(&mut state, &w, &rx, "both questions", |state| state.conflicts.len() == 2);
-    let mut asked = Vec::new();
-    while let Some(dialog) = &state.win().dialog {
-        asked.push(dialog.message.clone());
-        let keep = dialog.cancel;
-        state.apply(Action::AnswerDialog(keep), &w);
+    until(&mut state, &w, &rx, "both changes", |state| state.conflicts.len() == 2);
+    state.ask_about_disk(&w);
+    let asks = |state: &AppState, path: &Path| state.win().dialog.as_ref().is_some_and(|dialog| dialog.about_a_change_on_disk(path));
+    let keep = |state: &mut AppState| {
+        let cancel = state.win().dialog.as_ref().unwrap().cancel;
+        state.apply(Action::AnswerDialog(cancel), &w);
+        state.ask_about_disk(&w);
+    };
+    // The one in front, and only it.
+    assert_eq!(state.win().active_tab, Some(1));
+    assert!(asks(&state, &paths[1]));
+    keep(&mut state);
+    assert!(state.win().dialog.is_none(), "asked about a file that is not in front");
+    assert_eq!(state.conflicts.len(), 1);
+    // The other, when it is gone to.
+    state.apply(Action::SelectTab(0), &w);
+    state.ask_about_disk(&w);
+    assert!(asks(&state, &paths[0]));
+    keep(&mut state);
+    assert!(state.conflicts.is_empty() && state.win().dialog.is_none());
+}
+
+/// A change waiting to be asked about is not written over meanwhile, by a save
+/// of every tab or by the one a closing tab is asked about.
+#[test]
+fn a_change_not_asked_about_yet_is_not_saved_over() {
+    let (mut state, w, rx, paths) = opened(&[("behind", b"a\n"), ("front", b"b\n")]);
+    let tab = view_of(&state, &paths[0]);
+    type_in(&mut state, &w, tab, "mine");
+    std::fs::write(&paths[0], "theirs\n").unwrap();
+    state.apply(Action::FsChanged(vec![(paths[0].clone(), crate::workers::lsp::Touch::Changed)]), &w);
+    until(&mut state, &w, &rx, "the change", |state| !state.conflicts.is_empty());
+    for saving in [Action::SaveAllTabs, Action::SaveAndCloseView(tab)] {
+        assert!(!state.ask_about_disk(&w));
+        state.apply(saving, &w);
+        state.ask_about_disk(&w);
+        assert_eq!(state.active_tab_id(), Some(tab));
+        assert!(state.win().dialog.as_ref().is_some_and(|dialog| dialog.about_a_change_on_disk(&paths[0])));
+        settle(&mut state, &w, &rx);
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "theirs\n");
+        // Put aside unanswered, as a window that closes does.
+        state.win_mut().dialog = None;
+        state.win_mut().active_tab = Some(1);
     }
-    assert_eq!(asked.len(), 2, "{asked:?}");
-    assert!(state.conflicts.is_empty());
+    state.apply(Action::SelectTab(0), &w);
+    state.ask_about_disk(&w);
+    let cancel = state.win().dialog.as_ref().unwrap().cancel;
+    state.apply(Action::AnswerDialog(cancel), &w);
+    save(&mut state, &w);
+    until(&mut state, &w, &rx, "the save", |state| state.saving.is_empty());
+    assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "minea\n");
 }
 
 #[test]

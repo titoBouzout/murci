@@ -1914,7 +1914,7 @@ mod tests {
         assert!(matches!(fired.as_slice(), [Action::MovePaletteSelection { by: 1 }]), "{}", fired.len());
         let (fired, _) =
             fire(&keymap, &state, vec![key(Key::Enter, Key::Enter, Modifiers::NONE)], &none, true);
-        assert!(matches!(fired.as_slice(), [Action::AcceptPalette]), "{}", fired.len());
+        assert!(matches!(fired.as_slice(), [Action::AcceptPalette(None)]), "{}", fired.len());
     }
 
     /// The find row's history is about the question: Up walks it from the

@@ -1080,11 +1080,9 @@ pub struct AppState {
     /// until the first one is drawn (`sync_icon`).
     icon: Option<(egui::Color32, std::sync::Arc<egui::IconData>)>,
     icon_drawing: bool,
-    /// Files that changed on disk while the buffer held unsaved work, and
-    /// which the user has already been asked about. A watcher reports a save
-    /// by another program as a burst of events, and asking the same question
-    /// four times is four modal dialogs to dismiss; the path stays here until
-    /// the question is answered one way or the other.
+    /// Files that changed on disk while the buffer held unsaved work, until
+    /// the user says what to do. Asked by `ask_about_disk` once the file is the
+    /// one in front, and nothing is written over them before that.
     conflicts: HashSet<PathBuf>,
     /// What was cut and is waiting to be pasted, sorted, so the rows it is
     /// about can be drawn as what they are: on their way somewhere else.
@@ -2868,12 +2866,11 @@ impl AppState {
                 self.ask_project_symbols(true, w);
                 self.walk_anything(w);
             }
-            Action::AcceptPalette => self.accept_palette(w),
+            Action::AcceptPalette(row) => self.accept_palette(row, w),
             Action::MovePaletteSelection { by } => self.move_palette_selection(by),
             Action::SetModifiers(modifiers) => self.modifiers = modifiers,
             Action::RunCommand(command) => {
                 self.win_mut().palette = None;
-                self.win_mut().last_command = Some(command.clone());
                 // Resolved *after* the palette is down: a command asks what is
                 // focused, and until this moment the answer was the palette.
                 if let Some(action) = command.to_action(self) {

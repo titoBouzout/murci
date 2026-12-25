@@ -2609,6 +2609,8 @@ impl Command {
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
             Command::Transpose(what) => edit(EditOp::Transpose(*what))?,
             Command::JoinLines => edit(EditOp::JoinLines)?,
+            // A row of the tree has no carets, and the file in front is not it.
+            Command::ResolveConflict(_) if matches!(target, Target::Paths(_) | Target::Row(_)) => return None,
             Command::ResolveConflict(keep) => edit(EditOp::Conflict(*keep))?,
             Command::DeleteWord { forward } => edit(EditOp::DeleteWord { forward: *forward })?,
             Command::DeleteToLine { end } => edit(EditOp::DeleteToLine { end: *end })?,
@@ -3083,7 +3085,7 @@ impl Command {
             }
             Command::PaletteAccept => {
                 state.win().palette.as_ref()?;
-                Action::AcceptPalette
+                Action::AcceptPalette(None)
             }
 
             Command::Acknowledgements => Action::Acknowledgements,

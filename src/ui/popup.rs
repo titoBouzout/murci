@@ -118,17 +118,12 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // A button is its word plus its own padding; the strip is that plus the
     // popup's, top and bottom, so the row sits in the same air the text does.
     let ask_button_h = state.ui_font_size() + 4.0 + ASK_PADDING.y * 2.0;
-    let ask_h = match asks.is_empty() {
+    // The arrows to the other overloads are at the right of that row, which is
+    // there for them alone where nothing can be asked.
+    let chrome_h = match asks.is_empty() && popup.overloads.is_none() {
         true => 0.0,
         false => ask_button_h + m.popup_padding.vertical(),
     };
-    // The arrows are on the side of the word, which is the edge that stays put
-    // when the next overload is taller: they do not move from under the pointer.
-    let turn_h = match popup.overloads.is_some() {
-        true => ask_button_h + pad.top,
-        false => 0.0,
-    };
-    let chrome_h = ask_h + turn_h;
     // Room for the gutter and a little air, then clamped both ways. A popup
     // dragged by its corner keeps what it was dragged to instead: measuring it
     // again would undo the drag every frame.
@@ -159,15 +154,13 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // few words in it — except that a row of things to ask next cannot be
     // narrower than the words on it, or the last button would be cut off by the
     // border. So the row is measured, once, and the box is at least that wide.
-    let ask_w = match asks.is_empty() {
-        true => 0.0,
-        false => {
-            let size = state.ui_font_size();
-            let buttons: f32 = asks.iter().map(|(label, _)| ask_width(ui, size, label)).sum();
-            // A gap before each of them and one after the last: the row is the
-            // same number repeated, and this is what that number comes to.
-            buttons + pad.left * asks.len() as f32 + pad.right
-        }
+    let ask_w = {
+        let size = state.ui_font_size();
+        let turn = popup.overloads.as_ref().map(|others| turn_width(ui, state, &others.label()));
+        let widths = asks.iter().map(|(label, _)| ask_width(ui, size, label)).chain(turn);
+        // A gap before each of them and one after the last: the row is the
+        // same number repeated, and this is what that number comes to.
+        widths.map(|w| pad.left + w).sum::<f32>() + pad.right
     };
     let floor = m.popup_min_width.max(ask_w);
 
@@ -291,9 +284,6 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                             },
                             (size.y - chrome_h - taken).max(row_h),
                         );
-                        if !flip {
-                            actions.extend(turn_bar(state, ui, popup, turn_h, pad.top));
-                        }
                         egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
                             ui.allocate_ui(body, |ui| {
                                 ui.set_min_size(body);
@@ -305,11 +295,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                                 actions.extend(popup.content.ui(&inner, ui));
                             });
                         });
-                        if !asks.is_empty() {
-                            actions.extend(ask_bar(cx, ui, popup, &asks, ask_h));
-                        }
-                        if flip {
-                            actions.extend(turn_bar(state, ui, popup, turn_h, 0.0));
+                        if chrome_h > 0.0 {
+                            actions.extend(ask_bar(cx, ui, popup, &asks, chrome_h));
                         }
                     });
                 });
@@ -319,19 +306,22 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     actions
 }
 
-/// The arrows to the other overloads, with which this is between them. `above`
-/// is the air over the row, whose other side has the text's own.
-fn turn_bar(state: &AppState, ui: &mut egui::Ui, popup: &Popup, height: f32, above: f32) -> Vec<Action> {
+/// How wide the arrows and the words between them are.
+fn turn_width(ui: &egui::Ui, state: &AppState, label: &str) -> f32 {
+    state.metrics().icon_button * 2.0 + ask_width(ui, state.ui_font_size(), label)
+}
+
+/// The arrows to the other overloads, with which this is between them, against
+/// the right of `row`.
+fn turn_arrows(state: &AppState, ui: &egui::Ui, popup: &Popup, row: Rect) -> Vec<Action> {
     let mut actions = Vec::new();
     let Some(others) = &popup.overloads else { return actions };
     let theme = state.theme();
-    let pad = theme.metrics.popup_padding;
-    let (strip, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
-    let row = Rect::from_min_size(Pos2::new(strip.left() + pad.left, strip.top() + above), Vec2::new(strip.width(), height - pad.top));
+    let start = row.right() - turn_width(ui, state, &others.label());
     let font = egui::FontId::proportional(state.ui_font_size());
     let label = ui.painter().layout_no_wrap(others.label(), font, theme.text_dim);
     let arrow = Vec2::new(theme.metrics.icon_button, row.height());
-    let left = Rect::from_min_size(row.min, arrow);
+    let left = Rect::from_min_size(Pos2::new(start, row.top()), arrow);
     let words = Rect::from_min_size(left.right_top(), Vec2::new(label.size().x + ASK_PADDING.x * 2.0, row.height()));
     let right = Rect::from_min_size(words.right_top(), arrow);
     let at = Pos2::new(words.left() + ASK_PADDING.x, words.center().y - label.size().y / 2.0);
@@ -393,7 +383,7 @@ fn ask_width(ui: &egui::Ui, size: f32, label: &str) -> f32 {
     }) + ASK_PADDING.x * 2.0
 }
 
-/// The row of them along the bottom of a hover.
+/// The row of them along the bottom of a hover, and the overloads' arrows.
 ///
 /// Laid out by hand rather than by a horizontal `Ui`: every gap in the strip is
 /// the popup's own padding — from the border to the first button, between two
@@ -472,6 +462,11 @@ fn ask_bar(
         visuals.widgets.hovered.corner_radius = square;
         visuals.widgets.active.corner_radius = square;
         let button_h = (height - pad.vertical()).max(1.0);
+        let row = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + pad.top),
+            Pos2::new(rect.right() - pad.right, rect.top() + pad.top + button_h),
+        );
+        actions.extend(turn_arrows(state, ui, popup, row));
         let mut x = rect.left() + pad.left;
         for (label, ask) in asks {
             let w = ask_width(ui, size, label);

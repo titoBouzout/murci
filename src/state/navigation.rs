@@ -816,13 +816,23 @@ impl AppState {
                 }
     }
 
-    pub(super) fn accept_palette(&mut self, w: &Workers) {
+    pub(super) fn accept_palette(&mut self, row: Option<usize>, w: &Workers) {
+                if let (Some(row), Some(palette)) = (row, self.win_mut().palette.as_mut()) {
+                    palette.selected = row;
+                }
                 // Taken down *before* the answer runs: an answer that puts
                 // another palette up (an operation asking for a message, a
                 // rename field) would otherwise be taken down by the close.
                 // Nothing typed yet leaves it up rather than closing on a
                 // half-typed line number.
                 if let Some(answer) = self.win().palette.as_ref().and_then(|p| p.answer()) {
+                    // Only what was picked from the list of commands: what one
+                    // of them asks next is answered in a palette of its own.
+                    if let Action::RunCommand(command) = &answer
+                        && self.win().palette.as_ref().is_some_and(|p| matches!(p.kind, palette::Kind::Command))
+                    {
+                        self.win_mut().last_command = Some(command.clone());
+                    }
                     self.apply(Action::ClosePalette, w);
                     self.apply(answer, w);
                 }

@@ -770,17 +770,6 @@ impl AppState {
         if let Some(owed) = owed {
             self.server_questions.push_front(owed);
         }
-        // A question about a file goes where the file went.
-        let about_files: Vec<dialog::Dialog> = standing
-            .into_iter()
-            .chain(self.windows[index].questions.drain(..))
-            .filter(|dialog| dialog.about_a_change_on_disk())
-            .collect();
-        self.window = to;
-        for question in about_files {
-            self.ask(question);
-        }
-        self.window = id;
         self.end_completions(|win| win.id == id, w);
         self.windows.remove(index);
         self.focus_order.retain(|other| *other != id);

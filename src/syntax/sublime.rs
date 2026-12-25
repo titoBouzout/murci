@@ -1250,16 +1250,15 @@ mod tests {
         );
 
         // HTML's is the one worth naming: it is written `<![CDATA[<!-- ]]>`,
-        // which `plist` skipped outright, so it arrived as the empty string
-        // until the vendored copy's patch (`vendor/PATCH.md`). Fifty-four
-        // files are written that way, C++'s and HTML's indentation rules among
-        // them, and every one of them answered for nothing.
+        // which a `plist` that skips CDATA hands over as the empty string.
+        // Many files are written that way, C++'s and HTML's indentation rules
+        // among them.
         let path = std::path::PathBuf::from("index.html");
         let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
         assert_eq!(
             syntaxes.rules_for(found.syntax).block_comment,
             Some(("<!-- ".to_string(), " -->".to_string())),
-            "HTML's comment token came back empty: vendor/plist lost its CDATA patch"
+            "HTML's comment token came back empty: plist does not read CDATA"
         );
     }
 
@@ -1989,18 +1988,6 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
-    /// `plist` reads a CDATA section as the text in it only with the vendored
-    /// patch; re-vendoring without it makes every such section empty again.
-    #[test]
-    fn the_vendored_plist_is_still_patched() {
-        let reader = include_str!("../../vendor/plist/src/stream/xml_reader.rs");
-        assert!(
-            reader.contains("MURCI PATCH")
-                && reader.contains("XmlEvent::CData(text) => content.push_str(text.as_ref()),"),
-            "vendor/plist has been re-vendored without our patch — see vendor/PATCH.md"
-        );
-    }
-
     /// Without our PR to it every compiled pattern keeps twice the memory, and
     /// nothing else says so.
     #[test]
@@ -2015,9 +2002,8 @@ mod tests {
     /// A `.tmPreferences` of the user's written with a `<![CDATA[…]]>` section
     /// in it answers, rather than answering with nothing.
     ///
-    /// A comment token holding a `<` has to be written that way, and `plist`
-    /// read the section as the empty string until the vendored copy's patch
-    /// (`vendor/PATCH.md`), so the file the user wrote silently said nothing.
+    /// A comment token holding a `<` has to be written that way, and a `plist`
+    /// that skips the section leaves the file silently saying nothing.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_tmpreferences_with_cdata_still_answers() {

@@ -10,8 +10,6 @@ Dependencies of ours, and what each one carries.
   small edits, described below.
 - **`ferroni`** — the published 2.9.2 with our open PR to it applied, byte for
   byte. Described below.
-- **`plist`** — a small *patch*: a CDATA section is read as text.
-  Described below.
 - **`syntect`** — upstream's master with the open PRs worth having merged,
   and commits of ours on top (`next` in the upstream clone), byte for byte, so each one that
   merges upstream is one fewer to carry. `vendor/syntect/FORK.md`
@@ -23,13 +21,12 @@ All of them are wired up with
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 ferroni = { path = "vendor/ferroni" }
-plist = { path = "vendor/plist" }
 syntect = { path = "vendor/syntect" }
 winit = { path = "vendor/winit" }
 ```
 
 which is patching rather than renaming on purpose: `eframe` reaches
-`egui-winit`, four crates reach `winit` and `syntect` reaches `plist` and
+`egui-winit`, four crates reach `winit` and `syntect` reaches
 `ferroni` without knowing, and a rename would leave each of them building the published
 copy beside ours.
 
@@ -491,34 +488,6 @@ If you want it back without the patch, bind another chord to `paste` and to
 on Linux. The commands are unchanged, so it is two lines in the two keymaps and
 nothing in Rust.
 
-
----
-
-# vendor/plist
-
-The `plist` crate as published (1.10.5), with ebarnard/rust-plist#226 applied:
-`read_content` appends `XmlEvent::CData` as it appends text, where upstream
-skipped it, and the PR's test beside it. Both sites are marked `MURCI PATCH`.
-Upstream is MIT — <https://github.com/ebarnard/rust-plist>.
-
-## Why
-
-`<string><![CDATA[<!-- ]]></string>` read back as the empty string
-(rust-plist#225). syntect reads every `.tmPreferences` and `.tmTheme` through
-`plist`, and dozens of Sublime's `.tmPreferences` write a token holding `<`
-that way — HTML's and XML's comment markers, C++'s and HTML's indentation
-patterns, ActionScript's scope — so each answered with nothing. The build
-used to unwrap the sections as it staged the files, and the editor mirrored
-the user's syntaxes folder into a temporary one to do the same; both went
-when this came in.
-
-## Moving it forward
-
-When rust-plist releases #226, drop the folder and the `[patch]` line, and
-`the_vendored_plist_is_still_patched` with them. Until then, re-vendor from the
-version `Cargo.lock` resolves and re-apply the marked sites. The published
-crate leaves out some of upstream's test data, so its own `cargo test --lib`
-fails on missing files; `cdata_content` is the test that matters.
 
 ---
 

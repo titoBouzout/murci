@@ -896,6 +896,10 @@ impl eframe::App for App {
                 if away.take().is_some_and(|since| since.elapsed() >= ELSEWHERE) {
                     state.apply(Action::Returned, workers);
                 }
+                // Here, where the window that has the focus is known.
+                if state.ask_about_disk(workers) {
+                    ctx.request_repaint();
+                }
             }
             None => {
                 away.get_or_insert_with(std::time::Instant::now);

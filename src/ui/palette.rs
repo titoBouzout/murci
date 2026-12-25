@@ -179,10 +179,29 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     let pick = (selected, matches.len());
                     // One just opened has moved from wherever the wheel left it.
                     let opened = !ui.memory(|mem| mem.areas().visible_last_frame(&ui.layer_id()));
+                    // And whatever the wheel was still doing then is not for
+                    // this list: only a wheel turned over it scrolls it.
+                    let turned = ui.scope_id().with("palette_turned");
+                    if opened {
+                        ui.data_mut(|d| d.insert_temp(turned, false));
+                        if let Some(id) = ui.data(|d| d.get_temp::<Id>(at)) {
+                            egui::scroll_area::State::default().store(ui.ctx(), id);
+                        }
+                    }
+                    if ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }))) {
+                        ui.data_mut(|d| d.insert_temp(turned, true));
+                    }
+                    area = area.scroll_source(egui::scroll_area::ScrollSource {
+                        mouse_wheel: ui.data(|d| d.get_temp(turned)).unwrap_or(false),
+                        ..Default::default()
+                    });
                     if opened || ui.data(|d| d.get_temp::<(usize, usize)>(drawn_for)) != Some(pick) {
                         let mut offset = ui.data(|d| d.get_temp::<f32>(at)).unwrap_or(0.0);
                         let top = selected as f32 * pitch;
-                        if top < offset {
+                        if opened {
+                            // In the middle, where it is looked for.
+                            offset = top - (view_h - row_h) * 0.5;
+                        } else if top < offset {
                             offset = top;
                         } else if top + row_h > offset + view_h {
                             offset = top + row_h - view_h;
@@ -194,7 +213,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         );
                     }
                     let out = area.show_rows(ui, row_h, matches.len(), |ui, rows| {
-                    for (row, (_, index)) in matches
+                    for (at, (_, index)) in matches
                         .iter()
                         .enumerate()
                         .skip(rows.start)
@@ -204,7 +223,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                             Vec2::new(ui.available_width(), row_h),
                             egui::Sense::click(),
                         );
-                        let picked = row == selected;
+                        let picked = at == selected;
                         let rounding = metrics.rounding(metrics.palette_row_rounding);
                         if picked {
                             ui.painter().rect_filled(rect, rounding, theme.selection);
@@ -298,8 +317,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         // Picked with the pointer, which is the same answer
                         // Enter gives — and puts the list away the same way.
                         if response.clicked() {
-                            actions.push(Action::ClosePalette);
-                            actions.push(palette.rows()[*index].action());
+                            actions.push(Action::AcceptPalette(Some(at)));
                         }
                     }
                     });
@@ -307,6 +325,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     // moved pick against, and the pick it was drawn for.
                     ui.data_mut(|d| {
                         d.insert_temp(at, out.state.clamped_offset().y);
+                        d.insert_temp(at, out.id);
                         d.insert_temp(drawn_for, pick);
                     });
                 });
@@ -513,7 +532,8 @@ mod tests {
         let list = Command::catalogue();
         // A language, which is far down and does nothing without a file.
         let last = list.iter().rposition(|(_, command)| matches!(command, Command::SetLanguage(_))).unwrap() - 5;
-        state.apply(Action::RunCommand(list[last].1.clone()), &w);
+        state.apply(Action::OpenPalette(Kind::Command), &w);
+        state.apply(Action::AcceptPalette(Some(last)), &w);
 
         state.apply(Action::OpenPalette(Kind::Command), &w);
         // Its size is learned on the first frame it has ever had, unseen.
@@ -532,7 +552,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         frame(&state, vec![over]);
-        frame(&state, vec![wheel]);
+        frame(&state, vec![wheel.clone()]);
         for _ in 0..60 {
             frame(&state, vec![]);
         }
@@ -540,6 +560,23 @@ mod tests {
         state.apply(Action::ClosePalette, &w);
         frame(&state, vec![]);
         state.apply(Action::OpenPalette(Kind::Command), &w);
-        assert!(frame(&state, vec![]).is_some(), "it opened where the wheel had left it");
+        assert_eq!(frame(&state, vec![]), Some(at), "it opened where the wheel had left it");
+
+        // Nor does a wheel still settling when it opens carry it off, while
+        // one turned over it does.
+        for events in [vec![wheel.clone()], vec![]] {
+            frame(&state, events);
+        }
+        state.apply(Action::ClosePalette, &w);
+        frame(&state, vec![]);
+        state.apply(Action::OpenPalette(Kind::Command), &w);
+        for _ in 0..60 {
+            assert_eq!(frame(&state, vec![]), Some(at), "the wheel went on scrolling it");
+        }
+        frame(&state, vec![wheel]);
+        for _ in 0..60 {
+            frame(&state, vec![]);
+        }
+        assert_eq!(frame(&state, vec![]), None, "the wheel no longer scrolls it");
     }
 }

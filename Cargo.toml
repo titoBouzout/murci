@@ -210,8 +210,6 @@ zbus = "5.19.0"
 # other backend already sends. `vendor/PATCH.md` says what it changes.
 # And `ferroni`, the regex engine, whose compiled patterns kept about twice the
 # memory they need. Here and not in syntect's fork, which is upstream's to take.
-# And `plist`, which read a `<![CDATA[…]]>` section as nothing, so a
-# `.tmPreferences` or `.tmTheme` written with one answered with empty strings.
 [target.'cfg(unix)'.dependencies]
 # What a file carries besides its bytes (`disk::has_attributes`), and whose
 # folder one is (`user::subprocess_dir`).
@@ -229,7 +227,6 @@ rustix = { version = "1.1.6", default-features = false, features = ["time"] }
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 ferroni = { path = "vendor/ferroni" }
-plist = { path = "vendor/plist" }
 syntect = { path = "vendor/syntect" }
 winit = { path = "vendor/winit" }
 

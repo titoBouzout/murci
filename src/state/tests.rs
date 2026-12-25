@@ -3222,13 +3222,8 @@
         assert!(watched(&state).contains(&mine), "and the one still open kept its own");
     }
 
-    /// A question about work that would be lost appears in the window that
-    /// window holds it, not in whichever one happens to be in front.
-    ///
-    /// A document is not a window's — it can be open in two of them, or in one
-    /// nobody is looking at. A modal in the wrong window is a question about a
-    /// file that window is not showing, answered by somebody who cannot see
-    /// what they would lose.
+    /// A file changed under unsaved work is asked about where that work is, and
+    /// once the user is there: never over another window.
     #[test]
     fn a_question_about_a_buffer_lands_in_the_window_holding_it() {
         let dir = crate::testing::temp_root().join(format!("te-askwin-{}", std::process::id()));
@@ -3257,19 +3252,16 @@
         state.window = windows[0];
         std::fs::write(&path, "theirs\n").unwrap();
         state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
+        assert!(pump(&mut state, &w, &rx, |state| !state.conflicts.is_empty()));
+        assert!(!state.ask_about_disk(&w));
         assert!(
-            pump(&mut state, &w, &rx, |state| {
-                state.win_by(holder).is_some_and(|win| win.dialog.is_some())
-            }),
-            "the question was not put where the work is"
+            state.windows.iter().all(|win| win.dialog.is_none()),
+            "asked while another window is in front"
         );
-        assert!(
-            state.win_by(windows[0]).is_some_and(|win| win.dialog.is_none()),
-            "the window in front was asked about a file it is not showing"
-        );
-        // And answering it is still the focused window's business only in the
-        // sense that the state is one: the buffer keeps its work.
         assert_eq!(state.window, windows[0], "the focus was moved by a question");
+        state.apply(Action::FocusWindow(holder), &w);
+        assert!(state.ask_about_disk(&w), "not asked where the work is");
+        assert!(state.win().dialog.is_some());
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
@@ -4600,6 +4592,7 @@
             Action::FileDiffers { path: path.clone(), disk: Some(2) },
             &w,
         );
+        state.ask_about_disk(&w);
         assert!(state.win().dialog.is_some(), "a question, not a reload");
         assert!(
             state.undo_store.get(&path).is_some(),
@@ -4840,6 +4833,7 @@
             },
             &w,
         );
+        state.ask_about_disk(&w);
         let dialog = state.win().dialog.as_ref().expect("a question about unsaved work");
         assert_eq!(dialog.buttons[0].caption, "Reload");
         assert_eq!(dialog.buttons[dialog.default].caption, "Keep Mine", "and Enter keeps the work, not this");
@@ -5695,7 +5689,12 @@
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
 
         let wrap = crate::keymap::Command::ToggleWordWrap;
-        state.apply(Action::RunCommand(wrap.clone()), &w);
+        let pick = |state: &mut AppState, wanted: &crate::keymap::Command| {
+            let row = crate::keymap::Command::catalogue().iter().position(|(_, command)| command == wanted);
+            state.apply(Action::OpenPalette(palette::Kind::Command), &w);
+            state.apply(Action::AcceptPalette(Some(row.unwrap())), &w);
+        };
+        pick(&mut state, &wrap);
         assert!(state.win().palette.is_none());
         let view = state.focus().unwrap();
         assert_eq!(
@@ -5710,6 +5709,17 @@
             .position(|(_, command)| *command == wrap)
             .unwrap();
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(at));
+        state.apply(Action::ClosePalette, &w);
+
+        // What was not picked there is not what it opens on: a button's
+        // command, or the line typed into the palette "Go to Line" opens.
+        state.apply(Action::RunCommand(crate::keymap::Command::ShowLog), &w);
+        state.apply(Action::OpenPalette(palette::Kind::Line), &w);
+        state.apply(Action::SetPaletteQuery("1".into()), &w);
+        state.apply(Action::AcceptPalette(None), &w);
+        assert!(state.win().palette.is_none());
+        state.apply(Action::OpenPalette(palette::Kind::Command), &w);
+        assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(at));
         // Typing is a different list, so the pick goes back to the top of it.
         state.apply(Action::SetPaletteQuery("save".into()), &w);
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
@@ -5722,7 +5732,7 @@
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
         state.apply(Action::ClosePalette, &w);
         let other = crate::keymap::Command::ToggleMinimap;
-        state.apply(Action::RunCommand(other.clone()), &w);
+        pick(&mut state, &other);
 
         // And both survive a restart, each in the window that ran it.
         let session = state.session();
@@ -13529,6 +13539,50 @@ fn main(el: DOMElement)
         }
     }
 
+    /// The arrows are at the right of the row of buttons, and take no row of
+    /// their own; a box with no buttons has the same row for them alone.
+    #[test]
+    fn the_arrows_are_at_the_right_of_the_buttons() {
+        use egui::{Rect, Shape, pos2, vec2};
+        let drawn = |hover: bool, text: &str| -> (Rect, Vec<(String, Rect)>) {
+            let (mut state, w, tab) = with_a_file();
+            if hover {
+                let request = ask(&mut state, tab, Ask::Hover);
+                state.apply(Action::LspReply { request, reply: LspReply::Hover(text.into()) }, &w);
+            } else {
+                state.refresh_signature(tab, &EditOp::Insert("(".into()), &w);
+                let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Signature).expect("it asks").0;
+                state.apply(Action::LspReply { request, reply: LspReply::Signature(ways(&["f(a)", "f(b)"], 0)) }, &w);
+            }
+            let ctx = egui::Context::default();
+            let popup = state.win().popups[0].id;
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() };
+                let out = crate::testing::frame(&ctx, raw, |ui| {
+                    let cx = crate::ui::Ctx { state: &state, tab: Some(tab), is_active_tab: true };
+                    crate::ui::popup::show(&cx, ui, &state.win().popups[0], pos2(100.0, 100.0));
+                });
+                texts = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) => Some((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size()))),
+                    _ => None,
+                }).collect();
+            }
+            (ctx.memory(|m| m.area_rect(egui::Id::unique(("popup", popup)))).expect("the popup"), texts)
+        };
+        let find = |texts: &[(String, Rect)], word: &str| texts.iter().find(|(text, _)| text == word).unwrap_or_else(|| panic!("no {word}: {texts:?}")).1;
+        let (plain, _) = drawn(true, "function g(a): 1");
+        let (hover, texts) = drawn(true, "function g(a): 1 (+2 overloads)");
+        let (last, label) = (find(&texts, "references"), find(&texts, "+2"));
+        assert!((last.center().y - label.center().y).abs() < 2.0, "{last} {label}");
+        assert!(last.right() < label.left() && label.right() < hover.right(), "{last} {label} {hover}");
+        assert_eq!(hover.height(), plain.height(), "a row of their own");
+
+        let (signature, texts) = drawn(false, "");
+        let label = find(&texts, "1 of 2");
+        assert!(signature.contains_rect(label) && label.left() > signature.left(), "{label} {signature}");
+    }
+
     /// The parameters of a call go when what is typed next is in none.
     #[test]
     fn a_signature_box_goes_with_its_call() {
@@ -16231,7 +16285,11 @@ fn main(el: DOMElement)
                 return true;
             }
             match rx.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok(action) => state.apply(action, w),
+                Ok(action) => {
+                    state.apply(action, w);
+                    // As the frame it is applied in ends.
+                    state.ask_about_disk(w);
+                }
                 Err(_) => continue,
             }
         }

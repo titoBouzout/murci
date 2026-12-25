@@ -89,6 +89,8 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                 ui.add_space(metrics.dialog_gap);
                 egui::ScrollArea::vertical()
                     .max_height(metrics.dialog_paths_height)
+                    // The room offered is the last dialog's, which may have been shorter.
+                    .min_scrolled_height(metrics.dialog_paths_height)
                     .show(ui, |ui| {
                         for path in &dialog.paths {
                             crate::ui::words::label(ui, 
@@ -116,7 +118,12 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             // right to left from the last of them, so index 0 is the leftmost
             // and Left is one index down.
             let mut ids = vec![egui::Id::NULL; dialog.buttons.len()];
-            ui.with_layout(
+            // As tall as a button and no more: a bare layout takes the height
+            // the area remembers, which is the last dialog's.
+            let button_h = (ui.text_style_height(&egui::TextStyle::Button) + ui.spacing().button_padding.y * 2.0)
+                .max(ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), button_h),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     for (index, button) in dialog.buttons.iter().enumerate().rev() {
@@ -169,4 +176,53 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         });
 
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::dialog::{Button, Dialog};
+
+    /// Two dialogs follow each other with the window still showing the first.
+    #[test]
+    fn a_dialog_is_as_tall_as_its_own_content() {
+        let long = "a line of the question\n".repeat(12);
+        let paths = |count: usize| (0..count).map(|n| format!("/a/file/{n}")).collect::<Vec<_>>();
+        let dialog = |message: &str, count: usize| {
+            let mut dialog = Dialog::confirm("Title", message, Button::cancel("Yes"));
+            dialog.paths = paths(count);
+            dialog
+        };
+        let after = |shown: Vec<Dialog>| {
+            let ctx = egui::Context::default();
+            let mut state = AppState::default();
+            let (w, _rx) = crate::workers::Workers::new();
+            let mut asked = false;
+            let id = egui::Id::unique(("dialog", state.win().id.0));
+            for dialog in shown {
+                // Queued behind the one up, which is then answered.
+                state.ask(dialog);
+                if asked {
+                    state.apply(Action::AnswerDialog(1), &w);
+                }
+                asked = true;
+                for _ in 0..4 {
+                    let raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                        ..Default::default()
+                    };
+                    crate::testing::frame(&ctx, raw, |ui| {
+                        super::ui(&state, ui);
+                    });
+                }
+            }
+            ctx.memory(|m| m.area_rect(id)).expect("the dialog").height()
+        };
+        let short = after(vec![dialog("Sure?", 0)]);
+        let tall = after(vec![dialog(&long, 0)]);
+        let listed = after(vec![dialog("Sure?", 200)]);
+        assert!(tall > short + 50.0 && listed > short + 50.0, "{short} {tall} {listed}");
+        assert_eq!(after(vec![dialog(&long, 0), dialog("Sure?", 0)]), short);
+        assert_eq!(after(vec![dialog("Sure?", 0), dialog("Sure?", 200)]), listed);
+    }
 }
