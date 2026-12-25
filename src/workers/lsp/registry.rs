@@ -66,6 +66,7 @@ pub struct Step {
 /// One row of the registry: a server, how to run it, and how to get it.
 pub struct Known {
     pub command: &'static str,
+    /// `{workspace}` is a folder for what it keeps about the project.
     pub args: &'static [&'static str],
     /// What to run to install it into the editor's own prefix, or empty when
     /// there is no such thing — a distro package, an SDK — in which case
@@ -236,7 +237,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!("pyright-langserver", &["--stdio"], npm!("pyright"), "needs npm"),
             row!("basedpyright-langserver", &["--stdio"], pip!("basedpyright"), "needs python3"),
             row!("ty", &["server"], pip!("ty"), "very fast, by the authors of ruff; needs python3"),
-            row!("pyrefly", &["lsp"], pip!("pyrefly"), "very fast, by Meta; needs python3"),
+            row!("pyrefly", &["lsp"], pip!("pyrefly"), "very fast, by Meta; shows only the surest errors until a project configures it; needs python3"),
             row!("pylsp", &[], pip!("python-lsp-server"), "needs python3"),
             row!("jedi-language-server", &[], pip!("jedi-language-server"), "needs python3"),
         ],
@@ -333,7 +334,9 @@ pub fn candidates(language: Language) -> &'static [Known] {
         Language::Java => &[
             release!(
                 "jdtls",
-                &[],
+                // Its own choice goes by the last name of the project's folder,
+                // which two projects may share.
+                &["-data", "{workspace}"],
                 JDTLS,
                 &[
                     // First, so that without one nothing is downloaded.
@@ -352,7 +355,8 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "csharp-ls",
                 &[],
-                &[step!(&["dotnet", "tool", "install", "--tool-path", "{root}/bin", "csharp-ls"])],
+                // `install` leaves an older one that is there as it is.
+                &[step!(&["dotnet", "tool", "update", "--tool-path", "{root}/bin", "csharp-ls"])],
                 "needs the dotnet SDK"
             ),
             row!("omnisharp", &["-lsp"], &[], "install OmniSharp"),

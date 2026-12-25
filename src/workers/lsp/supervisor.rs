@@ -2551,6 +2551,16 @@ fn offer(specs: &[ServerSpec], there: impl Fn(&str) -> bool) -> Option<String> {
     can.find(|(_, installer)| there(installer)).or(first).map(|(spec, _)| spec.command.clone())
 }
 
+/// The folder a server keeps what it knows of a project in: beside the servers,
+/// and another for every project, whatever its folder is called.
+fn workspace_of(servers: Option<&Path>, server: &str, root: Option<&Path>) -> PathBuf {
+    let mut hasher = rustc_hash::FxHasher::default();
+    root.hash(&mut hasher);
+    let name = root.and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+    let base = servers.map_or_else(std::env::temp_dir, Path::to_path_buf);
+    base.join("workspaces").join(server).join(format!("{name}-{:016x}", hasher.finish()))
+}
+
 /// Find a project's server and run it. Asks the disk throughout, and running
 /// one waits for its folder: never on the supervisor's thread.
 fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning: Tuning) -> Result<Started, LspStatus> {
@@ -2581,6 +2591,8 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
             Some(args) if !args.is_empty() => args.clone(),
             _ => spec.args.clone(),
         };
+        let workspace = workspace_of(servers_dir.as_deref(), spec.name(), root);
+        let args = args.iter().map(|arg| arg.replace("{workspace}", &workspace.to_string_lossy()));
         // Where it was found, or what we installed for ourselves, else what
         // `PATH` has.
         let program = program.clone().unwrap_or_else(|| resolve(&spec.command).into());
@@ -2589,7 +2601,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         let ours = servers_dir.as_ref().is_some_and(|dir| program.starts_with(dir));
         let mut command = Command::new(&program);
         command
-            .args(&args)
+            .args(args)
             .envs(spec.env.iter().filter(|_| ours).map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(basis.python.iter().map(|environment| ("VIRTUAL_ENV", environment)))
             .envs(said.into_iter().flat_map(|s| s.env.iter()).map(|(k, v)| (k.as_str(), v.as_str())))
@@ -3020,6 +3032,17 @@ mod tests {
         specs[0].env = vec![("OUR_GEMS".into(), "ours".into())];
         let out = launch(&specs, None, &[], Tuning::default()).expect("runs").child.wait_with_output().expect("ends");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "gems=");
+    }
+
+    #[test]
+    fn projects_whose_folders_share_a_name_share_no_workspace() {
+        let of = |root: &str| workspace_of(Some(Path::new("/servers")), "jdtls", Some(Path::new(root)));
+        assert_ne!(of("/one/app"), of("/two/app"));
+        assert_eq!(of("/one/app"), of("/one/app"));
+
+        let out = launch(&told("sh", &["-c", "echo $0", "{workspace}"]), Some(Path::new("/one/app")), &[], Tuning::default());
+        let out = out.expect("runs").child.wait_with_output().expect("ends");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("/workspaces/sh/app-"), "{out:?}");
     }
 
     /// A script whose interpreter is missing is installed all the same.
