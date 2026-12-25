@@ -71,6 +71,8 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
         .order(Order::Foreground)
         .fixed_pos(pos)
         .constrain_to(screen)
+        // egui's fade is time spent looking for the row the palette opened on.
+        .fade_in(false)
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
                 .fill(theme.chrome)
@@ -175,7 +177,9 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     // row nothing scrolled to when only the number was watched
                     // and the number happened to be the same.
                     let pick = (selected, matches.len());
-                    if ui.data(|d| d.get_temp::<(usize, usize)>(drawn_for)) != Some(pick) {
+                    // One just opened has moved from wherever the wheel left it.
+                    let opened = !ui.memory(|mem| mem.areas().visible_last_frame(&ui.layer_id()));
+                    if opened || ui.data(|d| d.get_temp::<(usize, usize)>(drawn_for)) != Some(pick) {
                         let mut offset = ui.data(|d| d.get_temp::<f32>(at)).unwrap_or(0.0);
                         let top = selected as f32 * pitch;
                         if top < offset {
@@ -479,5 +483,63 @@ mod tests {
         assert_eq!(best("restore"), "Restore Default Config…");
         // Letters in the wrong order are not a match at all.
         assert!(score("zqx", "Save As…").is_none());
+    }
+
+    /// Opening it is seeing the last command, on the first frame there is and
+    /// as it will stay: nothing slides or fades, and where the wheel had left
+    /// the list the time before is not where it opens.
+    #[test]
+    fn it_opens_on_the_last_command_at_once() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let ctx = egui::Context::default();
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |state: &AppState, events: Vec<egui::Event>| -> Option<f32> {
+            clock.set(clock.get() + 1.0 / 60.0);
+            let raw = egui::RawInput {
+                time: Some(clock.get()),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            let out = crate::testing::frame(&ctx, raw, |ui| {
+                super::ui(state, ui, ui.max_rect());
+            });
+            out.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(row) if row.fill == state.theme().selection => Some(row.rect.top()),
+                _ => None,
+            })
+        };
+        let list = Command::catalogue();
+        // A language, which is far down and does nothing without a file.
+        let last = list.iter().rposition(|(_, command)| matches!(command, Command::SetLanguage(_))).unwrap() - 5;
+        state.apply(Action::RunCommand(list[last].1.clone()), &w);
+
+        state.apply(Action::OpenPalette(Kind::Command), &w);
+        // Its size is learned on the first frame it has ever had, unseen.
+        frame(&state, vec![]);
+        let at = frame(&state, vec![]).expect("the last command is not shown as it will be");
+        for _ in 0..20 {
+            assert_eq!(frame(&state, vec![]), Some(at), "it moved");
+        }
+
+        let over = egui::Event::PointerMoved(egui::pos2(450.0, 200.0));
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Page,
+            delta: egui::vec2(0.0, 20.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&state, vec![over]);
+        frame(&state, vec![wheel]);
+        for _ in 0..60 {
+            frame(&state, vec![]);
+        }
+        assert_eq!(frame(&state, vec![]), None, "the wheel did not scroll it away");
+        state.apply(Action::ClosePalette, &w);
+        frame(&state, vec![]);
+        state.apply(Action::OpenPalette(Kind::Command), &w);
+        assert!(frame(&state, vec![]).is_some(), "it opened where the wheel had left it");
     }
 }
