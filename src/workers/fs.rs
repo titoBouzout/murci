@@ -1902,7 +1902,7 @@ pub const TABLES: &str = "tables.list";
 /// of references is git's own format, and its `HEAD` file is a placeholder.
 fn head_from_git(dir: &Path) -> Option<String> {
     let ask = |args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = crate::workers::program::quiet("git")
             .args(args)
             .current_dir(dir)
             .stdin(std::process::Stdio::null())

@@ -164,7 +164,7 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
 /// it does not need, or write a name with an accent in it as a string of
 /// escapes, which is a name nothing could be opened by.
 fn command(root: &std::path::Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = program::quiet("git");
     command
         .args(["-c", "core.quotePath=false"])
         .current_dir(root)
@@ -191,12 +191,8 @@ fn invoke(
     if !argv.iter().any(|arg| arg.starts_with(':')) {
         git.env("GIT_LITERAL_PATHSPECS", "1");
     }
-    let mut child = match git
-        .args(argv)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    git.args(argv).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match program::Running::start(&mut git) {
         Ok(child) => child,
         Err(err) => {
             let said = match err.kind() == std::io::ErrorKind::NotFound {

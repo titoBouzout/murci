@@ -6,6 +6,100 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+pub mod windows;
+
+/// A program run for what it says and never for a window of its own, which is
+/// all of them but those the user asked to see (`workers::os`).
+pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    windows::without_window(&mut command);
+    command
+}
+
+/// A program that is running, and with it whatever it starts: npm's tools are
+/// a script that runs `node`, and stopping the script stops nothing.
+pub struct Running {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<windows::Job>,
+}
+
+impl Running {
+    /// What it leaves running when it ends stays: a formatter's daemon and
+    /// git's own upkeep are meant to.
+    pub fn start(command: &mut Command) -> std::io::Result<Running> {
+        Running::begin(command, false)
+    }
+
+    /// As [`start`](Self::start), but nothing it started outlives this value
+    /// on Windows, the editor dying included. On Linux its scope sees to that.
+    pub fn start_owned(command: &mut Command) -> std::io::Result<Running> {
+        Running::begin(command, true)
+    }
+
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn begin(command: &mut Command, is_owned: bool) -> std::io::Result<Running> {
+        let child = command.spawn()?;
+        #[cfg(windows)]
+        let job = windows::Job::holding(&child, is_owned)
+            .inspect_err(|why| eprintln!("only {} itself can be stopped: {why}", command.get_program().display()))
+            .ok();
+        Ok(Running {
+            child,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
+    /// Ask it and everything it started to stop, as Ctrl+C in a terminal does.
+    /// It may not: that is what [`kill_all`](Self::kill_all) is for.
+    fn ask(&self) {
+        #[cfg(unix)]
+        signal_all(self.id(), rustix::process::Signal::TERM);
+        // It has gone already, or has no console: it is killed when its time is up.
+        #[cfg(windows)]
+        if let Err(why) = windows::interrupt(self.id()) {
+            eprintln!("not interrupted: {why}");
+        }
+    }
+
+    /// End it and everything it started, at once.
+    pub fn kill_all(&mut self) {
+        // What an ended one started is still in its job, and nowhere else.
+        #[cfg(windows)]
+        if self.job.as_ref().is_some_and(|job| job.kill().is_ok()) {
+            return;
+        }
+        #[cfg(unix)]
+        if matches!(self.child.try_wait(), Ok(None)) {
+            signal_all(self.id(), rustix::process::Signal::KILL);
+        }
+        // Refused only for one that has ended.
+        let _ = self.child.kill();
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn wait_with_output(self) -> std::io::Result<std::process::Output> {
+        self.child.wait_with_output()
+    }
+}
+
+impl std::ops::Deref for Running {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
 /// What an executable's name may end in here, best first.
 pub const ENDINGS: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
 
@@ -43,21 +137,25 @@ const GRACE: Duration = Duration::from_secs(2);
 ///
 /// Asked to go before it is killed, as Ctrl+C in a terminal asks: git takes a
 /// half-made clone and its lock files with it when it is let.
-pub fn wait(child: &mut Child, cancel: &AtomicBool) -> std::io::Result<ExitStatus> {
+pub fn wait(child: &mut Running, cancel: &AtomicBool) -> std::io::Result<ExitStatus> {
     let mut asked: Option<Instant> = None;
     loop {
         match asked {
             None if cancel.load(Ordering::Relaxed) => {
-                stop_all(child.id());
+                child.ask();
                 asked = Some(Instant::now());
             }
-            Some(at) if at.elapsed() > GRACE => {
-                let _ = child.kill();
-            }
+            Some(at) if at.elapsed() > GRACE => child.kill_all(),
             _ => {}
         }
         match child.try_wait()? {
-            Some(status) => return Ok(status),
+            Some(status) => {
+                // It went, and what did not go with it still holds its output.
+                if asked.is_some() {
+                    child.kill_all();
+                }
+                return Ok(status);
+            }
             None => std::thread::sleep(TICK),
         }
     }
@@ -68,13 +166,14 @@ pub fn wait(child: &mut Child, cancel: &AtomicBool) -> std::io::Result<ExitStatu
 pub fn run(argv: &[&str], env: &[(String, String)], cancel: &AtomicBool, say: impl Fn(String) + Sync) -> Result<(), String> {
     let (name, args) = argv.split_first().ok_or("nothing to run")?;
     say(format!("$ {}", argv.join(" ")));
-    let mut child = Command::new(on_path(name).unwrap_or_else(|| name.into()))
+    let mut command = quiet(on_path(name).unwrap_or_else(|| name.into()));
+    command
         .args(args)
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = Running::start(&mut command)
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => format!("{name} is not installed"),
             _ => err.to_string(),
@@ -98,33 +197,23 @@ pub fn run(argv: &[&str], env: &[(String, String)], cancel: &AtomicBool, say: im
     }
 }
 
-/// Ask a program and everything it started to stop: git's transports, a hook
-/// and what it runs, outlive git alone.
-pub fn stop_all(pid: u32) {
-    #[cfg(unix)]
-    {
-        use rustix::process::{kill_process, Pid, Signal};
-        for pid in std::iter::once(pid).chain(started_by(pid)) {
-            // One that has gone already is what was wanted.
-            if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
-                let _ = kill_process(pid, Signal::TERM);
-            }
+/// Tell a program and everything it started: git's transports, a hook and what
+/// it runs, outlive git alone.
+#[cfg(unix)]
+fn signal_all(pid: u32, signal: rustix::process::Signal) {
+    use rustix::process::{kill_process, Pid};
+    for pid in std::iter::once(pid).chain(started_by(pid)) {
+        // One that has gone already is what was wanted.
+        if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, signal);
         }
     }
-    // Said nothing about: the caller kills what is still there.
-    #[cfg(windows)]
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
 
 /// Every process below `pid`, as `ps` lists them.
 #[cfg(unix)]
 fn started_by(pid: u32) -> Vec<u32> {
-    let Ok(listed) = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).stdin(Stdio::null()).output() else {
+    let Ok(listed) = quiet("ps").args(["-A", "-o", "pid=,ppid="]).stdin(Stdio::null()).output() else {
         return Vec::new();
     };
     let listed = String::from_utf8_lossy(&listed.stdout);
@@ -188,12 +277,156 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let below = started_by(child.id());
-        stop_all(child.id());
+        signal_all(child.id(), rustix::process::Signal::TERM);
         assert!(!child.wait().unwrap().success());
         let gone = |pid: u32| rustix::process::Pid::from_raw(pid as i32).is_none_or(|pid| rustix::process::test_kill_process(pid).is_err());
         while !below.iter().all(|pid| gone(*pid)) {
             assert!(std::time::Instant::now() < until, "something was left running");
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A script that runs a program that runs for a minute, each with the same
+    /// output, as npm's tools are.
+    fn a_script() -> Command {
+        #[cfg(unix)]
+        let (shell, args) = ("sh", ["-c", "sh -c 'echo up; sleep 60; true'; true"]);
+        #[cfg(windows)]
+        let (shell, args) = ("cmd", ["/C", "cmd /C ping -n 60 127.0.0.1"]);
+        let mut command = quiet(shell);
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped());
+        command
+    }
+
+    /// Its output once it says something, by when all of it is running.
+    fn once_up(running: &mut Running) -> std::process::ChildStdout {
+        let mut out = running.stdout.take().unwrap();
+        out.read_exact(&mut [0; 2]).unwrap();
+        out
+    }
+
+    /// Whether everything holding this output has let go of it, in time.
+    fn ends(mut out: std::process::ChildStdout, within: Duration) -> bool {
+        let (done, wait) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let read = out.read_to_end(&mut Vec::new());
+            let _ = done.send(read.is_ok());
+        });
+        wait.recv_timeout(within).unwrap_or(false)
+    }
+
+    #[test]
+    fn killing_a_program_kills_what_it_started() {
+        for start in [Running::start, Running::start_owned] {
+            let mut running = start(&mut a_script()).unwrap();
+            let out = once_up(&mut running);
+            running.kill_all();
+            assert!(ends(out, Duration::from_secs(20)), "something was left running");
+            assert!(!running.wait().unwrap().success());
+            // Ended already, it is no harm to say so again.
+            running.kill_all();
+        }
+    }
+
+    #[test]
+    fn a_program_called_off_goes_with_what_it_started() {
+        let mut running = Running::start(&mut a_script()).unwrap();
+        let out = once_up(&mut running);
+        let begun = Instant::now();
+        wait(&mut running, &AtomicBool::new(true)).unwrap();
+        assert!(ends(out, Duration::from_secs(20)), "something was left running");
+        assert!(begun.elapsed() < Duration::from_secs(30));
+    }
+
+    /// A window of its own is what a program started any other way is given on
+    /// Windows, and it is not seen from a test there either.
+    #[test]
+    fn no_program_is_started_where_it_could_show_a_window() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Starts what the user is to see, this program again, and this one.
+        let known = ["workers/os.rs", "main.rs", "workers/program.rs", "workers/program/windows.rs"].map(|file| src.join(file));
+        let mut stack = vec![src];
+        let mut strays = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for path in std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ending| ending != "rs") || known.contains(&path) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.lines().take_while(|line| !(line.starts_with("mod tests") || line.starts_with("mod safety")));
+                let is_test = path.ends_with("tests.rs") || path.ends_with("hygiene.rs") || path.ends_with("safety.rs");
+                strays.extend(code.enumerate().filter(|(_, line)| !is_test && line.contains("Command::new(")).map(|(at, _)| format!("{}:{}", path.display(), at + 1)));
+            }
+        }
+        assert!(strays.is_empty(), "start these with `program::quiet`:\n{}", strays.join("\n"));
+    }
+
+    #[cfg(windows)]
+    mod windows {
+        use super::*;
+        use crate::workers::program::windows::{interrupt, interrupt_console_of, INTERRUPT};
+        use windows_sys::Win32::System::Console::{GetConsoleWindow, SetConsoleCtrlHandler};
+
+        /// Run as a process of its own, by `interrupt`.
+        #[test]
+        #[ignore = "is no test: `interrupt` runs it"]
+        fn the_helper_that_interrupts() {
+            if let Ok(pid) = std::env::var(INTERRUPT) {
+                assert!(interrupt_console_of(pid.parse().unwrap()));
+            }
+        }
+
+        /// Asked, and not killed: git is to take its lock files with it.
+        #[test]
+        fn a_program_can_be_interrupted() {
+            // One started with Ctrl+C ignored hands that on, and the machine
+            // this runs on may have started us so.
+            // SAFETY: only says that this process listens to Ctrl+C.
+            unsafe { SetConsoleCtrlHandler(None, 0) };
+            let mut running = Running::start(quiet("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::piped())).unwrap();
+            let out = once_up(&mut running);
+            interrupt(running.id()).unwrap();
+            assert!(ends(out, Duration::from_secs(20)), "it was not interrupted");
+            running.wait().unwrap();
+        }
+
+        #[test]
+        fn a_server_let_go_of_takes_what_it_started_along() {
+            let mut running = Running::start_owned(&mut a_script()).unwrap();
+            let out = once_up(&mut running);
+            drop(running);
+            assert!(ends(out, Duration::from_secs(20)), "something was left running");
+        }
+
+        #[test]
+        fn a_program_let_go_of_leaves_what_it_started() {
+            let mut running = Running::start(&mut a_script()).unwrap();
+            let out = once_up(&mut running);
+            let again = Running { child: running.child, job: None };
+            drop(running.job);
+            assert!(!ends(out, Duration::from_secs(2)), "it went with the job");
+            // Nothing holds it by now: it goes by itself when its minute is up.
+            drop(again);
+        }
+
+        /// Run as a process of its own, by the test below.
+        #[test]
+        #[ignore = "is no test: the one of windows runs it"]
+        fn the_program_that_says_whether_it_has_a_window() {
+            // SAFETY: a plain question about this process.
+            assert!(unsafe { GetConsoleWindow() }.is_null());
+        }
+
+        #[test]
+        fn a_program_is_given_no_window() {
+            let asked = "workers::program::tests::windows::the_program_that_says_whether_it_has_a_window";
+            let out = quiet(std::env::current_exe().unwrap()).args(["--ignored", "--exact", asked]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
         }
     }
 

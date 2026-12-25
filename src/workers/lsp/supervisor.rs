@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use crate::state::progress::{Ended, Reporter};
 use crate::state::document::{Change, Channel};
 use crate::syntax::Language;
 use crate::user::lsp::NativeTypescript;
+use crate::workers::program::{quiet, Running};
 
 /// Requests we are waiting on, shared with the reader thread — the one thing
 /// the two sides both touch. Written by the supervisor when a query goes out,
@@ -159,7 +160,7 @@ impl Starting {
 
 /// A process that has started, and what it was started as.
 pub struct Started {
-    child: Child,
+    child: Running,
     command: String,
     basis: Basis,
     tuning: Tuning,
@@ -191,7 +192,7 @@ pub(super) struct Complaints {
 }
 
 pub(super) struct Server {
-    child: Child,
+    child: Running,
     writer: Writer,
     /// The command that actually started, which is not always the first one we
     /// would have tried.
@@ -1480,7 +1481,7 @@ pub(super) fn run(
                 // replacement by the one path that does that.
                 for key in wedged {
                     if let Some(server) = servers.get_mut(&key) {
-                        let _ = server.child.kill();
+                        server.child.kill_all();
                     }
                 }
             }
@@ -1498,7 +1499,7 @@ pub(super) fn run(
         std::thread::sleep(Duration::from_millis(5));
     }
     for server in &mut leaving {
-        let _ = server.child.kill();
+        server.child.kill_all();
         let _ = server.child.wait();
     }
 }
@@ -2331,9 +2332,9 @@ pub(super) fn retire(mut server: Server, actions: &Sender<Action>, why: &str, po
 }
 
 /// Wait for a process that has been told to go, or kill it.
-fn reap(mut child: Child, polite: bool) {
+fn reap(mut child: Running, polite: bool) {
     if !polite {
-        let _ = child.kill();
+        child.kill_all();
     }
     // A thread that cannot start costs one zombie, and nothing else is lost.
     let _ = std::thread::Builder::new()
@@ -2343,7 +2344,7 @@ fn reap(mut child: Child, polite: bool) {
             while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let _ = child.kill();
+            child.kill_all();
             let _ = child.wait();
         });
 }
@@ -2543,7 +2544,7 @@ fn begin(key: Key, attempt: u64, specs: Vec<ServerSpec>, on_show: Vec<PathBuf>, 
         if let Err(crossbeam_channel::SendError(LspMessage::Launched { outcome: Ok(mut started), .. })) =
             tx.send(LspMessage::Launched { key, attempt, outcome })
         {
-            let _ = started.child.kill();
+            started.child.kill_all();
         }
     });
     if let Err(why) = starter {
@@ -2607,7 +2608,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         // Where what was installed with ours is, which one from elsewhere would
         // look for its own in and not find.
         let ours = servers_dir.as_ref().is_some_and(|dir| program.starts_with(dir));
-        let mut command = Command::new(&program);
+        let mut command = quiet(&program);
         command
             .args(args)
             .envs(spec.env.iter().filter(|_| ours).map(|(k, v)| (k.as_str(), v.as_str())))
@@ -2628,7 +2629,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         if let Some(dir) = working_dir(root, on_show) {
             command.current_dir(dir);
         }
-        match command.spawn() {
+        match Running::start_owned(&mut command) {
             Ok(child) => {
                 let missing = tuning.native_typescript == NativeTypescript::Always
                     && is_typescript(specs)

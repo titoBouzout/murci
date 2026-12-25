@@ -20,7 +20,7 @@
 //! offset used to be.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,7 +28,7 @@ use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
 use crate::state::progress::{Ended, Work};
-use crate::workers::program::{executable_in, on_path, ENDINGS};
+use crate::workers::program::{executable_in, on_path, quiet, Running, ENDINGS};
 
 /// One replacement, in character offsets into the text the worker was given.
 /// The version the reply carries is what says those offsets still mean
@@ -350,14 +350,9 @@ fn pipe(
     if cancel.load(Ordering::Relaxed) {
         return Err("stopped".to_string());
     }
-    let mut child = Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut command = quiet(program);
+    command.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = Running::start(&mut command).map_err(|e| e.to_string())?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let text = input.to_string();
@@ -389,7 +384,7 @@ fn pipe(
             Ok(None) => {
                 let stopped = cancel.load(Ordering::Relaxed);
                 if stopped || std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
+                    child.kill_all();
                     let _ = child.wait();
                     if stopped {
                         return Err("stopped".to_string());

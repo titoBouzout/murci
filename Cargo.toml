@@ -217,9 +217,10 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 
 # Which file something is, asked with a whole folder at once, and where one with
 # a given id is now: what `workers::check` follows files by, and `std` has no
-# call for. Already in the tree, under eframe.
+# call for. And jobs and consoles, which `workers::program` stops programs by.
+# Already in the tree, under eframe.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 # glibc keeps what is freed: `workers::release` asks it to give that back.
 # Already in the tree, under nearly everything.

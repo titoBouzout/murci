@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -224,7 +224,7 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
 /// stack and a TLS library linked in for one request. The body goes on stdin,
 /// so the text being checked never appears in an argument list.
 fn post(url: &str, body: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("curl")
+    let mut child = crate::workers::program::quiet("curl")
         .args(["--disable", "--silent", "--show-error", "--fail", "--compressed"])
         .args(["--max-time", &format!("{:.3}", timeout_ms as f64 / 1000.0)])
         .args(["--header", "Accept: application/json", "--data-binary", "@-"])

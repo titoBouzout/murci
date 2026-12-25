@@ -18,6 +18,13 @@ mod user;
 mod workers;
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    if let [_, asked, pid] = std::env::args_os().collect::<Vec<_>>().as_slice()
+        && asked == workers::program::windows::INTERRUPT
+    {
+        let is_done = pid.to_str().and_then(|pid| pid.parse().ok()).is_some_and(workers::program::windows::interrupt_console_of);
+        std::process::exit(if is_done { 0 } else { 1 });
+    }
     // Two of the preferences have to be answered before there is a window to
     // ask them about: what a window is made *of* is decided when it is made.
     // Everything else is reloaded whenever its file changes; these two cannot
