@@ -244,7 +244,8 @@ back to what is active.
 
 ## The progress rule: whatever takes time is in the indicator
 
-The status line has one indicator, always there, and behind it the one list of
+The status line has one indicator, there whether or not anything runs unless
+the user took it off the line (`status_progress`), and behind it the one list of
 what the editor is doing and what it last did. **Anything that can outlive
 `progress::DELAY` is on it, no matter what does it or who asked**: a worker, a
 subprocess, a language server, a walk, a disk that does not answer.

@@ -38,6 +38,9 @@
   // Show what the editor last said on the status line, errors included. The keys of an unfinished shortcut are always shown.
   "status_messages": true,
 
+  // Show the circle that turns while the editor is working on something, on the status line. Click it for what is running, with a way to stop it, and what last did.
+  "status_progress": true,
+
   // Show the counts of errors, warnings and notices, and the button that checks the whole project, on the status line.
   "status_problems": true,
 

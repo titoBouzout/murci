@@ -171,7 +171,9 @@ fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Acti
                     actions.extend(branch_button(state, ui, doc));
                 }
             }
-            actions.extend(super::progress::button(state, ui));
+            if StatusItem::Progress.shown(state.settings()) {
+                actions.extend(super::progress::button(state, ui));
+            }
             if let Some(doc) = doc {
                 if StatusItem::Problems.shown(state.settings()) {
                     actions.extend(problems(state, ui, doc));
@@ -1060,7 +1062,8 @@ mod tests {
         for item in StatusItem::ALL.iter().filter(|item| item.shown(state.settings())).collect::<Vec<_>>() {
             flip(&mut state, *item);
         }
-        assert!(!has(&frame(&state, vec![]), "Ln 1"));
+        let line = frame(&state, vec![]);
+        assert!(!has(&line, "Ln 1") && !has(&line, crate::ui::icon::PROGRESS_REST), "{line:?}");
     }
 
     /// A size is read at a glance or it is not read at all.

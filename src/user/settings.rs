@@ -175,6 +175,7 @@ pub struct Settings {
     pub status_line_count: bool,
     pub status_file_size: bool,
     pub status_messages: bool,
+    pub status_progress: bool,
     pub status_problems: bool,
     pub status_language_server: bool,
     pub status_branch: bool,
@@ -599,6 +600,7 @@ impl Default for Settings {
             status_line_count: true,
             status_file_size: true,
             status_messages: true,
+            status_progress: true,
             status_problems: true,
             status_language_server: true,
             status_branch: true,
@@ -655,8 +657,7 @@ impl Default for Settings {
     }
 }
 
-/// What the status line shows that can be left out of it. Not the progress
-/// indicator, which is always there.
+/// What the status line shows, each of which can be left out of it.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum StatusItem {
     LineNumber,
@@ -666,6 +667,7 @@ pub enum StatusItem {
     LineCount,
     FileSize,
     Messages,
+    Progress,
     Problems,
     LanguageServer,
     Branch,
@@ -682,6 +684,7 @@ impl StatusItem {
         StatusItem::LineCount,
         StatusItem::FileSize,
         StatusItem::Messages,
+        StatusItem::Progress,
         StatusItem::Problems,
         StatusItem::LanguageServer,
         StatusItem::Branch,
@@ -699,6 +702,7 @@ impl StatusItem {
             StatusItem::LineCount => "line_count",
             StatusItem::FileSize => "file_size",
             StatusItem::Messages => "messages",
+            StatusItem::Progress => "progress",
             StatusItem::Problems => "problems",
             StatusItem::LanguageServer => "language_server",
             StatusItem::Branch => "branch",
@@ -716,6 +720,7 @@ impl StatusItem {
             StatusItem::LineCount => "Number of Lines",
             StatusItem::FileSize => "File Size",
             StatusItem::Messages => "Messages",
+            StatusItem::Progress => "Progress",
             StatusItem::Problems => "Problems",
             StatusItem::LanguageServer => "Language Server",
             StatusItem::Branch => "Git Branch",
@@ -738,6 +743,7 @@ impl StatusItem {
             StatusItem::LineCount => settings.status_line_count,
             StatusItem::FileSize => settings.status_file_size,
             StatusItem::Messages => settings.status_messages,
+            StatusItem::Progress => settings.status_progress,
             StatusItem::Problems => settings.status_problems,
             StatusItem::LanguageServer => settings.status_language_server,
             StatusItem::Branch => settings.status_branch,
@@ -1279,6 +1285,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("status_line_count", "Show how many lines the file has, and how many of them are selected, on the status line."),
     ("status_file_size", "Show the size of the file, on the status line."),
     ("status_messages", "Show what the editor last said on the status line, errors included. The keys of an unfinished shortcut are always shown."),
+    ("status_progress", "Show the circle that turns while the editor is working on something, on the status line. Click it for what is running, with a way to stop it, and what last did."),
     ("status_problems", "Show the counts of errors, warnings and notices, and the button that checks the whole project, on the status line."),
     ("status_language_server", "Show when the file's language server is stopped, failed or not installed, on the status line."),
     ("status_branch", "Show the git branch the file is on, on the status line."),

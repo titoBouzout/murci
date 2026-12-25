@@ -1,7 +1,7 @@
 //! The one place the editor says it is busy: an indicator on the status line,
 //! and the list behind it of what is taking time and what last did.
 //!
-//! It is always there, dimmed and still while nothing is running, so there is
+//! Unless taken off the line, it is there dimmed and still while nothing is running, so there is
 //! somewhere to look before there is something to see. While something runs it
 //! turns, and says no more than that. What counts as running is
 //! `state::progress`'s to say.
