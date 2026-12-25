@@ -512,8 +512,9 @@ pub struct Ghost {
     /// `Carrying`.
     #[cfg(target_os = "linux")]
     pub what: Carrying,
-    /// Alt was held as it left the window: it is for the program it is let go
-    /// of over, as its files, and opens no window here.
+    /// The key that copies a dragged file was held as it left the window: it is
+    /// for the program it is let go of over, and opens no window here. Ctrl, as
+    /// on Windows; a Mac's is Option. The program under it reads the key too.
     #[cfg(target_os = "linux")]
     pub hand_over: bool,
 }
@@ -591,7 +592,7 @@ pub fn carried<T>(
         #[cfg(target_os = "linux")]
         what,
         #[cfg(target_os = "linux")]
-        hand_over: ctx.input(|i| i.modifiers.alt),
+        hand_over: ctx.input(|i| i.modifiers.ctrl),
     };
     ctx.data_mut(|d| d.insert_temp(ghost_id(), ghost));
     out

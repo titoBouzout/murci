@@ -1682,4 +1682,70 @@ mod tests {
         // Coming from below is the bottom edge as before — the stack is above.
         assert_eq!(view.offset_for(Ask::Show, 0.0, 9, 3), 100.0);
     }
+
+    /// Ctrl+click picks one more row and a drag with Ctrl held picks none,
+    /// pressed before the drag or during it.
+    #[test]
+    fn dragging_with_ctrl_held_leaves_the_selection_alone() {
+        use crate::state::action::Action;
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+        let (w, _rx) = crate::workers::Workers::new();
+        let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+        for (held, dragged) in [(ctrl, false), (ctrl, true), (Modifiers::NONE, true)] {
+            let mut state = crate::state::AppState::default();
+            let root = std::path::PathBuf::from("/dragged");
+            state.apply(Action::ShowTreeRoot { path: root.clone(), window: None, reveal: None }, &w);
+            let entries = ["a.rs", "b.rs"].map(|name| std::sync::Arc::new(crate::state::filetree::FsEntry {
+                path: root.join(name),
+                name: name.into(),
+                is_dir: false,
+                is_link: false,
+            }));
+            let listing = crate::state::filetree::DirListing { entries: entries.to_vec(), ..Default::default() };
+            state.apply(Action::DirListed { path: root.clone(), listing }, &w);
+            let ctx = egui::Context::default();
+            crate::ui::icon::install(&ctx, None, &[]);
+            let clock = std::cell::Cell::new(0.0);
+            let frame = |state: &mut crate::state::AppState, events: Vec<Event>| {
+                clock.set(clock.get() + 0.1);
+                state.sync_tree_rows();
+                let raw = egui::RawInput { time: Some(clock.get()), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, ..Default::default() };
+                let mut actions = Vec::new();
+                let out = crate::testing::frame(&ctx, raw, |ui| actions.extend(crate::ui::render(state, ui)));
+                for action in actions {
+                    state.apply(action, &w);
+                }
+                out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                    _ => None,
+                }).collect::<Vec<_>>()
+            };
+            frame(&mut state, vec![]);
+            let shown = frame(&mut state, vec![]);
+            let at = |name: &str| shown.iter().find(|(text, _)| text == name).unwrap_or_else(|| panic!("no {name}: {shown:?}")).1;
+            let button = |pos: Pos2, pressed: bool, modifiers: Modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            for pressed in [true, false] {
+                frame(&mut state, vec![Event::PointerMoved(at("a.rs")), button(at("a.rs"), pressed, Modifiers::NONE)]);
+            }
+            frame(&mut state, vec![]);
+            assert_eq!(state.tree().targets(), [root.join("a.rs")]);
+
+            frame(&mut state, vec![Event::ModifiersChanged(held), Event::PointerMoved(at("b.rs")), button(at("b.rs"), true, held)]);
+            let mut end = at("b.rs");
+            if dragged {
+                frame(&mut state, vec![Event::PointerMoved(end + vec2(30.0, 0.0)), Event::ModifiersChanged(ctrl)]);
+                end = pos2(-50.0, end.y);
+                frame(&mut state, vec![Event::PointerMoved(end)]);
+                #[cfg(target_os = "linux")]
+                assert!(ctx.data(|d| d.get_temp::<crate::ui::Ghost>(crate::ui::ghost_id())).is_some_and(|ghost| ghost.hand_over));
+            }
+            frame(&mut state, vec![button(end, false, ctrl)]);
+            frame(&mut state, vec![]);
+            let picked = state.tree().targets();
+            match dragged {
+                true => assert_eq!(picked, [root.join("a.rs")], "the drag changed the selection"),
+                false => assert_eq!(picked, [root.join("a.rs"), root.join("b.rs")], "Ctrl+click no longer adds"),
+            }
+        }
+    }
 }

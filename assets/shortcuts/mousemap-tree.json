@@ -12,7 +12,7 @@
 // Two gestures are not chords and so are not here: a click on a folder's icon
 // opens it, because the icon *is* the disclosure control, and dragging a row
 // carries it. Both are about where on the row the pointer landed, which a
-// chord cannot say. Carried out of the window with Alt held, on Wayland, it is
+// chord cannot say. Carried out of the window with Ctrl held, on Wayland, it is
 // for the program it is let go of over.
 [
   { "keys": "click", "command": "select_path" },

@@ -1436,10 +1436,10 @@ mod tests {
     }
 
     /// Let go of over a browser, a tab or a row of the tree becomes a window and
-    /// the browser is offered no file. With Alt it is the other way round.
+    /// the browser is offered no file. With Ctrl it is the other way round.
     #[cfg(target_os = "linux")]
     #[test]
-    fn only_alt_hands_a_drag_to_another_program() {
+    fn only_ctrl_hands_a_drag_to_another_program() {
         use crate::state::action::Action;
         use crate::ui::Carrying;
         let (workers, _inbox) = Workers::new();
@@ -1453,9 +1453,9 @@ mod tests {
         state.docs[doc].path = Some(file.clone());
 
         let ctx = egui::Context::default();
-        let ghost = |what: Carrying, alt: bool| {
+        let ghost = |what: Carrying, ctrl: bool| {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-            let modifiers = egui::Modifiers { alt, ..Default::default() };
+            let modifiers = egui::Modifiers { ctrl, ..Default::default() };
             let raw = egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(egui::pos2(900.0, 20.0))], ..Default::default() };
             let mut out = None;
             let _ = crate::testing::frame(&ctx, raw, |ui| {
