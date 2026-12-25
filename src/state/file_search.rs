@@ -950,7 +950,7 @@ mod tests {
         // And over the file being read again.
         let (mut state, w, view) = over("one\ntwo\nthree\n", vec![Caret::at(14)]);
         let path = state.docs[state.views[&view].doc].path.clone().unwrap();
-        state.apply(Action::FileReloaded { path, text: Rope::from_str("three\n"), disk: None }, &w);
+        state.apply(Action::FileReloaded { path, text: Rope::from_str("three\n"), disk: None, compared: None }, &w);
         state.apply(Action::DismissShelf { view }, &w);
         assert_eq!(state.views[&view].primary().range(), (6, 6));
     }

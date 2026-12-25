@@ -3575,7 +3575,7 @@ impl AppState {
                 self.git_branches_listed(req, branches, ok, &detail)
             }
             Action::GitBranch { dir, branch } => self.git_branch(dir, branch),
-            Action::FileReloaded { path, text, disk } => self.file_reloaded(path, text, disk, w),
+            Action::FileReloaded { path, text, disk, compared } => self.file_reloaded(path, text, disk, compared, w),
             Action::FsLostTrack => self.fs_lost_track(w),
             // What the file held when we looked, for a buffer that never read
             // it: only if nothing better is known by now, since a save or a
@@ -5860,6 +5860,7 @@ impl AppState {
             return false;
         }
         if let Some(mut document) = self.docs.remove(doc) {
+            crate::workers::release::text(document.text.clone());
             // What was done in it is not over because the tab is: the file
             // opened again gets its history back.
             self.keep_history(&document);

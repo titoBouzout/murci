@@ -1600,6 +1600,31 @@ impl ParseState {
         !self.branch_points.is_empty()
     }
 
+    /// Returns `true` when no further line can change this state or have any
+    /// `ops`: nothing in the context it is in can match, as in Plain Text. A
+    /// caller that keeps states by line can go straight to any later line with
+    /// this one.
+    pub fn is_inert(&self, syntax_set: &SyntaxSet) -> bool {
+        let Some(level) = self.stack.last() else {
+            return false;
+        };
+        let nothing_in =
+            |id: &ContextId| pattern_runs(syntax_set, *id).is_ok_and(|runs| runs.is_empty());
+        let proto_start = self.proto_starts.last().copied().unwrap_or(0);
+        !self.first_line
+            && !self.is_speculative()
+            && self.paused.is_none()
+            && self.lazy_contexts_error.is_none()
+            && self.escape_stack.is_empty()
+            && nothing_in(&level.context)
+            && syntax_set
+                .get_context(&level.context)
+                .is_ok_and(|context| context.prototype.as_ref().is_none_or(nothing_in))
+            && self.stack[proto_start..]
+                .iter()
+                .all(|level| level.prototypes.iter().all(nothing_in))
+    }
+
     /// How many lines this state has parsed: the number `replayed` gives the
     /// last of them.
     pub(crate) fn line_number(&self) -> usize {
@@ -8446,6 +8471,43 @@ contexts:
             let got = clone.parse_line(line, &ss).unwrap();
             assert_eq!(format!("{got:?}"), format!("{wanted:?}"), "on {line:?}");
         }
+    }
+
+    #[test]
+    fn a_state_nothing_can_match_in_is_inert() {
+        let syntax = |name: &str, contexts: &str| {
+            let yaml = format!("name: {name}\nscope: source.{name}\ncontexts:\n{contexts}");
+            link(SyntaxDefinition::load_from_str(&yaml, None).unwrap())
+        };
+        let after_a_line = |ss: &SyntaxSet, name: &str, line: &str| {
+            let mut state = ParseState::new(ss.find_syntax_by_name(name).unwrap());
+            assert!(
+                !state.is_inert(ss),
+                "the first line has the file's scope to give"
+            );
+            state.parse_line(line, ss).unwrap();
+            state.is_inert(ss)
+        };
+        assert!(after_a_line(
+            &syntax("empty", "  main: []\n"),
+            "empty",
+            "a\n"
+        ));
+        let matching = syntax("one", "  main:\n    - match: a\n      scope: a.one\n");
+        assert!(!after_a_line(&matching, "one", "b\n"));
+        let proto = "  prototype:\n    - match: a\n      scope: a.proto\n  main: []\n";
+        assert!(!after_a_line(&syntax("proto", proto), "proto", "b\n"));
+        let included =
+            "  main:\n    - include: other\n  other:\n    - match: a\n      scope: a.inc\n";
+        assert!(!after_a_line(
+            &syntax("included", included),
+            "included",
+            "b\n"
+        ));
+        let pushed = "  main:\n    - match: a\n      push: rest\n  rest: []\n";
+        let pushed = syntax("pushed", pushed);
+        assert!(!after_a_line(&pushed, "pushed", "b\n"));
+        assert!(after_a_line(&pushed, "pushed", "a\n"));
     }
 
     #[test]

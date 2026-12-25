@@ -28,13 +28,44 @@
 - A `captures:` group is coloured where it overlaps the match, a lookaround's included, rather than dropped at load ([#648])
 - A version 2 target's `clear_scopes` clears its trigger once for itself and once for each context after it up to the next that clears, every target in turn, pop counts included, as Sublime Text does ([#670])
 - `ParseLineOutput::replayed` names each line once, with its last reading ([#655])
-- A `clear_scopes` of 0 or below, `false` or a string is `ParseSyntaxError::BadClearScopes`, as Sublime Text refuses it; a fraction is cut to its whole part
+- A `clear_scopes` of 0 or below, `false` or a string clears nothing, with a warning; a fraction is cut to its whole part
 - `ThemeSettings` gains the 22 global settings Sublime Text documents that it did not read, among them `gutter_foreground_highlight` ([#515]); `CornerStyle` and two `ParseThemeError` variants are new
 - The dump format changed again: a syntax's links to other syntaxes, and a theme's settings
 - Lines are parsed with their `\n`, as Sublime Text parses them: `SyntaxSet::load_defaults_nonewlines`, its dump, `ClassedHTMLGenerator::parse_html_for_line` and the rewriting of patterns for lines without one are removed, and `SyntaxDefinition::load_from_str` and `SyntaxSetBuilder::add_from_folder` lose their `lines_include_newline` argument ([#394]). `SyntaxSet::load_from_folder` loads for lines with their `\n`, where it loaded for lines without
 - `ScoredStyle`'s fields carry the rule's place in the theme beside its score, `(MatchPower, u32, T)`, so that of two equal scores the later rule wins
 - `Theme` gains `warnings`, and `ThemeItem` gains `selection_foreground`; the theme dump format changed
 - `MetadataItems` gains `line_comment_disables_indent`; the metadata dump format changed
+
+### Fixes
+
+- A pattern was skipped on lines it matches where the literal prefilter read it more narrowly than the engine: a class with `--` or `~~` (`[+--]`), a POSIX class matching past ASCII (`[[:space:]]`), and an optional start in front of a lookaround (`(?:0x)?(?<!\w)\d+`)
+- `Regex::is_match` matches at the start of the text with every engine, as it did with Oniguruma; with the others an indentation rule such as Go's `\s*\)` was true of any line holding a `)`
+- A theme rule with a `fontStyle` word or a colour that does not read keeps the rest of its style, as in Sublime Text
+- `css_for_theme_with_class_style` leaves out a rule no CSS selector can stand for, which used to break the rules round it, and writes a colour's alpha
+- Metadata merged into a built set through `into_builder` adds to what the set says of a scope rather than replacing it, and what of a `.tmPreferences` cannot be read is in `warnings()` rather than on stderr
+- `find_syntax_by_first_line` passes over a pattern the engine cannot compile rather than panicking, and `find_syntax_for_file` reads a first line that is not UTF-8
+- A version 1 syntax that leaves its `main` by a `set`, where a version 2 host's `embed_scope` stands in for its scope, no longer takes the host's root scope with it: Rails HTML after Ruby's `__END__`
+- A `fail` rewinds as far as 4096 lines rather than 128, which Sublime Text does not stop at whatever its documentation says; `ParseState::rewind_lines` sets how far
+- A file's syntax is looked for by its whole name, then by what follows each of its dots, in the case it is written in first, as in Sublime Text: `a.css.erb` is CSS (Rails) and `main.C` is C++. `SyntaxSet::find_syntax_by_file_name` asks for a name alone
+- `extends` with several parents merges what each syntax of the lineage declares itself, child, first parent, second parent and base: every `meta_prepend` and `meta_append` met on the way applies, and the first parent has a variable or a context two of them declare. A meta key both sides give is the later rule's, and `main` keeps its parent's `meta_content_scope`
+- An inline context of a parent is no longer replaced by the child's where a context is prepended or appended to
+- `Packages/A/B.sublime-syntax` in a `push`, `set`, `embed` or `include` finds that file, whatever its `name`, and `ContextReference::File`'s `name` is the path as written
+- What is embedded and pops before its `escape` leaves nothing to match until that, rather than the rules of what embeds it
+- A branch point that runs out keeps the scopes of what it matched, and may match again right after it; one that failed while an earlier line was read again left the scopes of the alternative given up on for the rest of the file
+- Lines are read again at most a few hundred times for one line: a definition whose replays asked for more replays never ended, and took all memory
+- A `pop` with a `push`, `embed` or `branch`, or `pop: 2` with a `set`, out of a context with `clear_scopes` no longer takes a scope of the context under it, the file's own included
+- `pop: 0` takes no scopes away
+- A syntax added through `SyntaxSet::into_builder` that extends several, or a hidden base with patterns only its child completes, gets what one build of them all gives it
+- The prefilter reads `[]-k]` and `[\--x]` as the engine does, and a search that ends before the text does finds nothing starting there
+- `pop: N` past the bottom of the stack leaves the file's scope; with an `embed` it panicked
+- `main` named by a rule of a syntax entered from another brings that syntax's scope, and a file's first `main` keeps its `meta_scope`
+- The trigger of a version 1 `pop: N` with a `push` keeps the `meta_content_scope` it is in, and a version 1 escape in a file's `main` the file's scope
+- The `extensions` of an `X.sublime-settings` beside the definitions claim files for `X` before any `file_extensions`: `.h` is C++
+- A capture's number may be in quotes; `[[:space:]]`, `[[:blank:]]`, `[[:word:]]`, `[[:cntrl:]]` and `[[:punct:]]` match past ASCII on fancy-regex, and `$` in a `first_line_match` before the newline
+- A mistake Sublime Text refuses a definition for costs only the rule it is in, with a warning in `SyntaxSet::warnings` or from the new `SyntaxDefinition::load_with_warnings`: a pattern that does not compile, which `load_from_str` still refuses, a context, variable or branch point there is not, an empty `meta_scope` or context, a `clear_scopes` of nothing, an `embed` with no `escape`, an item that is no rule, a child of another version than its parent
+- `syntest` runs the scope assertions of a file with options in its header, such as `reindent`, rather than skipping it
+- A panic inside `with_scope_repo` no longer makes every later use of a scope panic
+- `as_latex_escaped` of no runs is empty rather than a lone `}`
 
 ### Improvements
 
@@ -45,6 +76,7 @@
 - Add `warnings()` API on `SyntaxSetBuilder` and `SyntaxSet` to replace `eprintln!` warnings with programmatic access [#619]
 - Add `ParseState::parse_line_with_limit` and `ParseState::parse_line_with_timeout`, which return an error instead of continuing once a line has taken more than the given number of tokens or time [#202]
 - Add `ParseState::is_equivalent_to`, which tells whether two states will parse further input identically regardless of how many lines each has consumed [#731]
+- Add `ParseState::is_inert`, which tells that no further line can change a state or have any operations, so a cache of states by line can skip to any later one
 - Add `SyntaxSet::forget_contexts`, `SyntaxSet::forget_all_contexts` and `SyntaxSet::is_materialized`, so a long-running process can drop the unpacked contexts and compiled regexes of syntaxes it no longer uses
 - Pass every syntax test in `testdata/Packages`, bumped to v4206-2, on both regex engines: 414 failing columns and eight panics before. Fixes [#59] and [#631] [#705]
 - Fix the parser's `branch`/`fail` and cross-line replay, `extends` and prototypes, `pop: N` combined with `set`, `push`, `branch` or `embed`, the order of `clear_scopes`, `embed`/`escape`, and the `version: 1` behaviours [#705]
@@ -57,6 +89,7 @@
 - A pattern whose every match holds a literal after characters that cannot include it, such as `(?=\w+\s*=\s*function)`, is tried only in the run of those characters before each place the literal is
 - Parse long lines in linear time, and add `ParseState::parse_line_pausable` to parse a line a slice at a time [#705]
 - `ParseState::parse_line_pausable` hands its `pause` how far the line is settled, and `ParseState::paused_line` gives the ops of that part, so a caller can colour a long line only as far as it is shown
+- `ParseState::parse_line_packed` is `parse_line_pausable` with the ops packed (`LineOps`): a line of a megabyte comes to a million of them, at thirty-two bytes each as a list
 - Add `dumps::dump_uncompressed_to_writer` [#705]
 - Load the syntax set faster: lazy contexts are read as bytes ([#719]) and the search cache hashes a pointer with one multiply ([#720]) [#705]
 - `syntest`: an assertion past the end of a line applies to the next line ([#175], [#654]), only a line that is nothing but an assertion is one ([#674]), and the tail of a shebang header is the closing testtoken ([#678]) [#705]
@@ -71,7 +104,13 @@
 - The search cache files each context's patterns side by side rather than hashing every pattern, passes over a pattern whose last answer cannot beat the best match so far without reading it, and lends the best match out of the cache rather than copying each candidate's region ([#718])
 - A search an `embed`'s `escape` cut short is cached, under the cut it was made in: minified HTML with inline scripts parses about a quarter faster
 - A pattern with backreferences is compiled once while the captures it refers to stay the same, not once per token
-- A pattern that is only a literal, such as `\(`, `;` or `(?=\))`, is answered by its prefilter without running the engine, with Ferroni and fancy-regex; Oniguruma's region cannot be written from outside, so `regex-onig` still asks the engine
+- A pattern that is only a literal, such as `\(`, `;` or `(?=\))`, is answered by its prefilter without running the engine
+- So are the empty pattern and a lookahead for one character of a class, such as the `(?=\S)` most contexts of Sublime's definitions end on, up to a line's first character past ASCII
+- Building a set takes about a third less time, for a dump a fortieth larger: contexts are compressed at zlib's default level rather than its best
+- What characters a line holds is worked out once, and a pattern whose every match needs one it does not have is passed over without being read: parsing takes about a fifth fewer cycles
+- A highlighter asks a theme's selectors of more than one scope again only when a scope one of them names is pushed: highlighting with Solarized takes a third of the time
+- `SyntaxDefinition::load_from_str` no longer holds the scope repository while it compiles patterns, so definitions load in parallel
+- The lines kept for a `fail` to read again are those since the oldest branch still open, not since there was last none; `HighlightLines::highlight_line_final` hands lines back as soon
 - A run of patterns looks its context up only when one of them has to be read, and a version 2 `push`, `set` or `branch` builds no throwaway list or pattern
 - Ferroni is built without its default `dfa-prefilter`, which only its `RegSet` and scanner read, so the automata it builds there are not compiled in
 - Of two theme rules that score the same, the later wins in `Highlighter`, as it already did in `style_mod_for_stack` and as Sublime Text does: the first won when both were one scope, and a one-scope rule beat a selector with an exclusion whichever came later
@@ -86,7 +125,7 @@
 - A pattern that ignores case is read for its literals with case kept, and each reading of a pattern is parsed once: a language's first colours no longer wait on long case-insensitive keyword lists
 - The prefilter reads `\<` and `\>` as the literal brackets Oniguruma reads, not as word boundaries
 - A `\xHH` above `\x7f` is the code point, as Sublime Text reads it: Batch File's `\xFF` delimiter and Vue Component's C1 controls match, where Oniguruma read a byte
-- Add `SyntaxSet::warm` and `Regex::compile_for`, which unpack a syntax and compile its patterns ahead of use, so a caller that knows a syntax is coming can pay for its first colours from another thread
+- Add `SyntaxSet::warm` and `Regex::compile_for`, which unpack a syntax and compile its patterns, the escapes of its embeds among them, ahead of use, so a caller that knows a syntax is coming can pay for its first colours from another thread
 - The prefilter folds case as Oniguruma does (`(?i)ss` matches `ß`), and a cloned `ParseState` keeps its search cache's line numbering
 - A pushed scope's style reads only the theme selectors filed under its first atom
 - A matched rule runs its own operation instead of a clone of it

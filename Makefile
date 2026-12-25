@@ -163,6 +163,9 @@ bench-linked: ## what find results cost while their files and they are edited
 bench-edits: ## what many edits in one go cost, against one at a time
 	$(BUDGET) $(BENCH_BUDGET) "bench-edits" $(CARGO) test --release -- --ignored --nocapture what_many_edits_cost
 
+bench-open: ## what a file costs from being asked for to being closed (Linux)
+	$(BUDGET) $(BENCH_BUDGET) "bench-open" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_opening_a_file_costs
+
 # The profile with symbols, since what holds a large block is named by its
 # backtrace; the feature puts the counting allocator in, which slows any run.
 bench-memory: ## what the editor holds in memory, by phase and thread (Linux)

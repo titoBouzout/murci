@@ -1017,7 +1017,8 @@ pub enum Action {
     /// failed: this editor never held it.
     FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
-    FileReloaded { path: PathBuf, text: ropey::Rope, disk: Option<u64> },
+    /// `compared` is how it differs from the text the document held when it was asked for.
+    FileReloaded { path: PathBuf, text: ropey::Rope, disk: Option<u64>, compared: Option<crate::state::document::Compared> },
     /// What a file holds, for a buffer that has never agreed with it: a
     /// document put back from the session with unsaved work in it. Nothing is
     /// read into the buffer — this is only what makes "has it changed since?"

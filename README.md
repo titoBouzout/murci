@@ -128,7 +128,7 @@ Nothing here has to be set — each names a default the editor is already using.
 | `MURCI_SYNTAXES_SOURCE` | where `build.rs` fetches Sublime's definitions from |
 | `MURCI_CORPUS` | narrow a conformance run to one folder — `make corpus LANG=Java` sets it |
 | `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |
-| `MURCI_BENCH_FILES` | the files `make bench-memory` opens, separated by commas; otherwise one of the editor's own sources |
+| `MURCI_BENCH_FILES` | the files `make bench-memory` and `make bench-open` open, separated by commas; otherwise one of the editor's own sources |
 | `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match: `MURCI_REGEN=1 cargo test` |
 
 ## Working on it

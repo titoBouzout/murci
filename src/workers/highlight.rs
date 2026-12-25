@@ -1313,6 +1313,12 @@ fn window(
         // Asked once, when the line is begun rather than resumed.
         let begun = !std::mem::take(mid_line);
         if begun {
+            // Plain text above the window has nothing to say about it, however long it is.
+            if line < first && buffered.is_empty() && inner_held.is_empty() && inner.same(&Carry::default()) && state.is_inert(set) {
+                *next = first;
+                *shift += first as isize - line as isize;
+                continue;
+            }
             // Back where the text was before the edit: everything below is
             // as it was, so a window further down starts from the
             // checkpoint nearest it instead of reading its way there.
@@ -2779,6 +2785,24 @@ mod tests {
             }
         }
         panic!("the walk never reached {window:?}")
+    }
+
+    /// Plain text says nothing about the lines under it, so a window far down is
+    /// read alone, however little time there is and wherever it is asked from.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_window_far_down_plain_text_is_read_alone() {
+        let source = "some words\n".repeat(100_000);
+        let mut worker = Worker::new();
+        for from in [90_000, 200, 99_000] {
+            let req = worker.request(&source, Language::PlainText, (from, from + 40));
+            let Pass::Done(map, ..) = highlight(&worker.syntaxes, &mut worker.docs, req, None, &mut slice()) else {
+                panic!("the text above {from} was read");
+            };
+            assert_eq!(per_char(&map, from), per_char(&Worker::new().ask("some words\n", Language::PlainText, (0, 1), 0), 0));
+        }
+        // Those of the windows and their margins; the text has a hundred thousand lines.
+        assert!(worker.docs[&worker.doc].checkpoints.len() * STRIDE < 10_000);
     }
 
     /// A long line with nothing asked for below it is read as far as the

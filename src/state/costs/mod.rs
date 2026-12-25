@@ -3,6 +3,8 @@
 mod edits;
 mod frame;
 mod linked;
+#[cfg(target_os = "linux")]
+mod open;
 mod opened;
 #[cfg(target_os = "linux")]
 mod memory;

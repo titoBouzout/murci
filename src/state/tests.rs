@@ -2980,7 +2980,7 @@
             Action::FileReloaded {
                 path: path.clone(),
                 text: "what was on disk before\n".into(),
-                disk: None,
+                disk: None, compared: None,
             },
             &w,
         );
@@ -4452,7 +4452,7 @@
         // asked for the histories, so this buffer has nothing to keep.
         std::fs::write(&path, "formatted\n").unwrap();
         state.apply(
-            Action::FileReloaded { path: path.clone(), text: "formatted\n".into(), disk: None },
+            Action::FileReloaded { path: path.clone(), text: "formatted\n".into(), disk: None, compared: None },
             &w,
         );
         assert!(state.docs[doc].replaced);
@@ -4531,7 +4531,7 @@
 
         std::fs::write(&path, "formatted\n").unwrap();
         state.apply(
-            Action::FileReloaded { path: path.clone(), text: "formatted\n".into(), disk: None },
+            Action::FileReloaded { path: path.clone(), text: "formatted\n".into(), disk: None, compared: None },
             &w,
         );
         assert!(!state.docs[doc].replaced, "nothing was thrown away");
@@ -4885,7 +4885,7 @@
             Action::FileReloaded {
                 path,
                 text: "fn main() {}\n".into(),
-                disk: Some(1),
+                disk: Some(1), compared: None,
             },
             &w,
         );
@@ -5088,7 +5088,7 @@
             Action::FileReloaded {
                 path,
                 text: "fn main() {}\n".into(),
-                disk: Some(1),
+                disk: Some(1), compared: None,
             },
             &w,
         );
@@ -5116,7 +5116,7 @@
                 Action::FileReloaded {
                     path: path.clone(),
                     text: (*text).into(),
-                    disk: Some(n as u64 + 1),
+                    disk: Some(n as u64 + 1), compared: None,
                 },
                 &w,
             );
@@ -5135,7 +5135,7 @@
         state.apply(Action::Edit { tab, op: EditOp::Paste("// again\n".into()) }, &w);
         let again = state.docs[doc].text.to_string();
         state.apply(
-            Action::FileReloaded { path, text: "fn main() { 3 }\n".into(), disk: Some(3) },
+            Action::FileReloaded { path, text: "fn main() { 3 }\n".into(), disk: Some(3), compared: None },
             &w,
         );
         state.apply(Action::Undo { tab }, &w);
@@ -5157,6 +5157,7 @@
                     path: path.clone(),
                     text: format!("fn main() {{ {n} }}\n").into(),
                     disk: Some(n as u64 + 1),
+                    compared: None,
                 },
                 &w,
             );
@@ -5180,7 +5181,7 @@
 
         let huge = "x".repeat(crate::user::undo::MAX_DOC_BYTES * 4);
         state.apply(
-            Action::FileReloaded { path, text: huge.as_str().into(), disk: Some(1) },
+            Action::FileReloaded { path, text: huge.as_str().into(), disk: Some(1), compared: None },
             &w,
         );
         assert_eq!(state.docs[doc].text.to_string(), huge);
@@ -5211,7 +5212,7 @@
         let version = state.docs[doc].version;
         assert!(!state.docs[doc].history.is_empty());
 
-        state.apply(Action::FileReloaded { path, text: text.into(), disk: None }, &w);
+        state.apply(Action::FileReloaded { path, text: text.into(), disk: None, compared: None }, &w);
 
         let doc = &state.docs[state.views[&tab].doc];
         assert_eq!(doc.version, version, "the buffer was rewritten with itself");
@@ -5241,7 +5242,7 @@
         state.apply(Action::ScrollTo { tab, y: 1.0, x: 0.0, follow: false }, &w);
 
         state.apply(
-            Action::FileReloaded { path, text: before.replace("false", "true").into(), disk: None },
+            Action::FileReloaded { path, text: before.replace("false", "true").into(), disk: None, compared: None },
             &w,
         );
 
@@ -8754,7 +8755,7 @@ aaaa bbbb cccc dddd";
         // Ten lines arrive above everything, from outside the editor.
         let text = format!("{}{}", "new\n".repeat(10), "line\n".repeat(200));
         state.apply(
-            Action::FileReloaded { path, text: text.into(), disk: Some(1) },
+            Action::FileReloaded { path, text: text.into(), disk: Some(1), compared: None },
             &w,
         );
 
@@ -11677,7 +11678,7 @@ fn main(el: DOMElement)
 
         // Rewritten on disk: a line above, and the first match changed.
         state.apply(
-            Action::FileReloaded { path: open.clone(), text: Rope::from_str("zero\none\nneedle A\nthree\nneedle b\nfive\n"), disk: None },
+            Action::FileReloaded { path: open.clone(), text: Rope::from_str("zero\none\nneedle A\nthree\nneedle b\nfive\n"), disk: None, compared: None },
             &w,
         );
         assert!(

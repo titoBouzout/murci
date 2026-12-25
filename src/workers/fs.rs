@@ -96,8 +96,8 @@ pub enum FsRequest {
     /// deleted it — while a revert reports what went wrong, because it was
     /// asked for and an answer is expected.
     ///
-    /// `was` is what the buffer held in `encoding`, for a file that may have
-    /// been turned into UTF-8 since; see `now_utf8`.
+    /// `was` is what the buffer held: what the answer is compared with, and for
+    /// a file that may have been turned into UTF-8 since; see `now_utf8`.
     ReloadFile {
         path: PathBuf,
         binary: bool,
@@ -1180,7 +1180,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
                                 let _ = actions.send(Action::EncodingFound { path: path.clone(), encoding: None });
                             }
                             tell_encoding(&actions, &path, found);
-                            let _ = actions.send(Action::FileReloaded { path, text, disk: Some(disk) });
+                            let compared = was.map(|was| crate::state::document::Compared::new(was, &text));
+                            let _ = actions.send(Action::FileReloaded { path, text, disk: Some(disk), compared });
                         }
                     }
                     // A file that has become binary under an open tab: the tab
@@ -2037,8 +2038,12 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
     // megabytes of peak for a fifty megabyte file — and then a *third* while
     // the UI thread built the rope from it. Measured on 50 MB: 108 MB of peak
     // and 97 ms of frame loop, against 57 MB and none.
-    let head = std::io::Cursor::new(head);
-    match Rope::from_reader(std::io::BufReader::new(head.chain(&file))) {
+    let long = file.metadata()?.len();
+    let read = match long >= PART_BYTES * 2 {
+        true => read_in_parts(&file, long),
+        false => Rope::from_reader(std::io::BufReader::new(std::io::Cursor::new(head).chain(&file))),
+    };
+    match read {
         Ok(rope) => Ok(Some(FileText { rope, found: None })),
         // Not UTF-8 after all — a Latin-1 log, a file half-written by
         // something that does not care. The rare path now, rather than the one
@@ -2046,6 +2051,88 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => detected(path),
         Err(e) => Err(e),
     }
+}
+
+/// The least of a file worth a thread of its own.
+const PART_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A long file, read by several threads at once and joined.
+fn read_in_parts(file: &std::fs::File, long: u64) -> std::io::Result<Rope> {
+    let parts = (long / PART_BYTES).min(threads() as u64);
+    let mut starts = vec![0];
+    for part in 1..parts {
+        starts.push(cut_near(file, long / parts * part)?);
+    }
+    // The last reads to wherever the file ends by then.
+    let ends = starts[1..].iter().copied().chain([u64::MAX]);
+    let read: Vec<std::io::Result<Rope>> = std::thread::scope(|scope| {
+        let readers: Vec<_> = starts
+            .iter()
+            .zip(ends)
+            .map(|(&at, end)| {
+                let part = Part { file, at, end };
+                scope.spawn(move || Rope::from_reader(std::io::BufReader::with_capacity(256 * 1024, part)))
+            })
+            .collect();
+        readers.into_iter().map(|reader| reader.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    });
+    let mut whole = Rope::new();
+    for part in read {
+        match part {
+            Ok(part) => whole.append(part),
+            // It got shorter meanwhile, so the parts would not meet: read as it is now.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Rope::from_reader(std::io::BufReader::new(Part { file, at: 0, end: u64::MAX }));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(whole)
+}
+
+/// How many threads reading, hashing or searching may use.
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(2, usize::from).clamp(1, 8)
+}
+
+/// The first place at or after `at` that is inside no character and no `\r\n`.
+/// Bytes that are not UTF-8 may be cut anywhere: whoever reads them says so.
+fn cut_near(file: &std::fs::File, at: u64) -> std::io::Result<u64> {
+    let mut near = [0; 8];
+    let read = read_at(file, &mut near, at)?;
+    let cut = near[..read].iter().position(|byte| byte & 0xC0 != 0x80 && *byte != b'\n');
+    // Only breaks here: past the first of them is between two.
+    let cut = cut.or_else(|| near[..read].iter().position(|byte| *byte == b'\n').map(|nl| nl + 1));
+    Ok(at + cut.unwrap_or(0) as u64)
+}
+
+/// A stretch of a file, read without moving where the file itself is.
+struct Part<'a> {
+    file: &'a std::fs::File,
+    at: u64,
+    end: u64,
+}
+
+impl std::io::Read for Part<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let wanted = into.len().min(usize::try_from(self.end - self.at).unwrap_or(usize::MAX));
+        let read = read_at(self.file, &mut into[..wanted], self.at)?;
+        if read == 0 && wanted > 0 && self.end != u64::MAX {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.at += read as u64;
+        Ok(read)
+    }
+}
+
+#[cfg(unix)]
+fn read_at(file: &std::fs::File, into: &mut [u8], at: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, into, at)
+}
+
+#[cfg(windows)]
+fn read_at(file: &std::fs::File, into: &mut [u8], at: u64) -> std::io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, into, at)
 }
 
 /// Write a rope to a file, a chunk at a time.
@@ -2073,32 +2160,64 @@ fn write_rope(path: &Path, text: &Rope) -> std::io::Result<()> {
 /// history, which is a cache — and a build whose hasher answers differently
 /// loses those histories rather than misusing them.
 pub(crate) fn mark(text: &str) -> u64 {
-    mark_pieces(std::iter::once(text))
+    mark_rope(&Rope::from_str(text))
 }
+
+/// How much of a text is hashed in one go.
+const MARK_BYTES: usize = 1024 * 1024;
 
 /// The same mark, for text that is already a rope — which is what a file read
 /// and a file about to be written both hold.
 ///
-/// It has to answer exactly what [`mark`] answers for the same text, since one
-/// side of a comparison is a read and the other can be a write: the bytes are
-/// hashed as one stream, and how the rope happens to have chopped them into
-/// chunks cannot be visible.
+/// A long text is hashed a block at a time on several threads, and its mark is
+/// the hash of theirs. The blocks are cut by bytes, so how the rope happens to
+/// have chopped the text into chunks cannot be visible.
 pub(crate) fn mark_rope(text: &Rope) -> u64 {
-    mark_pieces(text.chunks())
+    let long = text.len_bytes();
+    if long <= MARK_BYTES {
+        return mark_block(text, 0);
+    }
+    let blocks = long.div_ceil(MARK_BYTES);
+    let each = blocks.div_ceil(threads());
+    let marks: Vec<u64> = std::thread::scope(|scope| {
+        let hashers: Vec<_> = (0..blocks)
+            .step_by(each)
+            .map(|first| {
+                let run = first..blocks.min(first + each);
+                scope.spawn(move || run.map(|block| mark_block(text, block * MARK_BYTES)).collect::<Vec<_>>())
+            })
+            .collect();
+        hashers
+            .into_iter()
+            .flat_map(|hasher| hasher.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    let mut whole = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&marks, &mut whole);
+    std::hash::Hasher::finish(&whole)
 }
 
-fn mark_pieces<'a>(pieces: impl Iterator<Item = &'a str>) -> u64 {
+/// The hash of the block that starts at byte `from`.
+fn mark_block(text: &Rope, from: usize) -> u64 {
     use std::hash::Hasher;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut len = 0usize;
-    for piece in pieces {
-        hasher.write(piece.as_bytes());
-        len += piece.len();
+    let to = text.len_bytes().min(from + MARK_BYTES);
+    let (chunks, first, _, _) = text.chunks_at_byte(from);
+    let mut skipped = from - first;
+    let mut left = to - from;
+    let mut hasher = std::hash::DefaultHasher::new();
+    for chunk in chunks {
+        let bytes = &chunk.as_bytes()[std::mem::take(&mut skipped)..];
+        let bytes = &bytes[..bytes.len().min(left)];
+        hasher.write(bytes);
+        left -= bytes.len();
+        if left == 0 {
+            break;
+        }
     }
     // What `Hash for str` writes its 0xff for: without something after the
     // bytes, a file ending where another file's contents carry on would hash
     // the same as its own prefix.
-    hasher.write_usize(len);
+    hasher.write_usize(to - from);
     hasher.finish()
 }
 
@@ -2425,7 +2544,7 @@ fn search(search: Search, actions: Sender<Action>) {
     // The walk names files, a few threads read them, and this one puts the
     // answers back in the order of the walk. The channels are short, so a
     // search waiting to be told to go on holds the disk still too.
-    let readers = std::thread::available_parallelism().map_or(2, usize::from).clamp(1, 8);
+    let readers = threads();
     std::thread::scope(|scope| {
         let (named, names) = crossbeam_channel::bounded::<(usize, PathBuf)>(readers * 16);
         let (told, answers) = crossbeam_channel::bounded::<(usize, Looked)>(readers * 16);
@@ -3580,6 +3699,36 @@ mod tests {
         assert_eq!(mark_rope(&rope), mark(&text), "the two marks disagree");
 
         let _ = delete::dir_all(&root);
+    }
+
+    /// A file long enough for several threads comes back whole, wherever its
+    /// parts are cut, and its mark is the text's, however the rope is chopped.
+    #[test]
+    fn a_long_file_read_in_parts_comes_back_whole() {
+        let path = crate::testing::temp_path("in-parts.txt");
+        let long = PART_BYTES as usize * 3;
+        for line in ["\r\n", "\n", "\u{1f600}\r\n\u{e9}", "x\u{20ac}yz\r"] {
+            let text = line.repeat(long / line.len());
+            std::fs::write(&path, &text).unwrap();
+            let rope = read_file(&path, false, None).unwrap().expect("it is text").rope;
+            assert!(rope == text, "{line:?} is not what is on disk");
+            assert_eq!(rope.len_lines(), Rope::from_str(&text).len_lines(), "{line:?}");
+            let mut chopped = Rope::new();
+            for from in (0..text.len()).step_by(700_001) {
+                let at = |n: usize| rope.char_to_byte(rope.byte_to_char(n.min(text.len())));
+                chopped.append(Rope::from_str(&text[at(from)..at(from + 700_001)]));
+            }
+            assert_eq!(mark_rope(&chopped), mark_rope(&rope));
+            chopped.insert(chopped.len_chars() - 1, "!");
+            assert_ne!(mark_rope(&chopped), mark_rope(&rope));
+        }
+        // Not UTF-8 near its end, so in a part that is not the first.
+        let mut bytes = vec![b'a'; long];
+        bytes[long - 10] = 0xE9;
+        std::fs::write(&path, &bytes).unwrap();
+        let read = read_file(&path, false, None).unwrap().expect("it is text");
+        assert!(read.found.is_some() && read.rope.len_chars() == long);
+        delete::file(&path).unwrap();
     }
 
     /// The branch is read out of the repository, from wherever in it the file

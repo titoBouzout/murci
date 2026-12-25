@@ -214,6 +214,15 @@ zbus = "5.19.0"
 # folder one is (`user::subprocess_dir`).
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 
+# glibc keeps what is freed: `workers::release` asks it to give that back.
+# Already in the tree, under nearly everything.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2.191"
+
+# The clock of the whole process, which the benchmarks tell rest from work by.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["time"] }
+
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 ferroni = { path = "vendor/ferroni" }

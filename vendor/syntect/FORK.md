@@ -139,6 +139,9 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     of `make engines` parses to the same ops; upstream's parsing bench 8–30%
     faster a line, jquery the most. The lookahead scan also reads nested
     classes now: Julia's underflowed its depth, a panic in a debug build.
+  - `ParseState::is_inert`: no further line can change this state, as in Plain
+    Text, so the editor's colourer goes straight to the window instead of
+    walking a long log to reach its end.
   - A pushed scope's style reads only the theme selectors filed under its
     first atom: highlighting alone half the cost per line.
   - Unpacked syntaxes are smaller: `with_prototype` boxed, `ContextId` two

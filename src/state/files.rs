@@ -1241,7 +1241,7 @@ impl AppState {
                 self.resolve_pending_goto();
     }
 
-    pub(super) fn file_reloaded(&mut self, path: PathBuf, text: ropey::Rope, disk: Option<u64>, w: &Workers) {
+    pub(super) fn file_reloaded(&mut self, path: PathBuf, text: ropey::Rope, disk: Option<u64>, compared: Option<document::Compared>, w: &Workers) {
                 let Some(id) = self.doc_by_path(&path) else { return };
                 // A save of this buffer went out after the read did. What the
                 // read found is the file *before* that write, so following it
@@ -1255,7 +1255,7 @@ impl AppState {
                 // the rope is replaced, because it is the two texts that say
                 // it — and once for the buffer, not once per caret.
                 let new = text;
-                let moved = document::Reload::new(&doc.text, &new);
+                let moved = compared.and_then(|compared| compared.of(&doc.text)).unwrap_or_else(|| document::Reload::new(&doc.text, &new));
                 // A notification is not a change. A program that writes a file
                 // twice, one that rewrites it byte for byte, a touch, a
                 // permission change: each arrives as something to read, and
@@ -1366,7 +1366,7 @@ impl AppState {
                 let was = doc.text.char_to_line(splice.start + splice.removed.chars().count()) - line;
                 let now = new.char_to_line(splice.start + splice.inserted.chars().count()) - line;
                 let changed = (line, was, now);
-                doc.text = new;
+                crate::workers::release::text(std::mem::replace(&mut doc.text, new));
                 doc.disk = disk;
                 doc.gone = false;
                 // The file on disk may have been rewritten with different

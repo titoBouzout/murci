@@ -17,6 +17,8 @@
 //! caller uses to say it only wants the next one, which is the difference
 //! between a chord costing the distance to the hit and costing the file.
 
+use std::sync::LazyLock;
+
 use ropey::Rope;
 use syntect::parsing::{Regex, Region};
 
@@ -58,6 +60,7 @@ pub struct Needle {
     /// agree — so the fold is paid once here rather than per character of the
     /// document.
     chars: Vec<char>,
+    starts: Starts,
     /// Whether the capitals in the query have to be the capitals in the text.
     case: bool,
     /// Whether a match has to have a non-word character on both sides of it.
@@ -70,10 +73,12 @@ pub struct Needle {
 
 impl Needle {
     pub fn new(query: &str, case: bool, whole_word: bool, separators: &str) -> Needle {
+        // Folded as the text is, a character to a character, so the needle
+        // stays as wide as what it matches.
+        let chars: Vec<char> = query.chars().map(|c| folded(c, case)).collect();
         Needle {
-            // Folded as the text is, a character to a character, so the needle
-            // stays as wide as what it matches.
-            chars: query.chars().map(|c| folded(c, case)).collect(),
+            starts: chars.first().map_or(Starts::Anywhere, |first| Starts::of(*first, case)),
+            chars,
             case,
             whole_word,
             separators: separators.to_string(),
@@ -132,22 +137,27 @@ impl Needle {
         found
     }
 
-    /// The last occurrence wholly inside `start..end`, without building the
-    /// list of the ones before it.
-    ///
-    /// Backwards is forwards keeping the last answer, and *only* the last:
-    /// a `Vec` of every match above the caret is one `usize` per match,
-    /// bounded by the file rather than by anything on screen — which is the
-    /// cost `find::MAX` exists to cap on the worker, and there is no reason
-    /// for the UI thread to pay a version of it uncapped to answer a question
-    /// with one number in it.
+    /// The last occurrence wholly inside `start..end`: a piece of the text at a
+    /// time from its end, each longer than the last, so it costs the distance
+    /// to the match. A needle that can overlap itself may line up otherwise
+    /// than a walk from the top, as in [`Needle::next`].
     pub fn last_in(&self, text: &Rope, start: usize, end: usize) -> Option<usize> {
-        let mut last = None;
-        self.scan(text, start, end, &|| true, |at| {
-            last = Some(at);
-            true
-        });
-        last
+        let mut to = end.min(text.len_chars());
+        let mut length = BACKWARDS;
+        loop {
+            let from = to.saturating_sub(length).max(start);
+            let mut last = None;
+            self.scan(text, from, to, &|| true, |at| {
+                last = Some(at);
+                true
+            });
+            if last.is_some() || from <= start {
+                return last;
+            }
+            // One that starts before `from` can end past it.
+            to = (from + self.chars.len() - 1).min(to);
+            length = length.saturating_mul(2).max(self.chars.len() * 2);
+        }
     }
 
     /// The one walk, with every match handed to `take` in document order.
@@ -210,7 +220,7 @@ impl Needle {
     ) {
         let width = self.chars.len();
         let Some(&first) = self.chars.first() else { return };
-        let starts = self.starts(first);
+        let starts = self.starts;
         // Where the last match taken ends: nothing starts before it.
         let mut free = at;
         let mut from = skipped;
@@ -275,21 +285,6 @@ impl Needle {
         folded(c, self.case)
     }
 
-    /// The bytes a character folding to `first` can begin with.
-    fn starts(&self, first: char) -> Starts {
-        let mut buffer = [0; 4];
-        let lead = first.encode_utf8(&mut buffer).as_bytes()[0];
-        match (self.case, first) {
-            (true, _) => Starts::Bytes(lead, lead, lead),
-            // The two letters beyond ASCII that fold into it: `İ` and `K`.
-            (false, 'i') => Starts::Bytes(b'i', b'I', 0xC4),
-            (false, 'k') => Starts::Bytes(b'k', b'K', 0xE2),
-            (false, _) if first.is_ascii() => Starts::Bytes(lead, lead.to_ascii_uppercase(), lead),
-            // Which characters fold to one of these is a table of its own.
-            _ => Starts::Anywhere,
-        }
-    }
-
     /// The first occurrence at or after `from`, wrapping past the end of the
     /// file back to the beginning — the search a "next occurrence" chord does.
     ///
@@ -319,11 +314,43 @@ fn folded(c: char, case: bool) -> char {
     }
 }
 
+/// How much text a look backwards reads first, in characters.
+const BACKWARDS: usize = 64 * 1024;
+
+/// Where the characters that fold to another have ended.
+const NONE_FOLD: char = '\u{1f000}';
+
+/// The characters beyond ASCII that fold to another, as what they fold to and
+/// what they are.
+static FOLDING: LazyLock<Vec<(char, char)>> = LazyLock::new(|| {
+    ('\u{80}'..NONE_FOLD).map(|c| (folded(c, false), c)).filter(|(to, c)| to != c).collect()
+});
+
 /// Where a match may start, by its first byte.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Starts {
     Bytes(u8, u8, u8),
     Anywhere,
+}
+
+impl Starts {
+    /// The bytes a character folding to `first` can begin with.
+    fn of(first: char, case: bool) -> Starts {
+        let lead = |c: char| c.encode_utf8(&mut [0; 4]).as_bytes()[0];
+        let mut leads = vec![lead(first)];
+        if !case {
+            leads.push(lead(first.to_ascii_uppercase()));
+            leads.extend(FOLDING.iter().filter(|(to, _)| *to == first).map(|(_, c)| lead(*c)));
+        }
+        leads.sort_unstable();
+        leads.dedup();
+        match leads[..] {
+            [a] => Starts::Bytes(a, a, a),
+            [a, b] => Starts::Bytes(a, b, b),
+            [a, b, c] => Starts::Bytes(a, b, c),
+            _ => Starts::Anywhere,
+        }
+    }
 }
 
 /// The byte that character `at` of `text` starts at, or its end.
@@ -657,6 +684,39 @@ pub fn content_range(text: &Rope, row: usize) -> (usize, usize) {
     (start, start + super::document::content_len(text.line(row)))
 }
 
+/// Every line from the one starting at character `from` on, with its break,
+/// until `take` says it has enough. Read off the pieces of the rope, which
+/// costs far less than asking the rope for each line.
+fn each_line(text: &Rope, from: usize, mut take: impl FnMut(&str) -> bool) {
+    let (chunks, _, first, _) = text.chunks_at_char(from);
+    let mut skipped = from - first;
+    // A line begun in the pieces before this one.
+    let mut held = String::new();
+    for chunk in chunks {
+        let mut rest = &chunk[byte_of(chunk, std::mem::take(&mut skipped))..];
+        // The rope keeps both halves of a `\r\n` in one piece.
+        while let Some(at) = memchr::memchr2(b'\n', b'\r', rest.as_bytes()) {
+            let ends = at + if rest[at..].starts_with("\r\n") { 2 } else { 1 };
+            let (line, after) = rest.split_at(ends);
+            rest = after;
+            let more = match held.is_empty() {
+                true => take(line),
+                false => {
+                    held.push_str(line);
+                    let more = take(&held);
+                    held.clear();
+                    more
+                }
+            };
+            if !more {
+                return;
+            }
+        }
+        held.push_str(rest);
+    }
+    take(&held);
+}
+
 /// A line without the one break that ends it.
 pub fn without_break(line: &str) -> &str {
     let line = line.strip_suffix('\n').unwrap_or(line);
@@ -692,21 +752,13 @@ impl Pattern {
                 .map(|at| (at, at + needle.width()))
                 .collect(),
             Pattern::Regex { .. } => {
-                let row = text.char_to_line(start);
-                let mut line_start = text.line_to_char(row);
-                let mut owned = String::new();
-                for line in text.lines_at(row) {
+                let mut line_start = text.line_to_char(text.char_to_line(start));
+                each_line(text, line_start, |line| {
                     if line_start > end || !go() {
-                        break;
+                        return false;
                     }
-                    // Most lines are in one piece of the rope, and are read there.
-                    let whole = line.as_str().unwrap_or_else(|| {
-                        owned.clear();
-                        owned.extend(line.chunks());
-                        &owned
-                    });
                     let mut more = true;
-                    self.walk_chars(without_break(whole), 0, |s, e| {
+                    self.walk_chars(without_break(line), 0, |s, e| {
                         let (s, e) = (line_start + s, line_start + e);
                         if s >= start && e <= end {
                             out.push((s, e));
@@ -714,11 +766,9 @@ impl Pattern {
                         more = e <= end && out.len() < limit;
                         more
                     });
-                    if !more {
-                        return out;
-                    }
-                    line_start += line.len_chars();
-                }
+                    line_start += line.chars().count();
+                    more
+                });
                 out
             }
         }
@@ -855,14 +905,19 @@ impl Search {
     /// not read from the right.
     pub fn previous(&self, text: &Rope, from: usize) -> Option<(usize, usize)> {
         let places = self.places(text);
-        let last = |upto: usize| {
+        let last = |above: usize, upto: usize| {
             places
                 .iter()
                 .rev()
-                .filter(|(start, _)| *start < upto)
-                .find_map(|&(start, end)| self.pattern.last_in(text, start, end.min(upto)))
+                .filter(|(start, end)| *start < upto && *end > above)
+                .find_map(|&(start, end)| self.pattern.last_in(text, start.max(above), end.min(upto)))
         };
-        last(from).or_else(|| last(usize::MAX))
+        // What ends at `from` or before was just looked for.
+        let above = match &self.pattern {
+            Pattern::Plain(needle) => from.saturating_sub(needle.width()),
+            Pattern::Regex { .. } => 0,
+        };
+        last(0, from).or_else(|| last(above, usize::MAX))
     }
 
     /// What the match at exactly `start..end` becomes, or `None` when that is
@@ -1147,6 +1202,55 @@ mod tests {
             asked.set(0);
             assert_eq!(Search::everywhere(pattern("nothing", regex)).next(&text, 0, &few), None);
             assert!(asked.get() < 20);
+        }
+    }
+
+    /// The byte a match is looked for by is one every character that folds to
+    /// the needle's first can begin with.
+    #[test]
+    fn every_character_is_found_by_what_it_folds_to() {
+        assert!((NONE_FOLD..=char::MAX).all(|c| folded(c, false) == c));
+        for c in '\0'..NONE_FOLD {
+            let lead = c.encode_utf8(&mut [0; 4]).as_bytes()[0];
+            let to = folded(c, false);
+            // The rest are found by their own first byte, which this says of all.
+            if to != c || c.is_ascii() {
+                match Starts::of(to, false) {
+                    Starts::Bytes(a, b, c) => assert!([a, b, c].contains(&lead), "{to:?}"),
+                    Starts::Anywhere => {}
+                }
+            }
+        }
+        assert!(matches!(Starts::of('\u{e9}', false), Starts::Bytes(..)));
+    }
+
+    /// Lines read off the pieces of a rope are the lines the rope has.
+    #[test]
+    fn lines_off_the_pieces_are_the_ropes() {
+        let mut roll = crate::testing::dice(11);
+        for _ in 0..200 {
+            let text: String = (0..roll(6000)).map(|_| ["a", "\u{e9}", "\n", "\r\n", "\r", "long words "][roll(6)]).collect();
+            let rope = Rope::from_str(&text);
+            let from = roll(rope.len_lines());
+            let mut lines = Vec::new();
+            each_line(&rope, rope.line_to_char(from), |line| {
+                lines.push(line.to_string());
+                true
+            });
+            assert_eq!(lines, rope.lines_at(from).map(|line| line.to_string()).collect::<Vec<_>>());
+        }
+    }
+
+    /// The last match is found however far back it is, and where it straddles
+    /// two of the pieces looked through.
+    #[test]
+    fn the_last_match_is_found_far_back() {
+        let needle = Needle::new("needle", false, false, " ");
+        for after in [0, 1, BACKWARDS - 6, BACKWARDS - 3, BACKWARDS, BACKWARDS * 3 - 2, BACKWARDS * 9] {
+            let text = Rope::from_str(&format!("needle {}Needle{}", "\u{e9}x".repeat(9), ".".repeat(after)));
+            assert_eq!(needle.last_in(&text, 0, text.len_chars()), Some(25), "{after} from the end");
+            assert_eq!(needle.last_in(&text, 26, text.len_chars()), None);
+            assert_eq!(needle.last_in(&text, 0, 30), Some(0));
         }
     }
 

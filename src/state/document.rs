@@ -191,6 +191,23 @@ fn shared<'a>(mut a: impl Iterator<Item = &'a str>, mut b: impl Iterator<Item = 
     }
 }
 
+/// A [`Reload`] worked out ahead, and the text it is from.
+pub struct Compared {
+    was: Rope,
+    moved: Reload,
+}
+
+impl Compared {
+    pub fn new(was: Rope, now: &Rope) -> Compared {
+        Compared { moved: Reload::new(&was, now), was }
+    }
+
+    /// What it says of `text`, unless that is no longer the text it is from.
+    pub fn of(self, text: &Rope) -> Option<Reload> {
+        self.was.is_instance(text).then_some(self.moved)
+    }
+}
+
 impl Reload {
     pub fn new(old: &Rope, new: &Rope) -> Reload {
         let (old_len, new_len) = (old.len_chars(), new.len_chars());

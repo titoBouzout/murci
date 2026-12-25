@@ -12,6 +12,7 @@ pub mod ipc;
 pub mod languagetool;
 pub mod lsp;
 pub mod os;
+pub mod release;
 pub mod program;
 pub mod project;
 #[cfg(target_os = "linux")]
