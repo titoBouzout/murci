@@ -32,9 +32,10 @@ Unpack it somewhere you can write to and start `murci` in the folder. There is
 no installer. To update, unpack a newer one over it: your settings are in a
 folder the download does not have.
 
-The nightly is replaced on every change that passes the tests on the three
-systems. It is used on Linux every day; on macOS and Windows it is tested and has
-hardly been used, so please [say what is wrong](https://github.com/titoBouzout/murci/issues).
+The nightly is replaced on every change that passes the tests on Linux and
+Windows. Mac builds are paused: the files for it are from an older build, and
+`SHA256SUMS` leaves them out. It is used on Linux every day; on macOS and Windows
+it has hardly been used, so please [say what is wrong](https://github.com/titoBouzout/murci/issues).
 
 - **Windows and macOS will warn** that they do not know who made it: the builds
   are not signed. On Windows it is *More info*, then *Run anyway*. On a Mac, in

@@ -2743,7 +2743,7 @@ while True:
         let script = dir.join("chatty-server.py");
         let chatty = FAKE_SERVER.replacen(
             "import sys, json\n",
-            "import sys, json\nsys.stderr.write('hello from stderr\\n'); sys.stderr.flush()\nnote = json.dumps({'jsonrpc': '2.0', 'method': 'window/logMessage', 'params': {'type': 2, 'message': 'noted'}})\nsys.stdout.write('Content-Length: %d\\r\\n\\r\\n%s' % (len(note), note)); sys.stdout.flush()\n",
+            "import sys, json\nsys.stderr.buffer.write(b'hello from stderr\\n'); sys.stderr.flush()\nnote = json.dumps({'jsonrpc': '2.0', 'method': 'window/logMessage', 'params': {'type': 2, 'message': 'noted'}})\nsys.stdout.buffer.write(('Content-Length: %d\\r\\n\\r\\n%s' % (len(note), note)).encode()); sys.stdout.flush()\n",
             1,
         );
         std::fs::write(&script, chatty).expect("write fake server");
