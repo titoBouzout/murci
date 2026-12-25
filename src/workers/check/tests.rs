@@ -350,6 +350,49 @@ fn a_file_taken_out_of_a_renamed_folder_is_followed_out_of_it() {
     on.assert_moved(&changes, &[("p/a", "p/z"), ("p/z/open", "p/out")]);
 }
 
+/// Moved again before anybody asks for it under the name it was given: whether
+/// that is seen in rounds before it is asked for, in the one going on then or
+/// after, and with something else asked for in between.
+#[test]
+fn a_file_that_moves_on_before_it_is_asked_for_is_still_followed() {
+    for case in ["before", "during", "after"] {
+        let mut on = On::new(&format!("check-moves-on-{case}"), &["p/a"], &["p/a/open", "p/other"]);
+        on.want(&["p", "p/a"], &["p/a/open"]);
+        on.mv("p/a", "p/z");
+        let changes = on.round();
+        on.assert_moved(&changes, &[("p/a", "p/z")]);
+        on.mv("p/z/open", "p/out");
+        match case {
+            "before" => {
+                on.round();
+                on.want(&["p", "p/a"], &["p/a/open", "p/other"]);
+                on.round();
+            }
+            "during" => on.begin_with(&["p"]),
+            _ => {}
+        }
+        on.want(&["p", "p/z"], &["p/z/open"]);
+        let changes = on.round();
+        on.assert_moved(&changes, &[("p/z/open", "p/out")]);
+        on.want(&["p", "p/z"], &["p/out"]);
+        assert_eq!(on.round(), Changes::default(), "{case}");
+        assert!(on.checker.followed.is_empty(), "{case}");
+    }
+}
+
+/// Written to in that same moment, it is another text.
+#[test]
+fn a_file_written_to_before_it_is_asked_for_is_said_to_have_changed() {
+    let mut on = On::new("check-written-between", &["p/a"], &["p/a/open"]);
+    on.want(&["p", "p/a"], &["p/a/open"]);
+    on.mv("p/a", "p/z");
+    on.round();
+    write(on.at("p/z/open"), "more text").unwrap();
+    on.want(&["p"], &["p/z/open"]);
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/z/open", Touch::Changed)]);
+}
+
 /// Deleted from a folder that was renamed, it is nowhere.
 #[test]
 fn a_file_deleted_in_a_renamed_folder_is_deleted() {

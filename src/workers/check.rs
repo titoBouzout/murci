@@ -69,6 +69,9 @@ pub struct Checker {
     /// `Round::came` of the round before: a folder looked at after a move and
     /// one looked at before it say so in two rounds.
     came: HashMap<Id, PathBuf>,
+    /// The open files said to have moved, under the name they are not wanted by
+    /// yet: the one they still are, and what each was when last seen.
+    followed: HashMap<PathBuf, (PathBuf, Stamp)>,
     next: Instant,
     is_away: bool,
 }
@@ -80,6 +83,7 @@ impl Default for Checker {
             files: HashMap::new(),
             round: None,
             came: HashMap::new(),
+            followed: HashMap::new(),
             next: Instant::now(),
             is_away: false,
         }
@@ -89,7 +93,8 @@ impl Default for Checker {
 impl Checker {
     /// Look at these and nothing else: each of `folders` for all that is in it,
     /// and each of `files` for itself. What is new is looked at now, so that
-    /// what is read after this is never older than what it is compared with.
+    /// what is read after this is never older than what it is compared with. But
+    /// for a file that was followed here, which may have moved on since.
     pub fn want(&mut self, folders: &HashSet<PathBuf>, files: &HashSet<PathBuf>) {
         let was_idle = self.is_idle();
         self.folders.retain(|path, _| folders.contains(path));
@@ -100,10 +105,17 @@ impl Checker {
             }
         }
         for path in files {
-            if !self.files.contains_key(path) {
-                self.files.insert(path.clone(), disk::stamp(path).ok());
+            if self.files.contains_key(path) {
+                continue;
             }
+            let followed = self.followed.remove(path).map(|(_, was)| was);
+            // In this round, whose end forgets what came before it.
+            if let (Some(_), Some(round)) = (followed, &mut self.round) {
+                round.left.push(Look::File(path.clone()));
+            }
+            self.files.insert(path.clone(), followed.or_else(|| disk::stamp(path).ok()));
         }
+        self.followed.retain(|_, (from, _)| files.contains(from));
         if was_idle {
             self.next = Instant::now() + self.rest(Duration::ZERO);
         }
@@ -163,7 +175,12 @@ impl Checker {
             return None;
         }
         self.next = Instant::now() + self.rest(round.took);
-        self.came = round.came;
+        self.follow(&round);
+        if self.followed.is_empty() {
+            self.came = round.came;
+        } else {
+            self.came.extend(round.came);
+        }
         (round.changes != Changes::default()).then_some(round.changes)
     }
 
@@ -258,6 +275,22 @@ impl Checker {
         }
         round.changes.moved = moved;
         true
+    }
+
+    /// Remember what the open files were that a round says have moved, until
+    /// they are wanted under the names it gives them.
+    fn follow(&mut self, round: &Round) {
+        for (path, seen) in &self.files {
+            let Some(was) = round.gone.get(path).copied().or(*seen) else { continue };
+            let now = round.changes.moved.iter().fold(path.clone(), |now, (from, to)| match now.strip_prefix(from) {
+                Ok(rest) if rest == Path::new("") => to.clone(),
+                Ok(rest) => to.join(rest),
+                Err(_) => now,
+            });
+            if now != *path {
+                self.followed.insert(now, (path.clone(), was));
+            }
+        }
     }
 
     /// Whether what was last seen at `path` is `id`.
