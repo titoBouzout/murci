@@ -3427,11 +3427,10 @@ fn link_under(
     gutter_w: f32,
     actions: &mut Vec<Action>,
 ) -> Option<(usize, usize, crate::state::document::LinkTarget)> {
-    // The modifier is what keeps a click in a *file* from being stolen from the
-    // caret. A document that cannot be typed into has no caret to steal from,
-    // so a link in one is simply a link: underlined under the pointer as
-    // anywhere, and clicking it plainly follows it.
-    if !doc.read_only && !ui.input(|i| i.modifiers.command) {
+    // The modifier is what keeps a click on the text from being stolen from
+    // the caret, in a hover as in a file. An outline is no text: its rows are
+    // a list to pick from, and a click picks.
+    if doc.outline.is_none() && !ui.input(|i| i.modifiers.command) {
         return None;
     }
     let pos = response
