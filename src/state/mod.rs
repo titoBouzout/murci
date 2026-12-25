@@ -3503,12 +3503,22 @@ impl AppState {
             Action::FontRead { name, data } => self.font_read(name, data),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
             Action::DirListed { path, listing } => {
+                // Gone while it was here to see. One that was never there may be
+                // on a disk that is not plugged in, and keeps its row. A shut
+                // root is only listed when something happened to it.
+                let gone = listing.error == Some(crate::state::filetree::Unlisted::Missing)
+                    && match self.tree_cache.listing(&path) {
+                        Some(was) => was.error.is_none(),
+                        None => !self.windows.iter().any(|win| win.tree.shows_open(&path)),
+                    };
                 self.tree_cache.listed(path.clone(), listing);
                 // The disk moved while this listing was out: ask once more,
                 // now, rather than leaving a row saying what was true two
                 // events ago.
                 if self.tree_cache.went_stale(&path) {
                     self.list_dir(path, w);
+                } else if gone {
+                    self.root_gone(path, w);
                 }
             }
             Action::PathClaimed { path, elsewhere } => self.path_claimed(path, elsewhere, w),

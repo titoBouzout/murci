@@ -3103,6 +3103,35 @@
         shown.until_rows(&["z", "z/b"]);
     }
 
+    /// A root deleted from the disk leaves the sidebar, open or shut, and one
+    /// that was not there to begin with keeps its row.
+    #[test]
+    fn a_deleted_root_leaves_the_sidebar() {
+        for shut in [false, true] {
+            let mut shown = ShownFolder::new(&format!("tree-root-gone-{shut}"), &["a"]);
+            let never = crate::testing::temp_path(&format!("tree-root-never-{shut}"));
+            shown.state.apply(shown_root(never.clone()), &shown.w);
+            shown.until_rows(&["a"]);
+            // Both roots answered for, so the watches are on.
+            while !shown.state.tree_cache.has_listing(&never) {
+                let action = shown.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                shown.state.apply(action, &shown.w);
+            }
+            if shut {
+                let root = shown.root.clone();
+                shown.state.apply(Action::ToggleDir { root: None, path: root }, &shown.w);
+            }
+            crate::workers::delete::dir_all(&shown.root).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while shown.state.tree().is_root(&shown.root) {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let action = shown.rx.recv_timeout(left).expect("the deleted root is still in the sidebar");
+                shown.state.apply(action, &shown.w);
+            }
+            assert_eq!(shown.state.tree().roots(), [never]);
+        }
+    }
+
     /// The folders a window was showing stop being watched when it closes.
     ///
     /// The watch set is the union of every window's, so a window that has gone

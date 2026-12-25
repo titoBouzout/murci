@@ -19,7 +19,7 @@ use notify_debouncer_full::{new_debouncer, DebounceEventResult, DebouncedEvent, 
 
 use crate::state::action::Action;
 use crate::state::progress::{Ended, Reporter, Work};
-use crate::state::filetree::{DirListing, FsEntry};
+use crate::state::filetree::{DirListing, FsEntry, Unlisted};
 use crate::state::found::{self, FileHits, LeftOut};
 use crate::user::find::Limits;
 use crate::state::shelf::Match;
@@ -1811,7 +1811,10 @@ fn list_dir(dir: &Path) -> DirListing {
             return DirListing {
                 entries,
                 is_link: dir.is_symlink(),
-                error: Some(e.to_string()),
+                error: Some(match e.kind() {
+                    std::io::ErrorKind::NotFound => Unlisted::Missing,
+                    _ => Unlisted::Refused(e.to_string()),
+                }),
             }
         }
     };

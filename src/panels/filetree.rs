@@ -175,18 +175,6 @@ impl Panel for FileTreePanel {
 
         // Only what the user has actually expanded, then virtualized on top of
         // that — so the row count is bounded twice over.
-        // A root that cannot be listed says so — the rest of the tree is still
-        // fine, and one line per root is bounded by the rows above it.
-        for root in state.tree().roots() {
-            if let Some(error) = state
-                .tree_cache
-                .listing(root)
-                .and_then(|l| l.error.as_ref())
-            {
-                crate::ui::words::label(ui, egui::RichText::new(error).size(cx.state.ui_font_size()).color(theme.error));
-            }
-        }
-
         let metrics = &theme.metrics;
         let rows = state.tree().visible_rows();
         // The theme names a row height; the text still has to fit in it, so it
@@ -522,6 +510,13 @@ impl Panel for FileTreePanel {
                         });
                     }
                 }
+                // An open folder that cannot be listed is faint, and says why
+                // under the pointer. It has no rows, so it is never pinned.
+                let listing = if row.expanded { state.tree_cache.listing(&row.entry.path) } else { None };
+                let unlisted = listing.and_then(|listing| listing.error.as_ref());
+                if let Some(why) = unlisted {
+                    crate::ui::tooltip::on(state, &response, why.to_string());
+                }
                 paint_row(
                     ui.painter(),
                     rect,
@@ -529,7 +524,7 @@ impl Panel for FileTreePanel {
                     selected,
                     response.hovered(),
                     glow_of(row),
-                    state.is_cut(&row.entry.path),
+                    unlisted.is_some() || state.is_cut(&row.entry.path),
                     metrics,
                     theme,
                 );
@@ -1110,7 +1105,7 @@ fn paint_row(
     selected: bool,
     hovered: bool,
     glow: f32,
-    cut: bool,
+    faint: bool,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
@@ -1148,10 +1143,11 @@ fn paint_row(
     // A row that has been cut is on its way somewhere else, and says so by
     // going faint — the same thing a file manager does, and the only sign the
     // user has of what a paste is about to move. A shade of the colour it
-    // would have been, so it follows the theme rather than naming one.
+    // would have been, so it follows the theme rather than naming one. A folder
+    // that cannot be listed goes faint the same way.
     let mut icon = theme.text_dim;
     let mut chain = theme.text;
-    if cut {
+    if faint {
         color = color.gamma_multiply(0.45);
         icon = icon.gamma_multiply(0.45);
         chain = chain.gamma_multiply(0.45);

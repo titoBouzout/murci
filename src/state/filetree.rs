@@ -22,7 +22,23 @@ pub struct DirListing {
     pub entries: Vec<Arc<FsEntry>>,
     /// Whether the directory is itself a link, for a root: no listing holds one.
     pub is_link: bool,
-    pub error: Option<String>,
+    pub error: Option<Unlisted>,
+}
+
+/// Why a directory could not be listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unlisted {
+    Missing,
+    Refused(String),
+}
+
+impl std::fmt::Display for Unlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unlisted::Missing => f.write_str("This folder is not on the disk"),
+            Unlisted::Refused(why) => f.write_str(why),
+        }
+    }
 }
 
 /// What a click does to the selection. The three gestures every file manager

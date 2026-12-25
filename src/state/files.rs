@@ -1841,5 +1841,14 @@ impl AppState {
                 let holding: HashSet<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
                 let named: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
                 self.list_shown(|dir| holding.contains(dir) || dir.ancestors().any(|above| named.contains(above)), w);
+                // A shut root has no rows to correct, and may itself be gone.
+                let shut: Vec<PathBuf> = self
+                    .shown_dirs()
+                    .into_iter()
+                    .filter(|dir| named.contains(dir.as_path()) && !self.windows.iter().any(|win| win.tree.shows_open(dir)))
+                    .collect();
+                for root in shut {
+                    self.list_dir(root, w);
+                }
     }
 }

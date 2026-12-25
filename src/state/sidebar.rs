@@ -104,6 +104,19 @@ impl AppState {
                 self.sync_tree_watches(w);
     }
 
+    /// A folder deleted from the disk leaves every sidebar it was a root of. It
+    /// stays in the list of folders on offer.
+    pub(super) fn root_gone(&mut self, path: PathBuf, w: &Workers) {
+        let here = self.window;
+        let showing: Vec<WindowId> = self.windows.iter().filter(|win| win.tree.is_root(&path)).map(|win| win.id).collect();
+        for window in showing {
+            self.window = window;
+            self.remove_tree_root(path.clone(), w);
+            self.set_status(format!("{} is gone from the disk", path.display()));
+        }
+        self.window = here;
+    }
+
     pub(super) fn file_clipboard(&mut self, op: ClipOp, paths: Vec<PathBuf>, w: &Workers) {
                 // What the rows are to be drawn as, taken here rather than
                 // from the reply: the worker talks to the desktop, which may
