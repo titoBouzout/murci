@@ -1,0 +1,18 @@
+[
+  { "caption": "Copy", "command": "copy" },
+  { "caption": "-" },
+  { "caption": "Line Number", "command": "toggle_status_item", "args": { "item": "line_number" } },
+  { "caption": "Column Number", "command": "toggle_status_item", "args": { "item": "column_number" } },
+  { "caption": "Selected Characters", "command": "toggle_status_item", "args": { "item": "selection" } },
+  { "caption": "Number of Carets", "command": "toggle_status_item", "args": { "item": "carets" } },
+  { "caption": "Number of Lines", "command": "toggle_status_item", "args": { "item": "line_count" } },
+  { "caption": "File Size", "command": "toggle_status_item", "args": { "item": "file_size" } },
+  { "caption": "-" },
+  { "caption": "Messages", "command": "toggle_status_item", "args": { "item": "messages" } },
+  { "caption": "-" },
+  { "caption": "Problems", "command": "toggle_status_item", "args": { "item": "problems" } },
+  { "caption": "Language Server", "command": "toggle_status_item", "args": { "item": "language_server" } },
+  { "caption": "Git Branch", "command": "toggle_status_item", "args": { "item": "branch" } },
+  { "caption": "Indentation and Line Endings", "command": "toggle_status_item", "args": { "item": "indentation" } },
+  { "caption": "Syntax", "command": "toggle_status_item", "args": { "item": "syntax" } }
+]

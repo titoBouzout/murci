@@ -3,6 +3,8 @@ use crate::state::action::Action;
 use crate::state::document::{Document, LineEnding, Severity};
 use crate::state::AppState;
 use crate::syntax::Language;
+use crate::user::menus::MenuId;
+use crate::user::settings::StatusItem;
 use crate::workers::lsp::LspStatus;
 
 /// The status line: where the caret is on the left, what the file *is* on the
@@ -23,6 +25,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
     let pad = theme.metrics.statusbar_item_padding;
+
+    // The bar where nothing is on it. Before the items, which are over it.
+    let bar = ui.max_rect() + theme.metrics.statusbar_padding.margin();
+    let bare = ui.interact(bar, ui.scope_id().with("bare"), egui::Sense::click() - egui::Sense::FOCUSABLE);
+    menu_on(ui, &bare);
 
     // Centred down the bar's whole height, not down whatever a row of text
     // happens to be: `horizontal` assumes one interactive widget's height and
@@ -69,18 +76,29 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let pos = view.cursor().min(doc.len_chars());
         let line = doc.text.char_to_line(pos);
         let col = pos - doc.text.line_to_char(line);
-        count(state, ui, &format!("Ln {}, Col {}", line + 1, col + 1), "Ln 0000, Col 0000");
+        let shows = |item: StatusItem| item.shown(state.settings());
+        let mut place = Vec::new();
+        if shows(StatusItem::LineNumber) {
+            place.push((format!("Ln {}", line + 1), "Ln 0000"));
+        }
+        if shows(StatusItem::ColumnNumber) {
+            place.push((format!("Col {}", col + 1), "Col 0000"));
+        }
+        if !place.is_empty() {
+            let (said, room): (Vec<String>, Vec<&str>) = place.into_iter().unzip();
+            count(state, ui, &said.join(", "), &room.join(", "));
+        }
 
         // With several carets the total is what matters — one caret's own
         // range says nothing about what Cut is about to take.
         let (selected, selected_lines) = selected(ui, state, doc, view);
-        if selected > 0 {
+        if selected > 0 && shows(StatusItem::Selection) {
             // Just the count and what it counts: the line already says
             // everything on it is about where the caret is, and "selected" was
             // a word that only ever appeared beside a selection.
             count(state, ui, &format!("{selected} chars"), "0000 chars");
         }
-        if view.carets().len() > 1 {
+        if view.carets().len() > 1 && shows(StatusItem::Carets) {
             count(state, ui, &format!("{} carets", view.carets().len()), "0000 carets");
         }
 
@@ -88,6 +106,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // many of them the selection reaches into. It belongs beside the total
         // rather than beside the caret: it is the same subject, read as a
         // fraction of it.
+        if shows(StatusItem::LineCount) {
         count(
             state,
             ui,
@@ -102,6 +121,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             },
             if selected_lines > 1 { "0000 lines (0000 selected)" } else { "0000 lines" },
         );
+        }
         // How big the file is, beside the line count: both are about the file
         // rather than the caret.
         //
@@ -111,7 +131,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // already keeps, so nothing is scanned to produce it. (A CRLF file
         // reads a byte per line short of what lands on disk, since the rope
         // holds the terminators it was read with.)
-        count(state, ui, &size(doc.text.len_bytes()), WIDEST_SIZE);
+        if shows(StatusItem::FileSize) {
+            count(state, ui, &size(doc.text.len_bytes()), WIDEST_SIZE);
+        }
         actions.extend(ends(state, ui, Some(doc)));
     });
 
@@ -139,13 +161,24 @@ fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Acti
         |ui| {
             let mut actions = Vec::new();
             if let Some(doc) = doc {
-                actions.extend(syntax_button(state, ui, doc));
-                actions.extend(indent_button(state, ui, doc));
-                actions.extend(branch_button(state, ui, doc));
+                if StatusItem::Syntax.shown(state.settings()) {
+                    actions.extend(syntax_button(state, ui, doc));
+                }
+                if StatusItem::Indentation.shown(state.settings()) {
+                    actions.extend(indent_button(state, ui, doc));
+                }
+                if StatusItem::Branch.shown(state.settings()) {
+                    actions.extend(branch_button(state, ui, doc));
+                }
             }
             actions.extend(super::progress::button(state, ui));
             if let Some(doc) = doc {
-                actions.extend(lsp(state, ui, doc));
+                if StatusItem::Problems.shown(state.settings()) {
+                    actions.extend(problems(state, ui, doc));
+                }
+                if StatusItem::LanguageServer.shown(state.settings()) {
+                    actions.extend(server(state, ui, doc));
+                }
             }
             actions
         },
@@ -187,7 +220,7 @@ fn news(state: &AppState, ui: &mut egui::Ui) {
     let waiting = &state.win().pending_keys;
     if !waiting.is_empty() {
         fact(state, ui, &format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())));
-    } else if !state.win().status.is_empty() {
+    } else if !state.win().status.is_empty() && StatusItem::Messages.shown(state.settings()) {
         let said = one_line(&state.win().status);
         fact(state, ui, &said);
     }
@@ -254,6 +287,15 @@ fn selection(doc: &Document, view: &crate::state::tab::EditorView) -> (usize, us
         counted = Some(counted.map_or(last, |done| done.max(last)));
     }
     (chars, lines)
+}
+
+/// A right click on something of the line that has no words of its own.
+pub(super) fn menu_on(ui: &egui::Ui, response: &egui::Response) {
+    if response.secondary_clicked()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        super::words::ask(ui.ctx(), MenuId::Status, at, String::new());
+    }
 }
 
 /// How an item of the line takes the pointer.
@@ -333,7 +375,7 @@ fn place(
     }
     let at = super::ink::seat(ui.painter(), egui::pos2(rect.left() + lead, rect.center().y), &galley, &font);
     super::words::whole(state, &response, &galley);
-    super::words::paint(ui, &response, at, galley, color);
+    super::words::paint(ui, &response, at, galley, color, MenuId::Status);
     response
 }
 
@@ -631,9 +673,9 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     actions
 }
 
-/// Everything the language server has to say, in one run to the left of the
-/// syntax: what the server is doing, and what it has complained about.
-fn lsp(
+/// What the language server has complained about in this file, and the way to
+/// ask it about the whole project.
+fn problems(
     state: &AppState,
     ui: &mut egui::Ui,
     doc: &Document,
@@ -641,9 +683,6 @@ fn lsp(
     let mut actions = Vec::new();
     let theme = state.theme();
 
-    // Right to left, so these are written in the order they are read: the
-    // diagnostics are furthest from the syntax, the server's state nearest it.
-    //
     // Nothing here says the highlighter is behind. It is behind for the frame
     // or two after every keystroke, which is a word that flashes on and off as
     // fast as somebody types and says nothing they can act on — and the text
@@ -694,6 +733,13 @@ fn lsp(
         }
     }
 
+    actions
+}
+
+/// What the language server is doing, when that is something to act on.
+fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = state.theme();
     // A fact on the line that runs a command when clicked, drawn like the
     // counts beside it. Its words may be a server's, so they are made one line.
     let mut link = |text: String, hint: &str, command: Command| {
@@ -928,6 +974,76 @@ mod tests {
         let items = vec![at(Severity::Error), at(Severity::Info), at(Severity::Hint)];
         state.docs[doc].diagnostics.accept(version, items.into());
         assert_eq!(counts(&said(&state)), [pair(INFO, "2"), pair(WARNING, ""), pair(ERROR, "1")]);
+    }
+
+    /// A right click anywhere on the line opens its menu, with Copy only over
+    /// words, and what is unticked there goes from the line and comes back.
+    #[test]
+    fn the_line_shows_what_its_menu_says() {
+        use crate::keymap::command::{Command, Target};
+        use crate::state::action::Action;
+        use crate::user::menus::{self, MenuId};
+        use crate::user::settings::StatusItem;
+        use egui::{Event, Modifiers, PointerButton, Pos2};
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.menus.status = menus::parse(MenuId::Status.default_json(), "test", &mut Vec::new()).unwrap();
+        state.apply(Action::NewFile, &w);
+        let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        state.docs[doc].git_branch = Some("master".into());
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, None, &[]);
+        let bar = egui::Rect::from_min_size(Pos2::new(0.0, 570.0), egui::vec2(1200.0, 30.0));
+        let frame = |state: &crate::state::AppState, events: Vec<Event>| -> Vec<(String, Pos2)> {
+            let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 600.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let out = crate::testing::frame(&ctx, raw, |ui| {
+                egui::Panel::bottom("bar").exact_size(bar.height()).show(ui, |ui| super::ui(state, ui));
+                crate::ui::words::menu(state, ui, &mut Vec::new());
+            });
+            let words = out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            });
+            words.collect()
+        };
+        let has = |said: &[(String, Pos2)], word: &str| said.iter().any(|(text, _)| text == word);
+        frame(&state, vec![]);
+        let line = frame(&state, vec![]);
+        let at = |word: &str| line.iter().find(|(text, _)| text == word).unwrap_or_else(|| panic!("no {word} in {line:?}")).1;
+        let bare = Pos2::new(600.0, bar.center().y);
+        for (pos, words) in [(at("Ln 1, Col 1"), true), (at("master"), true), (bare, false), (at(crate::ui::icon::PROGRESS_REST), false)] {
+            for pressed in [true, false] {
+                let button = Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+                frame(&state, vec![Event::PointerMoved(pos), button]);
+            }
+            frame(&state, vec![]);
+            let menu = frame(&state, vec![]);
+            assert!(has(&menu, "Column Number"), "no menu at {pos:?}: {menu:?}");
+            assert_eq!(has(&menu, "Copy"), words, "at {pos:?}");
+        }
+
+        let flip = |state: &mut crate::state::AppState, item: StatusItem| {
+            let action = Command::ToggleStatusItem(item).to_action_for(state, &Target::None).unwrap();
+            state.apply(action, &w);
+        };
+        for item in StatusItem::ALL {
+            flip(&mut state, *item);
+            assert!(!item.shown(state.settings()), "{item:?}");
+            let others = StatusItem::ALL.iter().filter(|other| *other != item);
+            assert!(others.into_iter().all(|other| other.shown(state.settings())), "{item:?} took another with it");
+            flip(&mut state, *item);
+            assert!(item.shown(state.settings()), "{item:?}");
+        }
+        flip(&mut state, StatusItem::ColumnNumber);
+        flip(&mut state, StatusItem::Branch);
+        let line = frame(&state, vec![]);
+        assert!(has(&line, "Ln 1") && !has(&line, "master"), "{line:?}");
+        // With nothing left there is still a line to right-click.
+        for item in StatusItem::ALL.iter().filter(|item| item.shown(state.settings())).collect::<Vec<_>>() {
+            flip(&mut state, *item);
+        }
+        assert!(!has(&frame(&state, vec![]), "Ln 1"));
     }
 
     /// A size is read at a glance or it is not read at all.

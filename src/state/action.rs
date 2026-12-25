@@ -113,6 +113,9 @@ pub enum Action {
     /// is remembered but not in force is a second answer to what is on screen.
     ToggleFolding,
     ToggleStickyHeaders,
+    /// How many of those lines this view pins at most, from dragging the line
+    /// under them.
+    SetStickyHeaderLines { view: TabId, lines: usize },
     /// Slide into place on a notch of the wheel, or land there — in the
     /// editor and in every list, menu and panel alike.
     ToggleSmoothScrolling,

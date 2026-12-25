@@ -21,7 +21,7 @@ use crate::state::tab::{Case, EditOp, Motion, Occurrence, TabId, Transform, Tran
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
-use crate::user::settings::CaretStyle;
+use crate::user::settings::{CaretStyle, StatusItem};
 use crate::workers::lsp::{Ask, ServerOp};
 
 /// What a command was invoked *on*. A keyboard chord has no target and acts on
@@ -313,6 +313,8 @@ pub enum Command {
     /// Keep the folders a sidebar row is inside pinned to the top of the tree
     /// as it scrolls, or let them go.
     ToggleTreeStickyParents,
+    /// Show one of the things on the status line, or leave it out.
+    ToggleStatusItem(StatusItem),
     /// What shape the caret is: a line, a block, or a bar underneath.
     CaretStyle(CaretStyle),
     ToggleWordWrap,
@@ -1324,7 +1326,13 @@ impl Command {
             ("Edit Editor Menu…".into(), Command::OpenMenu(MenuId::Editor)),
             ("Edit File Tree Menu…".into(), Command::OpenMenu(MenuId::Tree)),
             ("Edit Widget Menu…".into(), Command::OpenMenu(MenuId::Widget)),
+            ("Edit Status Line Menu…".into(), Command::OpenMenu(MenuId::Status)),
         ];
+        out.extend(
+            StatusItem::ALL
+                .iter()
+                .map(|item| (format!("Toggle on Status Line: {}", item.caption()), Command::ToggleStatusItem(*item))),
+        );
         out.extend(
             crate::user::BUILT_IN
                 .iter()
@@ -1490,6 +1498,7 @@ impl Command {
             }
             Command::ToggleSmoothScrolling => state.settings().smooth_scrolling,
             Command::ToggleTreeStickyParents => state.settings().tree_sticky_parents,
+            Command::ToggleStatusItem(item) => item.shown(state.settings()),
             Command::CaretStyle(style) => state.settings().caret_style == *style,
             Command::ToggleWordWrap => Self::view_pref(state, view, crate::user::session::ViewPrefs::word_wrap)?,
             _ => return None,
@@ -1647,6 +1656,11 @@ impl Command {
             "toggle_smooth_scrolling" | "smooth_scrolling" => Command::ToggleSmoothScrolling,
             "toggle_sticky_folders" | "sticky_folders" | "tree_sticky_parents" => {
                 Command::ToggleTreeStickyParents
+            }
+            "toggle_status_item" => {
+                let wanted = string("item")?;
+                let item = StatusItem::ALL.iter().find(|item| item.name() == wanted);
+                Command::ToggleStatusItem(*item.ok_or_else(|| format!("nothing on the status line is called `{wanted}`"))?)
             }
             "caret_style" => Command::CaretStyle(match string("style")?.as_str() {
                 "thin" | "hairline" => CaretStyle::Thin,
@@ -2010,6 +2024,7 @@ impl Command {
                 "editor" | "file" => MenuId::Editor,
                 "tree" | "filetree" | "sidebar" => MenuId::Tree,
                 "widget" | "popup" | "tooltip" => MenuId::Widget,
+                "status" | "status_line" => MenuId::Status,
                 other => return Err(format!("unknown menu `{other}`")),
             }),
             "open_default" => {
@@ -2555,9 +2570,8 @@ impl Command {
             // road serves the chord, the menu entry and every platform's idea
             // of what a copy is.
             Command::Copy => match target {
-                Target::Text(text) if !text.trim().is_empty() => {
-                    Action::CopyText(text.clone())
-                }
+                Target::Text(text) if text.trim().is_empty() => return None,
+                Target::Text(text) => Action::CopyText(text.clone()),
                 // Pointed at in text the keyboard is not in, where the clipboard
                 // would be given what is selected in the text it is in.
                 Target::Char { view, .. } if state.focus() != Some(*view) => {
@@ -2945,6 +2959,11 @@ impl Command {
                 auto: false,
             },
             Command::Format => Action::LayOut { view: view? },
+            Command::ToggleStatusItem(item) => Action::SetSetting {
+                group: crate::state::settings_page::Group::Settings,
+                name: item.setting(),
+                value: serde_json::Value::Bool(!item.shown(state.settings())),
+            },
             Command::FormatOnSaveToggle => Action::SetSetting {
                 group: crate::state::settings_page::Group::Format,
                 name: "on_save".into(),

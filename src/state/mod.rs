@@ -2759,6 +2759,7 @@ impl AppState {
                 let on = self.settings().scroll_past_end;
                 self.set_status(format!("scroll past end {}", if on { "on" } else { "off" }));
             }
+            Action::SetStickyHeaderLines { view, lines } => self.set_sticky_header_lines(view, lines),
             Action::ToggleTreeStickyParents => {
                 self.settings_mut().tree_sticky_parents = !self.settings().tree_sticky_parents;
                 let on = self.settings().tree_sticky_parents;
@@ -4025,6 +4026,15 @@ impl AppState {
         *said = crate::user::session::opinion(on, default);
         self.set_status(format!("{name} {}", if on { "on" } else { "off" }));
         Some((id, on))
+    }
+
+    /// The view's own, like a toggle: the settings are not touched.
+    fn set_sticky_header_lines(&mut self, id: TabId, lines: usize) {
+        let syntax = self.views.get(&id).and_then(|view| self.syntax_of(view.doc));
+        let default = session::ViewPrefs::default().sticky_header_lines(self.settings(), syntax);
+        let Some(view) = self.views.get_mut(&id) else { return };
+        view.prefs.sticky_header_lines = session::opinion(lines, default);
+        self.set_status(format!("sticky headers: up to {lines} {}", if lines == 1 { "line" } else { "lines" }));
     }
 
     // ---- where the caret has been ----------------------------------------

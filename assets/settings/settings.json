@@ -17,6 +17,42 @@
   // Keep the parent folders of the rows on screen pinned to the top of the sidebar while it scrolls.
   "tree_sticky_parents": true,
 
+  // Show the number of the line the caret is on, on the status line. Right-click the line to choose.
+  "status_line_number": true,
+
+  // Show the column the caret is in, on the status line.
+  "status_column_number": true,
+
+  // Show how many characters are selected, while any are, on the status line.
+  "status_selection": true,
+
+  // Show how many carets there are, when there is more than one, on the status line.
+  "status_carets": true,
+
+  // Show how many lines the file has, and how many of them are selected, on the status line.
+  "status_line_count": true,
+
+  // Show the size of the file, on the status line.
+  "status_file_size": true,
+
+  // Show what the editor last said on the status line, errors included. The keys of an unfinished shortcut are always shown.
+  "status_messages": true,
+
+  // Show the counts of errors, warnings and notices, and the button that checks the whole project, on the status line.
+  "status_problems": true,
+
+  // Show when the file's language server is stopped, failed or not installed, on the status line.
+  "status_language_server": true,
+
+  // Show the git branch the file is on, on the status line.
+  "status_branch": true,
+
+  // Show what the file indents with, its line endings, and its encoding when that is not UTF-8, on the status line.
+  "status_indentation": true,
+
+  // Show the syntax the file is colored with, on the status line.
+  "status_syntax": true,
+
   // Animate wheel scrolling, in the editor and in every list, menu and panel. Off, each notch jumps.
   "smooth_scrolling": false,
 

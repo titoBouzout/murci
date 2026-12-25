@@ -381,6 +381,8 @@ pub struct ViewPrefs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sticky_headers: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub sticky_header_lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inlay_hints: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic_colors: Option<bool>,
@@ -392,6 +394,15 @@ impl ViewPrefs {
     /// than in it as nulls.
     pub fn is_empty(&self) -> bool {
         *self == ViewPrefs::default()
+    }
+
+    /// The one that is a number, read like the others below.
+    pub fn sticky_header_lines(&self, settings: &crate::user::settings::Settings, syntax: Option<&str>) -> usize {
+        let range = crate::user::settings::STICKY_HEADER_LINES;
+        self.sticky_header_lines
+            .or_else(|| settings.view_by_syntax.get(syntax?)?.sticky_header_lines)
+            .unwrap_or(settings.sticky_header_lines)
+            .clamp(*range.start(), *range.end())
     }
 }
 
@@ -433,7 +444,7 @@ view_prefs!(
 /// The difference matters twice: a view with nothing to say keeps following a
 /// default that changes later, and there is nothing about it to write into the
 /// session or `places.bin`.
-pub fn opinion(value: bool, default: bool) -> Option<bool> {
+pub fn opinion<T: PartialEq>(value: T, default: T) -> Option<T> {
     (value != default).then_some(value)
 }
 

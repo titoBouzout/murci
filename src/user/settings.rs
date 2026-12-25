@@ -167,6 +167,19 @@ pub struct Settings {
     /// found by walking up from the first row on screen — never by scanning
     /// the tree.
     pub tree_sticky_parents: bool,
+    /// What the status line shows: see [`StatusItem`].
+    pub status_line_number: bool,
+    pub status_column_number: bool,
+    pub status_selection: bool,
+    pub status_carets: bool,
+    pub status_line_count: bool,
+    pub status_file_size: bool,
+    pub status_messages: bool,
+    pub status_problems: bool,
+    pub status_language_server: bool,
+    pub status_branch: bool,
+    pub status_indentation: bool,
+    pub status_syntax: bool,
     /// Whether a view may scroll past the last line, leaving the end of the
     /// file above the bottom of the window. Off means the last line stops at
     /// the bottom, which is where scrolling ends.
@@ -579,6 +592,18 @@ impl Default for Settings {
             sidebar_visible: true,
             tree_animation: false,
             tree_sticky_parents: true,
+            status_line_number: true,
+            status_column_number: true,
+            status_selection: true,
+            status_carets: true,
+            status_line_count: true,
+            status_file_size: true,
+            status_messages: true,
+            status_problems: true,
+            status_language_server: true,
+            status_branch: true,
+            status_indentation: true,
+            status_syntax: true,
             scroll_past_end: true,
             scroll_off: 0,
             smooth_scrolling: false,
@@ -629,6 +654,102 @@ impl Default for Settings {
         }
     }
 }
+
+/// What the status line shows that can be left out of it. Not the progress
+/// indicator, which is always there.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum StatusItem {
+    LineNumber,
+    ColumnNumber,
+    Selection,
+    Carets,
+    LineCount,
+    FileSize,
+    Messages,
+    Problems,
+    LanguageServer,
+    Branch,
+    Indentation,
+    Syntax,
+}
+
+impl StatusItem {
+    pub const ALL: &'static [StatusItem] = &[
+        StatusItem::LineNumber,
+        StatusItem::ColumnNumber,
+        StatusItem::Selection,
+        StatusItem::Carets,
+        StatusItem::LineCount,
+        StatusItem::FileSize,
+        StatusItem::Messages,
+        StatusItem::Problems,
+        StatusItem::LanguageServer,
+        StatusItem::Branch,
+        StatusItem::Indentation,
+        StatusItem::Syntax,
+    ];
+
+    /// Its name in a keymap or a menu.
+    pub fn name(self) -> &'static str {
+        match self {
+            StatusItem::LineNumber => "line_number",
+            StatusItem::ColumnNumber => "column_number",
+            StatusItem::Selection => "selection",
+            StatusItem::Carets => "carets",
+            StatusItem::LineCount => "line_count",
+            StatusItem::FileSize => "file_size",
+            StatusItem::Messages => "messages",
+            StatusItem::Problems => "problems",
+            StatusItem::LanguageServer => "language_server",
+            StatusItem::Branch => "branch",
+            StatusItem::Indentation => "indentation",
+            StatusItem::Syntax => "syntax",
+        }
+    }
+
+    pub fn caption(self) -> &'static str {
+        match self {
+            StatusItem::LineNumber => "Line Number",
+            StatusItem::ColumnNumber => "Column Number",
+            StatusItem::Selection => "Selected Characters",
+            StatusItem::Carets => "Number of Carets",
+            StatusItem::LineCount => "Number of Lines",
+            StatusItem::FileSize => "File Size",
+            StatusItem::Messages => "Messages",
+            StatusItem::Problems => "Problems",
+            StatusItem::LanguageServer => "Language Server",
+            StatusItem::Branch => "Git Branch",
+            StatusItem::Indentation => "Indentation and Line Endings",
+            StatusItem::Syntax => "Syntax",
+        }
+    }
+
+    /// The setting that says whether it is shown.
+    pub fn setting(self) -> String {
+        format!("status_{}", self.name())
+    }
+
+    pub fn shown(self, settings: &Settings) -> bool {
+        match self {
+            StatusItem::LineNumber => settings.status_line_number,
+            StatusItem::ColumnNumber => settings.status_column_number,
+            StatusItem::Selection => settings.status_selection,
+            StatusItem::Carets => settings.status_carets,
+            StatusItem::LineCount => settings.status_line_count,
+            StatusItem::FileSize => settings.status_file_size,
+            StatusItem::Messages => settings.status_messages,
+            StatusItem::Problems => settings.status_problems,
+            StatusItem::LanguageServer => settings.status_language_server,
+            StatusItem::Branch => settings.status_branch,
+            StatusItem::Indentation => settings.status_indentation,
+            StatusItem::Syntax => settings.status_syntax,
+        }
+    }
+}
+
+/// How many lines `sticky_header_lines` may be: none at all is
+/// `sticky_headers` turned off.
+pub const STICKY_HEADER_LINES: std::ops::RangeInclusive<usize> = 1..=50;
 
 /// What shape the caret is drawn as.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -1086,8 +1207,7 @@ impl Settings {
         // is what "centre" is for. The view bounds it again by half its own
         // height, since a margin taller than the window has no answer at all.
         self.scroll_off = self.scroll_off.min(100);
-        // None at all is `sticky_headers` turned off.
-        self.sticky_header_lines = self.sticky_header_lines.clamp(1, 50);
+        self.sticky_header_lines = self.sticky_header_lines.clamp(*STICKY_HEADER_LINES.start(), *STICKY_HEADER_LINES.end());
         self
     }
 }
@@ -1152,6 +1272,18 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("sidebar_visible", "Show the sidebar. A window where it was shown or hidden by hand keeps its own answer."),
     ("tree_animation", "Slide the rows of the file tree into place when a folder is expanded or collapsed. Off, they move at once."),
     ("tree_sticky_parents", "Keep the parent folders of the rows on screen pinned to the top of the sidebar while it scrolls."),
+    ("status_line_number", "Show the number of the line the caret is on, on the status line. Right-click the line to choose."),
+    ("status_column_number", "Show the column the caret is in, on the status line."),
+    ("status_selection", "Show how many characters are selected, while any are, on the status line."),
+    ("status_carets", "Show how many carets there are, when there is more than one, on the status line."),
+    ("status_line_count", "Show how many lines the file has, and how many of them are selected, on the status line."),
+    ("status_file_size", "Show the size of the file, on the status line."),
+    ("status_messages", "Show what the editor last said on the status line, errors included. The keys of an unfinished shortcut are always shown."),
+    ("status_problems", "Show the counts of errors, warnings and notices, and the button that checks the whole project, on the status line."),
+    ("status_language_server", "Show when the file's language server is stopped, failed or not installed, on the status line."),
+    ("status_branch", "Show the git branch the file is on, on the status line."),
+    ("status_indentation", "Show what the file indents with, its line endings, and its encoding when that is not UTF-8, on the status line."),
+    ("status_syntax", "Show the syntax the file is colored with, on the status line."),
     ("smooth_scrolling", "Animate wheel scrolling, in the editor and in every list, menu and panel. Off, each notch jumps."),
     ("pointer_hide_ms", "How long the mouse pointer stays hidden after a keystroke, in milliseconds. Moving it brings it back at once. 0 never hides it."),
     ("web_search", "Address used by Search the Web, opened in the browser. {query} is replaced with the selected words, escaped for a URL."),
@@ -1181,7 +1313,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("sticky_headers", "Keep the first line of each enclosing block, such as a function or class, pinned above the text while it scrolls. Click one to go there. Can be changed per view."),
     ("inlay_hints", "Show the types a language server infers, dimmed at the end of the line. Some servers must be told to send them, under \"settings\" in lsp.json. Can be changed per view."),
     ("semantic_colors", "Color names by what the language server says they are, such as a parameter, a constant or a type. Only kinds the color scheme has a color for change. Can be changed per view."),
-    ("sticky_header_lines", "Most lines sticky_headers may pin. In deeper nesting the innermost are kept. Never more than half the view."),
+    ("sticky_header_lines", "Most lines sticky_headers may pin. In deeper nesting the innermost are kept. Never more than half the view. Can be changed per view, by dragging the line under them."),
     ("folding", "Allow blocks to be folded, with arrows beside the line numbers. Turning it off unfolds everything. Can be changed per view."),
     ("gutter_diagnostics", "Show an error or warning icon in the gutter beside lines the language server reports. The underline in the text is always drawn."),
     ("color_scheme", "Colors of the code and the page behind it: a .tmTheme or .sublime-color-scheme from color-schemes/, or a built-in one. Add \" (original)\" to the name to ignore your customization of it. Colors of the rest of the window are in colors.json."),
@@ -1220,7 +1352,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("place_dwell_ms", "How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one."),
     ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving. Can be turned off per language with auto_edits_off, as it is for Markdown."),
     ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Can be turned off per language with auto_edits_off."),
-    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name."),
+    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Word wrap is set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Address Update Sublime Syntaxes downloads from: a .tar.gz holding <Package>/<Name>.sublime-syntax files."),

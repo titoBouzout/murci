@@ -929,7 +929,7 @@ fn draw(
     let sticky_most = match chrome.gutter
         && view.prefs.sticky_headers(state.settings(), state.syntax_of(view.doc))
     {
-        true => state.settings().sticky_header_lines.min(rows_fit / 2),
+        true => view.prefs.sticky_header_lines(state.settings(), state.syntax_of(view.doc)).min(rows_fit / 2),
         false => 0,
     };
     let sticky: Vec<usize> = match sticky_most {
@@ -1066,6 +1066,35 @@ fn draw(
         draw_hscrollbar(&full_painter, g, hrail);
     }
 
+    // The line under the pinned headers says how many of them there may be.
+    // Before the wheel, which goes on scrolling the text from over it.
+    let under_headers = (!sticky.is_empty()).then(|| {
+        let line = top + sticky.len() as f32 * row_h;
+        let grip = state.metrics().grip * 0.5;
+        let rect = Rect::from_min_max(Pos2::new(rect.left(), line - grip), Pos2::new(text_right, line + grip));
+        ui.interact(rect, ui.scope_id().with(("sticky_grip", tab)), egui::Sense::click_and_drag() - egui::Sense::FOCUSABLE)
+    });
+    if let Some(handle) = &under_headers {
+        if handle.hovered() || handle.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        let most = view.prefs.sticky_header_lines(state.settings(), state.syntax_of(view.doc));
+        let began = handle.id.with("began");
+        if handle.drag_started_by(egui::PointerButton::Primary) {
+            ui.data_mut(|d| d.insert_temp(began, (sticky.len(), most)));
+        }
+        if handle.dragged_by(egui::PointerButton::Primary)
+            && let Some(pos) = handle.interact_pointer_pos()
+            && let Some(from) = ui.data(|d| d.get_temp::<(usize, usize)>(began))
+        {
+            let wanted = ((pos.y - top) / row_h).round().max(1.0) as usize;
+            let lines = headers_dragged(from, wanted.min((rows_fit / 2).max(1)));
+            if lines != most {
+                actions.push(Action::SetStickyHeaderLines { view: tab, lines });
+            }
+        }
+    }
+
     // ---- input ----------------------------------------------------------
     // The wheel, and the report is not allowed to swallow it. A box floating
     // over the text is a layer above, so egui hands it the pointer and the
@@ -1073,7 +1102,7 @@ fn draw(
     // under the cursor leaves the wheel doing nothing at all. It scrolls the
     // text instead, and the scroll takes the report with it.
     let over_report = report_here(state, ui, tab);
-    if response.hovered() || over_report {
+    if response.hovered() || over_report || under_headers.is_some_and(|handle| handle.hovered()) {
         // The wheel events themselves, not egui's smoothed delta: smoothing
         // spreads one notch over several frames and leaves the view parked on
         // a fraction of a line. A text editor scrolls by rows, not by pixels.
@@ -1465,6 +1494,20 @@ fn draw(
     actions.extend(page.follow(clear, (at, rail_max), view_cols, (sticky.len(), sticky_most)));
 
     actions
+}
+
+/// How many headers may be pinned once the line under them is dragged to
+/// `wanted` of them. `from` is how many there were and how many there might
+/// have been: back where it began is that again, and past what the text has to
+/// pin only ever allows more.
+fn headers_dragged((pinned, most): (usize, usize), wanted: usize) -> usize {
+    let most = match wanted < pinned {
+        true => wanted,
+        false if wanted == pinned => most,
+        false => most.max(wanted),
+    };
+    let range = crate::user::settings::STICKY_HEADER_LINES;
+    most.clamp(*range.start(), *range.end())
 }
 
 /// What every layer of a frame is drawn from: worked out once at the top of
@@ -6446,6 +6489,85 @@ mod tests {
             }
         }
         assert!(held > 0, "nothing was ever pinned");
+    }
+
+    /// The line under the pinned headers is dragged to how many there may be:
+    /// this view's answer, that moves no caret and leaves the settings alone.
+    #[test]
+    fn dragging_the_line_under_the_headers_says_how_many() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        let ctx = egui::Context::default();
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &workers);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.views[&tab].doc;
+        let depth = 4;
+        let heads: String = (0..depth).map(|level| format!("{}if a {{\n", "    ".repeat(level))).collect();
+        state.docs[doc].text = ropey::Rope::from_str(&format!("{heads}{}", format!("{}one()\n", "    ".repeat(depth)).repeat(200)));
+        let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+            for action in actions {
+                state.apply(action, &workers);
+            }
+            out
+        };
+        for _ in 0..3 {
+            frame(&mut state, vec![]);
+        }
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 100.0 }, &workers);
+        frame(&mut state, vec![]);
+        let out = frame(&mut state, vec![]);
+        // The pinned rows are the ones that open a block.
+        let mut rows: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().contains('{') => Some(text.pos.y),
+                _ => None,
+            })
+            .collect();
+        rows.sort_by(f32::total_cmp);
+        rows.dedup();
+        assert_eq!(rows.len(), depth, "{rows:?}");
+        let row_h = rows[1] - rows[0];
+        let guide = state.scheme().globals().guide;
+        let line = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == guide && points[0].y == points[1].y => Some(points[0]),
+                _ => None,
+            })
+            .expect("a line under the headers")
+            .y;
+        let (caret, settings) = (state.views[&tab].cursor(), state.settings().sticky_header_lines);
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let at = |rows: f32| Pos2::new(400.0, line + rows * row_h);
+        let resolved = |state: &crate::state::AppState| state.views[&tab].prefs.sticky_header_lines(state.settings(), None);
+        frame(&mut state, vec![egui::Event::PointerMoved(at(0.0))]);
+        frame(&mut state, vec![button(at(0.0), true)]);
+        // And back to where it began, which is what it was.
+        for (rows, wanted) in [(-1.0, depth - 1), (-2.0, depth - 2), (0.0, settings), (4.0, depth + 4), (-9.0, 1), (-2.0, depth - 2)] {
+            frame(&mut state, vec![egui::Event::PointerMoved(at(rows))]);
+            frame(&mut state, vec![]);
+            assert_eq!(resolved(&state), wanted, "dragged {rows} rows");
+        }
+        frame(&mut state, vec![button(at(-2.0), false)]);
+        frame(&mut state, vec![]);
+        assert_eq!(state.views[&tab].prefs.sticky_header_lines, Some(depth - 2));
+        assert_eq!(state.settings().sticky_header_lines, settings);
+        assert_eq!((state.views[&tab].cursor(), state.views[&tab].has_selection()), (caret, false));
     }
 
     /// One gap everywhere, whichever of the three columns are on: the air at

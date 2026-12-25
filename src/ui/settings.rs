@@ -313,7 +313,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "place_lines" => (1.0, 100_000.0),
         "place_dwell_ms" => (0.0, 3_600_000.0),
         "scroll_off" => (0.0, 100.0),
-        "sticky_header_lines" => (1.0, 50.0),
+        "sticky_header_lines" => sizes(crate::user::settings::STICKY_HEADER_LINES),
         "minified_file_size" => sizes(crate::user::find::FILE_SIZES),
         "minified_line_length" => sizes(crate::user::find::AVERAGE_LINES),
         "long_line_length" => sizes(crate::user::find::LONG_LINES),

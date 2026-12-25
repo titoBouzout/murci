@@ -1,7 +1,7 @@
 //! Context menus as data.
 //!
-//! Four menus — the tab bar's, the editor's, the file tree's, and the one for
-//! everything else that can be selected but is not a document — each a JSON
+//! The tab bar's, the editor's, the file tree's, the status line's, and the one
+//! for everything else that can be selected but is not a document: each a JSON
 //! list of entries in the user folder. An entry is a caption plus either a
 //! command (with optional args, exactly as in the keymap) or `children`, which
 //! makes it a submenu; `"-"` is a separator. Nesting is arbitrary.
@@ -52,11 +52,13 @@ pub enum MenuId {
     /// what is left is what a piece of text can answer: take a copy of it, or
     /// go and look it up.
     Widget,
+    /// The status line's: what it shows.
+    Status,
 }
 
 impl MenuId {
     pub const ALL: &'static [MenuId] =
-        &[MenuId::Tab, MenuId::Editor, MenuId::Tree, MenuId::Widget];
+        &[MenuId::Tab, MenuId::Editor, MenuId::Tree, MenuId::Widget, MenuId::Status];
 
     pub const fn file_name(self) -> &'static str {
         match self {
@@ -64,6 +66,7 @@ impl MenuId {
             MenuId::Editor => "menus/editor.json",
             MenuId::Tree => "menus/tree.json",
             MenuId::Widget => "menus/widget.json",
+            MenuId::Status => "menus/status.json",
         }
     }
 
@@ -73,6 +76,7 @@ impl MenuId {
             MenuId::Editor => include_str!("../../assets/menus/editor.json"),
             MenuId::Tree => include_str!("../../assets/menus/tree.json"),
             MenuId::Widget => include_str!("../../assets/menus/widget.json"),
+            MenuId::Status => include_str!("../../assets/menus/status.json"),
         }
     }
 }
@@ -99,6 +103,7 @@ pub struct Menus {
     pub editor: Vec<Entry>,
     pub tree: Vec<Entry>,
     pub widget: Vec<Entry>,
+    pub status: Vec<Entry>,
     /// Reported rather than silently dropped, like keymap errors.
     pub errors: Vec<String>,
 }
@@ -149,6 +154,7 @@ impl Menus {
             MenuId::Editor => &self.editor,
             MenuId::Tree => &self.tree,
             MenuId::Widget => &self.widget,
+            MenuId::Status => &self.status,
         }
     }
 
@@ -158,6 +164,7 @@ impl Menus {
             MenuId::Editor => &mut self.editor,
             MenuId::Tree => &mut self.tree,
             MenuId::Widget => &mut self.widget,
+            MenuId::Status => &mut self.status,
         }
     }
 }

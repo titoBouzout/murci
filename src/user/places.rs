@@ -33,6 +33,7 @@ use crate::state::fold::Told;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::settings::STICKY_HEADER_LINES;
 use super::session::{ViewPrefs, ViewSession};
 
 pub const PLACES: &str = "session/places.bin";
@@ -239,7 +240,8 @@ fn pack(prefs: &ViewPrefs) -> u32 {
     for (at, value) in fields(prefs).iter().enumerate() {
         out |= bits(*value) << (at * 2);
     }
-    out
+    let lines = prefs.sticky_header_lines.map_or(0, |lines| lines.min(*STICKY_HEADER_LINES.end()));
+    out | (lines as u32) << STICKY_LINES_AT
 }
 
 fn unpack(flags: u32) -> ViewPrefs {
@@ -260,11 +262,18 @@ fn unpack(flags: u32) -> ViewPrefs {
     take(&mut prefs.sticky_headers);
     take(&mut prefs.inlay_hints);
     take(&mut prefs.semantic_colors);
+    let lines = (flags >> STICKY_LINES_AT) as usize;
+    prefs.sticky_header_lines = (lines > 0).then_some(lines);
     prefs
 }
 
+/// Where the one that is a number goes: over the bits of all the `fields`, and
+/// zero for nothing said.
+const STICKY_LINES_AT: usize = FIELDS * 2;
+const FIELDS: usize = 11;
+
 /// The order the two halves agree on, and the only place it is written down.
-fn fields(prefs: &ViewPrefs) -> [Option<bool>; 11] {
+fn fields(prefs: &ViewPrefs) -> [Option<bool>; FIELDS] {
     [
         prefs.word_wrap,
         prefs.minimap,
@@ -397,6 +406,7 @@ mod tests {
                 word_wrap: Some(true),
                 current_line: Some(false),
                 folding: Some(true),
+                sticky_header_lines: Some(*STICKY_HEADER_LINES.end()),
                 ..Default::default()
             },
             folds: vec![7, 40],
