@@ -6379,6 +6379,12 @@ delete::file(&a.join("one")).unwrap();
             state.relative_path(Path::new("/p/src/main.rs")),
             PathBuf::from("/src/main.rs")
         );
+        // With the slashes a link has, whichever the system's own are.
+        let below = crate::keymap::command::Target::Paths(vec![Path::new("/p").join("src").join("main.rs")]);
+        assert!(matches!(
+            crate::keymap::Command::CopyRelativePath.to_action_for(&state, &below),
+            Some(Action::CopyText(text)) if text == "/src/main.rs"
+        ));
         // Nothing holds it, so there is nothing to be below and nothing for
         // the slash to say: the whole path, as without the modifier.
         assert_eq!(

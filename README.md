@@ -30,7 +30,8 @@ Short for *murciélago* — a bat, in memory of my cat Murci.
 
 Unpack it somewhere you can write to and start `murci` in the folder. There is
 no installer. To update, unpack a newer one over it: your settings are in a
-folder the download does not have.
+folder the download does not have. On Windows, close Murci first: a program that
+is running cannot be replaced there.
 
 The nightly is replaced on every change that passes the tests on Linux and
 Windows. Mac builds are paused: the files for it are from an older build, and
@@ -40,7 +41,9 @@ it has hardly been used, so please [say what is wrong](https://github.com/titoBo
 - **Windows and macOS will warn** that they do not know who made it: the builds
   are not signed. On Windows it is *More info*, then *Run anyway*. On a Mac, in
   the folder you unpacked it in: `xattr -dr com.apple.quarantine murci`.
-- **Linux** needs a system about as new as Ubuntu 22.04, and OpenGL.
+- **Linux** needs a system about as new as Ubuntu 22.04.
+- **OpenGL** is needed everywhere: a virtual machine or a remote session may have
+  none.
 - `SHA256SUMS`, beside the files, says what each should be:
   `sha256sum -c --ignore-missing SHA256SUMS`.
 
@@ -68,6 +71,7 @@ pull` and run it again. To remove it, `make uninstall` takes it out of the menu,
 and deleting the folder does the rest.
 
 On Windows, `cargo build --release` in the clone makes `target\release\murci.exe`.
+It needs the C++ build tools of Visual Studio, which `rustup` offers to install.
 
 ### What it needs
 

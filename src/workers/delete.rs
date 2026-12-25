@@ -32,11 +32,12 @@ use std::path::{Component, Path};
 /// What it refuses, all of it decided from the path itself:
 ///
 /// * the filesystem root, `/` or `C:\`;
-/// * a directory directly under it — `/etc`, `/home`, `/mnt`, `C:\Windows`.
-///   Nothing a person edits lives at that depth, and everything the system
-///   needs does;
+/// * a directory directly under it — `/etc`, `/home`, `/mnt`. Nothing a person
+///   edits lives at that depth, and everything the system needs does. Not so on
+///   Windows, where a drive's root is where people keep things: there it is the
+///   system's own folders, by name;
 /// * *any* home directory, not only this account's — a directory sitting
-///   directly in `/home`, `/Users` or `/var/home`. Everything *in* one is
+///   directly in `/home`, `/Users`, `/var/home` or `C:\Users`. Everything *in* one is
 ///   deletable, as it must be; the folder is the account, and the account
 ///   next to ours is no more ours to delete than the system's;
 /// * likewise a directory directly in `/mnt`, `/media` or `/run/media`: that
@@ -61,22 +62,17 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
             real.display()
         ))
     };
-    if real.has_root() {
-        match real
-            .components()
-            .filter(|c| matches!(c, Component::Normal(_)))
-            .count()
-        {
-            0 => return looks_wrong("that is the filesystem root"),
-            1 => return looks_wrong("that is a top-level system directory"),
-            _ => {}
-        }
+    if real.has_root() && !real.components().any(|c| matches!(c, Component::Normal(_))) {
+        return looks_wrong("that is the filesystem root");
+    }
+    if is_the_systems(real) {
+        return looks_wrong("that is a top-level system directory");
     }
     if std::env::home_dir().is_some_and(|home| dunce::canonicalize(&home).is_ok_and(|h| h == *real)) {
         return looks_wrong("that is your home directory");
     }
     if let Some(parent) = real.parent() {
-        if HOLDS_AN_ACCOUNT.iter().any(|d| parent == Path::new(d)) {
+        if holds_accounts(parent) {
             return looks_wrong("that is somebody's home directory");
         }
         if HOLDS_A_DISK.iter().any(|d| parent == Path::new(d)) {
@@ -89,9 +85,41 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
     None
 }
 
-/// The directories one level under which a folder is a whole account.
-/// The last is what `/home` is a link to on a Mac.
-const HOLDS_AN_ACCOUNT: [&str; 4] = ["/home", "/Users", "/var/home", "/System/Volumes/Data/home"];
+/// Whether a path is one the system is made of, directly under a root.
+#[cfg(unix)]
+fn is_the_systems(real: &Path) -> bool {
+    real.has_root() && real.components().filter(|c| matches!(c, Component::Normal(_))).count() == 1
+}
+
+#[cfg(windows)]
+fn is_the_systems(real: &Path) -> bool {
+    /// What Windows keeps at the root of every drive.
+    const ON_EACH_DRIVE: [&str; 3] = ["$Recycle.Bin", "System Volume Information", "Recovery"];
+    let is_at_root = real.parent().is_some_and(|parent| parent.parent().is_none());
+    let name = real.file_name().unwrap_or_default();
+    (is_at_root && ON_EACH_DRIVE.iter().any(|own| name.eq_ignore_ascii_case(own)))
+        || holds_accounts(real)
+        || ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .any(|own| real.as_os_str().eq_ignore_ascii_case(own))
+}
+
+/// Whether a folder directly in this one is a whole account.
+#[cfg(unix)]
+fn holds_accounts(dir: &Path) -> bool {
+    // The last is what `/home` is a link to on a Mac.
+    ["/home", "/Users", "/var/home", "/System/Volumes/Data/home"].iter().any(|holds| dir == Path::new(holds))
+}
+
+/// `C:\Users`, wherever it was put: `PUBLIC` is the one account always in it.
+#[cfg(windows)]
+fn holds_accounts(dir: &Path) -> bool {
+    ["PUBLIC", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .any(|account| Path::new(&account).parent().is_some_and(|holds| dir.as_os_str().eq_ignore_ascii_case(holds)))
+}
 
 /// And the ones under which a folder is a whole disk — refused whether or not
 /// anything is mounted there right now, because an unmounted mount point is
@@ -181,6 +209,11 @@ pub fn dir_all(path: &Path) -> std::io::Result<()> {
 /// unlinked, which is what deleting one means.
 pub fn any(path: &Path) -> std::io::Result<()> {
     let link_or_dir = std::fs::symlink_metadata(path)?.file_type();
+    // A link to a folder is itself a folder there, and so is a junction.
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&link_or_dir) {
+        return empty_dir(path);
+    }
     if link_or_dir.is_dir() {
         dir_all(path)
     } else {
@@ -218,6 +251,7 @@ mod tests {
     /// `/etc`. Nothing here deletes anything.
     #[test]
     fn a_path_too_dangerous_to_delete_is_refused_before_anything_happens() {
+        #[cfg(unix)]
         for path in [
             "/",
             "/etc",
@@ -270,7 +304,10 @@ mod tests {
         // must never point a deletion at a real system directory and trust the
         // filter to be the thing that saves it. The error says which refusal
         // it was, so this cannot pass on a plain "not found" either.
+        #[cfg(unix)]
         let nothing = Path::new("/nonexistent-top-level");
+        #[cfg(windows)]
+        let nothing = &Path::new(&std::env::var_os("PUBLIC").unwrap()).with_file_name("nonexistent-account");
         for refusal in [
             dir_all(nothing).unwrap_err().to_string(),
             file(nothing).unwrap_err().to_string(),
@@ -278,6 +315,50 @@ mod tests {
         ] {
             assert!(refusal.contains("refusing to delete"), "{refusal}");
         }
+    }
+
+    /// A drive's root is an ordinary place there, but for what Windows is.
+    #[cfg(windows)]
+    #[test]
+    fn what_is_on_a_drive_can_be_deleted_and_not_what_windows_is() {
+        let root = std::env::var("SystemRoot").unwrap();
+        let drive = &root[..3];
+        for path in [
+            drive.to_string(),
+            r"\\127.0.0.1\murci-no-share\".to_string(),
+            root.to_uppercase(),
+            std::env::var("ProgramFiles").unwrap().to_lowercase(),
+            std::env::var("ProgramData").unwrap(),
+            format!(r"{drive}Users"),
+            format!(r"{drive}Users\Somebody"),
+            format!("{drive}$RECYCLE.BIN"),
+        ] {
+            assert!(too_dangerous_to_delete(Path::new(&path)).is_some(), "{path} should be refused");
+        }
+        for path in [
+            format!("{drive}notes.txt"),
+            format!("{drive}project"),
+            format!(r"{drive}Users\Somebody\notes.txt"),
+            r"\\127.0.0.1\murci-no-share\notes.txt".to_string(),
+        ] {
+            assert!(too_dangerous_to_delete(Path::new(&path)).is_none(), "{path} should be allowed");
+        }
+    }
+
+    /// The junction goes and what it leads to stays, there being no right to
+    /// make a symlink needed to make one.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_deleted_and_not_what_it_leads_to() {
+        let root = crate::testing::temp_path("junction");
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::write(root.join("real/kept"), "").unwrap();
+        let link = root.join("link");
+        let made = crate::workers::program::quiet("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(root.join("real")).output().unwrap();
+        assert!(made.status.success() && link.join("kept").exists());
+        any(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(root.join("real/kept").exists());
     }
 
     /// Deleting a symlink deletes the link. So a link is judged where it lies

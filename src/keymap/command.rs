@@ -3216,7 +3216,7 @@ fn encode_path(path: &Path) -> String {
     let mut out = String::new();
     // `Path::components` normalises away the root and the separators, so the
     // text is split rather than parsed: what is copied is the path as written.
-    for (index, segment) in path.to_string_lossy().split('/').enumerate() {
+    for (index, segment) in crate::state::paths::slashed(path).split('/').enumerate() {
         if index > 0 {
             out.push('/');
         }

@@ -329,6 +329,13 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
+/// A path as it is written outside of Windows, which is how addresses, links
+/// and questions about paths write it there too.
+pub fn slashed(path: &Path) -> std::borrow::Cow<'_, str> {
+    let path = path.to_string_lossy();
+    if cfg!(windows) { path.replace('\\', "/").into() } else { path }
+}
+
 /// A path as a `file://` URI, percent-encoded: file managers, browsers and
 /// language servers decode what they are given, so a space arrives encoded.
 pub fn file_url(path: &Path) -> String {
@@ -339,9 +346,8 @@ pub fn file_url(path: &Path) -> String {
         .remove(b'~')
         .remove(b'/')
         .remove(b':');
-    let path = path.to_string_lossy();
-    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() };
-    let before = match path.as_str() {
+    let path = slashed(path);
+    let before = match path.as_ref() {
         // A share: the machine is where a URI has it.
         share if cfg!(windows) && share.starts_with("//") => "file:",
         rooted if rooted.starts_with('/') => "file://",

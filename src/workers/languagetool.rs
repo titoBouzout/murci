@@ -225,7 +225,7 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
 /// so the text being checked never appears in an argument list.
 fn post(url: &str, body: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
     let mut child = crate::workers::program::quiet("curl")
-        .args(["--disable", "--silent", "--show-error", "--fail", "--compressed"])
+        .args(["--disable", "--silent", "--show-error", "--fail"])
         .args(["--max-time", &format!("{:.3}", timeout_ms as f64 / 1000.0)])
         .args(["--header", "Accept: application/json", "--data-binary", "@-"])
         .args(["--url", url])

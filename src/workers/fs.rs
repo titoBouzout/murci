@@ -18,6 +18,7 @@ use ropey::Rope;
 use notify_debouncer_full::{new_debouncer, DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache};
 
 use crate::state::action::Action;
+use crate::state::paths::slashed;
 use crate::state::progress::{Ended, Reporter, Work};
 use crate::state::filetree::{DirListing, FsEntry, Unlisted};
 use crate::state::found::{self, FileHits, LeftOut};
@@ -2428,7 +2429,8 @@ fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> s
             use std::io::ErrorKind::{AlreadyExists, CrossesDevices, DirectoryNotEmpty};
             let merge = matches!(refused.kind(), AlreadyExists | DirectoryNotEmpty)
                 || (cfg!(windows) && from.is_dir() && to.is_dir());
-            if !merge && refused.kind() != CrossesDevices {
+            // Merged into itself, a folder would be written over and deleted.
+            if (!merge && refused.kind() != CrossesDevices) || is_same_place(from, to) {
                 return Err(refused);
             }
             // Only now is there anything to weigh: the rename that did not
@@ -2443,6 +2445,11 @@ fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> s
             delete::any(from)
         }
     }
+}
+
+/// Whether two names lead to one file or folder.
+fn is_same_place(one: &Path, other: &Path) -> bool {
+    matches!((dunce::canonicalize(one), dunce::canonicalize(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// A copy being made: where it says how far it is, and what stops it.
@@ -3072,7 +3079,7 @@ fn find_files(
                     return;
                 }
             }
-            if !matcher.matches(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy()) {
+            if !matcher.matches(&slashed(path.strip_prefix(root).unwrap_or(&path))) {
                 continue;
             }
             batch.push(path.to_string_lossy().into_owned());
@@ -3113,9 +3120,10 @@ impl Matcher {
             true => text.to_string(),
             false => text.to_lowercase(),
         };
+        let typed = || folded(&slashed(Path::new(query)));
         Some(match mode {
-            Match::Plain => Matcher::Plain { needle: folded(query), case },
-            Match::Fuzzy => Matcher::Fuzzy { wanted: folded(query).chars().collect(), case },
+            Match::Plain => Matcher::Plain { needle: typed(), case },
+            Match::Fuzzy => Matcher::Fuzzy { wanted: typed().chars().collect(), case },
             Match::Regex => {
                 // `(?i)` is how a pattern says it does not care about
                 // capitals, so the box beside the field says it the same way
@@ -3435,6 +3443,39 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_is_not_merged_into_itself_under_another_name() {
+        let root = crate::testing::temp_path("same-place");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        assert!(is_same_place(&root.join("a"), &root.join("a/b/..")));
+        assert!(!is_same_place(&root.join("a"), &root.join("a/b")));
+        assert!(!is_same_place(&root.join("none"), &root.join("none")));
+        #[cfg(windows)]
+        assert!(is_same_place(&root.join("a"), &root.join("A")));
+    }
+
+    /// What is found is asked about with either slash, folders included.
+    #[test]
+    fn a_file_is_found_by_the_folder_it_is_in() {
+        let root = crate::testing::temp_path("find-in-folder");
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        std::fs::write(root.join("src/deep/one.rs"), "").unwrap();
+        for (query, mode) in [("src/deep", Match::Plain), ("^src/deep/", Match::Regex), ("s/d/one", Match::Fuzzy)] {
+            let (actions, said) = crossbeam_channel::unbounded();
+            let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+            find_files(std::slice::from_ref(&root), query, mode, false, &[], 1, &Arc::downgrade(&generation), actions);
+            let found: Vec<String> = said
+                .try_iter()
+                .filter_map(|action| match action {
+                    Action::FilesNamed { paths, .. } => Some(paths),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert_eq!(found, [root.join("src").join("deep").join("one.rs").to_string_lossy()], "{query}");
+        }
+    }
+
+    #[test]
     fn what_happens_in_a_renamed_folder_is_said_of_its_new_name() {
         let path = Path::new;
         let moves = [(path("/p/a"), path("/p/z")), (path("/p/z/in"), path("/p/z/out"))];
@@ -3545,6 +3586,9 @@ mod tests {
         // A pattern the engine refuses is no matcher at all — nothing is
         // walked rather than everything matching or nothing does.
         assert!(Matcher::new("(unclosed", Match::Regex, false).is_none());
+        // As it is typed there, whichever way the slash goes.
+        #[cfg(windows)]
+        assert!(matches(r"state\shelf", Match::Plain) && matches(r"src\shelf", Match::Fuzzy));
         // And an empty query is not "everything": there is nothing to answer.
         assert!(Matcher::new("", Match::Plain, false).is_none());
 
