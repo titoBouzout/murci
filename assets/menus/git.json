@@ -24,7 +24,10 @@
     { "caption": "Branch: Delete…", "command": "git_branch_delete" },
     { "caption": "-" },
     { "caption": "Checkout…", "command": "git_checkout" },
-    { "caption": "Checkout Repo…", "command": "git_checkout_repo" }
+    { "caption": "Checkout Repo…", "command": "git_checkout_repo" },
+    { "caption": "-" },
+    { "caption": "Push", "command": "git_push" },
+    { "caption": "Pull", "command": "git_pull" }
   ] },
   { "caption": "-" },
   { "caption": "Merge Conflict", "children": [
@@ -40,9 +43,6 @@
     { "caption": "-" },
     { "caption": "Remote Add…", "command": "git_remote_add" }
   ] },
-  { "caption": "-" },
-  { "caption": "Push", "command": "git_push" },
-  { "caption": "Pull", "command": "git_pull" },
   { "caption": "-" },
   { "caption": "Rename", "command": "git_move" },
   { "caption": "-" },

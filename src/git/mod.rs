@@ -348,7 +348,7 @@ impl Op {
     /// In the order the menu is in — which is the order the plugin this was
     /// ported from had, and which is not alphabetical or accidental: what you
     /// do before a commit, then the commit, then what you read to check it,
-    /// then branches, then the remote, then the things that move or remove
+    /// then branches and what is sent and fetched, then the things that move or remove
     /// files. Somebody who has used that menu for years finds each entry where
     /// their hand already goes, and the palette lists them the same way.
     pub fn catalogue() -> Vec<(&'static str, Op)> {
@@ -399,11 +399,11 @@ impl Op {
                     repo: true,
                 },
             ),
+            ("Push", Op::Push),
+            ("Pull", Op::Pull),
             ("Init", Op::Init),
             ("Clone…", Op::Clone(String::new())),
             ("Remote Add…", Op::RemoteAdd(String::new())),
-            ("Push", Op::Push),
-            ("Pull", Op::Pull),
             ("Rename", Op::Move(String::new())),
             ("Remove", Op::Remove),
             ("Revert", Op::Revert),
