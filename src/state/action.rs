@@ -1029,6 +1029,8 @@ pub enum Action {
     /// recognising it by its contents is what keeps a preference the user just
     /// changed from being read straight back off disk over the top of itself.
     UserFileWritten { path: PathBuf, mark: u64 },
+    /// The application's icon, drawn on a plate of this colour (`sync_icon`).
+    IconDrawn { plate: egui::Color32, icon: std::sync::Arc<egui::IconData> },
     /// One of the user's files, read off the UI thread (`reload_user_file`);
     /// `None` when reading it failed outright.
     UserFileRead { kind: crate::user::UserFile, read: Option<Box<crate::user::Read>> },

@@ -98,7 +98,7 @@ fn main() -> eframe::Result<()> {
             .with_decorations(read.settings.window_decorations)
             // The launcher's icon and the window's are one file, so the task
             // switcher shows what the desktop entry showed.
-            .with_icon(ui::icon::app_icon());
+            .with_icon(ui::icon::default_app_icon());
     // Where it was, when the platform is one that says. Left off entirely
     // rather than passed a placeholder: an unset position is the window
     // manager placing the window, which is what a first ever start wants.

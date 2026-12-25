@@ -18541,3 +18541,26 @@ fn main(el: DOMElement)
         state.apply(Action::FsChanged(vec![(other.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(state.elsewhere.is_empty(), "nobody says more of a file that has changed since");
     }
+
+/// The icon follows `colors.json`, once the colour has stopped moving.
+#[test]
+fn the_icon_follows_the_colour_once_it_settles() {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let draw = |state: &mut AppState| {
+        state.sync_icon(&w);
+        while state.icon_drawing {
+            let action = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the icon is drawn");
+            state.apply(action, &w);
+        }
+    };
+    draw(&mut state);
+    let before = state.app_icon();
+    state.theme.colors.icon = egui::Color32::from_rgb(0x10, 0x80, 0x40);
+    state.sync_settings(&w);
+    draw(&mut state);
+    assert!(std::sync::Arc::ptr_eq(&before, &state.app_icon()), "still being dragged");
+    state.colors_touched = None;
+    draw(&mut state);
+    assert_ne!(before.rgba, state.app_icon().rgba);
+}

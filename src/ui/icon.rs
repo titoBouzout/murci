@@ -12,6 +12,12 @@
 //! which nothing else defines — reach Material. So an icon is a `&str` constant
 //! and a plain label renders it; no separate font family, no size juggling.
 
+use crate::user::colors::Colors;
+use egui::Color32;
+use std::sync::Arc;
+use vello_cpu::color::{AlphaColor, Srgb};
+use vello_cpu::kurbo;
+
 /// Material Symbols, filled, ~1.4 MB, compiled in. Apache-2.0, like the rest
 /// of the Material set — the licence travels with the file in the repository.
 ///
@@ -289,176 +295,123 @@ pub fn completion(kind: u32) -> (&'static str, &'static str) {
 
 /// The same file the desktop entry installs, compiled in: one icon, so the
 /// window in the task switcher and the launcher entry cannot drift apart.
-///
-/// One artwork, not one per desktop theme. A mark that carries its own plate
-/// is legible on a pale panel and a dark one alike, and a second file is a
-/// second thing to keep in step for a difference nobody asked for — the
-/// launcher's idea of light and dark is the launcher's.
 const APP_SVG: &str = include_str!("../../assets/desktop/murci.svg");
 
-/// How big the window icon is rasterised, in pixels. Twice the artwork's 64,
-/// because a title bar on a scaled desktop asks for more than 64 and scaling a
-/// bitmap up is what makes an icon look like a screenshot of an icon.
-const APP_PX: usize = 128;
+/// How big the window icon is rasterised, in pixels: larger than the artwork,
+/// because a title bar on a scaled desktop asks for more.
+const APP_PX: u16 = 128;
 
-/// The icon every window wears, drawn from the SVG rather than from a bitmap
-/// checked in beside it.
-///
-/// The artwork is rounded rectangles, ellipses and polygons — the three shapes
-/// a flat mark is made of, and enough for a bat's face at the size an icon is
-/// actually seen at — so this reads them out of the file and fills them in
-/// order. No SVG
-/// library, no build step, and no second copy of the icon to keep in step with
-/// the first. Anything it cannot parse simply is not painted: a window with
-/// the platform's default icon is a cosmetic loss, never a reason not to
-/// start.
-///
-/// Rasterised once and handed out as an `Arc` after that: a second window
-/// rebuilds its `ViewportBuilder` every frame, and painting the icon again for
-/// each of those frames is work proportional to nothing at all.
-pub fn app_icon() -> std::sync::Arc<egui::IconData> {
-    static ICON: std::sync::OnceLock<std::sync::Arc<egui::IconData>> = std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
-        let scale = APP_PX as f32 / 64.0;
-        let mut rgba = vec![0u8; APP_PX * APP_PX * 4];
-        for shape in shapes(APP_SVG) {
-            paint(&mut rgba, &shape, scale);
+/// The artwork on a plate of another colour, which `colors.json` names as
+/// `icon`. The file carries the default one.
+pub fn app_svg(plate: Color32) -> String {
+    let fill = |color: Color32| {
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        let fill = format!("fill=\"#{r:02x}{g:02x}{b:02x}\"");
+        // Apart from the colour: not every SVG renderer reads `#rrggbbaa`.
+        match a {
+            255 => fill,
+            _ => format!("{fill} fill-opacity=\"{:.3}\"", f32::from(a) / 255.0),
         }
-        std::sync::Arc::new(egui::IconData {
-            rgba,
-            width: APP_PX as u32,
-            height: APP_PX as u32,
-        })
+    };
+    APP_SVG.replacen(&fill(Colors::default().icon), &fill(plate), 1)
+}
+
+/// The icon on the default plate, drawn once.
+pub fn default_app_icon() -> Arc<egui::IconData> {
+    static ICON: std::sync::OnceLock<Arc<egui::IconData>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| draw(APP_SVG)).clone()
+}
+
+/// The icon every window wears, on a plate of this colour.
+pub fn app_icon(plate: Color32) -> Arc<egui::IconData> {
+    match plate == Colors::default().icon {
+        true => default_app_icon(),
+        false => draw(&app_svg(plate)),
+    }
+}
+
+fn draw(svg: &str) -> Arc<egui::IconData> {
+    // On this thread: the default may start a pool for one small picture.
+    let settings = vello_cpu::RenderSettings { num_threads: 0, ..Default::default() };
+    let mut canvas = vello_cpu::RenderContext::new_with(APP_PX, APP_PX, settings);
+    canvas.set_transform(kurbo::Affine::scale(f64::from(APP_PX) / 64.0));
+    for shape in shapes(svg) {
+        if let Some(fill) = shape.fill {
+            canvas.set_paint(fill);
+            canvas.fill_path(&shape.path);
+        }
+        if let Some((color, width)) = shape.stroke {
+            canvas.set_paint(color);
+            // Round caps and joins, kurbo's own default and all the artwork uses.
+            canvas.set_stroke(kurbo::Stroke::new(width));
+            canvas.stroke_path(&shape.path);
+        }
+    }
+    canvas.flush();
+    let mut pixels = vello_cpu::Pixmap::new(APP_PX, APP_PX);
+    canvas.render(&mut pixels, &mut vello_cpu::Resources::new());
+    Arc::new(egui::IconData {
+        rgba: pixels.take_rgba8(vello_cpu::peniko::ImageAlphaType::Alpha),
+        width: APP_PX.into(),
+        height: APP_PX.into(),
     })
-    .clone()
 }
 
-/// One shape of the artwork and the colour it is filled with.
+/// One shape of the artwork and what it is painted with.
 struct Shape {
-    kind: Kind,
-    fill: [u8; 3],
+    path: kurbo::BezPath,
+    fill: Option<AlphaColor<Srgb>>,
+    stroke: Option<(AlphaColor<Srgb>, f64)>,
 }
 
-/// What the drawing is made of. Each answers two questions and nothing else:
-/// which pixels it can possibly reach, and whether a point is inside it —
-/// which is all filling one needs.
-enum Kind {
-    /// `x`, `y`, `w`, `h` and the corner radius.
-    Rect(f32, f32, f32, f32, f32),
-    /// Centre, then the two radii.
-    Ellipse(f32, f32, f32, f32),
-    /// The points, in order, closed by the last returning to the first.
-    Poly(Vec<(f32, f32)>),
-}
-
-impl Kind {
-    /// The box outside which nothing of this shape is drawn — so painting
-    /// never walks the whole square for a mark a few points across.
-    fn bounds(&self) -> (f32, f32, f32, f32) {
-        match self {
-            Kind::Rect(x, y, w, h, _) => (*x, *y, x + w, y + h),
-            Kind::Ellipse(cx, cy, rx, ry) => (cx - rx, cy - ry, cx + rx, cy + ry),
-            Kind::Poly(points) => points.iter().fold(
-                (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
-                |(x0, y0, x1, y1), (x, y)| (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y)),
-            ),
-        }
-    }
-
-    fn contains(&self, px: f32, py: f32) -> bool {
-        match self {
-            Kind::Rect(x, y, w, h, r) => inside(px, py, *x, *y, x + w, y + h, *r),
-            Kind::Ellipse(cx, cy, rx, ry) => {
-                if *rx <= 0.0 || *ry <= 0.0 {
-                    return false;
-                }
-                let (dx, dy) = ((px - cx) / rx, (py - cy) / ry);
-                dx * dx + dy * dy <= 1.0
-            }
-            // Even-odd: a ray to the right, counting the edges it crosses. It
-            // is what makes a wing with a scalloped trailing edge one shape
-            // rather than several.
-            Kind::Poly(points) => {
-                let mut inside = false;
-                let mut j = points.len().wrapping_sub(1);
-                for i in 0..points.len() {
-                    let (xi, yi) = points[i];
-                    let (xj, yj) = points[j];
-                    if (yi > py) != (yj > py)
-                        && px < (xj - xi) * (py - yi) / (yj - yi) + xi
-                    {
-                        inside = !inside;
-                    }
-                    j = i;
-                }
-                inside
-            }
-        }
-    }
-}
-
-/// Every shape in the document, in the order they are drawn, each carrying the
-/// fill it was given or the one its `<g>` hands down.
+/// Every shape in the document, in the order they are drawn. It reads the part
+/// of SVG the artwork is written in; what it cannot read is not painted.
 fn shapes(svg: &str) -> Vec<Shape> {
     let mut out = Vec::new();
-    // The only inheritance this artwork uses: a group that names a colour for
-    // the shapes inside it. It ends at `</g>`, which is the whole of the model.
-    let mut group: Option<[u8; 3]> = None;
+    // What the `<g>` around a shape hands down. Groups are never nested.
+    let mut group = "";
     for tag in svg.split('<').skip(1) {
-        if let Some(rest) = tag.strip_prefix("g ") {
-            group = attr(rest, "fill").and_then(colour);
-            continue;
-        }
         if tag.starts_with("/g") {
-            group = None;
+            group = "";
             continue;
         }
         let Some((name, rest)) = tag.split_once(' ') else { continue };
-        let Some(fill) = attr(rest, "fill").and_then(colour).or(group) else {
+        if name == "g" {
+            group = rest;
             continue;
-        };
-        let number = |name| attr(rest, name).and_then(|v| v.parse::<f32>().ok());
-        let kind = match name {
-            "rect" => {
-                let (Some(w), Some(h)) = (number("width"), number("height")) else {
-                    continue;
-                };
-                Kind::Rect(
-                    number("x").unwrap_or(0.0),
-                    number("y").unwrap_or(0.0),
-                    w,
-                    h,
-                    number("rx").unwrap_or(0.0),
-                )
-            }
-            "ellipse" => {
-                let (Some(rx), Some(ry)) = (number("rx"), number("ry")) else {
-                    continue;
-                };
-                Kind::Ellipse(
-                    number("cx").unwrap_or(0.0),
-                    number("cy").unwrap_or(0.0),
-                    rx,
-                    ry,
-                )
-            }
-            "polygon" => {
-                let Some(points) = attr(rest, "points") else { continue };
-                let points: Vec<(f32, f32)> = points
-                    .split_whitespace()
-                    .filter_map(|pair| pair.split_once(','))
-                    .filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
-                    .collect();
-                if points.len() < 3 {
-                    continue;
-                }
-                Kind::Poly(points)
-            }
-            _ => continue,
-        };
-        out.push(Shape { kind, fill });
+        }
+        let Some(path) = outline(name, rest) else { continue };
+        let said = |name| attr(rest, name).or_else(|| attr(group, name));
+        let number = |name| said(name).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+        out.push(Shape {
+            path,
+            fill: said("fill").and_then(colour).map(|c| c.multiply_alpha(number("fill-opacity"))),
+            stroke: said("stroke").and_then(colour).map(|c| (c, f64::from(number("stroke-width")))),
+        });
     }
     out
+}
+
+fn outline(name: &str, tag: &str) -> Option<kurbo::BezPath> {
+    use kurbo::Shape as _;
+    // How far a curve may stray from the circle it stands for, in the
+    // artwork's units: well under a pixel.
+    const TOLERANCE: f64 = 0.01;
+    let number = |name| attr(tag, name).and_then(|v| v.parse::<f64>().ok());
+    let or_zero = |name| number(name).unwrap_or(0.0);
+    match name {
+        "rect" => {
+            let (x, y) = (or_zero("x"), or_zero("y"));
+            let (right, bottom) = (x + number("width")?, y + number("height")?);
+            Some(kurbo::RoundedRect::new(x, y, right, bottom, or_zero("rx")).to_path(TOLERANCE))
+        }
+        "ellipse" => {
+            let centre = (or_zero("cx"), or_zero("cy"));
+            Some(kurbo::Ellipse::new(centre, (number("rx")?, number("ry")?), 0.0).to_path(TOLERANCE))
+        }
+        "path" => kurbo::BezPath::from_svg(attr(tag, "d")?).ok(),
+        _ => None,
+    }
 }
 
 /// The value of one attribute of a tag: `name="value"`, which is how this file
@@ -477,65 +430,10 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
-fn colour(value: &str) -> Option<[u8; 3]> {
-    let hex = value.strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
-    Some([byte(0)?, byte(2)?, byte(4)?])
-}
-
-/// One shape, blended over what is already there.
-///
-/// Coverage is sampled on a 4×4 grid inside each pixel rather than computed
-/// exactly: it is what gives the corners and the edges their smoothness, and at
-/// sixteen points per pixel of a 128-pixel square it is a few hundred thousand
-/// tests, once, at startup.
-fn paint(rgba: &mut [u8], shape: &Shape, scale: f32) {
-    let (x0, y0, x1, y1) = shape.kind.bounds();
-    let (x0, y0, x1, y1) = (x0 * scale, y0 * scale, x1 * scale, y1 * scale);
-    // Only the pixels the shape can reach, never the whole square.
-    let first_col = (x0.floor().max(0.0)) as usize;
-    let last_col = (x1.ceil().min(APP_PX as f32)) as usize;
-    let first_row = (y0.floor().max(0.0)) as usize;
-    let last_row = (y1.ceil().min(APP_PX as f32)) as usize;
-    const N: usize = 4;
-    for row in first_row..last_row {
-        for col in first_col..last_col {
-            let mut hits = 0;
-            for sy in 0..N {
-                for sx in 0..N {
-                    let px = col as f32 + (sx as f32 + 0.5) / N as f32;
-                    let py = row as f32 + (sy as f32 + 0.5) / N as f32;
-                    if shape.kind.contains(px / scale, py / scale) {
-                        hits += 1;
-                    }
-                }
-            }
-            if hits == 0 {
-                continue;
-            }
-            let a = hits as f32 / (N * N) as f32;
-            let at = (row * APP_PX + col) * 4;
-            for channel in 0..3 {
-                let under = rgba[at + channel] as f32;
-                rgba[at + channel] = (under + (shape.fill[channel] as f32 - under) * a) as u8;
-            }
-            let under = rgba[at + 3] as f32;
-            rgba[at + 3] = (under + (255.0 - under) * a) as u8;
-        }
-    }
-}
-
-fn inside(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
-    if px < x0 || px > x1 || py < y0 || py > y1 {
-        return false;
-    }
-    // Outside the corner boxes there is nothing to round.
-    let dx = (x0 + r - px).max(px - (x1 - r)).max(0.0);
-    let dy = (y0 + r - py).max(py - (y1 - r)).max(0.0);
-    dx * dx + dy * dy <= r * r
+/// `none` is not a colour, and paints nothing.
+fn colour(value: &str) -> Option<AlphaColor<Srgb>> {
+    let [r, g, b, a] = crate::user::colors::parse(value)?.to_srgba_unmultiplied();
+    Some(AlphaColor::from_rgba8(r, g, b, a))
 }
 
 #[cfg(test)]
@@ -648,49 +546,43 @@ mod tests {
         }
     }
 
-    /// The icon the windows wear is the icon on disk: every shape in the file
-    /// is read, and the artwork actually lands in the pixels.
-    ///
-    /// The parser here is three shapes wide on purpose and the SVG is edited by
-    /// hand, so an element it cannot read is never an error — the shape is
-    /// simply not painted, and the only place that shows is a window on
-    /// somebody's desktop, which the ninth rule says not to go looking at.
+    /// One pixel of an icon, at a point of the artwork.
+    fn at(icon: &egui::IconData, x: usize, y: usize) -> [u8; 4] {
+        let scale = usize::from(super::APP_PX) / 64;
+        let at = (y * scale * usize::from(super::APP_PX) + x * scale) * 4;
+        icon.rgba[at..at + 4].try_into().expect("a pixel is four bytes")
+    }
+
+    /// The parser reads only part of SVG and the file is edited by hand, so a
+    /// shape it cannot read would simply be missing from the windows.
     #[test]
     fn the_app_icon_is_the_svg_that_is_shipped() {
         let shapes = super::shapes(super::APP_SVG);
-        let drawn = ["<rect", "<ellipse", "<polygon"]
-            .iter()
-            .map(|tag| super::APP_SVG.matches(tag).count())
-            .sum::<usize>();
-        assert_eq!(shapes.len(), drawn, "every shape in the file is painted");
-        // The head is what the icon is: two ear polygons and the ellipse
-        // between them, all in the one dark colour, and the rest is the plate
-        // and the face drawn on it.
-        let bat = super::colour("#1c2044").unwrap();
-        assert_eq!(shapes.iter().filter(|s| s.fill == bat).count(), 3);
+        let drawn: usize = ["<rect", "<ellipse", "<path"].iter().map(|tag| super::APP_SVG.matches(tag).count()).sum();
+        assert_eq!(shapes.len(), drawn, "every shape in the file is read");
+        assert!(shapes.iter().all(|s| s.fill.is_some() || s.stroke.is_some()), "and painted");
 
-        let icon = super::app_icon();
-        let at = |x: usize, y: usize| {
-            let at = (y * super::APP_PX + x) * 4;
-            &icon.rgba[at..at + 4]
-        };
-        // The plate, at the very edge of the square.
-        assert_eq!(at(8, super::APP_PX / 2), [84, 96, 230, 255]);
-        // A corner is rounded away, so nothing was painted there at all.
-        assert_eq!(at(0, 0)[3], 0);
-        // The brow, an ear and the inside of that ear, at twice the artwork's
-        // coordinates: the ellipse, the polygon under it and the polygon over
-        // it are each painted, and in that order.
-        assert_eq!(at(64, 58)[..3], bat);
-        assert_eq!(at(30, 50)[..3], bat);
-        assert_eq!(at(36, 40)[..3], super::colour("#3b43a8").unwrap());
-        // The muzzle sits on the face, and a fang on the muzzle — which is
-        // two artwork points wide, so it is asked to be lighter rather than to
-        // be exactly white.
-        assert_eq!(at(64, 91)[..3], super::colour("#2b3168").unwrap());
-        assert!(at(60, 104)[0] > at(64, 91)[0], "the fangs are on the muzzle");
-        // And an eye is the one warm colour in the artwork.
-        assert_eq!(at(48, 74)[..3], super::colour("#ffd166").unwrap());
+        let icon = super::default_app_icon();
+        assert_eq!(at(&icon, 4, 10), super::Colors::default().icon.to_array(), "the plate");
+        assert_eq!(at(&icon, 0, 0)[3], 0, "a corner is rounded away");
+        assert_eq!(at(&icon, 32, 25), [0x2b, 0x25, 0x47, 255], "the brow");
+        assert_eq!(at(&icon, 20, 18), [0xf2, 0x9b, 0xb7, 255], "the inside of an ear");
+        assert_eq!(at(&icon, 10, 36), [0x56, 0x4a, 0x8c, 255], "a wing");
+    }
+
+    /// The plate takes the colour, translucent ones included, and nothing else
+    /// of the picture does.
+    #[test]
+    fn the_plate_is_the_colour_asked_for() {
+        use egui::Color32;
+        let default = super::Colors::default().icon;
+        assert_eq!(super::app_svg(default), super::APP_SVG);
+        let icon = super::app_icon(Color32::from_rgb(0x10, 0x80, 0x40));
+        assert_eq!(at(&icon, 4, 10), [0x10, 0x80, 0x40, 255]);
+        assert_eq!(at(&icon, 32, 25), at(&super::default_app_icon(), 32, 25));
+        let clear = super::app_icon(Color32::TRANSPARENT);
+        assert_eq!(at(&clear, 4, 10)[3], 0);
+        assert_eq!(at(&clear, 32, 25)[3], 255);
     }
 
     /// An icon's colour is named as a scope, and the scheme is asked about

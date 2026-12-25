@@ -50,6 +50,8 @@ pub struct App {
     /// when it was read. Windows may wear different ones, so this is per
     /// *pass* rather than per frame, and only when it changed: see `dress`.
     applied_scheme: (u64, u64),
+    /// The icon the root window wears.
+    applied_icon: std::sync::Arc<egui::IconData>,
     /// And the size egui's own text styles were last set to, for the same
     /// reason: it is a window's, so it is per pass rather than per frame.
     applied_ui_font: f32,
@@ -133,6 +135,7 @@ impl App {
             applied_zoom: 1.0,
             applied_fonts: (String::new(), 0),
             applied_scheme: (0, 0),
+            applied_icon: ui::icon::default_app_icon(),
             applied_ui_font: 0.0,
             wayland: on_wayland(cc),
             away: None,
@@ -671,6 +674,7 @@ impl eframe::App for App {
             applied_zoom,
             applied_fonts,
             applied_scheme,
+            applied_icon,
             applied_ui_font,
             wayland,
             away,
@@ -746,6 +750,12 @@ impl eframe::App for App {
         claim_drop(&ctx, state, workers, root);
         pointer(&ctx, state);
         title(&ctx, state, root);
+        // The other windows are told by the builder they are made from.
+        let icon = state.app_icon();
+        if !std::sync::Arc::ptr_eq(&icon, applied_icon) {
+            *applied_icon = icon.clone();
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Icon(Some(icon)));
+        }
         geometry(&ctx, state, workers, root);
 
         // The rest are viewports of this one — real OS windows that share every
@@ -787,7 +797,7 @@ impl eframe::App for App {
                 // is built with its decorations, so this is not a preference a
                 // window can change for itself anyway.
                 .with_decorations(state.settings().window_decorations)
-                .with_icon(ui::icon::app_icon());
+                .with_icon(state.app_icon());
             if let Some(pos) = placed
                 .filter(|_| !dropped)
                 .and_then(|g| g.pos())
@@ -938,6 +948,7 @@ impl eframe::App for App {
         }
         // A scheme asked for since the last frame, read off this thread.
         state.sync_scheme(workers);
+        state.sync_icon(workers);
         // And what is on screen, for the colourer to put first, and what it
         // is to keep ready besides.
         state.sync_showing(workers);
@@ -1197,6 +1208,9 @@ impl eframe::App for App {
         }
         if colors && let Err(err) = self.state.theme().colors.save() {
             eprintln!("colors: {err}");
+        }
+        if colors && let Err(err) = crate::user::save_icon(self.state.theme().colors.icon) {
+            eprintln!("icon: {err}");
         }
         // And the four the settings window edits, for the same reason: a
         // hover delay dragged and the editor closed a moment later is a

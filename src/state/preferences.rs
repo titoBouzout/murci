@@ -850,6 +850,30 @@ impl AppState {
         } });
     }
 
+    /// The icon the windows wear.
+    pub fn app_icon(&self) -> std::sync::Arc<egui::IconData> {
+        self.icon.as_ref().map_or_else(crate::ui::icon::default_app_icon, |(_, icon)| icon.clone())
+    }
+
+    /// Keep the icon on the plate `colors.json` names, in the windows and in
+    /// the file the launcher shows. One drawing in flight, and none while the
+    /// colour is still being dragged. The first frame asks too: an install
+    /// puts the default file back.
+    pub fn sync_icon(&mut self, w: &Workers) {
+        let plate = self.theme.colors.icon;
+        if self.icon_drawing || self.colors_touched.is_some() || self.icon.as_ref().is_some_and(|(drawn, _)| *drawn == plate) {
+            return;
+        }
+        self.icon_drawing = true;
+        let tx = w.actions.clone();
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Drawing the icon").passing().start(&tx);
+            let _ = tx.send(Action::IconDrawn { plate, icon: crate::ui::icon::app_icon(plate) });
+            if let Err(err) = crate::user::save_icon(plate) {
+                task.fail(format!("icon: {err}"));
+            }
+        });
+    }
+
     pub(super) fn save_metrics(&mut self, w: &Workers) {
         let metrics = self.theme.metrics.clone();
         let tx = w.actions.clone();

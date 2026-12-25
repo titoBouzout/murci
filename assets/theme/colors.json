@@ -51,5 +51,8 @@
   "grammar": "#5ca89e",
 
   // Line under other uses of the name at the caret.
-  "occurrence": "#a6e22e"
+  "occurrence": "#a6e22e",
+
+  // Background of the application's icon, in the task bar and the applications menu. The desktop may take a while to show a change.
+  "icon": "#5460e6"
 }

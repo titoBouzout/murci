@@ -1080,6 +1080,10 @@ pub struct AppState {
     reload_asked: Option<Option<String>>,
     colors_known: crate::user::colors::Colors,
     colors_touched: Option<std::time::Instant>,
+    /// The application's icon and the plate colour it was drawn on; `None`
+    /// until the first one is drawn (`sync_icon`).
+    icon: Option<(egui::Color32, std::sync::Arc<egui::IconData>)>,
+    icon_drawing: bool,
     /// Files that changed on disk while the buffer held unsaved work, and
     /// which the user has already been asked about. A watcher reports a save
     /// by another program as a burst of events, and asking the same question
@@ -1378,6 +1382,8 @@ impl Default for AppState {
             reload_asked: None,
             colors_known: crate::user::colors::Colors::default(),
             colors_touched: None,
+            icon: None,
+            icon_drawing: false,
             conflicts: HashSet::new(),
             cut: Vec::new(),
             paste_indent: None,
@@ -3591,6 +3597,10 @@ impl AppState {
             // mark waiting for it.
             Action::SchemeLoaded { asked, scheme, errors, announce } => {
                 self.scheme_loaded(asked, *scheme, errors, announce)
+            }
+            Action::IconDrawn { plate, icon } => {
+                self.icon_drawing = false;
+                self.icon = Some((plate, icon));
             }
             Action::UserFileWritten { path, mark } => {
                 self.user_marks.insert(path, mark);

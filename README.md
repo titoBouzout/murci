@@ -21,7 +21,7 @@ A native code editor for Linux, macOS and Windows, written in Rust.
   menu entry.
 - **One folder**: the program and all it keeps. Move it and it all moves.
 
-Short for *murciélago* — a bat, which is what the icon is.
+Short for *murciélago* — a bat, in memory of my cat Murci.
 
 ## Download
 

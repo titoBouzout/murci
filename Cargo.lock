@@ -2067,6 +2067,7 @@ dependencies = [
  "trash",
  "unicode-segmentation",
  "unicode-width",
+ "vello_cpu",
  "winit",
  "wl-clipboard-rs",
  "zbus",

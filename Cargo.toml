@@ -83,6 +83,9 @@ unicode-width = { version = "0.2.3", default-features = false }
 # from inside text layout, on the UI thread, and waits for the answer. It
 # also turns on epaint's `color_fonts`, which is what draws a colour emoji.
 egui_system_font_provider = "0.38.0"
+# Draws the application's icon from its SVG (`ui::icon`). What epaint draws
+# glyphs with, at the version it resolves, so it is one copy.
+vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "u8_pipeline"] }
 # The charmap of the bundled emoji font, asked by `workers::glyphs` before it
 # offers that font. The version epaint resolves, so it is one copy.
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }

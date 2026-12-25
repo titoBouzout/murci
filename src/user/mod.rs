@@ -562,6 +562,26 @@ pub fn portable_root() -> Option<&'static Path> {
     .as_deref()
 }
 
+/// Put the application's icon, on a plate of this colour, over the one the
+/// desktop entry names. Only where an install put one: a build run from
+/// `target/` has none, and a folder that cannot be written keeps its own.
+pub fn save_icon(plate: egui::Color32) -> Result<(), String> {
+    match portable_root() {
+        Some(root) => replace_icon(&root.join("murci.svg"), plate),
+        None => Ok(()),
+    }
+}
+
+fn replace_icon(path: &Path, plate: egui::Color32) -> Result<(), String> {
+    let svg = crate::ui::icon::app_svg(plate);
+    match std::fs::read(path) {
+        Ok(held) if held == svg.as_bytes() => Ok(()),
+        Ok(_) => crate::disk::write(path, svg.as_bytes()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 /// The platform's own folder for a kind of thing, for when the install folder
 /// cannot be written to. `config` picks between the config and the data
 /// directory, which on Windows are the same two variables read in the other
@@ -1087,6 +1107,19 @@ pub fn path_for(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The launcher's icon is repainted where an install put one, and never
+    /// made where there is none.
+    #[test]
+    fn the_installed_icon_takes_the_plate_and_is_never_made() {
+        let path = crate::testing::temp_path("murci.svg");
+        let plate = egui::Color32::from_rgb(0x10, 0x80, 0x40);
+        replace_icon(&path, plate).unwrap();
+        assert!(!path.exists());
+        std::fs::write(&path, "an older icon").unwrap();
+        replace_icon(&path, plate).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), crate::ui::icon::app_svg(plate));
+    }
 
     /// A file half typed says nothing new: what was in force stays, where the
     /// defaults used to come back until the comma did.

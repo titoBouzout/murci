@@ -108,6 +108,7 @@ colors! {
     invisible = "invisible", "Labels for characters that have no shape of their own, such as a zero-width space.", 0xb9 0x7d 0x4a;
     grammar = "grammar", "Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.", 0x5c 0xa8 0x9e;
     occurrence = "occurrence", "Line under other uses of the name at the caret.", 0xa6 0xe2 0x2e;
+    icon = "icon", "Background of the application's icon, in the task bar and the applications menu. The desktop may take a while to show a change.", 0x54 0x60 0xe6;
 }
 
 impl Colors {
@@ -234,6 +235,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("selection", "Lists and Fields"),
     ("error", "Diagnostics"),
     ("invisible", "Text Marks"),
+    ("icon", "Application Icon"),
 ];
 
 #[cfg(test)]
