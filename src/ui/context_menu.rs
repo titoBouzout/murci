@@ -56,7 +56,12 @@ pub fn show(state: &AppState, popup: egui::Popup<'_>, id: MenuId, target: &Targe
         // little as it takes to fit and leaves its corner at the pointer
         // whenever it does. Only a menu taller than the whole window has
         // nowhere to slide to, and there `menu::scrolled` still gives it a bar.
-        .align(egui::RectAlign::BOTTOM_START)
+        // The status line's is the exception: it stands on the line, which is
+        // the edge of the window, and covers none of what it is about.
+        .align(match id {
+            MenuId::Status => egui::RectAlign::TOP_START,
+            _ => egui::RectAlign::BOTTOM_START,
+        })
         .align_alternatives(&[])
         .show(|ui| {
             super::menu::scrolled(state, ui, |ui| {

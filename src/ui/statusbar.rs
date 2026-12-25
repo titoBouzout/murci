@@ -29,7 +29,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // The bar where nothing is on it. Before the items, which are over it.
     let bar = ui.max_rect() + theme.metrics.statusbar_padding.margin();
     let bare = ui.interact(bar, ui.scope_id().with("bare"), egui::Sense::click() - egui::Sense::FOCUSABLE);
-    menu_on(ui, &bare);
+    menu_on(state, ui, &bare);
 
     // Centred down the bar's whole height, not down whatever a row of text
     // happens to be: `horizontal` assumes one interactive widget's height and
@@ -290,11 +290,17 @@ fn selection(doc: &Document, view: &crate::state::tab::EditorView) -> (usize, us
 }
 
 /// A right click on something of the line that has no words of its own.
-pub(super) fn menu_on(ui: &egui::Ui, response: &egui::Response) {
-    if response.secondary_clicked()
-        && let Some(at) = response.interact_pointer_pos()
-    {
-        super::words::ask(ui.ctx(), MenuId::Status, at, String::new());
+pub(super) fn menu_on(state: &AppState, ui: &egui::Ui, response: &egui::Response) {
+    if response.secondary_clicked() {
+        open_menu(state, ui, String::new());
+    }
+}
+
+/// The line's menu, level with the pointer and standing on the bar.
+fn open_menu(state: &AppState, ui: &egui::Ui, about: String) {
+    if let Some(pointer) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+        let top = (ui.max_rect() + state.theme().metrics.statusbar_padding.margin()).top();
+        super::words::ask(ui.ctx(), MenuId::Status, egui::pos2(pointer.x, top), about);
     }
 }
 
@@ -375,7 +381,9 @@ fn place(
     }
     let at = super::ink::seat(ui.painter(), egui::pos2(rect.left() + lead, rect.center().y), &galley, &font);
     super::words::whole(state, &response, &galley);
-    super::words::paint(ui, &response, at, galley, color, MenuId::Status);
+    if let Some(asked) = super::words::paint(ui, &response, at, galley, color) {
+        open_menu(state, ui, asked);
+    }
     response
 }
 
@@ -976,8 +984,8 @@ mod tests {
         assert_eq!(counts(&said(&state)), [pair(INFO, "2"), pair(WARNING, ""), pair(ERROR, "1")]);
     }
 
-    /// A right click anywhere on the line opens its menu, with Copy only over
-    /// words, and what is unticked there goes from the line and comes back.
+    /// A right click anywhere on the line opens its menu above it, with Copy last
+    /// and only over words, and what is unticked there goes from the line and comes back.
     #[test]
     fn the_line_shows_what_its_menu_says() {
         use crate::keymap::command::{Command, Target};
@@ -998,7 +1006,10 @@ mod tests {
             let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 600.0));
             let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let out = crate::testing::frame(&ctx, raw, |ui| {
-                egui::Panel::bottom("bar").exact_size(bar.height()).show(ui, |ui| super::ui(state, ui));
+                egui::Panel::bottom("bar")
+                    .exact_size(bar.height())
+                    .frame(egui::Frame::NONE.inner_margin(state.theme().metrics.statusbar_padding.margin()))
+                    .show(ui, |ui| super::ui(state, ui));
                 crate::ui::words::menu(state, ui, &mut Vec::new());
             });
             let words = out.shapes.into_iter().filter_map(|shape| match shape.shape {
@@ -1021,6 +1032,12 @@ mod tests {
             let menu = frame(&state, vec![]);
             assert!(has(&menu, "Column Number"), "no menu at {pos:?}: {menu:?}");
             assert_eq!(has(&menu, "Copy"), words, "at {pos:?}");
+            let rows: Vec<_> = menu.iter().filter(|(text, _)| text == "Copy" || StatusItem::ALL.iter().any(|item| item.caption() == text)).collect();
+            assert!(rows.iter().all(|(_, at)| at.y < bar.top()), "over the line at {pos:?}: {rows:?}");
+            let last = rows.iter().max_by(|a, b| a.1.y.total_cmp(&b.1.y)).unwrap();
+            assert_eq!(last.0, if words { "Copy" } else { "Syntax" });
+            // It stands on the line, not somewhere above it.
+            assert!(bar.top() - last.1.y < 30.0, "{last:?}");
         }
 
         let flip = |state: &mut crate::state::AppState, item: StatusItem| {

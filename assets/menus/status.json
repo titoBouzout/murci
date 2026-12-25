@@ -1,6 +1,4 @@
 [
-  { "caption": "Copy", "command": "copy" },
-  { "caption": "-" },
   { "caption": "Line Number", "command": "toggle_status_item", "args": { "item": "line_number" } },
   { "caption": "Column Number", "command": "toggle_status_item", "args": { "item": "column_number" } },
   { "caption": "Selected Characters", "command": "toggle_status_item", "args": { "item": "selection" } },
@@ -14,5 +12,7 @@
   { "caption": "Language Server", "command": "toggle_status_item", "args": { "item": "language_server" } },
   { "caption": "Git Branch", "command": "toggle_status_item", "args": { "item": "branch" } },
   { "caption": "Indentation and Line Endings", "command": "toggle_status_item", "args": { "item": "indentation" } },
-  { "caption": "Syntax", "command": "toggle_status_item", "args": { "item": "syntax" } }
+  { "caption": "Syntax", "command": "toggle_status_item", "args": { "item": "syntax" } },
+  { "caption": "-" },
+  { "caption": "Copy", "command": "copy" }
 ]

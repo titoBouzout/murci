@@ -72,7 +72,7 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
     super::tooltip::on(state, &response, hint);
-    super::statusbar::menu_on(ui, &response);
+    super::statusbar::menu_on(state, ui, &response);
 
     // Going from tab to tab is no reason to stop looking at it.
     let tabs = ui.data(|d| d.get_temp::<egui::Rect>(super::tabs_id(window)));

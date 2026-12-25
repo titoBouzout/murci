@@ -51,7 +51,9 @@ pub fn label(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
     let (at, galley, response) = egui::Label::new(text).selectable(true).layout_in_ui(ui);
     let color = ui.visuals().text_color();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
-    paint(ui, &response, at, galley, color, MenuId::Widget);
+    if let Some(asked) = paint(ui, &response, at, galley, color) {
+        ask_here(ui, asked);
+    }
     response
 }
 
@@ -61,7 +63,9 @@ pub fn line(state: &AppState, ui: &mut Ui, text: impl Into<egui::WidgetText>) ->
     let color = ui.visuals().text_color();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
     whole(state, &response, &galley);
-    paint(ui, &response, at, galley, color, MenuId::Widget);
+    if let Some(asked) = paint(ui, &response, at, galley, color) {
+        ask_here(ui, asked);
+    }
     response
 }
 
@@ -73,16 +77,24 @@ pub fn whole(state: &AppState, response: &Response, galley: &Galley) {
 }
 
 /// Draw words already laid out at `at`, as something that can be selected.
-/// `response` is the widget they are in, which has to sense a drag, and `menu`
-/// what a right click on them opens.
-pub fn paint(ui: &Ui, response: &Response, at: Pos2, mut galley: Arc<Galley>, color: Color32, menu: MenuId) {
-    if ui.is_rect_visible(response.rect) {
-        select(ui, response, at, &mut galley, menu);
-        ui.painter().galley(at, galley, color);
+/// `response` is the widget they are in, which has to sense a drag. Answers the
+/// words a right click asked about, for the caller to open a menu on.
+pub fn paint(ui: &Ui, response: &Response, at: Pos2, mut galley: Arc<Galley>, color: Color32) -> Option<String> {
+    if !ui.is_rect_visible(response.rect) {
+        return None;
+    }
+    let asked = select(ui, response, at, &mut galley);
+    ui.painter().galley(at, galley, color);
+    asked
+}
+
+fn ask_here(ui: &Ui, text: String) {
+    if let Some(at) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+        ask(ui.ctx(), MenuId::Widget, at, text);
     }
 }
 
-/// Open a menu at the pointer about these words, or about none.
+/// Open a menu about these words, or about none.
 pub fn ask(ctx: &Context, which: MenuId, at: Pos2, text: String) {
     // One of its own each time: one that only moved is closed by the click that moved it.
     let menu = Id::unique(("words-menu", ctx.viewport_id(), ctx.cumulative_pass_nr()));
@@ -91,7 +103,7 @@ pub fn ask(ctx: &Context, which: MenuId, at: Pos2, text: String) {
     ctx.data_mut(|d| d.insert_temp(key, Asked { menu, which, at, text }));
 }
 
-fn select(ui: &Ui, response: &Response, at: Pos2, galley: &mut Arc<Galley>, menu: MenuId) {
+fn select(ui: &Ui, response: &Response, at: Pos2, galley: &mut Arc<Galley>) -> Option<String> {
     let ctx = ui.ctx();
     let key = selected_key(ctx);
     let mut cursor = ctx
@@ -125,10 +137,9 @@ fn select(ui: &Ui, response: &Response, at: Pos2, galley: &mut Arc<Galley>, menu
     }
 
     let range = cursor.and_then(|cursor| cursor.range(galley)).filter(|range| !range.is_empty());
-    if response.secondary_clicked() && let Some(at) = pointer {
-        let text = range.map_or(galley.text(), |range| range.slice_str(galley.text())).to_owned();
-        ask(ctx, menu, at, text);
-    }
+    let asked = response
+        .secondary_clicked()
+        .then(|| range.map_or(galley.text(), |range| range.slice_str(galley.text())).to_owned());
     if let Some(range) = range {
         // Taken, so the document does not answer the same key with its own selection.
         let copy = ctx.input_mut(|i| {
@@ -141,6 +152,7 @@ fn select(ui: &Ui, response: &Response, at: Pos2, galley: &mut Arc<Galley>, menu
         }
         paint_text_selection(galley, ui.visuals(), &range, None);
     }
+    asked
 }
 
 /// Whether the menu of some words is up, which a tooltip would cover.
