@@ -591,7 +591,7 @@ pub fn serves(language: Language) -> bool {
 }
 
 /// What `MURCI_LSP_<LANG>` says for a language, if it is set at all.
-fn override_of(language: Language) -> Option<String> {
+pub fn override_of(language: Language) -> Option<String> {
     std::env::var(format!("MURCI_LSP_{}", language.lsp_id().to_uppercase())).ok()
 }
 

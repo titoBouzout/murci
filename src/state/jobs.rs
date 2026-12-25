@@ -331,9 +331,13 @@ impl AppState {
         if let Some((install, why)) = &failed {
             part(Language::Markdown, &format!("Installing {} failed: {why}\n\n", install.plan.command));
         }
-        part(Language::Markdown, if served { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
-        for server in servers {
-            part(Language::Markdown, &format!("- {} — {}\n", server.command, server.hint));
+        let variable = format!("MURCI_LSP_{}", language.lsp_id().to_uppercase());
+        let told = crate::workers::lsp::override_of(language);
+        if told.is_none() {
+            part(Language::Markdown, if served { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
+            for server in servers {
+                part(Language::Markdown, &format!("- {} — {}\n", server.command, server.hint));
+            }
         }
         match plans.first() {
             Some(plan) => {
@@ -352,6 +356,9 @@ impl AppState {
                         let env: String = step.env.iter().map(|(key, value)| format!("{key}={value} ")).collect();
                         part(Language::Bash, &format!("{env}{}\n", step.argv.join(" ")));
                     }
+                    if let Some(folder) = &plan.folder {
+                        part(Language::Markdown, &format!("\nand moves what that leaves to {}\n", folder.display()));
+                    }
                 }
                 part(
                     Language::Markdown,
@@ -364,10 +371,10 @@ impl AppState {
             }
             None => part(
                 Language::Markdown,
-                &format!(
-                    "\nNone of these can be installed from here: get one by hand, or point `MURCI_LSP_{}` at a server you already have.\n",
-                    language.lsp_id().to_uppercase()
-                ),
+                &match &told {
+                    Some(told) => format!("`{variable}` is set to `{told}`, so that is the only one used. Unset it to install another from here.\n"),
+                    None => format!("\nNone of these can be installed from here: get one by hand, or point `{variable}` at a server you already have.\n"),
+                },
             ),
         }
         if let Some((install, _)) = &failed {
@@ -475,7 +482,7 @@ impl AppState {
         use crate::workers::lsp::installable;
         self.running_jobs.iter().any(|job| match job {
             shelf::Job::Server(other) => {
-                installable(*other).any(|a| installable(language).any(|b| a.command == b.command))
+                installable(*other).any(|a| installable(language).any(|b| a.install == b.install))
             }
             _ => false,
         })

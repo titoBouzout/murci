@@ -68,20 +68,23 @@ impl Plan {
         said.any(|word| word.contains(&*root))
     }
 
-    /// Every language the installed server answers for: one install of
-    /// `typescript-language-server` is JavaScript's, TypeScript's and TSX's.
+    /// Every language this install brings a server for: that of
+    /// `typescript-language-server` is JavaScript's, TypeScript's and TSX's,
+    /// and one package has the servers of HTML, CSS and JSON.
     pub fn languages(&self) -> Vec<Language> {
-        Language::ALL
-            .iter()
-            .copied()
-            .filter(|language| candidates(*language).iter().any(|known| known.command == self.command))
-            .collect()
+        let all = || Language::ALL.iter().copied();
+        let Some(this) = all().flat_map(installable).find(|known| known.command == self.command) else {
+            return Vec::new();
+        };
+        all().filter(|language| installable(*language).any(|known| known.install == this.install)).collect()
     }
 }
 
-/// The candidates for a language that we can actually install, best first.
+/// The candidates for a language that we can actually install, best first. None
+/// where `MURCI_LSP_*` names its server: another would be installed for nothing.
 pub fn installable(language: Language) -> impl Iterator<Item = &'static Known> {
-    candidates(language).iter().filter(|known| !known.install.is_empty())
+    let ours = if override_of(language).is_some() { &[] } else { candidates(language) };
+    ours.iter().filter(|known| !known.install.is_empty())
 }
 
 /// Every candidate for a language that we can actually install, expanded, in

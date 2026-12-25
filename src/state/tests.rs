@@ -13158,6 +13158,14 @@ fn main(el: DOMElement)
         state.running_jobs.insert(shelf::Job::Server(Language::JavaScript));
         assert!(state.installing(Language::TypeScript));
         assert!(!state.installing(Language::Rust));
+        // One package, though each language has a server of its own in it.
+        state.running_jobs.insert(shelf::Job::Server(Language::Json));
+        assert!(state.installing(Language::Css) && state.installing(Language::Html));
+        assert!(!state.installing(Language::Yaml), "another package");
+        let plan = crate::workers::lsp::install_plans(Language::Json).remove(0);
+        for language in [Language::Json, Language::Css, Language::Html] {
+            assert!(plan.languages().contains(&language), "{language:?}");
+        }
     }
 
     /// Reading the log again refreshes the tab already showing it.

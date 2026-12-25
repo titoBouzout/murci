@@ -26,7 +26,7 @@ mod transport;
 pub mod typescript;
 
 pub use install::{install_plans, installable, Plan};
-pub use registry::{candidates, key_of, release_bin_dirs, serves};
+pub use registry::{candidates, key_of, override_of, release_bin_dirs, serves};
 use parse::*;
 use registry::*;
 use supervisor::*;
