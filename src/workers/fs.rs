@@ -38,6 +38,8 @@ use crate::workers::lsp::Touch;
 pub enum WatchScope {
     /// The directories the file tree shows: roots plus what is expanded.
     Tree,
+    /// The folders above a root that is not on the disk, for it coming back.
+    Missing,
     /// The directories containing open documents.
     Docs,
     /// The `.git` directory of each repository with a file open in it — one

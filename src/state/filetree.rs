@@ -25,6 +25,12 @@ pub struct DirListing {
     pub error: Option<Unlisted>,
 }
 
+impl DirListing {
+    pub fn is_missing(&self) -> bool {
+        self.error == Some(Unlisted::Missing)
+    }
+}
+
 /// Why a directory could not be listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unlisted {

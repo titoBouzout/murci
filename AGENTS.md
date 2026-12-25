@@ -30,7 +30,8 @@ cite them, so they stay, and nothing new gets one.
 - **Invalidate narrowly**: the line, directory or document that changed.
 - **Never walk or watch recursively.** Directories are listed one level at a
   time; watches are non-recursive and only for directories on screen
-  (`FileTree::visible_dirs`), added on expand, dropped on collapse.
+  (`FileTree::visible_dirs`), added on expand, dropped on collapse — and the
+  folders above a root that is missing, until it is back.
 
 What enforces it:
 

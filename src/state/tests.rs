@@ -3103,32 +3103,59 @@
         shown.until_rows(&["z", "z/b"]);
     }
 
-    /// A root deleted from the disk leaves the sidebar, open or shut, and one
-    /// that was not there to begin with keeps its row.
+    /// A root keeps its row whatever becomes of it on the disk, open or shut,
+    /// and is followed again once it is back: deleted, moved away, taken with the
+    /// folder that held it, or not there to begin with.
     #[test]
-    fn a_deleted_root_leaves_the_sidebar() {
+    fn a_missing_root_keeps_its_row_and_comes_back() {
         for shut in [false, true] {
-            let mut shown = ShownFolder::new(&format!("tree-root-gone-{shut}"), &["a"]);
-            let never = crate::testing::temp_path(&format!("tree-root-never-{shut}"));
-            shown.state.apply(shown_root(never.clone()), &shown.w);
-            shown.until_rows(&["a"]);
-            // Both roots answered for, so the watches are on.
-            while !shown.state.tree_cache.has_listing(&never) {
-                let action = shown.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-                shown.state.apply(action, &shown.w);
+            for how in ["deleted", "moved", "held", "never"] {
+                let mut shown = ShownFolder::new(&format!("tree-root-{how}-{shut}"), &[]);
+                let outer = shown.root.clone();
+                shown.state.apply(Action::RemoveTreeRoot(outer.clone()), &shown.w);
+                // The rows are read under the root the test is about.
+                shown.root = outer.join("held/root");
+                if how != "never" {
+                    std::fs::create_dir_all(shown.root.join("a/b")).unwrap();
+                }
+                shown.state.apply(shown_root(shown.root.clone()), &shown.w);
+                let until_missing = |shown: &mut ShownFolder, wanted: bool| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while shown.state.tree_cache.listing(&shown.root).map(|listing| listing.is_missing()) != Some(wanted) {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        let action = shown.rx.recv_timeout(left).unwrap_or_else(|_| panic!("{how}, shut {shut}: never missing = {wanted}"));
+                        shown.state.apply(action, &shown.w);
+                    }
+                };
+                until_missing(&mut shown, how == "never");
+                if how != "never" {
+                    shown.toggle("a");
+                    shown.until_rows(&["a", "a/b"]);
+                }
+                if shut {
+                    shown.toggle("");
+                }
+                match how {
+                    "deleted" => crate::workers::delete::dir_all(&shown.root).unwrap(),
+                    "moved" => std::fs::rename(&shown.root, outer.join("trash")).unwrap(),
+                    "held" => crate::workers::delete::dir_all(&outer.join("held")).unwrap(),
+                    _ => {}
+                }
+                until_missing(&mut shown, true);
+                assert_eq!(shown.state.tree().roots(), [shown.root.clone()], "{how}");
+
+                std::fs::create_dir_all(shown.root.join("a/new")).unwrap();
+                until_missing(&mut shown, false);
+                assert!(shown.state.watching[&WatchScope::Missing].0.is_empty(), "{how}: still watching above it");
+                if shut {
+                    shown.toggle("");
+                }
+                let rows: &[&str] = if how == "never" { &["a"] } else { &["a", "a/new"] };
+                shown.until_rows(rows);
+                // And what happens in it from here on is seen.
+                std::fs::create_dir(shown.root.join("z")).unwrap();
+                shown.until_rows(&[rows, &["z"]].concat());
             }
-            if shut {
-                let root = shown.root.clone();
-                shown.state.apply(Action::ToggleDir { root: None, path: root }, &shown.w);
-            }
-            crate::workers::delete::dir_all(&shown.root).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while shown.state.tree().is_root(&shown.root) {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                let action = shown.rx.recv_timeout(left).expect("the deleted root is still in the sidebar");
-                shown.state.apply(action, &shown.w);
-            }
-            assert_eq!(shown.state.tree().roots(), [never]);
         }
     }
 

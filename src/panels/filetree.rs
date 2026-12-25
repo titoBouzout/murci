@@ -510,9 +510,9 @@ impl Panel for FileTreePanel {
                         });
                     }
                 }
-                // An open folder that cannot be listed is faint, and says why
+                // A root or open folder that cannot be listed is faint, and says why
                 // under the pointer. It has no rows, so it is never pinned.
-                let listing = if row.expanded { state.tree_cache.listing(&row.entry.path) } else { None };
+                let listing = if row.expanded || row.depth == 0 { state.tree_cache.listing(&row.entry.path) } else { None };
                 let unlisted = listing.and_then(|listing| listing.error.as_ref());
                 if let Some(why) = unlisted {
                     crate::ui::tooltip::on(state, &response, why.to_string());

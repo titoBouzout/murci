@@ -2444,6 +2444,20 @@ impl AppState {
         // The sidebar draws these folders' contents, so everything in them
         // counts and there are no particular files to name.
         self.sync_watches(WatchScope::Tree, dirs, Vec::new(), w);
+
+        // A root that is missing has nothing of its own to watch: what is above
+        // it says when it, or a folder on the way to it, is back.
+        let mut back: Vec<PathBuf> = self
+            .windows
+            .iter()
+            .flat_map(|win| win.tree.roots())
+            .filter(|root| self.tree_cache.listing(root).is_some_and(|listing| listing.is_missing()))
+            .flat_map(|root| root.ancestors().map(Path::to_path_buf))
+            .collect();
+        back.sort();
+        back.dedup();
+        let above: std::collections::BTreeSet<PathBuf> = back.iter().filter_map(|path| Some(path.parent()?.to_path_buf())).collect();
+        self.sync_watches(WatchScope::Missing, above.into_iter().collect(), back, w);
     }
 
     /// Whether any window still shows this path — what says if the listings
@@ -3503,22 +3517,23 @@ impl AppState {
             Action::FontRead { name, data } => self.font_read(name, data),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
             Action::DirListed { path, listing } => {
-                // Gone while it was here to see. One that was never there may be
-                // on a disk that is not plugged in, and keeps its row. A shut
-                // root is only listed when something happened to it.
-                let gone = listing.error == Some(crate::state::filetree::Unlisted::Missing)
-                    && match self.tree_cache.listing(&path) {
-                        Some(was) => was.error.is_none(),
-                        None => !self.windows.iter().any(|win| win.tree.shows_open(&path)),
-                    };
+                let missing = listing.is_missing();
+                let was = self.tree_cache.listing(&path).is_some_and(|listing| listing.is_missing());
                 self.tree_cache.listed(path.clone(), listing);
+                if missing != was && self.windows.iter().any(|win| win.tree.is_root(&path)) {
+                    self.sync_tree_watches(w);
+                    // It may have come back before anything was watching for it.
+                    if missing {
+                        self.list_dir(path.clone(), w);
+                    } else {
+                        self.list_shown(|dir| dir != path && dir.starts_with(&path), w);
+                    }
+                }
                 // The disk moved while this listing was out: ask once more,
                 // now, rather than leaving a row saying what was true two
                 // events ago.
                 if self.tree_cache.went_stale(&path) {
                     self.list_dir(path, w);
-                } else if gone {
-                    self.root_gone(path, w);
                 }
             }
             Action::PathClaimed { path, elsewhere } => self.path_claimed(path, elsewhere, w),
